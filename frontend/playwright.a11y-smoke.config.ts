@@ -9,7 +9,7 @@ export default defineConfig({
   testMatch: 'credential-free-axe.spec.ts',
   outputDir: './test-results/a11y-smoke',
   fullyParallel: false,
-  retries: process.env.CI ? 1 : 0,
+  retries: 0,
   reporter: [['list']],
   expect: { timeout: 10_000 },
   use: {
@@ -24,7 +24,7 @@ export default defineConfig({
   webServer: {
     command: `env NEXT_PUBLIC_VISUAL_TEST_FIXTURES=1 NEXT_PUBLIC_API_BASE_URL=${baseURL}/api/v1 NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321 NEXT_PUBLIC_SUPABASE_ANON_KEY=visual-test-anon-key corepack pnpm@10.18.2 exec next dev --hostname 127.0.0.1 --port ${PORT}`,
     url: `${baseURL}/login`,
-    reuseExistingServer: !process.env.CI,
+    reuseExistingServer: false,
     timeout: 120_000,
   },
 });

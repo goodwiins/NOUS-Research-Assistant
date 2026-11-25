@@ -5,7 +5,7 @@
 - `backend/tests/unit/` — fast, isolated unit tests.
 - `backend/tests/unit/ci/` — contract tests for the CI toolchain/quality
   gates themselves (Node/pnpm versions, changed-file selection, tsconfig
-  exclusion ratchet, OpenAPI generation).
+  exclusion ratchet, OpenAPI generation, workflow escape comments).
 - `backend/tests/unit/architecture/` — structural regression guards over
   the codebase's own module boundaries (`test_workspace_boundaries.py`,
   `test_maintenance_contracts.py`).
@@ -100,10 +100,14 @@ over the others.
 | `integration-tests` | Integration Tests (sharded) | Backend integration tests. |
 | `resilience-tests` | Resilience Tests | Retry, circuit-breaker and bulkhead tests. |
 | `frontend-tests` | Frontend Tests | Vitest suite. On PRs only, also the credential-free Playwright configs in [Pull-request browser checks](#pull-request-browser-checks). |
-| `security-scan` | Security Scan | Bandit on `backend/src` and `safety` on `backend/requirements.txt`. |
+| `security-scan` | Security Scan | Bandit on `backend/src` and `safety` on `backend/requirements-cpu-lock.txt`. |
 | `e2e-tests` | E2E Tests | `tests/e2e` Playwright tests on the docker stack (backend, frontend, GoTrue, seeded users). PRs run only the `@smoke` tests of the `chromium` project; pushes run the whole `chromium` project. |
 | `performance-tests` | Performance Tests | Performance benchmarks; not listed in the Release Gate `needs`. |
 | `test-summary` | Release Gate | Requires the selected jobs to pass and validates every skip. |
+
+Every `continue-on-error: true` and `|| true` in `test-pipeline.yml` must carry
+a same-line or directly-preceding comment that says why the failure may be
+ignored. `backend/tests/unit/ci/test_workflow_escape_comments.py` enforces this.
 
 `.github/workflows/agent-eval.yml` ("Agent Regression Eval") is separate: a
 weekly (Monday 06:00 UTC) and manually dispatched LangSmith golden-set sweep on a
@@ -126,12 +130,14 @@ fulfils API calls with `page.route`, or serves its fixture through routes only.
 | `playwright.chat-mobile-controls.config.ts --project=chromium-375` | Chat header controls at a 375px viewport. |
 | `playwright.artifact-isolation.config.ts` | Sandboxed artifact HTML, CSP `img-src` and CSP `connect-src`. |
 | `playwright.artifact-sharing.config.ts` | Artifact share dialog, revocation and pinned PDF bytes under the parent CSP. |
-| `playwright.response-layout.config.ts --ignore-snapshots` | Layout and axe scan of the chat response renderer at 4 viewports. The darwin screenshot baselines are not compared. |
+| `playwright.response-layout.config.ts --ignore-snapshots` | Layout and axe scan of the chat response renderer at 4 viewports. The committed screenshot baselines (generated on macOS) are not compared. |
 | `playwright.a11y-smoke.config.ts` | axe scan (WCAG 2.0/2.1 A and AA) of `/login`; fails on any serious or critical violation. |
 
-Reproduce a command as the PR lane runs it, without retries. Keep no `.env`,
-`.env.local` or `.env.development.local` in `frontend/` and export no
-credentials:
+Reproduce a command as the PR lane runs it, without retries. In CI,
+`playwright.response-layout.config.ts` and
+`playwright.chat-mobile-controls.config.ts` allow 1 retry; the other configs
+allow none. Keep no `.env`, `.env.local` or `.env.development.local` in
+`frontend/` and export no credentials:
 
 ```sh
 cd frontend
