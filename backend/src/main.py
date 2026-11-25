@@ -407,7 +407,10 @@ async def lifespan(app: FastAPI):
         # Drain their durable cancellation before closing classifier/DB pools.
         from src.api.compat.alphaxiv_live import shutdown_live_producers
 
-        await shutdown_live_producers()
+        try:
+            await shutdown_live_producers()
+        except Exception as exc:
+            logger.warning("Live producer shutdown failed (%s)", type(exc).__name__)
         # Producers above can dispatch background memory writes; drain them
         # (bounded) before the memory store and LangGraph pools close below.
         try:

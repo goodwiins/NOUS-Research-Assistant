@@ -19,8 +19,9 @@ fire-and-forget background tasks via ``_persist_memory_async`` so
 write. This keeps the job's critical path free of p95=8s memory I/O.
 
 In-flight persist tasks are capped at ``_MAX_IN_FLIGHT_PERSISTS`` per worker
-process. When the cap is full the write is dropped (never awaited, so the turn
-stays non-blocking), logged at WARNING and counted as ``cap_full``. On
+process. When the cap is full an implicit write is dropped (never awaited, so
+the turn stays non-blocking), logged at WARNING and counted as ``cap_full``.
+An explicit "remember that ..." request is never dropped by the cap. On
 shutdown, ``drain_memory_persist_tasks`` waits up to
 ``_SHUTDOWN_DRAIN_TIMEOUT_SECONDS`` for pending writes, then cancels the rest
 and gives them ``_SHUTDOWN_CANCEL_GRACE_SECONDS`` to unwind before abandoning
@@ -54,18 +55,21 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 _BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
 
-# Upper bound on in-flight persist tasks; a write that arrives when the set is
-# full is dropped (logged + counted) rather than awaited.
+# Upper bound on in-flight persist tasks; an implicit write that arrives when
+# the set is full is dropped (logged + counted) rather than awaited. Explicit
+# "remember that ..." requests bypass the cap.
 _MAX_IN_FLIGHT_PERSISTS = 64
 
-# Default shutdown drain budget. Stays well inside the pod's 30 s
-# terminationGracePeriodSeconds next to the other shutdown steps.
-_SHUTDOWN_DRAIN_TIMEOUT_SECONDS = 10.0
+# Default shutdown drain budget. There is no spare shutdown time: the pod's
+# 30 s terminationGracePeriodSeconds and GUNICORN_GRACEFUL_TIMEOUT=30 both
+# cover in-flight requests AND the whole lifespan shutdown, so the drain is
+# kept to a few seconds to leave room for the pool closes after it.
+_SHUTDOWN_DRAIN_TIMEOUT_SECONDS = 3.0
 
 # Extra time cancelled writes get to unwind. A write that delays or swallows
 # its cancellation past this is abandoned, so the whole drain is bounded by
-# the drain timeout plus this grace.
-_SHUTDOWN_CANCEL_GRACE_SECONDS = 1.0
+# the drain timeout plus this grace (3.5 s by default).
+_SHUTDOWN_CANCEL_GRACE_SECONDS = 0.5
 
 _EXPLICIT_MEMORY_RE = re.compile(
     r"^\s*(?:please\s+)?(?:remember|save)\s+(?:this\s+)?(?:that\s+)?",
@@ -106,27 +110,46 @@ def _on_persist_done(task: asyncio.Task[Any]) -> None:  # noqa: ANN001
 
 
 def _discard_abandoned(task: asyncio.Task[Any]) -> None:
-    """Done callback for a write the drain already logged and counted."""
+    """Done callback for a write the drain already logged and counted.
+
+    The ``cancelled`` count cannot be taken back, so a write that finishes
+    after all is logged instead.
+    """
     _BACKGROUND_TASKS.discard(task)
-    if not task.cancelled():
-        task.exception()
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.warning(
+            "Abandoned memory persist failed: %s",
+            task.get_name(),
+            exc_info=(type(exc), exc, exc.__traceback__),
+        )
+    else:
+        logger.info(
+            "Abandoned memory persist completed after the shutdown drain: %s",
+            task.get_name(),
+        )
 
 
-async def drain_memory_persist_tasks(
-    timeout: float = _SHUTDOWN_DRAIN_TIMEOUT_SECONDS,
-) -> None:
+async def drain_memory_persist_tasks(timeout: float | None = None) -> None:
     """Wait up to ``timeout`` for in-flight memory writes, then cancel the rest.
 
-    Only tasks in flight when the drain starts are handled. Cancelled tasks
+    ``timeout`` defaults to ``_SHUTDOWN_DRAIN_TIMEOUT_SECONDS``, read at call
+    time. Only tasks in flight on the running loop when the drain starts are
+    handled; ``asyncio.wait`` rejects tasks of another loop. Cancelled tasks
     are logged and counted by ``_on_persist_done``. A task still running
     ``_SHUTDOWN_CANCEL_GRACE_SECONDS`` after its cancel is abandoned: logged
     and counted here once, and its own callback no longer counts it. Returns
     within ``timeout + _SHUTDOWN_CANCEL_GRACE_SECONDS``. Never raises.
     """
-    pending_tasks = list(_BACKGROUND_TASKS)
-    if not pending_tasks:
-        return
+    if timeout is None:
+        timeout = _SHUTDOWN_DRAIN_TIMEOUT_SECONDS
     try:
+        loop = asyncio.get_running_loop()
+        pending_tasks = [t for t in _BACKGROUND_TASKS if t.get_loop() is loop]
+        if not pending_tasks:
+            return
         _done, pending = await asyncio.wait(pending_tasks, timeout=timeout)
         if not pending:
             return
@@ -421,8 +444,13 @@ async def memory_save_node(state: AgentState, config: RunnableConfig) -> dict:
         }
 
         # Bound the in-flight set. Waiting for a slot would block the turn,
-        # so a write that arrives at the cap is dropped instead.
-        if len(_BACKGROUND_TASKS) >= _MAX_IN_FLIGHT_PERSISTS:
+        # so an implicit write that arrives at the cap is dropped instead. An
+        # explicit "remember that ..." request is always dispatched: the user
+        # asked for it and would otherwise lose it silently.
+        if (
+            not explicit_memory_request
+            and len(_BACKGROUND_TASKS) >= _MAX_IN_FLIGHT_PERSISTS
+        ):
             logger.warning(
                 "Memory persist dropped: %d in-flight writes at cap "
                 "(thread_id=%s, mem_key=%s)",

@@ -348,14 +348,15 @@ def test_worker_shutdown_drains_memory_writes_then_closes_typesafe():
         patch.object(tasks_mod, "run_async", side_effect=fake_run_async),
         patch.object(tasks_mod, "get_settings", return_value=_shutdown_settings()),
     ):
-        tasks_mod._close_typesafe_router()
+        tasks_mod._on_worker_process_shutdown()
 
     assert calls == [
         ("drain_memory_persist_tasks", drain_budget + 1),
         ("close_typesafe_client", 5),
     ]
-    # The future timeout outlasts the whole drain, and both fit the 30 s grace.
-    assert drain_budget < drain_budget + 1 < 30
+    # The future timeout outlasts the whole drain, which is kept to a few
+    # seconds because the 30 s pod grace is shared with in-flight work.
+    assert drain_budget <= 5
 
 
 def test_worker_shutdown_drain_failure_still_closes_typesafe(caplog):
@@ -373,10 +374,30 @@ def test_worker_shutdown_drain_failure_still_closes_typesafe(caplog):
         patch.object(tasks_mod, "get_settings", return_value=_shutdown_settings()),
         caplog.at_level("WARNING", logger=tasks_mod.logger.name),
     ):
-        tasks_mod._close_typesafe_router()
+        tasks_mod._on_worker_process_shutdown()
 
     assert names == ["drain_memory_persist_tasks", "close_typesafe_client"]
     assert any("Memory persist drain failed" in r.getMessage() for r in caplog.records)
+
+
+def test_worker_shutdown_typesafe_close_failure_is_logged(caplog):
+    """A TypeSafe close that times out is logged, never raised from the hook."""
+
+    def fake_run_async(coro, timeout):
+        coro.close()
+        if coro.cr_code.co_name == "close_typesafe_client":
+            raise TimeoutError("close stuck")
+
+    with (
+        patch.object(tasks_mod, "run_async", side_effect=fake_run_async),
+        patch.object(tasks_mod, "get_settings", return_value=_shutdown_settings()),
+        caplog.at_level("WARNING", logger=tasks_mod.logger.name),
+    ):
+        tasks_mod._on_worker_process_shutdown()
+
+    assert any(
+        "TypeSafe client shutdown failed" in r.getMessage() for r in caplog.records
+    )
 
 
 def test_run_agent_job_routed_to_dedicated_queue():

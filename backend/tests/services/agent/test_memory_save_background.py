@@ -396,3 +396,201 @@ async def test_drain_bounds_slow_cancellation_cleanup(
     assert task.cancelled()
     assert not _BACKGROUND_TASKS
     dropped.assert_called_once_with("cancelled")
+
+
+# ---------------------------------------------------------------------------
+# Test 8 — an explicit "remember that ..." request is never dropped by the cap
+# ---------------------------------------------------------------------------
+
+
+def _explicit_memory_state() -> dict:
+    """General intent, no tools: passes the gate only as an explicit request."""
+    return {
+        "messages": [
+            HumanMessage(content="remember that I prefer PyTorch"),
+            AIMessage(content="Noted."),
+        ],
+        "intent": "general",
+        "tool_executions": [],
+    }
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_cap_full_still_dispatches_explicit_memory_request() -> None:
+    """At the cap, an explicit memory request is dispatched, not dropped."""
+    release = asyncio.Event()
+    store = MagicMock()
+    saved_queries: list[str] = []
+
+    async def blocking_save(store, user_id, mem_key, mem_value, **kwargs) -> None:  # type: ignore[no-untyped-def]
+        saved_queries.append(mem_value["query"])
+        await release.wait()
+
+    dropped = MagicMock()
+    with (
+        patch("src.services.agent._nodes_memory._MAX_IN_FLIGHT_PERSISTS", 2),
+        patch(
+            "src.services.agent.memory.get_memory_store",
+            new=AsyncMock(return_value=store),
+        ),
+        patch("src.services.agent.memory.save_memory", new=blocking_save),
+        patch("src.services.agent.iteration_ledger.write_iteration"),
+        patch(_DROPPED_HELPER, new=dropped),
+    ):
+        try:
+            await memory_save_node(_tool_bearing_state(), _config("thread-exp-1"))
+            await memory_save_node(_tool_bearing_state(), _config("thread-exp-2"))
+            assert len(_BACKGROUND_TASKS) == 2
+
+            result = await memory_save_node(
+                _explicit_memory_state(), _config("thread-exp-3")
+            )
+
+            assert result == {}
+            assert len(_BACKGROUND_TASKS) == 3
+            assert any("thread-exp-3" in t.get_name() for t in _BACKGROUND_TASKS)
+            assert "remember that I prefer PyTorch" in saved_queries
+            dropped.assert_not_called()
+        finally:
+            release.set()
+            await asyncio.gather(*list(_BACKGROUND_TASKS), return_exceptions=True)
+
+
+# ---------------------------------------------------------------------------
+# Test 9 — the default drain timeout is read at call time
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_drain_default_timeout_read_at_call_time() -> None:
+    """Patching the module constant changes a no-argument drain."""
+    store = MagicMock()
+
+    async def endless_save(*args, **kwargs) -> None:  # type: ignore[misc]
+        await asyncio.sleep(60)
+
+    dropped = MagicMock()
+    with (
+        patch("src.services.agent._nodes_memory._SHUTDOWN_DRAIN_TIMEOUT_SECONDS", 0.1),
+        patch("src.services.agent._nodes_memory._SHUTDOWN_CANCEL_GRACE_SECONDS", 0.1),
+        patch(
+            "src.services.agent.memory.get_memory_store",
+            new=AsyncMock(return_value=store),
+        ),
+        patch("src.services.agent.memory.save_memory", new=endless_save),
+        patch("src.services.agent.iteration_ledger.write_iteration"),
+        patch(_DROPPED_HELPER, new=dropped),
+    ):
+        await memory_save_node(_tool_bearing_state(), _config("thread-default"))
+        (task,) = list(_BACKGROUND_TASKS)
+
+        start = time.monotonic()
+        await drain_memory_persist_tasks()
+        elapsed = time.monotonic() - start
+
+    assert elapsed < 2.0, f"drain took {elapsed:.2f}s (expected < 2s)"
+    assert task.cancelled()
+    dropped.assert_called_once_with("cancelled")
+
+
+# ---------------------------------------------------------------------------
+# Test 10 — a task from another event loop does not stop the drain
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_drain_skips_tasks_of_other_loops(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A foreign-loop task in the set is skipped, never waited on or
+    cancelled; local writes still drain."""
+    ran: list[bool] = []
+    store = MagicMock()
+
+    async def short_save(*args, **kwargs) -> None:  # type: ignore[misc]
+        await asyncio.sleep(0.1)
+        ran.append(True)
+
+    # A pending future bound to a loop that is not running stands in for a
+    # task left behind by another (e.g. dead) loop.
+    other_loop = asyncio.new_event_loop()
+    foreign = other_loop.create_future()
+    _BACKGROUND_TASKS.add(foreign)  # type: ignore[arg-type]
+    caplog.set_level(logging.WARNING, logger=_NODES_LOGGER)
+    try:
+        with (
+            patch(
+                "src.services.agent.memory.get_memory_store",
+                new=AsyncMock(return_value=store),
+            ),
+            patch("src.services.agent.memory.save_memory", new=short_save),
+            patch("src.services.agent.iteration_ledger.write_iteration"),
+            patch(_DROPPED_HELPER),
+        ):
+            await memory_save_node(_tool_bearing_state(), _config("thread-loops"))
+            await drain_memory_persist_tasks(timeout=2)
+
+        assert ran == [True]
+        # The foreign task was neither waited on nor cancelled.
+        assert not foreign.done()
+        assert _BACKGROUND_TASKS == {foreign}
+        assert not any("drain failed" in r.getMessage() for r in caplog.records)
+    finally:
+        _BACKGROUND_TASKS.discard(foreign)
+        foreign.cancel()
+        other_loop.close()
+
+
+# ---------------------------------------------------------------------------
+# Test 11 — an abandoned write that finishes later is logged, not silent
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_abandoned_write_that_completes_late_is_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A write that swallows its cancel and completes is logged on finish."""
+    store = MagicMock()
+
+    async def swallowing_save(*args, **kwargs) -> None:  # type: ignore[misc]
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.3)
+
+    dropped = MagicMock()
+    caplog.set_level(logging.INFO, logger=_NODES_LOGGER)
+    with (
+        patch("src.services.agent._nodes_memory._SHUTDOWN_CANCEL_GRACE_SECONDS", 0.1),
+        patch(
+            "src.services.agent.memory.get_memory_store",
+            new=AsyncMock(return_value=store),
+        ),
+        patch("src.services.agent.memory.save_memory", new=swallowing_save),
+        patch("src.services.agent.iteration_ledger.write_iteration"),
+        patch(_DROPPED_HELPER, new=dropped),
+    ):
+        await memory_save_node(_tool_bearing_state(), _config("thread-late"))
+        (task,) = list(_BACKGROUND_TASKS)
+
+        await drain_memory_persist_tasks(timeout=0.1)
+        assert not task.done()
+
+        await asyncio.gather(task, return_exceptions=True)
+        await asyncio.sleep(0)
+
+    assert not task.cancelled()
+    assert not _BACKGROUND_TASKS
+    late_logs = [
+        r.getMessage()
+        for r in caplog.records
+        if "completed after the shutdown drain" in r.getMessage()
+    ]
+    assert len(late_logs) == 1
+    assert "thread-late" in late_logs[0]
+    dropped.assert_called_once_with("cancelled")
