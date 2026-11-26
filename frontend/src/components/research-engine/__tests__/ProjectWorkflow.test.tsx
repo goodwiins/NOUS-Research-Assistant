@@ -568,7 +568,8 @@ describe('ProjectWorkflow', () => {
       </QueryClientProvider>
     );
 
-    const setupLine = /created from the Daily Research Brief setup/;
+    // No protocol exists yet, so brief mode shows its empty state.
+    const setupLine = /No protocol exists for this brief yet/;
     expect(
       screen.getByRole('textbox', { name: 'Research question' })
     ).toBeInTheDocument();

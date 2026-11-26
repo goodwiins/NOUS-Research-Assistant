@@ -103,17 +103,29 @@ export function ProtocolPanel(props: ProtocolPanelProps): ReactElement {
 
   const questionOptions = questions.data ?? [];
   const protocolOptions = protocols.data ?? [];
-  const question =
-    questionOptions.find((candidate) => candidate.id === selectedQuestionId) ??
-    questionOptions[0];
+  // A brief shows only its own protocol and the question behind its draft,
+  // never an unrelated record from the same project.
   const protocol =
     protocolOptions.find((candidate) => candidate.id === selectedProtocolId) ??
     (props.dailyBrief
       ? protocolOptions.find(
           (candidate) => candidate.name === DAILY_BRIEF_PROTOCOL_NAME
         )
-      : undefined) ??
-    protocolOptions[0];
+      : protocolOptions[0]);
+  const draftQuestionVersionId = protocol?.versions?.find(
+    (version) => version.id === protocol.current_draft_version_id
+  )?.question_version_id;
+  const question =
+    questionOptions.find((candidate) => candidate.id === selectedQuestionId) ??
+    (props.dailyBrief
+      ? questionOptions.find(
+          (candidate) =>
+            candidate.current_version_id === draftQuestionVersionId ||
+            (candidate.versions ?? []).some(
+              (version) => version.id === draftQuestionVersionId
+            )
+        )
+      : questionOptions[0]);
   return (
     <ProtocolPanelContent
       key={`${question?.id ?? 'no-question'}:${protocol?.id ?? 'no-protocol'}:${question?.current_version_id ?? 'no-question-version'}:${protocol?.current_draft_version_id ?? 'no-draft-version'}`}
@@ -512,6 +524,20 @@ function ProtocolPanelContent({
   const mutationError = Object.values(actions).find(
     (action) => action.error
   )?.error;
+
+  if (dailyBrief && !protocol) {
+    return (
+      <section className="space-y-2 rounded-xl border border-border bg-card p-5">
+        <h2 className="font-medium text-foreground">
+          Approved research protocol
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          No protocol exists for this brief yet. Save the brief with a research
+          question to create its protocol draft.
+        </p>
+      </section>
+    );
+  }
 
   return (
     <section className="space-y-5 rounded-xl border border-border bg-card p-5">

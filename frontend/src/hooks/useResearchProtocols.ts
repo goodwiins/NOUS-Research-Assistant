@@ -226,6 +226,15 @@ export function useDailyBriefProtocolSync(
           ? parameters.research_question.trim()
           : '';
       const snapshot = dailyBriefProtocolSnapshot(parameters);
+      // A newer save (for example in another tab) owns the brief once the
+      // project points at another blueprint. Each write below checks this
+      // first, so a save that loses the race writes nothing.
+      const isStale = async (): Promise<boolean> => {
+        const project = (await getProject(projectId)) as {
+          blueprint_id?: string | null;
+        };
+        return project.blueprint_id !== blueprintId;
+      };
       try {
         const protocols =
           await researchProtocolService.listProtocols(projectId);
@@ -239,6 +248,7 @@ export function useDailyBriefProtocolSync(
               ? unboundQuestion.current.versionId
               : undefined;
           if (!questionVersionId) {
+            if (await isStale()) return 'stale';
             const created = await researchProtocolService.createQuestion(
               projectId,
               { question: questionText, framework: {} }
@@ -249,6 +259,7 @@ export function useDailyBriefProtocolSync(
               versionId: questionVersionId,
             };
           }
+          if (await isStale()) return 'stale';
           await researchProtocolService.createProtocol(projectId, {
             name: DAILY_BRIEF_PROTOCOL_NAME,
             question_version_id: questionVersionId,
@@ -278,6 +289,7 @@ export function useDailyBriefProtocolSync(
         }
         let questionVersionId = question.current_version_id;
         if (question.current_version.question !== questionText) {
+          if (await isStale()) return 'stale';
           const updated = await researchProtocolService.createQuestionVersion(
             question.id,
             {
@@ -288,15 +300,9 @@ export function useDailyBriefProtocolSync(
           );
           questionVersionId = updated.current_version_id;
         }
-        // A newer save (for example in another tab) owns the protocol draft
-        // now; amending it for this older blueprint would displace it. Check
-        // right before the write, after the slower calls above.
-        const project = (await getProject(projectId)) as {
-          blueprint_id?: string | null;
-        };
-        if (project.blueprint_id !== blueprintId) {
-          return 'stale';
-        }
+        // Check again right before the amendment, after the slower calls
+        // above; amending for this older blueprint would displace the draft.
+        if (await isStale()) return 'stale';
         await researchProtocolService.createProtocolVersion(brief.id, {
           question_version_id: questionVersionId,
           blueprint_id: blueprintId,

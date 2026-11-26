@@ -116,7 +116,8 @@ const draftVersion = {
 function arrange(
   canApprove: boolean,
   extraProtocols: Array<Record<string, unknown>> = [],
-  canManage = true
+  canManage = true,
+  protocolName = 'Recovery protocol'
 ): ActionStubs {
   vi.mocked(useResearchQuestions).mockReturnValue({
     data: [{ ...question, versions: [question.current_version] }],
@@ -128,7 +129,7 @@ function arrange(
       {
         id: 'protocol-1',
         project_id: 'collection-1',
-        name: 'Recovery protocol',
+        name: protocolName,
         current_draft_version_id: draftVersion.id,
         current_approved_version_id: initialVersion.id,
         versions: [
@@ -406,7 +407,7 @@ describe('ProtocolPanel', () => {
   });
 
   it('replaces the question and snapshot forms with the brief setup line for a Daily Research Brief', () => {
-    arrange(true);
+    arrange(true, [], true, 'Daily Research Brief protocol');
     render(
       <ProtocolPanel
         projectId="collection-1"
@@ -566,6 +567,78 @@ describe('ProtocolPanel', () => {
     expect(
       screen.queryByText(/Question version question-version-2/)
     ).not.toBeInTheDocument();
+  });
+
+  it('shows the question behind the brief draft in brief mode', () => {
+    arrange(true, [], true, 'Daily Research Brief protocol');
+    const manualVersion = {
+      ...question.current_version,
+      id: 'manual-question-version',
+      question_id: 'question-manual',
+      version: 1,
+      parent_version_id: null,
+      question: 'Which sources cover recovery?',
+    };
+    vi.mocked(useResearchQuestions).mockReturnValue({
+      data: [
+        {
+          ...question,
+          id: 'question-manual',
+          current_version_id: manualVersion.id,
+          current_version: manualVersion,
+          versions: [manualVersion],
+        },
+        { ...question, versions: [question.current_version] },
+      ],
+      isLoading: false,
+      error: null,
+    } as ReturnType<typeof useResearchQuestions>);
+    render(
+      <ProtocolPanel
+        projectId="collection-1"
+        blueprintId="blueprint-1"
+        dailyBrief
+        readOnly={false}
+        onApprovedVersionChange={vi.fn()}
+      />
+    );
+
+    expect(screen.getByLabelText('Research question record')).toHaveValue(
+      'question-1'
+    );
+    fireEvent.click(screen.getByText('Question version history'));
+    expect(
+      screen.getByText('Does the intervention improve recovery?', {
+        selector: 'p',
+      })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText('Which sources cover recovery?', { selector: 'p' })
+    ).not.toBeInTheDocument();
+  });
+
+  it('shows an empty state without approve controls when a brief has no protocol yet', () => {
+    arrange(true);
+    const onApprovedVersionChange = vi.fn();
+    render(
+      <ProtocolPanel
+        projectId="collection-1"
+        blueprintId="blueprint-1"
+        dailyBrief
+        readOnly={false}
+        onApprovedVersionChange={onApprovedVersionChange}
+      />
+    );
+
+    expect(
+      screen.getByText(/No protocol exists for this brief yet/)
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Approve exact version' })
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText('Protocol history')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Recovery protocol/)).not.toBeInTheDocument();
+    expect(onApprovedVersionChange).toHaveBeenLastCalledWith(undefined);
   });
 
   it('requires an explicit protocol selection when multiple records exist', () => {

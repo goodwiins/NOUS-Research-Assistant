@@ -566,7 +566,8 @@ describe('BlueprintEditor Daily Research Brief protocol flow', () => {
   });
 
   it('creates the question and protocol draft from the first brief save', async () => {
-    vi.mocked(getProject).mockResolvedValue({
+    // The project has no blueprint until this save; later reads see it.
+    vi.mocked(getProject).mockResolvedValueOnce({
       id: 'project-1',
       name: 'Research',
     });
@@ -720,6 +721,140 @@ describe('BlueprintEditor Daily Research Brief protocol flow', () => {
     expect(
       researchProtocolService.createProtocolVersion
     ).not.toHaveBeenCalled();
+  });
+
+  it('writes no question version when another tab saved a newer brief during Save', async () => {
+    vi.mocked(createBlueprint).mockResolvedValue(
+      savedBriefResponse('blueprint-2')
+    );
+    vi.mocked(researchProtocolService.listProtocols).mockResolvedValue([
+      BRIEF_PROTOCOL as never,
+    ]);
+    vi.mocked(researchProtocolService.listQuestions).mockResolvedValue([
+      questionRecord('What changed?'),
+    ]);
+    vi.mocked(getProject)
+      .mockResolvedValueOnce({
+        id: 'project-1',
+        name: 'Research',
+        blueprint_id: 'blueprint-1',
+      })
+      .mockResolvedValue({
+        id: 'project-1',
+        name: 'Research',
+        blueprint_id: 'blueprint-3',
+      });
+
+    renderEditor();
+    fireEvent.change(
+      await screen.findByRole('textbox', { name: 'Research question' }),
+      { target: { value: 'What changed this week?' } }
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'This brief was saved again since this attempt.'
+    );
+    expect(
+      researchProtocolService.createQuestionVersion
+    ).not.toHaveBeenCalled();
+    expect(
+      researchProtocolService.createProtocolVersion
+    ).not.toHaveBeenCalled();
+  });
+
+  it('amends nothing when a newer save lands after the question version', async () => {
+    vi.mocked(createBlueprint).mockResolvedValue(
+      savedBriefResponse('blueprint-2')
+    );
+    vi.mocked(researchProtocolService.listProtocols).mockResolvedValue([
+      BRIEF_PROTOCOL as never,
+    ]);
+    vi.mocked(researchProtocolService.listQuestions).mockResolvedValue([
+      questionRecord('What changed?'),
+    ]);
+    // Another tab saves blueprint-3 while this tab writes the question version.
+    vi.mocked(researchProtocolService.createQuestionVersion).mockImplementation(
+      async () => {
+        vi.mocked(getProject).mockResolvedValue({
+          id: 'project-1',
+          name: 'Research',
+          blueprint_id: 'blueprint-3',
+        });
+        return questionRecord('What changed this week?', 'question-version-2');
+      }
+    );
+
+    renderEditor();
+    fireEvent.change(
+      await screen.findByRole('textbox', { name: 'Research question' }),
+      { target: { value: 'What changed this week?' } }
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'This brief was saved again since this attempt.'
+    );
+    expect(researchProtocolService.createQuestionVersion).toHaveBeenCalledTimes(
+      1
+    );
+    expect(
+      researchProtocolService.createProtocolVersion
+    ).not.toHaveBeenCalled();
+  });
+
+  it('creates no first brief protocol when another tab saved a newer brief during Save', async () => {
+    vi.mocked(createBlueprint).mockResolvedValue(
+      savedBriefResponse('blueprint-2')
+    );
+    vi.mocked(researchProtocolService.listProtocols).mockResolvedValue([]);
+    vi.mocked(getProject)
+      .mockResolvedValueOnce({
+        id: 'project-1',
+        name: 'Research',
+        blueprint_id: 'blueprint-1',
+      })
+      .mockResolvedValue({
+        id: 'project-1',
+        name: 'Research',
+        blueprint_id: 'blueprint-3',
+      });
+
+    renderEditor();
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'This brief was saved again since this attempt.'
+    );
+    expect(researchProtocolService.createQuestion).not.toHaveBeenCalled();
+    expect(researchProtocolService.createProtocol).not.toHaveBeenCalled();
+  });
+
+  it('creates no first brief protocol when a newer save lands after the question', async () => {
+    vi.mocked(createBlueprint).mockResolvedValue(
+      savedBriefResponse('blueprint-2')
+    );
+    vi.mocked(researchProtocolService.listProtocols).mockResolvedValue([]);
+    // Another tab saves blueprint-3 while this tab creates the question.
+    vi.mocked(researchProtocolService.createQuestion).mockImplementation(
+      async () => {
+        vi.mocked(getProject).mockResolvedValue({
+          id: 'project-1',
+          name: 'Research',
+          blueprint_id: 'blueprint-3',
+        });
+        return questionRecord('What changed?', 'question-version-new');
+      }
+    );
+
+    renderEditor();
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'This brief was saved again since this attempt.'
+    );
+    expect(researchProtocolService.createQuestion).toHaveBeenCalledTimes(1);
+    expect(researchProtocolService.createProtocol).not.toHaveBeenCalled();
   });
 
   it('creates a question version before amending when the brief question changed', async () => {
@@ -1018,17 +1153,6 @@ describe('BlueprintEditor Daily Research Brief protocol flow', () => {
         type: 'http_error',
       })
     );
-    vi.mocked(getProject)
-      .mockResolvedValueOnce({
-        id: 'project-1',
-        name: 'Research',
-        blueprint_id: 'blueprint-1',
-      })
-      .mockResolvedValue({
-        id: 'project-1',
-        name: 'Research',
-        blueprint_id: 'blueprint-3',
-      });
 
     renderEditor();
     fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
@@ -1036,6 +1160,12 @@ describe('BlueprintEditor Daily Research Brief protocol flow', () => {
       'Protocol service unavailable'
     );
 
+    // Another tab saves blueprint-3 before this tab presses Retry.
+    vi.mocked(getProject).mockResolvedValue({
+      id: 'project-1',
+      name: 'Research',
+      blueprint_id: 'blueprint-3',
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'This brief was saved again since this attempt.'
