@@ -132,6 +132,18 @@ still load every message of the thread (the whole selected path on a
 branched thread); that nested route always reports
 `has_more_messages: false`.
 
+## Project document scope on a thread
+
+`attach_thread_to_project` (`project_thread_service.py`) copies the project's
+document ids into `thread.rag_document_scope.document_ids`. The list holds at
+most `PROJECT_DOCUMENT_SCOPE_MAX_IDS` (100) ids, ordered by
+`CollectionDocument.sort_order`, then `created_at`, then `id`.
+`start_chat_from_project` returns the same capped list as `document_scope`.
+The list is informational: run-time RAG scoping resolves the project from
+`thread.source_project_id` (with a fallback to the `project_threads` row), not
+from these ids, so a project with more than 100 documents is still searched in
+full. Threads written before the cap may still hold longer lists.
+
 ## Ratchets
 
 - **Ruff `F821`/`F823`** (undefined name / used-before-assignment) are
