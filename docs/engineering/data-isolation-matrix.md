@@ -191,15 +191,20 @@ Read surfaces checked per row: `GET /api/v2/workspaces/{ws}` (+ `/conversations`
 `/threads`, nested conversation, nested thread messages),
 `/api/v2/conversations/{id}` (+ `/threads`), `/api/v2/threads/{id}`
 (+ `/messages`, `/messages/{id}`, `/context`), `/api/v2/messages/{id}`, the
-workspace list, and the owner-only `GET /api/v1/agent/threads/{id}/messages`.
+workspace list, and `GET /api/v1/agent/threads/{id}/messages` (agent history).
+All of them are membership-scoped: owner, member, or any reader of a public
+workspace. On agent history, owner and members get the trusted tool-trace
+projection (redacted `args`, `result`, `error`); a reader whose only grant is
+a public workspace gets the activity-only projection (no `args`, `result` or
+`error` values; the response serializes those fields as null).
 
 | Row | Caller → target | Expected | Status |
 | --- | --- | --- | --- |
 | W1 | B → own workspace `b` | 200 with content | pass |
 | W2 | A (other org) → `b` | 404, no canary | pass |
 | W3 | C (same org, nonmember) → `b` | 404, no canary | pass |
-| W4 | C invited as member → `b` | 200 with content (agent history stays owner-only) | pass |
-| W5 | A → public workspace `b-pub` | 200 with content | pass |
+| W4 | C invited as member → `b` | 200 with content, including agent history with the trusted tool-trace projection | pass |
+| W5 | A → public workspace `b-pub` | 200 with content, including agent history with the activity-only tool-trace projection | pass |
 | W6 | C member, after soft-deleting workspace / conversation / thread | 404 on thread, message, context | pass |
 | W7 | A, member then removed by B via `DELETE .../members/{id}` | all reads denied, including a B-only message added after removal | pass |
 | X1 | A (other org) → B's thread | single, stream and batch export in markdown/json/html: 404 or absent from the ZIP | pass |

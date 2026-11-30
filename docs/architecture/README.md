@@ -1,6 +1,6 @@
 # Architecture references
 
-System, component and subsystem design documents. Use these for design context and historical diagrams, then check current engineering contracts and source before relying on a runtime behavior or module boundary.
+System, component and subsystem design documents. Use these for design context and historical diagrams, then check current engineering contracts and source before relying on a runtime behavior or module boundary. Two references with retired setup and layout instructions were moved to the [archived architecture references](../archive/architecture/README.md) on 2026-11-29.
 
 [Documentation home](../README.md) · [Current engineering contracts](../engineering/README.md)
 
@@ -10,13 +10,11 @@ System, component and subsystem design documents. Use these for design context a
 | --- | --- |
 | [ARCHITECTURE_REALTIME_PROCESSING.md](ARCHITECTURE_REALTIME_PROCESSING.md) | Real-Time Document Processing Status Display Architecture |
 | [COMPREHENSIVE_KNOWLEDGE_GRAPH_BACKEND_ARCHITECTURE.md](COMPREHENSIVE_KNOWLEDGE_GRAPH_BACKEND_ARCHITECTURE.md) | Comprehensive Knowledge Graph Backend Service Architecture |
-| [COMPREHENSIVE_KNOWLEDGE_GRAPH_BACKEND_ARCHITECTURE_COMPLETE.md](COMPREHENSIVE_KNOWLEDGE_GRAPH_BACKEND_ARCHITECTURE_COMPLETE.md) | Complete Knowledge Graph Backend Service Architecture |
 | [FRONTEND_ARCHITECTURE_REPORT.md](FRONTEND_ARCHITECTURE_REPORT.md) | Frontend Architecture Analysis |
 | [FRONTEND_ARCHITECTURE_SUMMARY.md](FRONTEND_ARCHITECTURE_SUMMARY.md) | Knowledge Graph Analytics Dashboard - Frontend Architecture Summary |
 | [KNOWLEDGE_GRAPH_ARCHITECTURE_CORRECTED.md](KNOWLEDGE_GRAPH_ARCHITECTURE_CORRECTED.md) | Knowledge Graph Architecture - Corrected Implementation |
 | [KNOWLEDGE_GRAPH_ARCHITECTURE_SUMMARY.md](KNOWLEDGE_GRAPH_ARCHITECTURE_SUMMARY.md) | Knowledge Graph Backend Architecture Summary |
 | [MICROSERVICES_IMPLEMENTATION_SUMMARY.md](MICROSERVICES_IMPLEMENTATION_SUMMARY.md) | Multimodal Enterprise RAG System - Microservices Implementation Summary |
-| [PROJECT_STRUCTURE.md](PROJECT_STRUCTURE.md) | RAG System - Project Structure |
 | [agent-chat-workflow.md](agent-chat-workflow.md) | Global Agent Chat — Workflow Documentation |
 | [backend-service-architecture.md](backend-service-architecture.md) | Backend Service Architecture: Multimodal Enterprise RAG System |
 | [component-tree-diagram.md](component-tree-diagram.md) | Component Tree Diagram: Multimodal Enterprise RAG UI |

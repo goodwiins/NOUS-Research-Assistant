@@ -1,8 +1,8 @@
 """Freeze the set of tables mapped by more than one model class (audit D4).
 
-Owner decision: wontfix-with-guard. Seven table names are each declared by two
+Owner decision: wontfix-with-guard. Two table names are each declared by two
 SQLAlchemy classes in different modules (legacy and newer model files that
-never merged). Consolidating them is accepted design debt; a new duplicate
+never merged). GOO-697 deleted the dead modules behind five more. Consolidating them is accepted design debt; a new duplicate
 ``__tablename__`` is not, because two mappings of one table drift apart
 silently (columns, constraints, enum types).
 
@@ -21,18 +21,9 @@ pytestmark = pytest.mark.unit
 
 SRC = Path(__file__).resolve().parents[3] / "src"
 
-# Frozen 2026-11-11 against origin/develop.
-FROZEN_DUPLICATES: frozenset[str] = frozenset(
-    {
-        "ab_experiments",
-        "ab_user_segments",
-        "ab_variants",
-        "document_quality_metrics",
-        "entities",
-        "metric_aggregations",
-        "system_metrics",
-    }
-)
+# Frozen 2026-11-11 against origin/develop. Empty since GOO-483 deleted
+# src/models/graph_api.py, the second mapping of both remaining tables.
+FROZEN_DUPLICATES: frozenset[str] = frozenset()
 
 
 def _tablename(stmt: ast.stmt) -> str | None:
