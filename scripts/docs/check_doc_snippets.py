@@ -68,7 +68,7 @@ def _normalise(arg: str) -> str | None:
     path = Path(os.path.normpath(arg))
     if path.is_absolute():
         try:
-            path = path.relative_to(Path.cwd().resolve())
+            path = path.resolve().relative_to(Path.cwd().resolve())
         except ValueError:
             return None
     posix = path.as_posix()
@@ -99,7 +99,8 @@ def _named_targets(argv: list[str]) -> list[str]:
 
 def iter_blocks(text: str) -> list[tuple[int, str, str]]:
     """Return ``(opener line, info string, dedented body)`` for each fenced block."""
-    lines = text.splitlines()
+    # Split on newlines only, so the reported line numbers match the file's.
+    lines = [line.rstrip("\r") for line in text.split("\n")]
     blocks = []
     i = 0
     while i < len(lines):
