@@ -71,7 +71,13 @@ pytest -q backend/tests/unit/api backend/tests/api/threads
 pytest -q backend/tests/unit/services/threads
 pnpm --dir frontend test
 pnpm --dir tests/e2e exec playwright test --project=chromium
+make docs-snippets   # or: python3 scripts/docs/check_doc_snippets.py [--strict] [PATH ...]
 ```
+
+`make docs-snippets` is a report-only syntax check of the `python` and
+`bash`/`sh`/`shell` blocks in the living docs (`README.md`, `docs/guides/`,
+`docs/api/`, `docs/engineering/`); a block whose info string carries `notest`
+is skipped. It is not run in CI yet.
 
 `backend/pytest.ini` applies to every `pytest ... backend/...` run. It sets
 `--strict-markers`, so use only registered markers (`unit`, `integration`,

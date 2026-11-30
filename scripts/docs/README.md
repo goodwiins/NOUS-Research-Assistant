@@ -1,6 +1,6 @@
 # scripts/docs — directory documentation tooling
 
-Two small, dependency-free Python tools that keep per-directory docs honest: a
+Three small, dependency-free Python tools. Two keep per-directory docs honest: a
 **generator** that scaffolds a doc you are forced to fill in, and a **linter**
 that blocks placeholder or empty docs from being merged. Both operate on the
 "directory doc" convention — a `README.md` (preferred) or `doc.md` that explains
@@ -10,13 +10,18 @@ The policy in one sentence: **a committed directory doc must say something true
 about that directory** — no identical boilerplate, no headings with nothing
 under them.
 
+The third, a **snippet check**, reports syntax errors in the fenced `python` and
+`bash`/`sh`/`shell` blocks of the living docs (`README.md`, `docs/guides/`,
+`docs/api/`, `docs/engineering/`; never `docs/archive/`). It is report-only.
+
 ## Key files
 
-| File                  | Purpose                                                                                                                                            |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `check_dir_docs.py`   | Lint. Fails (exit 1) on placeholder boilerplate, un-filled scaffold markers, or near-empty docs. Run in CI and pre-commit.                         |
-| `gen_dir_readme.py`   | Generator. Scaffolds a `README.md` whose content slots are explicit `TODO(dir-doc)` markers — designed to fail the lint until a human fills it in. |
-| `dir-docs-ignore.txt` | Allowlist of docs the lint skips, one path glob per line. Keep it short and justified.                                                             |
+| File                    | Purpose                                                                                                                                                                                                           |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `check_dir_docs.py`     | Lint. Fails (exit 1) on placeholder boilerplate, un-filled scaffold markers, or near-empty docs. Run in CI and pre-commit.                                                                                        |
+| `gen_dir_readme.py`     | Generator. Scaffolds a `README.md` whose content slots are explicit `TODO(dir-doc)` markers — designed to fail the lint until a human fills it in.                                                                |
+| `check_doc_snippets.py` | Snippet check. Parses `python` blocks with `ast.parse` and checks `bash`/`sh`/`shell` blocks with `bash -n`; a `notest` info-string word skips a block. Exits 0 (report-only); `--strict` exits 1 on any failure. |
+| `dir-docs-ignore.txt`   | Allowlist of docs the lint skips, one path glob per line. Keep it short and justified.                                                                                                                            |
 
 ## Usage
 
@@ -33,6 +38,10 @@ make docs-scaffold DIR=backend/src/foo
 # Scaffold every tracked directory that has no doc yet (preview first)
 python3 scripts/docs/gen_dir_readme.py --missing --dry-run
 python3 scripts/docs/gen_dir_readme.py --missing
+
+# Report syntax errors in python/bash blocks of the living docs
+make docs-snippets                   # or: python3 scripts/docs/check_doc_snippets.py
+python3 scripts/docs/check_doc_snippets.py --strict docs/guides/cli.md   # named files only, exit 1 on failure
 ```
 
 ## What the linter rejects
@@ -56,6 +65,8 @@ Tune the phrase list, marker, and word floor at the top of `check_dir_docs.py`.
 - **pre-commit**: the local `dir-docs` hook in `.pre-commit-config.yaml` checks
   staged `README.md` / `doc.md` files.
 - **Make**: `make docs-lint` and `make docs-scaffold DIR=...`.
+- `check_doc_snippets.py` runs only through `make docs-snippets` (or by hand);
+  it is not wired into CI or pre-commit yet.
 
 ## Why this exists
 
