@@ -148,9 +148,13 @@ These spec groups stay out of the PR lane:
 
 - Live keys or a live deployment: `nous-flows/chat-terminal-reconciliation.spec.ts`,
   `nous-flows/research-journey.live.spec.ts`, `agent-qa/live-agent-qa*.spec.ts`,
-  `smoke/agent-chat-smoke.spec.ts` and
-  `research-engine/daily-research-brief.spec.ts`. Each self-skips when its
-  credentials are absent.
+  and `smoke/agent-chat-smoke.spec.ts`. Each self-skips when its credentials
+  are absent.
+- Local backend services: `research-engine/daily-research-brief.spec.ts`
+  starts a local uvicorn FastAPI fixture from `backend/` that needs a
+  disposable PostgreSQL database in `ORCHESTRATION_TEST_DATABASE_URL`, and it
+  reads an E2E auth session cookie after login. It does not self-skip: without
+  them it fails.
 - Seeded backend stack: `nous-flows/nous-critical-flows.spec.ts` and the
   `tests/e2e` `accessibility` project log in as seeded users.
 - Separate mock proxy: `nous-flows/research-project-identity.spec.ts` needs
