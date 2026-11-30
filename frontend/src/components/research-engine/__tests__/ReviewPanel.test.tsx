@@ -396,12 +396,23 @@ describe('ReviewPanel', () => {
     );
 
     expect(screen.getByText('# Verified brief')).toBeVisible();
-    const summary = screen.getByText('Claim coverage and checks');
+    // The formatted checks are visible by default.
+    expect(
+      screen.getByRole('heading', { name: 'Claim coverage and checks' })
+    ).toBeVisible();
+    expect(screen.getByText('1 of 1 claims supported')).toBeVisible();
+    const passing = within(
+      screen.getByRole('list', { name: /passing checks/i })
+    );
+    expect(passing.getByText('Claim c0001')).toBeVisible();
+    expect(passing.getByText('Supported')).toBeVisible();
+    expect(passing.getByText('e0001')).toBeVisible();
+    // The raw JSON stays in a collapsed disclosure for auditing.
+    const summary = screen.getByText('Show raw JSON');
     const coverage = summary.closest('details');
     expect(coverage).not.toBeNull();
     const checks = within(coverage as HTMLElement);
     const claimChecks = checks.getByText(/"claim_id": "c0001"/);
-    // Collapsed by default: the reviewer sees the disclosure and opens it.
     expect(summary).toBeVisible();
     expect(claimChecks).not.toBeVisible();
     fireEvent.click(summary);
@@ -412,5 +423,221 @@ describe('ReviewPanel', () => {
     expect(
       screen.getByRole('button', { name: /approve final review/i })
     ).toBeEnabled();
+  });
+
+  it('formats extraction fields and quotations, with raw JSON on request', () => {
+    const review: PendingReviewResponse = {
+      pending: true,
+      descriptor: {
+        run_id: RUN_ID,
+        step_index: 2,
+        stage_type: 'extract',
+        review_kind: 'extraction',
+        contract_version: 1,
+        output_hash: 'b'.repeat(64),
+        status: 'pending',
+      },
+      stage_output: {
+        extractions: [
+          {
+            source_id: 'source-a',
+            part_id: 'p0001',
+            data: {
+              effect: 'positive',
+              sample_size: null,
+              authors: ['Ada Lovelace', 'Grace Hopper'],
+              year: 2025,
+            },
+            evidence: [
+              {
+                pointer: '/effect',
+                quote: 'The effect was positive.',
+                page_reference: '4',
+                evidence_id: 'e0001',
+              },
+            ],
+          },
+        ],
+      },
+    };
+
+    render(
+      <ReviewPanel
+        runId={RUN_ID}
+        review={review}
+        sourceRecords={[
+          {
+            source_id: 'source-a',
+            title: 'A Test Paper',
+            evidence_level: 'full_text',
+          },
+        ]}
+        onRefresh={vi.fn()}
+      />
+    );
+
+    const group = within(
+      screen.getByRole('group', {
+        name: /extraction from a test paper, part p0001/i,
+      })
+    );
+    const fields = [
+      ['effect', 'positive'],
+      ['sample size', 'Not reported'],
+      ['authors', 'Ada Lovelace, Grace Hopper'],
+      ['year', '2025'],
+    ];
+    for (const [term, value] of fields) {
+      const termElement = group.getByText(term, { selector: 'dt' });
+      expect(termElement).toBeVisible();
+      expect(termElement.nextElementSibling).toHaveTextContent(value);
+      expect(termElement.nextElementSibling).toBeVisible();
+    }
+    expect(group.getByText('The effect was positive.')).toBeVisible();
+    expect(group.getByText('Field: effect')).toBeVisible();
+
+    const summary = group.getByText('Show raw JSON');
+    const disclosure = summary.closest('details');
+    expect(disclosure).not.toBeNull();
+    expect(disclosure).not.toHaveAttribute('open');
+    const rawJson = group.getByText(/"evidence_id": "e0001"/);
+    expect(disclosure).toContainElement(rawJson);
+    expect(rawJson).not.toBeVisible();
+    fireEvent.click(summary);
+    expect(disclosure).toHaveAttribute('open');
+    expect(rawJson).toBeVisible();
+    expect(rawJson).toHaveTextContent(/"sample_size": null/);
+  });
+
+  it('lists failed and uncertain claim checks ahead of passing ones', () => {
+    const review: PendingReviewResponse = {
+      pending: true,
+      descriptor: {
+        run_id: RUN_ID,
+        step_index: 5,
+        stage_type: 'export',
+        review_kind: 'final',
+        contract_version: 1,
+        output_hash: 'c'.repeat(64),
+        status: 'pending',
+      },
+      stage_output: {
+        exported: {
+          final_status: 'unverified',
+          verification: {
+            claims: [
+              {
+                claim_id: 'c0001',
+                status: 'supported',
+                reason: 'Quoted directly.',
+                evidence_ids: ['e0001'],
+              },
+              {
+                claim_id: 'c0002',
+                status: 'unverified',
+                reason: 'The passage does not mention ordering.',
+                evidence_ids: ['e0002'],
+              },
+              {
+                claim_id: 'c0003',
+                status: 'contradicted',
+                reason: 'The source reports residual errors.',
+                evidence_ids: [],
+              },
+            ],
+          },
+          claims: [
+            {
+              claim_id: 'c0001',
+              claim_text: 'Retrieval quality sets the ceiling.',
+            },
+            { claim_id: 'c0002', claim_text: 'Reranking improves ordering.' },
+            {
+              claim_id: 'c0003',
+              claim_text: 'Verification removes all errors.',
+            },
+          ],
+          evidence: [
+            { evidence_id: 'e0001', source_id: 'source-a' },
+            { evidence_id: 'e0002', source_id: 'source-b' },
+          ],
+        },
+        markdown: '# Draft brief',
+      },
+    };
+
+    render(
+      <ReviewPanel
+        runId={RUN_ID}
+        review={review}
+        sourceRecords={[
+          {
+            source_id: 'source-a',
+            title: 'Safe Paper',
+            url: 'https://example.test/safe',
+          },
+          {
+            source_id: 'source-b',
+            title: 'Unsafe Paper',
+            url: 'javascript:alert(1)',
+          },
+        ]}
+        onRefresh={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('1 of 3 claims supported')).toBeVisible();
+
+    const failedList = screen.getByRole('list', {
+      name: 'Failed or uncertain checks (2)',
+    });
+    const passingList = screen.getByRole('list', {
+      name: 'Passing checks (1)',
+    });
+    expect(
+      failedList.compareDocumentPosition(passingList) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+
+    const failed = within(failedList);
+    expect(failed.getByText('Verification removes all errors.')).toBeVisible();
+    expect(
+      failed.getByText('Reason: The source reports residual errors.')
+    ).toBeVisible();
+    expect(failed.getByText('Contradicted')).toBeVisible();
+    expect(failed.getByText('Reranking improves ordering.')).toBeVisible();
+    expect(
+      failed.getByText('Reason: The passage does not mention ordering.')
+    ).toBeVisible();
+    expect(failed.getByText('Unverified')).toBeVisible();
+    expect(failed.getByText('No evidence linked.')).toBeVisible();
+    expect(
+      failed.queryByText('Retrieval quality sets the ceiling.')
+    ).not.toBeInTheDocument();
+    expect(failed.queryByText('Supported')).not.toBeInTheDocument();
+
+    const passing = within(passingList);
+    expect(
+      passing.getByText('Retrieval quality sets the ceiling.')
+    ).toBeVisible();
+    expect(passing.getByText('Supported')).toBeVisible();
+
+    expect(
+      passing.getByRole('link', { name: 'e0001: Safe Paper' })
+    ).toHaveAttribute('href', 'https://example.test/safe');
+    expect(failed.getByText('e0002: Unsafe Paper')).toBeVisible();
+    expect(
+      failed.queryByRole('link', { name: /unsafe paper/i })
+    ).not.toBeInTheDocument();
+    expect(document.querySelector('a[href^="javascript:"]')).toBeNull();
+
+    const summary = screen.getByText('Show raw JSON');
+    const disclosure = summary.closest('details');
+    expect(disclosure).not.toHaveAttribute('open');
+    const rawJson = screen.getByText(/"claim_id": "c0003"/);
+    expect(disclosure).toContainElement(rawJson);
+    expect(rawJson).not.toBeVisible();
+    fireEvent.click(summary);
+    expect(rawJson).toBeVisible();
   });
 });
