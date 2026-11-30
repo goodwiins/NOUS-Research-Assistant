@@ -104,16 +104,30 @@ export function ProtocolPanel(props: ProtocolPanelProps): ReactElement {
   const questionOptions = questions.data ?? [];
   const protocolOptions = protocols.data ?? [];
   // A brief shows only its own protocol and the question behind its draft,
-  // never an unrelated record from the same project.
+  // never an unrelated record from the same project. A brief saved before the
+  // fixed name existed keeps the protocol whose approved version or draft is
+  // bound to the saved blueprint.
   const protocol =
     protocolOptions.find((candidate) => candidate.id === selectedProtocolId) ??
     (props.dailyBrief
-      ? protocolOptions.find(
+      ? (protocolOptions.find(
           (candidate) => candidate.name === DAILY_BRIEF_PROTOCOL_NAME
-        )
+        ) ??
+        protocolOptions.find((candidate) =>
+          (candidate.versions ?? []).some(
+            (version) =>
+              Boolean(props.blueprintId) &&
+              version.blueprint_id === props.blueprintId &&
+              (version.id === candidate.current_approved_version_id ||
+                version.id === candidate.current_draft_version_id)
+          )
+        ))
       : protocolOptions[0]);
   const draftQuestionVersionId = protocol?.versions?.find(
-    (version) => version.id === protocol.current_draft_version_id
+    (version) =>
+      version.id ===
+      (protocol.current_draft_version_id ??
+        protocol.current_approved_version_id)
   )?.question_version_id;
   const question =
     questionOptions.find((candidate) => candidate.id === selectedQuestionId) ??

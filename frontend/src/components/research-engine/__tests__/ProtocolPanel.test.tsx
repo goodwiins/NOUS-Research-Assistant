@@ -618,12 +618,13 @@ describe('ProtocolPanel', () => {
   });
 
   it('shows an empty state without approve controls when a brief has no protocol yet', () => {
+    // The only protocol is bound to a different blueprint than the brief.
     arrange(true);
     const onApprovedVersionChange = vi.fn();
     render(
       <ProtocolPanel
         projectId="collection-1"
-        blueprintId="blueprint-1"
+        blueprintId="blueprint-2"
         dailyBrief
         readOnly={false}
         onApprovedVersionChange={onApprovedVersionChange}
@@ -638,6 +639,74 @@ describe('ProtocolPanel', () => {
     ).not.toBeInTheDocument();
     expect(screen.queryByText('Protocol history')).not.toBeInTheDocument();
     expect(screen.queryByText(/Recovery protocol/)).not.toBeInTheDocument();
+    expect(onApprovedVersionChange).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it('keeps a legacy approval bound to the brief blueprint under another protocol name', () => {
+    arrange(false);
+    const onApprovedVersionChange = vi.fn();
+    render(
+      <ProtocolPanel
+        projectId="collection-1"
+        blueprintId="blueprint-1"
+        dailyBrief
+        readOnly={false}
+        onApprovedVersionChange={onApprovedVersionChange}
+      />
+    );
+
+    expect(
+      screen.queryByText(/No protocol exists for this brief yet/)
+    ).not.toBeInTheDocument();
+    expect(screen.getByText('Approved version 1')).toBeInTheDocument();
+    expect(
+      screen.getByText(/created from the Daily Research Brief setup/)
+    ).toBeInTheDocument();
+    expect(onApprovedVersionChange).toHaveBeenLastCalledWith(
+      'protocol-version-1'
+    );
+  });
+
+  it('prefers the Daily Research Brief protocol over a legacy protocol bound to the same blueprint', () => {
+    const briefDraft = {
+      ...initialVersion,
+      id: 'brief-version-1',
+      protocol_id: 'protocol-brief',
+      content_hash: 'c'.repeat(64),
+      status: 'draft',
+      approved_by_user_id: null,
+      approved_at: null,
+      can_approve: false,
+    };
+    arrange(false, [
+      {
+        id: 'protocol-brief',
+        project_id: 'collection-1',
+        name: 'Daily Research Brief protocol',
+        current_draft_version_id: briefDraft.id,
+        current_approved_version_id: null,
+        versions: [briefDraft],
+        can_edit: true,
+        can_manage: true,
+        can_approve: false,
+        created_at: '2026-01-03T00:00:00Z',
+        updated_at: '2026-01-03T00:00:00Z',
+      },
+    ]);
+    const onApprovedVersionChange = vi.fn();
+    render(
+      <ProtocolPanel
+        projectId="collection-1"
+        blueprintId="blueprint-1"
+        dailyBrief
+        readOnly={false}
+        onApprovedVersionChange={onApprovedVersionChange}
+      />
+    );
+
+    expect(screen.getByLabelText('Protocol record')).toHaveValue(
+      'protocol-brief'
+    );
     expect(onApprovedVersionChange).toHaveBeenLastCalledWith(undefined);
   });
 
