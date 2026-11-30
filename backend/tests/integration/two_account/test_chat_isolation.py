@@ -56,21 +56,23 @@ def chat_routes(key: str) -> list:
     ]
 
 
-def owner_only_routes(key: str) -> list:
-    """Stricter than workspace access: workspace owner only (agent history),
-    plus the thread detail with messages (see note in chat_routes)."""
-    th = sid(f"{key}-thread")
-    return [f"/api/v1/agent/threads/{th}/messages", f"/api/v2/threads/{th}"]
+def agent_history_route(key: str) -> str:
+    """Agent history: membership-scoped like the chat reads (owner, member or
+    public workspace); a public-only reader gets the activity-only tool trace."""
+    return f"/api/v1/agent/threads/{sid(f'{key}-thread')}/messages"
+
+
+def denied_only_routes(key: str) -> list:
+    """Checked only on denial: agent history (its 200 shape is asserted per
+    viewer below), plus the thread detail with messages (see note in
+    chat_routes)."""
+    return [agent_history_route(key), f"/api/v2/threads/{sid(f'{key}-thread')}"]
 
 
 async def assert_denied(client: AsyncClient, key: str, *leak_keys: str) -> None:
-    for route in chat_routes(key) + owner_only_routes(key):
+    for route in chat_routes(key) + denied_only_routes(key):
         r = await client.get(route)
-        # Thread-messages list answers 200 [] instead of 404; either way the
-        # body must not carry the content.
-        assert r.status_code in (404, 200), route
-        if r.status_code == 200:
-            assert r.json().get("messages") == [], route
+        assert r.status_code == 404, route
         assert_no_canary(r.content, *(leak_keys or B_PRIVATE_CHAT_KEYS))
     listing = await client.get("/api/v2/workspaces")
     assert_no_canary(listing.content, f"{key}-ws")
@@ -89,7 +91,7 @@ async def assert_allowed(client: AsyncClient, key: str) -> None:
 
 async def test_owner_reads_own_private_chain(clients: Clients) -> None:
     await assert_allowed(clients("B"), "b")
-    r = await clients("B").get(owner_only_routes("b")[0])
+    r = await clients("B").get(agent_history_route("b"))
     assert canary("b-msg") in r.text
 
 
@@ -112,6 +114,67 @@ async def test_invited_member_reads_chain(
 async def test_public_workspace_is_readable_cross_org(clients: Clients) -> None:
     """Documented: a public workspace is visible to any authenticated user."""
     await assert_allowed(clients("A"), "b-pub")
+
+
+async def add_tool_trace(test_db: AsyncSession, key: str) -> None:
+    """An ASSISTANT turn on ``key``'s thread whose tool trace holds canaries."""
+    test_db.add(
+        ChatMessage(
+            id=sid(f"{key}-tool-msg"),
+            thread_id=sid(f"{key}-thread"),
+            user_id=sid("user-b"),
+            role=MessageRole.ASSISTANT,
+            content="tool turn",
+            tool_executions=[
+                {
+                    "tool_name": "search_documents",
+                    "status": "completed",
+                    "args": {"query": canary(f"{key}-tool-args")},
+                    "result": canary(f"{key}-tool-result"),
+                    "error": "tool error",
+                }
+            ],
+        )
+    )
+    await test_db.commit()
+
+
+def tool_trace(body: dict, key: str) -> dict:
+    (msg,) = [m for m in body["messages"] if m["id"] == str(sid(f"{key}-tool-msg"))]
+    (entry,) = msg["tool_executions"]
+    return entry
+
+
+async def test_invited_member_reads_agent_history_trusted(
+    clients: Clients, test_db: AsyncSession
+) -> None:
+    """W4: a member gets agent history with the trusted tool-trace projection."""
+    await add_member(test_db, "b", "C")
+    await add_tool_trace(test_db, "b")
+    r = await clients("C").get(agent_history_route("b"))
+    assert r.status_code == 200
+    assert canary("b-msg") in r.text
+    entry = tool_trace(r.json(), "b")
+    assert {"args", "result", "error"} <= entry.keys()
+    assert isinstance(entry["args"], dict)
+    assert entry["result"] == canary("b-tool-result")
+    assert entry["error"] == "tool error"
+
+
+async def test_public_reader_gets_activity_only_agent_history(
+    clients: Clients, test_db: AsyncSession
+) -> None:
+    """W5: a public-only reader gets agent history without args/result/error."""
+    await add_tool_trace(test_db, "b-pub")
+    r = await clients("A").get(agent_history_route("b-pub"))
+    assert r.status_code == 200
+    assert canary("b-pub-msg") in r.text
+    entry = tool_trace(r.json(), "b-pub")
+    assert entry["tool_name"] == "search_documents"
+    assert entry["status"] == "completed"
+    # The response DTO serializes omitted trace fields as null.
+    assert [entry.get(k) for k in ("args", "result", "error")] == [None] * 3
+    assert_no_canary(r.content, "b-pub-tool-args", "b-pub-tool-result")
 
 
 # --- W5: deleted ancestors revoke every descendant ------------------------

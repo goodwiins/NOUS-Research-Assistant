@@ -15,7 +15,7 @@ Grafana stack in namespace `rag-monitoring`:
 Related, current material:
 
 - Local monitoring compose stack: [../../monitoring/README.md](../../monitoring/README.md)
-- Operations monitoring docs: [../../docs/operations/monitoring/README.md](../../docs/operations/monitoring/README.md)
+- Operations monitoring docs (archived, historical; not current setup): [../../docs/archive/operations/monitoring/README.md](../../docs/archive/operations/monitoring/README.md)
 - Terraform-managed alerting: see [../../infrastructure/terraform/README.md](../../infrastructure/terraform/README.md)
 
 Whether any cluster currently runs these manifests is not verified. Applying
