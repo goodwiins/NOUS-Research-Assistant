@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 import { writeEvidenceRecord } from './evidence.mjs';
-import { featuresForChangedPaths, loadFeatureMap, scenariosForFeatures } from './feature-map.mjs';
+import { featureCoverage, featuresForChangedPaths, loadFeatureMap, scenariosForFeatures } from './feature-map.mjs';
 import { redactText, writeReports } from './report.mjs';
 import { exitCodeForReport, runCampaign } from './runner.mjs';
 import { listScenarios } from './scenarios.mjs';
@@ -254,6 +254,7 @@ export async function parseArgs(argv = [], env = process.env, dependencies = {})
     throw new CLIConfigError(`Unknown argument: ${arg}`);
   }
   let features = [];
+  let coverage = [];
   if (featureIds.length || changedFrom !== null) {
     if (explicitSuite !== null && explicitSuite !== 'all') {
       throw new CLIConfigError('--features/--changed-from select across suites; drop --suite or use --suite all');
@@ -274,7 +275,11 @@ export async function parseArgs(argv = [], env = process.env, dependencies = {})
     // spans suites, so it always runs as `all`.
     suite = 'all';
     for (const id of ids) if (!selectedIds.includes(id)) selectedIds.push(id);
-    if (selectedIds.length === 0) throw new CLIConfigError('Selected features map no scenario yet');
+    coverage = featureCoverage(map, features);
+    if (selectedIds.length === 0) {
+      const notRun = coverage.map((entry) => `${entry.id} NOT RUN (${entry.notRun})`).join(', ');
+      throw new CLIConfigError(`Selected features map no scenario yet: ${notRun}`);
+    }
   }
   if (!SUITES.has(suite)) throw new CLIConfigError(`Unknown suite: ${suite}`);
   baseUrl = validateTargetUrl(baseUrl, '--base-url');
@@ -313,6 +318,7 @@ export async function parseArgs(argv = [], env = process.env, dependencies = {})
     command,
     sourceIdentity: observeSourceIdentity(env),
     features,
+    featureCoverage: coverage,
     evidenceDir: resolve(evidenceDir ?? `.verify-artifacts/${runId}`),
     evidenceRecordDir: evidenceRecordDir ? resolve(evidenceRecordDir) : null,
   };

@@ -293,6 +293,8 @@ export function exitCodeForReport(report) {
   const summary = report?.summary ?? {};
   if (summary.failed > 0) return 1;
   if (summary.invalid || summary.blocked || summary.skipped || summary.incomplete || summary.selected === 0) return 2;
+  // A selected feature that is planned or maps no scenario was never verified.
+  if ((report?.run?.configuration?.featureCoverage ?? []).some((entry) => entry.notRun)) return 2;
   return 0;
 }
 

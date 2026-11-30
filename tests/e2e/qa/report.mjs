@@ -170,6 +170,9 @@ export function configForReport(config = {}) {
     storageState: config.storageState ? '[provided]' : null,
     credentialsConfigured: Boolean(config.credentials?.email && config.credentials?.password),
     features: Array.isArray(config.features) ? [...config.features] : [],
+    featureCoverage: Array.isArray(config.featureCoverage)
+      ? config.featureCoverage.map((entry) => ({ ...entry, scenarios: [...entry.scenarios] }))
+      : [],
     evidenceDir: config.evidenceDir ? '[provided]' : null,
   };
   return output;

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
+  featureCoverage,
   featuresForChangedPaths,
   globToRegExp,
   loadFeatureMap,
@@ -14,7 +15,7 @@ import {
 } from '../../../tests/e2e/qa/feature-map.mjs';
 import { CLIConfigError, main, parseArgs } from '../../../tests/e2e/qa/cli.mjs';
 import { BrowserUnavailableError, QASession } from '../../../tests/e2e/qa/session.mjs';
-import { runCampaign } from '../../../tests/e2e/qa/runner.mjs';
+import { exitCodeForReport, runCampaign } from '../../../tests/e2e/qa/runner.mjs';
 import { renderEvidenceReadme, writeEvidenceRecord } from '../../../tests/e2e/qa/evidence.mjs';
 import { ATTACHMENT_UPLOAD_PATH, STEP_TIMEOUT_MIN_MS, registry, smokeLogin } from '../../../tests/e2e/qa/scenarios.mjs';
 
@@ -38,6 +39,35 @@ features:
 ignore: { pages: [], routers: [] }
 `;
 
+// A covered feature with a scenario, a planned feature with none and a planned
+// feature that maps a scenario (as alphaxiv-pdf-chat does in the real map).
+const COVERAGE_MAP = `
+version: 1
+features:
+  - id: covered
+    status: covered
+    surfaces: { web: ["/x"], api: [], cli: [] }
+    states: [done]
+    pass_criteria: ["renders"]
+    scenarios: [smoke.x]
+    owns: ["frontend/app/x/**"]
+  - id: planned
+    status: planned
+    surfaces: { web: ["/p"], api: [], cli: [] }
+    states: [done]
+    pass_criteria: ["renders"]
+    scenarios: []
+    owns: ["frontend/app/p/**"]
+  - id: planned-mapped
+    status: planned
+    surfaces: { web: ["/m"], api: [], cli: [] }
+    states: [done]
+    pass_criteria: ["renders"]
+    scenarios: [smoke.m]
+    owns: ["frontend/app/m/**"]
+ignore: { pages: [], routers: [] }
+`;
+
 test('globToRegExp uses fnmatch semantics where * crosses slashes', () => {
   assert.ok(globToRegExp('frontend/app/(auth)/login/**').test('frontend/app/(auth)/login/page.tsx'));
   assert.ok(globToRegExp('backend/src/api/agent/*').test('backend/src/api/agent/sub/execute.py'));
@@ -52,6 +82,18 @@ test('scenariosForFeatures returns unique ids in map order and rejects unknown f
     'smoke.login-availability', 'workflow.reload-persistence', 'workflow.chat-send-stream-reload',
   ]);
   assert.throws(() => scenariosForFeatures(map, ['nope']), /Unknown feature: nope/);
+});
+
+test('featureCoverage marks planned and scenario-less features NOT RUN in map order', () => {
+  const map = parseFeatureMap(COVERAGE_MAP);
+  assert.deepEqual(featureCoverage(map, ['planned-mapped', 'planned', 'covered']), [
+    { id: 'covered', status: 'covered', scenarios: ['smoke.x'], notRun: null },
+    { id: 'planned', status: 'planned', scenarios: [], notRun: 'planned' },
+    { id: 'planned-mapped', status: 'planned', scenarios: ['smoke.m'], notRun: 'planned' },
+  ]);
+  const empty = parseFeatureMap(COVERAGE_MAP.replace('scenarios: [smoke.x]', 'scenarios: []'));
+  assert.equal(featureCoverage(empty, ['covered'])[0].notRun, 'no scenario');
+  assert.throws(() => featureCoverage(map, ['nope']), /Unknown feature: nope/);
 });
 
 test('featuresForChangedPaths maps changed files to owning features', () => {
@@ -77,11 +119,11 @@ test('loadFeatureMap reads YAML from disk', async () => {
   }
 });
 
-async function withMap(work) {
+async function withMap(work, text = MAP) {
   const dir = await mkdtemp(join(tmpdir(), 'nous-verify-'));
   try {
     const mapPath = join(dir, 'feature-map.yaml');
-    await writeFile(mapPath, MAP, 'utf8');
+    await writeFile(mapPath, text, 'utf8');
     return await work(mapPath, dir);
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -416,6 +458,83 @@ test('main writes the evidence README when --evidence-record is given', async ()
     console.log = original;
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+const COVERAGE_REGISTRY = ['smoke.x', 'smoke.m'].map((id) => ({ id, title: id, suite: 'smoke', prerequisites: [], async run() { return { assertion: 'ok' }; } }));
+
+async function mainWithCoverageMap(features) {
+  return withMap(async (mapPath, dir) => {
+    const original = console.log;
+    console.log = () => {};
+    try {
+      const record = join(dir, 'record');
+      const code = await main(
+        ['--features', features, '--output-dir', join(dir, 'report'), '--evidence-dir', join(dir, 'ev'), '--evidence-record', record],
+        { NOUS_QA_FEATURE_MAP: mapPath },
+        { sessionFactory: async () => fakeRunnerSession([]), registry: COVERAGE_REGISTRY },
+      );
+      const report = JSON.parse(await readFile(join(dir, 'report', 'nous-qa-report.json'), 'utf8'));
+      return { code, report, readme: await readFile(join(record, 'README.md'), 'utf8') };
+    } finally {
+      console.log = original;
+    }
+  }, COVERAGE_MAP);
+}
+
+test('(a) main exits 2 when a covered feature passes but a selected planned feature is NOT RUN', async () => {
+  const { code, report, readme } = await mainWithCoverageMap('covered,planned');
+  assert.equal(code, 2);
+  assert.deepEqual(report.run.configuration.featureCoverage.map((entry) => [entry.id, entry.notRun]), [['covered', null], ['planned', 'planned']]);
+  assert.match(readme, /\| Feature \| Map status \| Scenarios \| Result \|/);
+  assert.match(readme, /\| covered \| covered \| smoke\.x \| PASS \|/);
+  assert.match(readme, /\| planned \| planned \| none \| NOT RUN \(planned\) \|/);
+  assert.match(readme, /Overall: BLOCKED/);
+  assert.match(readme, /\| smoke\.x \| PASS \|/);
+});
+
+test('(b) main exits 0 when only a covered feature is selected and passes', async () => {
+  const { code, readme } = await mainWithCoverageMap('covered');
+  assert.equal(code, 0);
+  assert.match(readme, /\| covered \| covered \| smoke\.x \| PASS \|/);
+  assert.doesNotMatch(readme, /\| NOT RUN \(/);
+  assert.match(readme, /Overall: PASS \(assertions\); visual confirmation pending/);
+});
+
+test('(c) main exits 2 and names the feature NOT RUN when only a scenario-less planned feature is selected', async () => {
+  await withMap(async (mapPath) => {
+    const original = console.error;
+    const errors = [];
+    console.error = (line) => errors.push(String(line));
+    try {
+      const code = await main(['--features', 'planned'], { NOUS_QA_FEATURE_MAP: mapPath }, { registry: COVERAGE_REGISTRY });
+      assert.equal(code, 2);
+      assert.match(errors.join('\n'), /Selected features map no scenario yet: planned NOT RUN \(planned\)/);
+    } finally {
+      console.error = original;
+    }
+  }, COVERAGE_MAP);
+});
+
+test('(d) main runs a planned feature\'s scenario and still exits 2 with the feature NOT RUN', async () => {
+  const { code, report, readme } = await mainWithCoverageMap('planned-mapped');
+  assert.equal(code, 2);
+  assert.deepEqual(report.cases.map((item) => [item.id, item.status]), [['smoke.m', 'PASS']]);
+  assert.match(readme, /\| planned-mapped \| planned \| smoke\.m \| NOT RUN \(planned\) \|/);
+  assert.match(readme, /Overall: BLOCKED/);
+});
+
+test('exitCodeForReport returns 2 for a NOT RUN feature unless a case failed', () => {
+  const summary = { selected: 1, passed: 1, failed: 0, blocked: 0, skipped: 0, incomplete: false };
+  const notRun = { run: { configuration: { featureCoverage: [{ id: 'p', status: 'planned', scenarios: [], notRun: 'planned' }] } }, summary };
+  assert.equal(exitCodeForReport(notRun), 2);
+  assert.equal(exitCodeForReport({ ...notRun, summary: { ...summary, passed: 0, failed: 1 } }), 1);
+  const covered = { run: { configuration: { featureCoverage: [{ id: 'c', status: 'covered', scenarios: ['smoke.x'], notRun: null }] } }, summary };
+  assert.equal(exitCodeForReport(covered), 0);
+  assert.equal(exitCodeForReport({ summary }), 0, 'a report without the list keeps today\'s exit code');
+});
+
+test('evidence README without the per-feature list has no feature table', () => {
+  assert.doesNotMatch(renderEvidenceReadme(REPORT), /\| Feature \|/);
 });
 
 test('v1 verification scenarios are registered with honest prerequisites', () => {
