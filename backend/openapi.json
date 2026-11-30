@@ -35172,7 +35172,7 @@
     },
     "/api/v1/agent/threads/{thread_id}/messages": {
       "get": {
-        "description": "Get messages for a specific agent thread, verifying user ownership.\n\nWith no query params this returns the full history (ascending) — unchanged.\nPass ``limit`` to fetch the most recent N (and ``before`` to page older),\nwith ``has_more`` signalling whether older messages remain.",
+        "description": "Get messages for an agent thread the caller can read through the\nworkspace access funnel (owner, member, or public workspace).\n\nWith no query params this returns the full history (ascending) — unchanged.\nPass ``limit`` to fetch the most recent N (and ``before`` to page older),\nwith ``has_more`` signalling whether older messages remain.",
         "operationId": "get_thread_messages_api_v1_agent_threads__thread_id__messages_get",
         "parameters": [
           {

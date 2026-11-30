@@ -1737,7 +1737,8 @@ async def get_thread_messages(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Get messages for a specific agent thread, verifying user ownership.
+    """Get messages for an agent thread the caller can read through the
+    workspace access funnel (owner, member, or public workspace).
 
     With no query params this returns the full history (ascending) — unchanged.
     Pass ``limit`` to fetch the most recent N (and ``before`` to page older),
