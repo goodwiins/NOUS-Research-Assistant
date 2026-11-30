@@ -14,7 +14,7 @@ Claude Code loads `CLAUDE.md` but not `AGENTS.md`, so the root contract is impor
 - Nearly every top-level directory has its own `AGENTS.md` (`backend/`, `frontend/`, `tests/`, `docs/`, `src/`, ...). None of them load automatically: read the nearest one before editing in that directory. It adds to the root file and never overrides it.
 - "NOUS loop" / "self-improvement tick" requests: read `docs/engineering/nous-loop.md` completely first. It is the canonical workflow, with its own evidence, review and terminal-outcome (`merged` / `ready-for-human` / `dry`) gates.
 - `docs/plans/`, `docs/audits/`, `docs/archive/` and `evals/baselines/` are dated records, not live contracts. Don't edit history to match new code; add a dated amendment.
-- Some READMEs are stale. `backend/src/services/agent/README.md` still says Qdrant, which is removed. Check the code before trusting one.
+- Some READMEs are stale and may still describe removed systems such as Qdrant. Check the code before trusting one.
 
 ## Repo shape
 

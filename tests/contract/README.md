@@ -176,7 +176,6 @@ export DATABASE_URL=sqlite:///:memory:
 
 # External services (mocked)
 export NEO4J_URI=bolt://localhost:7687
-export QDRANT_URL=http://localhost:6333
 export REDIS_URL=redis://localhost:6379/1
 
 # Authentication
