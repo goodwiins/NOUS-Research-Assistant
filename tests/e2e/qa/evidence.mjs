@@ -22,6 +22,7 @@ function featureResult(entry, cases) {
   if (entry.notRun) return `NOT RUN (${entry.notRun})`;
   const statuses = entry.scenarios.map((id) => cases.find((item) => item.id === id)?.status);
   if (statuses.includes('FAIL')) return 'FAILED';
+  if (statuses.includes(undefined)) return 'NOT RUN (scenario missing)';
   if (statuses.every((status) => status === 'PASS')) return 'PASS';
   return 'BLOCKED (NOT RUN)';
 }

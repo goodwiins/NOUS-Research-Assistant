@@ -465,7 +465,8 @@ const COVERAGE_REGISTRY = ['smoke.x', 'smoke.m'].map((id) => ({ id, title: id, s
 async function mainWithCoverageMap(features) {
   return withMap(async (mapPath, dir) => {
     const original = console.log;
-    console.log = () => {};
+    const logs = [];
+    console.log = (line) => logs.push(String(line));
     try {
       const record = join(dir, 'record');
       const code = await main(
@@ -474,7 +475,7 @@ async function mainWithCoverageMap(features) {
         { sessionFactory: async () => fakeRunnerSession([]), registry: COVERAGE_REGISTRY },
       );
       const report = JSON.parse(await readFile(join(dir, 'report', 'nous-qa-report.json'), 'utf8'));
-      return { code, report, readme: await readFile(join(record, 'README.md'), 'utf8') };
+      return { code, report, logs, readme: await readFile(join(record, 'README.md'), 'utf8') };
     } finally {
       console.log = original;
     }
@@ -482,8 +483,9 @@ async function mainWithCoverageMap(features) {
 }
 
 test('(a) main exits 2 when a covered feature passes but a selected planned feature is NOT RUN', async () => {
-  const { code, report, readme } = await mainWithCoverageMap('covered,planned');
+  const { code, report, readme, logs } = await mainWithCoverageMap('covered,planned');
   assert.equal(code, 2);
+  assert.ok(logs.includes('NOT RUN: planned (planned)'));
   assert.deepEqual(report.run.configuration.featureCoverage.map((entry) => [entry.id, entry.notRun]), [['covered', null], ['planned', 'planned']]);
   assert.match(readme, /\| Feature \| Map status \| Scenarios \| Result \|/);
   assert.match(readme, /\| covered \| covered \| smoke\.x \| PASS \|/);
@@ -551,7 +553,10 @@ test('a planned feature after 50 covered ones still ends exit 2 and keeps its ro
       assert.deepEqual(report.run.configuration.featureCoverage[0].scenarios, ['smoke.x']);
       const html = await readFile(join(dir, 'report', 'nous-qa-report.html'), 'utf8');
       assert.doesNotMatch(html, /TRUNCATED/);
-      assert.match(await readFile(join(record, 'README.md'), 'utf8'), /\| planned \| planned \| none \| NOT RUN \(planned\) \|/);
+      const readme = await readFile(join(record, 'README.md'), 'utf8');
+      assert.match(readme, /\| planned \| planned \| none \| NOT RUN \(planned\) \|/);
+      assert.equal(report.run.configuration.features.length, 52);
+      assert.match(readme, /covered-50, planned/);
     } finally {
       console.log = original;
     }
@@ -1133,4 +1138,13 @@ test('a scenario whose browser cannot launch is BLOCKED, not FAIL', async () => 
   );
   assert.equal(report.cases[0].status, 'BLOCKED');
   assert.match(report.cases[0].reason, /Chromium could not launch/);
+});
+
+test('renderEvidenceReadme names a covered feature whose scenario has no case NOT RUN (scenario missing)', () => {
+  const readme = renderEvidenceReadme({
+    run: { configuration: { features: ['covered'], featureCoverage: [{ id: 'covered', status: 'covered', scenarios: ['smoke.y'], notRun: null }] } },
+    cases: [],
+    summary: { selected: 1, passed: 0, failed: 0, blocked: 0, skipped: 0, incomplete: true },
+  });
+  assert.match(readme, /\| covered \| covered \| smoke\.y \| NOT RUN \(scenario missing\) \|/);
 });

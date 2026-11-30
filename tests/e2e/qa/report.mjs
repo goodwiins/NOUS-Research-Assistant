@@ -106,13 +106,18 @@ export function redactValue(value, secrets = [], depth = 0) {
 }
 
 /**
- * redactValue for `report.run`, except that the per-feature list keeps every
- * entry and scenario id: the stop gate and the evidence README read it, so
- * the array and depth bounds must not drop a NOT RUN feature.
+ * redactValue for `report.run`, except that the selected feature ids and the
+ * per-feature list keep every entry and scenario id: the stop gate and the
+ * evidence README read them, so the array and depth bounds must not drop a
+ * NOT RUN feature.
  */
 export function redactRun(run, secrets = []) {
   const result = redactValue(run, secrets);
   const coverage = run?.configuration?.featureCoverage;
+  const features = run?.configuration?.features;
+  if (result?.configuration && Array.isArray(features)) {
+    result.configuration.features = features.map((id) => redactText(id, secrets));
+  }
   if (result?.configuration && Array.isArray(coverage)) {
     result.configuration.featureCoverage = coverage.map((entry) => ({
       id: redactText(entry.id, secrets),

@@ -359,6 +359,9 @@ export async function main(argv = process.argv.slice(2), env = process.env, depe
     console.log(`NOUS QA ${report.run.id}: ${report.summary.passed} passed, ${report.summary.failed} failed, ${report.summary.blocked} blocked, ${report.summary.skipped} skipped`);
     console.log(`JSON: ${redactText(paths.jsonPath, config.secrets)}`);
     console.log(`HTML: ${redactText(paths.htmlPath, config.secrets)}`);
+    for (const entry of report.run.configuration?.featureCoverage ?? []) {
+      if (entry.notRun) console.log(`NOT RUN: ${entry.id} (${entry.notRun})`);
+    }
     if (config.evidenceRecordDir) {
       // The report is already redacted by runCampaign; the README only uses it.
       const readme = await writeEvidenceRecord(report, config.evidenceRecordDir);
