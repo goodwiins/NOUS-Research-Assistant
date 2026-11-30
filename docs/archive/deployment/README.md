@@ -13,7 +13,7 @@ Deployment, Docker, CI and runbook guides retired from [`docs/deployment/`](../.
 | [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md) | Deployment guide (second copy) | Sets `QDRANT_URL=http://host:6333`; written for Docker Compose and DigitalOcean setups |
 | [DEPLOYMENT_TRADITIONAL.md](DEPLOYMENT_TRADITIONAL.md) | Traditional deployment without Docker | Sets `QDRANT_URL=http://localhost:6333`; Qdrant is removed |
 | [DOCKER_OR_NOT.md](DOCKER_OR_NOT.md) | Docker decision guide | Runs `docker-compose.services-only.yml`, which does not exist; prices a DigitalOcean Droplet |
-| [DOCKER_SETUP.md](DOCKER_SETUP.md) | Docker setup | Says production runs on DOKS (DigitalOcean Kubernetes); production is AWS EKS |
+| [DOCKER_SETUP.md](DOCKER_SETUP.md) | Docker setup | Says production runs on DOKS (DigitalOcean Kubernetes); the live environment is the AWS EKS dev cluster, and the separate production application was retired (see the [AWS deployment overview](../../deployment/aws-overview.md)) |
 | [FIX_STARTUP_ISSUES.md](FIX_STARTUP_ISSUES.md) | Fixing startup issues | Removes a `rag_rag_qdrant_data` volume and uses `npm run dev` |
 | [OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md) | Operations runbook (deployment copy) | Targets DOKS and DO Spaces with `doctl`; calls scripts such as `scripts/restore-all-databases.sh` that do not exist |
 | [PACKAGE_MANAGEMENT_FIX.md](PACKAGE_MANAGEMENT_FIX.md) | Package management conflict resolution | Uses `npm` workspaces and `npm run`; the frontend uses `pnpm` |
