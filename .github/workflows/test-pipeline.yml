@@ -89,6 +89,53 @@ jobs:
         run: pip install pytest pytest-cov PyYAML
       - name: Directory docs lint
         run: python3 scripts/docs/check_dir_docs.py
+      # Syntax-checks fenced python/bash blocks in the living docs: only the
+      # changed Markdown on PRs, every in-scope doc on pushes. The checker
+      # drops out-of-scope paths itself; it falls back to a full run on an
+      # empty path list, so it is not called when no Markdown changed.
+      - name: Doc snippet syntax (report-only)
+        continue-on-error: true # Report-only until the follow-up issues make it blocking (--strict)
+        env:
+          PR_BASE_REF: ${{ github.base_ref || '' }}
+        run: |
+          MODE="all in-scope docs"
+          WHAT="check_doc_snippets.py"
+          OUTPUT=""
+          RC=0
+          if [ -n "$PR_BASE_REF" ]; then
+            MODE="changed files vs origin/${PR_BASE_REF}"
+            LIST="$(python3 scripts/ci/changed_source_files.py --base "origin/${PR_BASE_REF}" --kind markdown)" || RC=$?
+            if [ "$RC" -ne 0 ]; then
+              WHAT="changed_source_files.py"
+            else
+              mapfile -t FILES < <(printf '%s' "$LIST")
+              if [ "${#FILES[@]}" -eq 0 ]; then
+                OUTPUT="No changed Markdown files; nothing to check."
+              else
+                OUTPUT="$(python3 scripts/docs/check_doc_snippets.py "${FILES[@]}" 2>&1)" || RC=$?
+              fi
+            fi
+          else
+            OUTPUT="$(python3 scripts/docs/check_doc_snippets.py 2>&1)" || RC=$?
+          fi
+          echo "Mode: ${MODE}"
+          printf '%s\n' "$OUTPUT"
+          {
+            echo "### Doc snippet syntax (report-only)"
+            echo ""
+            echo "Mode: ${MODE}"
+            echo ""
+            echo '```text'
+            printf '%s\n' "$OUTPUT"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$RC" -ne 0 ]; then
+            # Surface the crash instead of hiding it; continue-on-error keeps
+            # the job green while the check is report-only.
+            echo "::warning::${WHAT} exited ${RC}; doc snippet results are incomplete."
+            printf '\n**Warning:** %s exited %s; doc snippet results are incomplete.\n' "$WHAT" "$RC" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$RC"
       - name: Feature map (nous-verify upkeep)
         env:
           # Live base BRANCH, not the creation-time-frozen base.sha — same
