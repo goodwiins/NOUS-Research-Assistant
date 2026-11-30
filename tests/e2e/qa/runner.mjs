@@ -4,6 +4,7 @@ import {
   CASE_STATUSES,
   REPORT_SCHEMA_VERSION,
   configForReport,
+  redactRun,
   redactText,
   redactValue,
   sanitizeError,
@@ -352,7 +353,7 @@ export async function runCampaign(config, options = {}) {
     // This branch intentionally returns before session setup. Apply the same
     // recursive redaction as the normal completion path so invalid selected
     // IDs and their diagnostic text cannot leak a configured secret.
-    report.run = redactValue(report.run, normalizedConfig.secrets ?? []);
+    report.run = redactRun(report.run, normalizedConfig.secrets ?? []);
     return report;
   }
 
@@ -536,6 +537,6 @@ export async function runCampaign(config, options = {}) {
   };
   report.run.modelTurns = modelTurns;
   report.run.finishedAt = nowIso(clock);
-  report.run = redactValue(report.run, normalizedConfig.secrets ?? []);
+  report.run = redactRun(report.run, normalizedConfig.secrets ?? []);
   return report;
 }

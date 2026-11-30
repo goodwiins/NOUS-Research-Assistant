@@ -523,6 +523,41 @@ test('(d) main runs a planned feature\'s scenario and still exits 2 with the fea
   assert.match(readme, /Overall: BLOCKED/);
 });
 
+test('a planned feature after 50 covered ones still ends exit 2 and keeps its row and scenario ids', async () => {
+  const feature = (id, status, scenarios) => `  - id: ${id}
+    status: ${status}
+    surfaces: { web: ["/x"], api: [], cli: [] }
+    states: [done]
+    pass_criteria: ["renders"]
+    scenarios: [${scenarios}]
+    owns: ["frontend/app/${id}/**"]
+`;
+  const covered = Array.from({ length: 51 }, (_, index) => `covered-${index}`);
+  const text = `version: 1\nfeatures:\n${covered.map((id) => feature(id, 'covered', 'smoke.x')).join('')}${feature('planned', 'planned', '')}ignore: { pages: [], routers: [] }\n`;
+  await withMap(async (mapPath, dir) => {
+    const original = console.log;
+    console.log = () => {};
+    try {
+      const record = join(dir, 'record');
+      const code = await main(
+        ['--features', [...covered, 'planned'].join(','), '--output-dir', join(dir, 'report'), '--evidence-dir', join(dir, 'ev'), '--evidence-record', record],
+        { NOUS_QA_FEATURE_MAP: mapPath },
+        { sessionFactory: async () => fakeRunnerSession([]), registry: COVERAGE_REGISTRY },
+      );
+      assert.equal(code, 2);
+      const report = JSON.parse(await readFile(join(dir, 'report', 'nous-qa-report.json'), 'utf8'));
+      assert.equal(report.run.configuration.featureCoverage.length, 52);
+      assert.deepEqual(report.run.configuration.featureCoverage.at(-1), { id: 'planned', status: 'planned', scenarios: [], notRun: 'planned' });
+      assert.deepEqual(report.run.configuration.featureCoverage[0].scenarios, ['smoke.x']);
+      const html = await readFile(join(dir, 'report', 'nous-qa-report.html'), 'utf8');
+      assert.doesNotMatch(html, /TRUNCATED/);
+      assert.match(await readFile(join(record, 'README.md'), 'utf8'), /\| planned \| planned \| none \| NOT RUN \(planned\) \|/);
+    } finally {
+      console.log = original;
+    }
+  }, text);
+});
+
 test('exitCodeForReport returns 2 for a NOT RUN feature unless a case failed', () => {
   const summary = { selected: 1, passed: 1, failed: 0, blocked: 0, skipped: 0, incomplete: false };
   const notRun = { run: { configuration: { featureCoverage: [{ id: 'p', status: 'planned', scenarios: [], notRun: 'planned' }] } }, summary };
