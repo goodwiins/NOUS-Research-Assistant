@@ -31699,8 +31699,16 @@
         "description": "User behavior analytics",
         "properties": {
           "avg_response_time": {
-            "title": "Avg Response Time",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Average search response time; null when no search was timed",
+            "title": "Avg Response Time"
           },
           "avg_session_duration": {
             "title": "Avg Session Duration",

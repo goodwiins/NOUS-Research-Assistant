@@ -155,6 +155,13 @@ export const organizationTrendsBody = {
       avg_results: 5.0,
       total_clicks: 2,
     },
+    {
+      period: '2026-11-23 00:00:00+00:00',
+      search_count: 1,
+      avg_response_time: null,
+      avg_results: 0.0,
+      total_clicks: 0,
+    },
   ],
   engagement_trends: [
     {
