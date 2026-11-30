@@ -37,7 +37,7 @@ import {
   Users,
   XCircle,
 } from 'lucide-react';
-import { motion, MotionConfig } from 'framer-motion';
+import { m, MotionConfig } from 'framer-motion';
 import { useQuery } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import { AnalyticsChart } from './AnalyticsChart';
@@ -394,7 +394,7 @@ export function AnalyticsDashboard({ className }: AnalyticsDashboardProps) {
     <MotionConfig reducedMotion="user">
       <div className={cn('w-full space-y-6', className)}>
         {/* Header */}
-        <motion.div
+        <m.div
           initial={{ opacity: 0, y: -8 }}
           animate={{ opacity: 1, y: 0 }}
           className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between"
@@ -438,10 +438,10 @@ export function AnalyticsDashboard({ className }: AnalyticsDashboardProps) {
               Export CSV
             </Button>
           </div>
-        </motion.div>
+        </m.div>
 
         {/* Quick stats */}
-        <motion.div
+        <m.div
           initial={{ opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ delay: 0.1 }}
@@ -466,7 +466,7 @@ export function AnalyticsDashboard({ className }: AnalyticsDashboardProps) {
               </p>
             </div>
           ))}
-        </motion.div>
+        </m.div>
 
         {/* Partial failure note. Non-blocking: the rest of the page still
             renders, but we don't pretend the missing numbers are real zeros. */}

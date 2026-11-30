@@ -6,11 +6,18 @@ import '@/utils/artifactNavigation';
 // import { AnalyticsProvider } from '@/components/analytics/AnalyticsProvider';
 import { AuthProvider } from '@/hooks/useAuth';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { LazyMotion, type FeatureBundle } from 'framer-motion';
 import { setAppQueryClient } from '@/lib/query-client';
 import { ThemeProvider } from 'next-themes';
 import React, { useState } from 'react';
 import { Toaster } from 'react-hot-toast';
 import { StatsigClientProvider } from './statsig-provider';
+
+// Components render `m.*`; the animation features load asynchronously so
+// they stay out of every route's first-load chunk. `strict` throws in dev
+// and tests if a full `motion.*` component renders inside.
+const loadMotionFeatures = (): Promise<FeatureBundle> =>
+  import('@/lib/motion-features').then((mod) => mod.default);
 
 interface ProvidersProps {
   children: React.ReactNode;
@@ -47,7 +54,9 @@ export function Providers({ children }: ProvidersProps) {
       <QueryClientProvider client={queryClient}>
         <AuthProvider>
           <StatsigClientProvider>
-            {children}
+            <LazyMotion features={loadMotionFeatures} strict>
+              {children}
+            </LazyMotion>
             <Toaster
               position="top-right"
               toastOptions={{

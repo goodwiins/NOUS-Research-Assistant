@@ -7,7 +7,7 @@ import { ChatMessageList } from '@/components/chat/ChatMessageList';
 import { WelcomeState } from '@/components/chat';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Activity, AlertTriangle, Loader2 } from 'lucide-react';
-import { motion } from 'framer-motion';
+import { m } from 'framer-motion';
 import type { ReactElement, ReactNode } from 'react';
 
 import type {
@@ -193,7 +193,7 @@ export function ChatTranscriptState({
     return (
       <ScrollFrame>
         <div className="h-full flex flex-col items-center justify-center p-8">
-          <motion.div
+          <m.div
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             className="text-center max-w-md"
@@ -224,7 +224,7 @@ export function ChatTranscriptState({
               <Activity className="w-3.5 h-3.5" />
               Retry connection
             </button>
-          </motion.div>
+          </m.div>
         </div>
       </ScrollFrame>
     );

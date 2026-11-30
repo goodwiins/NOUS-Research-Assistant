@@ -2,7 +2,12 @@
 
 import * as React from 'react';
 import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
-import { motion, AnimatePresence, useAnimation } from 'framer-motion';
+import {
+  m,
+  AnimatePresence,
+  useAnimation,
+  type Variants,
+} from 'framer-motion';
 import {
   Search,
   Sparkles,
@@ -59,7 +64,7 @@ const categoryIcons: Record<
   health: Shield,
 };
 
-const glassVariants = {
+const glassVariants: Variants = {
   hidden: { opacity: 0, backdropFilter: 'blur(0px)' },
   visible: {
     opacity: 1,
@@ -97,7 +102,7 @@ const EnhancedAssistantCard = React.forwardRef<
     const [isHovered, setIsHovered] = useState(false);
 
     return (
-      <motion.div
+      <m.div
         ref={ref}
         whileHover={{ y: -4, scale: 1.02 }}
         whileTap={{ scale: 0.98 }}
@@ -128,7 +133,7 @@ const EnhancedAssistantCard = React.forwardRef<
           {/* Animated background gradient */}
           <AnimatePresence>
             {isSelected && (
-              <motion.div
+              <m.div
                 initial={{ opacity: 0, scale: 0.8 }}
                 animate={{ opacity: 1, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.8 }}
@@ -137,19 +142,19 @@ const EnhancedAssistantCard = React.forwardRef<
             )}
           </AnimatePresence>
 
-          <motion.div
+          <m.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             className="relative p-6"
           >
             <div className="flex items-start gap-4">
               {/* Avatar with animated ring */}
-              <motion.div
+              <m.div
                 className="relative"
                 whileHover={{ rotate: [0, -5, 5, 0] }}
                 transition={{ duration: 0.5, repeat: Infinity, repeatDelay: 2 }}
               >
-                <motion.div
+                <m.div
                   className={cn(
                     'absolute inset-0 rounded-full bg-linear-to-br opacity-0',
                     isSelected
@@ -169,15 +174,15 @@ const EnhancedAssistantCard = React.forwardRef<
                 </Avatar>
 
                 {/* Category badge */}
-                <motion.div
+                <m.div
                   className="absolute -bottom-1 -right-1 h-5 w-5 rounded-full bg-linear-to-br from-orange-400 to-amber-500 flex items-center justify-center"
                   initial={{ scale: 0, rotate: -180 }}
                   animate={{ scale: 1, rotate: 0 }}
                   transition={{ delay: 0.2, type: 'spring', stiffness: 500 }}
                 >
                   <CategoryIcon className="h-3 w-3 text-white" />
-                </motion.div>
-              </motion.div>
+                </m.div>
+              </m.div>
 
               {/* Content */}
               <div className="flex-1 min-w-0 space-y-2">
@@ -195,7 +200,7 @@ const EnhancedAssistantCard = React.forwardRef<
                     </Badge>
                   )}
                   {assistant.isActive && (
-                    <motion.div
+                    <m.div
                       initial={{ scale: 0 }}
                       animate={{ scale: [1, 1.2, 1] }}
                       transition={{ duration: 2, repeat: Infinity }}
@@ -230,7 +235,7 @@ const EnhancedAssistantCard = React.forwardRef<
 
                 {/* Metrics */}
                 {showMetrics && variant !== 'compact' && (
-                  <motion.div
+                  <m.div
                     initial={{ opacity: 0, y: 10 }}
                     animate={{ opacity: 1, y: 0 }}
                     transition={{ delay: 0.3 }}
@@ -254,14 +259,14 @@ const EnhancedAssistantCard = React.forwardRef<
                         {assistant.model}
                       </span>
                     )}
-                  </motion.div>
+                  </m.div>
                 )}
               </div>
 
               {/* Selection indicator */}
               <AnimatePresence>
                 {isSelected && (
-                  <motion.div
+                  <m.div
                     initial={{ scale: 0, opacity: 0, rotate: -180 }}
                     animate={{ scale: 1, opacity: 1, rotate: 0 }}
                     exit={{ scale: 0, opacity: 0, rotate: 180 }}
@@ -269,16 +274,16 @@ const EnhancedAssistantCard = React.forwardRef<
                     className="text-orange-400"
                   >
                     <ChevronRight className="h-6 w-6" />
-                  </motion.div>
+                  </m.div>
                 )}
               </AnimatePresence>
             </div>
-          </motion.div>
+          </m.div>
 
           {/* Hover effect overlay */}
           <AnimatePresence>
             {isHovered && !isSelected && (
-              <motion.div
+              <m.div
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
@@ -287,7 +292,7 @@ const EnhancedAssistantCard = React.forwardRef<
             )}
           </AnimatePresence>
         </button>
-      </motion.div>
+      </m.div>
     );
   }
 );
@@ -328,6 +333,7 @@ export function EnhancedNewChatDialog({
     } else {
       controls.start('exit');
       autoSelectedRef.current = false;
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setSelectedAssistant(null);
       setSearchQuery('');
       setSelectedCategory(null);
@@ -387,9 +393,9 @@ export function EnhancedNewChatDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <motion.div variants={glassVariants} animate={controls} initial="hidden">
+      <m.div variants={glassVariants} animate={controls} initial="hidden">
         <DialogContent className="max-w-3xl max-h-[90vh] overflow-hidden bg-linear-to-br from-background/95 via-background/90 to-background/95 backdrop-blur-2xl border-border/20">
-          <motion.div
+          <m.div
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.3 }}
@@ -397,14 +403,14 @@ export function EnhancedNewChatDialog({
           >
             {/* Header with gradient decoration */}
             <DialogHeader className="text-center pb-4 border-b border-border/10">
-              <motion.div
+              <m.div
                 initial={{ scale: 0.9, opacity: 0 }}
                 animate={{ scale: 1, opacity: 1 }}
                 transition={{ type: 'spring', stiffness: 500 }}
                 className="inline-flex items-center justify-center p-3 rounded-2xl bg-linear-to-br from-orange-400 to-amber-500 text-white mb-4 mx-auto shadow-lg shadow-orange-500/25"
               >
                 <Sparkles className="h-8 w-8" />
-              </motion.div>
+              </m.div>
               <DialogTitle className="text-3xl font-bold text-foreground">
                 Start a New Conversation
               </DialogTitle>
@@ -416,7 +422,7 @@ export function EnhancedNewChatDialog({
             {/* Error state */}
             <AnimatePresence>
               {error && (
-                <motion.div
+                <m.div
                   initial={{ opacity: 0, y: -10 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -10 }}
@@ -424,13 +430,13 @@ export function EnhancedNewChatDialog({
                 >
                   <AlertCircle className="h-4 w-4" />
                   <span className="text-sm">{error}</span>
-                </motion.div>
+                </m.div>
               )}
             </AnimatePresence>
 
             {/* Search and filters */}
             <div className="space-y-4">
-              <motion.div
+              <m.div
                 initial={{ opacity: 0, x: -20 }}
                 animate={{ opacity: 1, x: 0 }}
                 transition={{ delay: 0.1 }}
@@ -458,11 +464,11 @@ export function EnhancedNewChatDialog({
                     ×
                   </Button>
                 )}
-              </motion.div>
+              </m.div>
 
               {/* Category filters */}
               {showCategories && categories.length > 0 && (
-                <motion.div
+                <m.div
                   initial={{ opacity: 0, y: 10 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ delay: 0.2 }}
@@ -496,14 +502,14 @@ export function EnhancedNewChatDialog({
                       </Button>
                     );
                   })}
-                </motion.div>
+                </m.div>
               )}
 
               {/* Recently used indicator */}
               {recentlyUsed.length > 0 &&
                 searchQuery === '' &&
                 !selectedCategory && (
-                  <motion.div
+                  <m.div
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
                     transition={{ delay: 0.3 }}
@@ -511,23 +517,23 @@ export function EnhancedNewChatDialog({
                   >
                     <Clock className="h-4 w-4" />
                     Recently used assistants
-                  </motion.div>
+                  </m.div>
                 )}
             </div>
 
             {/* Assistant grid */}
             <div className="flex-1 overflow-y-auto pr-2 -mr-2 smooth-scrollbar max-h-[50vh]">
               {isLoading ? (
-                <motion.div
+                <m.div
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   className="flex flex-col items-center justify-center py-16"
                 >
                   <Loader2 className="h-12 w-12 animate-spin text-orange-400 mb-4" />
                   <p className="text-muted-foreground">Loading assistants...</p>
-                </motion.div>
+                </m.div>
               ) : filteredAssistants.length === 0 ? (
-                <motion.div
+                <m.div
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   className="text-center py-16"
@@ -539,12 +545,12 @@ export function EnhancedNewChatDialog({
                   <p className="text-sm text-muted-foreground">
                     Try adjusting your search or filters
                   </p>
-                </motion.div>
+                </m.div>
               ) : (
-                <motion.div layout className="grid gap-4">
+                <m.div layout className="grid gap-4">
                   <AnimatePresence mode="popLayout">
                     {filteredAssistants.map((assistant, index) => (
-                      <motion.div
+                      <m.div
                         key={assistant.id}
                         layout
                         initial={{ opacity: 0, y: 20 }}
@@ -564,15 +570,15 @@ export function EnhancedNewChatDialog({
                           showMetrics={showTrending}
                           variant="detailed"
                         />
-                      </motion.div>
+                      </m.div>
                     ))}
                   </AnimatePresence>
-                </motion.div>
+                </m.div>
               )}
             </div>
 
             {/* Action button */}
-            <motion.div
+            <m.div
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: 0.4 }}
@@ -592,19 +598,19 @@ export function EnhancedNewChatDialog({
                 ) : (
                   <>
                     Start Conversation
-                    <motion.div
+                    <m.div
                       animate={{ x: [0, 5, 0] }}
                       transition={{ duration: 1.5, repeat: Infinity }}
                     >
                       <ChevronRight className="h-5 w-5 ml-2 group-hover:translate-x-1 transition-transform" />
-                    </motion.div>
+                    </m.div>
                   </>
                 )}
               </Button>
-            </motion.div>
-          </motion.div>
+            </m.div>
+          </m.div>
         </DialogContent>
-      </motion.div>
+      </m.div>
     </Dialog>
   );
 }

@@ -81,7 +81,6 @@
     "**/*.stories.ts",
     "**/*.stories.tsx",
     "playwright.config.ts",
-    "src/components/ui/enhanced-new-chat-dialog.tsx",
     "src/components/ui/shadcn-io/**/*",
     "src/services/monitoringWebsocketService.ts",
     "src/hooks/useAnalyticsTracking.ts",

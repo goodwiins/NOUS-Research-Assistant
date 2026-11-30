@@ -9,9 +9,11 @@ import {
   CircleX,
 } from 'lucide-react';
 import {
-  motion,
+  m,
   AnimatePresence,
+  domMax,
   LayoutGroup,
+  LazyMotion,
   type Variants,
 } from 'framer-motion';
 
@@ -280,6 +282,7 @@ export default function Plan({
   // Re-sync internal state when the caller supplies new tasks (e.g. live plan
   // updates). Expansion state is preserved across updates.
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setTasks(tasksProp);
   }, [tasksProp]);
 
@@ -473,332 +476,336 @@ export default function Plan({
   };
 
   return (
-    <div className="bg-background text-foreground h-full overflow-auto p-2">
-      <motion.div
-        className="bg-card border-border rounded-lg border shadow-sm overflow-hidden"
-        initial={{ opacity: 0, y: 10 }}
-        animate={{
-          opacity: 1,
-          y: 0,
-          transition: {
-            duration: 0.3,
-            ease: [0.2, 0.65, 0.3, 0.9],
-          },
-        }}
-      >
-        <LayoutGroup>
-          <div className="p-4 overflow-hidden">
-            <ul className="space-y-1 overflow-hidden">
-              {tasks.map((task, index) => {
-                const isExpanded = expandedTasks.includes(task.id);
-                const isCompleted = task.status === 'completed';
-                const hasSubtasks = task.subtasks.length > 0;
-                const hasFlatDetail =
-                  !hasSubtasks &&
-                  (Boolean(task.description) || (task.tools?.length ?? 0) > 0);
+    // `layout` animations need domMax; the app-wide LazyMotion loads only
+    // domAnimation, so this subtree loads the larger feature set itself.
+    <LazyMotion features={domMax} strict>
+      <div className="bg-background text-foreground h-full overflow-auto p-2">
+        <m.div
+          className="bg-card border-border rounded-lg border shadow-sm overflow-hidden"
+          initial={{ opacity: 0, y: 10 }}
+          animate={{
+            opacity: 1,
+            y: 0,
+            transition: {
+              duration: 0.3,
+              ease: [0.2, 0.65, 0.3, 0.9],
+            },
+          }}
+        >
+          <LayoutGroup>
+            <div className="p-4 overflow-hidden">
+              <ul className="space-y-1 overflow-hidden">
+                {tasks.map((task, index) => {
+                  const isExpanded = expandedTasks.includes(task.id);
+                  const isCompleted = task.status === 'completed';
+                  const hasSubtasks = task.subtasks.length > 0;
+                  const hasFlatDetail =
+                    !hasSubtasks &&
+                    (Boolean(task.description) || (task.tools?.length ?? 0) > 0);
 
-                return (
-                  <motion.li
-                    key={task.id}
-                    className={` ${index !== 0 ? 'mt-1 pt-2' : ''} `}
-                    initial="hidden"
-                    animate="visible"
-                    variants={taskVariants}
-                  >
-                    {/* Task row */}
-                    <motion.div className="group flex items-center px-3 py-1.5 rounded-md hover:bg-muted/20">
-                      <motion.div
-                        className={`mr-2 shrink-0 ${readOnly ? '' : 'cursor-pointer'}`}
-                        onClick={
-                          readOnly
-                            ? undefined
-                            : (e) => {
-                                e.stopPropagation();
-                                toggleTaskStatus(task.id);
-                              }
-                        }
-                        whileTap={readOnly ? undefined : { scale: 0.9 }}
-                        whileHover={readOnly ? undefined : { scale: 1.1 }}
-                      >
-                        <AnimatePresence mode="wait">
-                          <motion.div
-                            key={task.status}
-                            initial={{ opacity: 0, scale: 0.8, rotate: -10 }}
-                            animate={{ opacity: 1, scale: 1, rotate: 0 }}
-                            exit={{ opacity: 0, scale: 0.8, rotate: 10 }}
-                            transition={{
-                              duration: 0.2,
-                              ease: [0.2, 0.65, 0.3, 0.9],
-                            }}
-                          >
-                            {statusGlyph(task.status, 'h-4.5 w-4.5')}
-                          </motion.div>
-                        </AnimatePresence>
-                      </motion.div>
-
-                      <motion.div
-                        className="flex min-w-0 grow cursor-pointer items-center justify-between"
-                        onClick={() => toggleTaskExpansion(task.id)}
-                      >
-                        <div className="mr-2 flex-1 truncate">
-                          <span
-                            className={`${isCompleted ? 'text-muted-foreground line-through' : ''}`}
-                          >
-                            {task.title}
-                          </span>
-                        </div>
-
-                        <div className="flex shrink-0 items-center space-x-2 text-xs">
-                          {task.dependencies.length > 0 && (
-                            <div className="flex items-center mr-2">
-                              <div className="flex flex-wrap gap-1">
-                                {task.dependencies.map((dep, idx) => (
-                                  <motion.span
-                                    key={idx}
-                                    className="bg-secondary/40 text-secondary-foreground rounded px-1.5 py-0.5 text-[10px] font-medium shadow-xs hover:bg-secondary/60"
-                                    initial={{ opacity: 0, scale: 0.9 }}
-                                    animate={{ opacity: 1, scale: 1 }}
-                                    transition={{
-                                      duration: 0.2,
-                                      delay: idx * 0.05,
-                                    }}
-                                    whileHover={{
-                                      y: -1,
-                                      transition: { duration: 0.2 },
-                                    }}
-                                  >
-                                    {dep}
-                                  </motion.span>
-                                ))}
-                              </div>
-                            </div>
-                          )}
-
-                          <motion.span
-                            className={`rounded px-1.5 py-0.5 ${statusBadgeClass(task.status)}`}
-                            variants={statusBadgeVariants}
-                            initial="initial"
-                            animate="animate"
-                            key={task.status} // Force animation on status change
-                          >
-                            {task.status}
-                          </motion.span>
-                        </div>
-                      </motion.div>
-                    </motion.div>
-
-                    {/* Subtasks - staggered */}
-                    <AnimatePresence mode="wait">
-                      {isExpanded && hasSubtasks && (
-                        <motion.div
-                          className="relative overflow-hidden"
-                          variants={subtaskListVariants}
-                          initial="hidden"
-                          animate="visible"
-                          exit="hidden"
-                          layout
+                  return (
+                    <m.li
+                      key={task.id}
+                      className={` ${index !== 0 ? 'mt-1 pt-2' : ''} `}
+                      initial="hidden"
+                      animate="visible"
+                      variants={taskVariants}
+                    >
+                      {/* Task row */}
+                      <m.div className="group flex items-center px-3 py-1.5 rounded-md hover:bg-muted/20">
+                        <m.div
+                          className={`mr-2 shrink-0 ${readOnly ? '' : 'cursor-pointer'}`}
+                          onClick={
+                            readOnly
+                              ? undefined
+                              : (e) => {
+                                  e.stopPropagation();
+                                  toggleTaskStatus(task.id);
+                                }
+                          }
+                          whileTap={readOnly ? undefined : { scale: 0.9 }}
+                          whileHover={readOnly ? undefined : { scale: 1.1 }}
                         >
-                          {/* Vertical connecting line aligned with task icon */}
-                          <div className="absolute top-0 bottom-0 left-[20px] border-l-2 border-dashed border-muted-foreground/30" />
-                          <ul className="border-muted mt-1 mr-2 mb-1.5 ml-3 space-y-0.5">
-                            {task.subtasks.map((subtask) => {
-                              const subtaskKey = `${task.id}-${subtask.id}`;
-                              const isSubtaskExpanded =
-                                expandedSubtasks[subtaskKey];
+                          <AnimatePresence mode="wait">
+                            <m.div
+                              key={task.status}
+                              initial={{ opacity: 0, scale: 0.8, rotate: -10 }}
+                              animate={{ opacity: 1, scale: 1, rotate: 0 }}
+                              exit={{ opacity: 0, scale: 0.8, rotate: 10 }}
+                              transition={{
+                                duration: 0.2,
+                                ease: [0.2, 0.65, 0.3, 0.9],
+                              }}
+                            >
+                              {statusGlyph(task.status, 'h-4.5 w-4.5')}
+                            </m.div>
+                          </AnimatePresence>
+                        </m.div>
 
-                              return (
-                                <motion.li
-                                  key={subtask.id}
-                                  className="group flex flex-col py-0.5 pl-6"
-                                  onClick={() =>
-                                    toggleSubtaskExpansion(task.id, subtask.id)
-                                  }
-                                  variants={subtaskVariants}
-                                  initial="hidden"
-                                  animate="visible"
-                                  exit="exit"
-                                  layout
-                                >
-                                  <motion.div
-                                    className="flex flex-1 items-center rounded-md p-1 hover:bg-muted/20"
-                                    layout
-                                  >
-                                    <motion.div
-                                      className={`mr-2 shrink-0 ${readOnly ? '' : 'cursor-pointer'}`}
-                                      onClick={
-                                        readOnly
-                                          ? undefined
-                                          : (e) => {
-                                              e.stopPropagation();
-                                              toggleSubtaskStatus(
-                                                task.id,
-                                                subtask.id
-                                              );
-                                            }
-                                      }
-                                      whileTap={
-                                        readOnly ? undefined : { scale: 0.9 }
-                                      }
-                                      whileHover={
-                                        readOnly ? undefined : { scale: 1.1 }
-                                      }
-                                      layout
-                                    >
-                                      <AnimatePresence mode="wait">
-                                        <motion.div
-                                          key={subtask.status}
-                                          initial={{
-                                            opacity: 0,
-                                            scale: 0.8,
-                                            rotate: -10,
-                                          }}
-                                          animate={{
-                                            opacity: 1,
-                                            scale: 1,
-                                            rotate: 0,
-                                          }}
-                                          exit={{
-                                            opacity: 0,
-                                            scale: 0.8,
-                                            rotate: 10,
-                                          }}
-                                          transition={{
-                                            duration: 0.2,
-                                            ease: [0.2, 0.65, 0.3, 0.9],
-                                          }}
-                                        >
-                                          {statusGlyph(
-                                            subtask.status,
-                                            'h-3.5 w-3.5'
-                                          )}
-                                        </motion.div>
-                                      </AnimatePresence>
-                                    </motion.div>
-
-                                    <span
-                                      className={`cursor-pointer text-sm ${subtask.status === 'completed' ? 'text-muted-foreground line-through' : ''}`}
-                                    >
-                                      {subtask.title}
-                                    </span>
-                                  </motion.div>
-
-                                  <AnimatePresence mode="wait">
-                                    {isSubtaskExpanded && (
-                                      <motion.div
-                                        className="text-muted-foreground border-foreground/20 mt-1 ml-1.5 border-l border-dashed pl-5 text-xs overflow-hidden"
-                                        variants={subtaskDetailsVariants}
-                                        initial="hidden"
-                                        animate="visible"
-                                        exit="hidden"
-                                        layout
-                                      >
-                                        <p className="py-1">
-                                          {subtask.description}
-                                        </p>
-                                        {subtask.tools &&
-                                          subtask.tools.length > 0 && (
-                                            <div className="mt-0.5 mb-1 flex flex-wrap items-center gap-1.5">
-                                              <span className="text-muted-foreground font-medium">
-                                                MCP Servers:
-                                              </span>
-                                              <div className="flex flex-wrap gap-1">
-                                                {subtask.tools.map(
-                                                  (tool, idx) => (
-                                                    <motion.span
-                                                      key={idx}
-                                                      className="bg-secondary/40 text-secondary-foreground rounded px-1.5 py-0.5 text-[10px] font-medium shadow-xs hover:bg-secondary/60"
-                                                      initial={{
-                                                        opacity: 0,
-                                                        y: -5,
-                                                      }}
-                                                      animate={{
-                                                        opacity: 1,
-                                                        y: 0,
-                                                        transition: {
-                                                          duration: 0.2,
-                                                          delay: idx * 0.05,
-                                                        },
-                                                      }}
-                                                      whileHover={{
-                                                        y: -1,
-                                                        transition: {
-                                                          duration: 0.2,
-                                                        },
-                                                      }}
-                                                    >
-                                                      {tool}
-                                                    </motion.span>
-                                                  )
-                                                )}
-                                              </div>
-                                            </div>
-                                          )}
-                                      </motion.div>
-                                    )}
-                                  </AnimatePresence>
-                                </motion.li>
-                              );
-                            })}
-                          </ul>
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-
-                    {/* Flat detail — shown when a task has no subtasks (e.g. a
-                        live plan step). Reveals description + tools on expand. */}
-                    <AnimatePresence mode="wait">
-                      {isExpanded && hasFlatDetail && (
-                        <motion.div
-                          className="text-muted-foreground border-foreground/20 mt-1 mb-1 ml-9 border-l border-dashed pl-3 text-xs overflow-hidden"
-                          variants={subtaskDetailsVariants}
-                          initial="hidden"
-                          animate="visible"
-                          exit="hidden"
-                          layout
+                        <m.div
+                          className="flex min-w-0 grow cursor-pointer items-center justify-between"
+                          onClick={() => toggleTaskExpansion(task.id)}
                         >
-                          {task.description && (
-                            <p className="py-1">{task.description}</p>
-                          )}
-                          {task.tools && task.tools.length > 0 && (
-                            <div className="mt-0.5 mb-1 flex flex-wrap items-center gap-1.5">
-                              <span className="text-muted-foreground font-medium">
-                                Tools:
-                              </span>
-                              <div className="flex flex-wrap gap-1">
-                                {task.tools.map((tool, idx) => (
-                                  <motion.span
-                                    key={idx}
-                                    className="bg-secondary/40 text-secondary-foreground rounded px-1.5 py-0.5 text-[10px] font-medium shadow-xs hover:bg-secondary/60"
-                                    initial={{ opacity: 0, y: -5 }}
-                                    animate={{
-                                      opacity: 1,
-                                      y: 0,
-                                      transition: {
+                          <div className="mr-2 flex-1 truncate">
+                            <span
+                              className={`${isCompleted ? 'text-muted-foreground line-through' : ''}`}
+                            >
+                              {task.title}
+                            </span>
+                          </div>
+
+                          <div className="flex shrink-0 items-center space-x-2 text-xs">
+                            {task.dependencies.length > 0 && (
+                              <div className="flex items-center mr-2">
+                                <div className="flex flex-wrap gap-1">
+                                  {task.dependencies.map((dep, idx) => (
+                                    <m.span
+                                      key={idx}
+                                      className="bg-secondary/40 text-secondary-foreground rounded px-1.5 py-0.5 text-[10px] font-medium shadow-xs hover:bg-secondary/60"
+                                      initial={{ opacity: 0, scale: 0.9 }}
+                                      animate={{ opacity: 1, scale: 1 }}
+                                      transition={{
                                         duration: 0.2,
                                         delay: idx * 0.05,
-                                      },
-                                    }}
-                                    whileHover={{
-                                      y: -1,
-                                      transition: { duration: 0.2 },
-                                    }}
-                                  >
-                                    {tool}
-                                  </motion.span>
-                                ))}
+                                      }}
+                                      whileHover={{
+                                        y: -1,
+                                        transition: { duration: 0.2 },
+                                      }}
+                                    >
+                                      {dep}
+                                    </m.span>
+                                  ))}
+                                </div>
                               </div>
-                            </div>
-                          )}
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-                  </motion.li>
-                );
-              })}
-            </ul>
-          </div>
-        </LayoutGroup>
-      </motion.div>
-    </div>
+                            )}
+
+                            <m.span
+                              className={`rounded px-1.5 py-0.5 ${statusBadgeClass(task.status)}`}
+                              variants={statusBadgeVariants}
+                              initial="initial"
+                              animate="animate"
+                              key={task.status} // Force animation on status change
+                            >
+                              {task.status}
+                            </m.span>
+                          </div>
+                        </m.div>
+                      </m.div>
+
+                      {/* Subtasks - staggered */}
+                      <AnimatePresence mode="wait">
+                        {isExpanded && hasSubtasks && (
+                          <m.div
+                            className="relative overflow-hidden"
+                            variants={subtaskListVariants}
+                            initial="hidden"
+                            animate="visible"
+                            exit="hidden"
+                            layout
+                          >
+                            {/* Vertical connecting line aligned with task icon */}
+                            <div className="absolute top-0 bottom-0 left-[20px] border-l-2 border-dashed border-muted-foreground/30" />
+                            <ul className="border-muted mt-1 mr-2 mb-1.5 ml-3 space-y-0.5">
+                              {task.subtasks.map((subtask) => {
+                                const subtaskKey = `${task.id}-${subtask.id}`;
+                                const isSubtaskExpanded =
+                                  expandedSubtasks[subtaskKey];
+
+                                return (
+                                  <m.li
+                                    key={subtask.id}
+                                    className="group flex flex-col py-0.5 pl-6"
+                                    onClick={() =>
+                                      toggleSubtaskExpansion(task.id, subtask.id)
+                                    }
+                                    variants={subtaskVariants}
+                                    initial="hidden"
+                                    animate="visible"
+                                    exit="exit"
+                                    layout
+                                  >
+                                    <m.div
+                                      className="flex flex-1 items-center rounded-md p-1 hover:bg-muted/20"
+                                      layout
+                                    >
+                                      <m.div
+                                        className={`mr-2 shrink-0 ${readOnly ? '' : 'cursor-pointer'}`}
+                                        onClick={
+                                          readOnly
+                                            ? undefined
+                                            : (e) => {
+                                                e.stopPropagation();
+                                                toggleSubtaskStatus(
+                                                  task.id,
+                                                  subtask.id
+                                                );
+                                              }
+                                        }
+                                        whileTap={
+                                          readOnly ? undefined : { scale: 0.9 }
+                                        }
+                                        whileHover={
+                                          readOnly ? undefined : { scale: 1.1 }
+                                        }
+                                        layout
+                                      >
+                                        <AnimatePresence mode="wait">
+                                          <m.div
+                                            key={subtask.status}
+                                            initial={{
+                                              opacity: 0,
+                                              scale: 0.8,
+                                              rotate: -10,
+                                            }}
+                                            animate={{
+                                              opacity: 1,
+                                              scale: 1,
+                                              rotate: 0,
+                                            }}
+                                            exit={{
+                                              opacity: 0,
+                                              scale: 0.8,
+                                              rotate: 10,
+                                            }}
+                                            transition={{
+                                              duration: 0.2,
+                                              ease: [0.2, 0.65, 0.3, 0.9],
+                                            }}
+                                          >
+                                            {statusGlyph(
+                                              subtask.status,
+                                              'h-3.5 w-3.5'
+                                            )}
+                                          </m.div>
+                                        </AnimatePresence>
+                                      </m.div>
+
+                                      <span
+                                        className={`cursor-pointer text-sm ${subtask.status === 'completed' ? 'text-muted-foreground line-through' : ''}`}
+                                      >
+                                        {subtask.title}
+                                      </span>
+                                    </m.div>
+
+                                    <AnimatePresence mode="wait">
+                                      {isSubtaskExpanded && (
+                                        <m.div
+                                          className="text-muted-foreground border-foreground/20 mt-1 ml-1.5 border-l border-dashed pl-5 text-xs overflow-hidden"
+                                          variants={subtaskDetailsVariants}
+                                          initial="hidden"
+                                          animate="visible"
+                                          exit="hidden"
+                                          layout
+                                        >
+                                          <p className="py-1">
+                                            {subtask.description}
+                                          </p>
+                                          {subtask.tools &&
+                                            subtask.tools.length > 0 && (
+                                              <div className="mt-0.5 mb-1 flex flex-wrap items-center gap-1.5">
+                                                <span className="text-muted-foreground font-medium">
+                                                  MCP Servers:
+                                                </span>
+                                                <div className="flex flex-wrap gap-1">
+                                                  {subtask.tools.map(
+                                                    (tool, idx) => (
+                                                      <m.span
+                                                        key={idx}
+                                                        className="bg-secondary/40 text-secondary-foreground rounded px-1.5 py-0.5 text-[10px] font-medium shadow-xs hover:bg-secondary/60"
+                                                        initial={{
+                                                          opacity: 0,
+                                                          y: -5,
+                                                        }}
+                                                        animate={{
+                                                          opacity: 1,
+                                                          y: 0,
+                                                          transition: {
+                                                            duration: 0.2,
+                                                            delay: idx * 0.05,
+                                                          },
+                                                        }}
+                                                        whileHover={{
+                                                          y: -1,
+                                                          transition: {
+                                                            duration: 0.2,
+                                                          },
+                                                        }}
+                                                      >
+                                                        {tool}
+                                                      </m.span>
+                                                    )
+                                                  )}
+                                                </div>
+                                              </div>
+                                            )}
+                                        </m.div>
+                                      )}
+                                    </AnimatePresence>
+                                  </m.li>
+                                );
+                              })}
+                            </ul>
+                          </m.div>
+                        )}
+                      </AnimatePresence>
+
+                      {/* Flat detail — shown when a task has no subtasks (e.g. a
+                          live plan step). Reveals description + tools on expand. */}
+                      <AnimatePresence mode="wait">
+                        {isExpanded && hasFlatDetail && (
+                          <m.div
+                            className="text-muted-foreground border-foreground/20 mt-1 mb-1 ml-9 border-l border-dashed pl-3 text-xs overflow-hidden"
+                            variants={subtaskDetailsVariants}
+                            initial="hidden"
+                            animate="visible"
+                            exit="hidden"
+                            layout
+                          >
+                            {task.description && (
+                              <p className="py-1">{task.description}</p>
+                            )}
+                            {task.tools && task.tools.length > 0 && (
+                              <div className="mt-0.5 mb-1 flex flex-wrap items-center gap-1.5">
+                                <span className="text-muted-foreground font-medium">
+                                  Tools:
+                                </span>
+                                <div className="flex flex-wrap gap-1">
+                                  {task.tools.map((tool, idx) => (
+                                    <m.span
+                                      key={idx}
+                                      className="bg-secondary/40 text-secondary-foreground rounded px-1.5 py-0.5 text-[10px] font-medium shadow-xs hover:bg-secondary/60"
+                                      initial={{ opacity: 0, y: -5 }}
+                                      animate={{
+                                        opacity: 1,
+                                        y: 0,
+                                        transition: {
+                                          duration: 0.2,
+                                          delay: idx * 0.05,
+                                        },
+                                      }}
+                                      whileHover={{
+                                        y: -1,
+                                        transition: { duration: 0.2 },
+                                      }}
+                                    >
+                                      {tool}
+                                    </m.span>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </m.div>
+                        )}
+                      </AnimatePresence>
+                    </m.li>
+                  );
+                })}
+              </ul>
+            </div>
+          </LayoutGroup>
+        </m.div>
+      </div>
+    </LazyMotion>
   );
 }

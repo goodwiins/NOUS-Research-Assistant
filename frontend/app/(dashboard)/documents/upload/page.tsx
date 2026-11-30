@@ -7,7 +7,7 @@
 
 import { useState, useCallback, useEffect } from 'react';
 import { useDropzone } from 'react-dropzone';
-import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
+import { m, AnimatePresence, MotionConfig } from 'framer-motion';
 import { v4 as uuidv4 } from 'uuid';
 import {
   Upload,
@@ -81,6 +81,8 @@ export default function DocumentUploadPage() {
   const [isUploading, setIsUploading] = useState(false);
 
   useEffect(() => {
+    // Hydration guard: flip once after mount so the SSR skeleton is replaced.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setMounted(true);
   }, []);
 
@@ -378,7 +380,7 @@ export default function DocumentUploadPage() {
         <div className="flex-1 overflow-y-auto p-6">
           <div className="max-w-5xl mx-auto space-y-6">
             {/* Header */}
-            <motion.div
+            <m.div
               initial={{ opacity: 0, y: -10 }}
               animate={{ opacity: 1, y: 0 }}
               className="rounded-xl border border-border bg-card shadow-xs"
@@ -397,10 +399,10 @@ export default function DocumentUploadPage() {
                   </p>
                 </div>
               </div>
-            </motion.div>
+            </m.div>
 
             {/* Dropzone */}
-            <motion.div
+            <m.div
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: 0.1 }}
@@ -463,7 +465,7 @@ export default function DocumentUploadPage() {
                 {/* Queue */}
                 <AnimatePresence initial={false}>
                   {uploadedFiles.length > 0 && (
-                    <motion.div
+                    <m.div
                       initial={{ opacity: 0, height: 0 }}
                       animate={{ opacity: 1, height: 'auto' }}
                       exit={{ opacity: 0, height: 0 }}
@@ -499,7 +501,7 @@ export default function DocumentUploadPage() {
                       <ul className="mt-4 space-y-3">
                         <AnimatePresence initial={false}>
                           {uploadedFiles.map((file) => (
-                            <motion.li
+                            <m.li
                               key={file.id}
                               initial={{ opacity: 0, y: 6 }}
                               animate={{ opacity: 1, y: 0 }}
@@ -595,7 +597,7 @@ export default function DocumentUploadPage() {
                                   aria-valuemax={100}
                                   aria-label={`${file.file.name} upload progress`}
                                 >
-                                  <motion.div
+                                  <m.div
                                     className="h-full rounded-full bg-primary"
                                     initial={{ width: 0 }}
                                     animate={{ width: `${file.progress}%` }}
@@ -660,15 +662,15 @@ export default function DocumentUploadPage() {
                                   )}
                                 </div>
                               )}
-                            </motion.li>
+                            </m.li>
                           ))}
                         </AnimatePresence>
                       </ul>
-                    </motion.div>
+                    </m.div>
                   )}
                 </AnimatePresence>
               </div>
-            </motion.div>
+            </m.div>
           </div>
         </div>
       </div>

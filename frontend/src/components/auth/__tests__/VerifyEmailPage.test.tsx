@@ -19,16 +19,20 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(window.location.search),
 }));
 
-vi.mock('framer-motion', () => ({
-  motion: new Proxy(
+vi.mock('framer-motion', () => {
+  const motionStub = new Proxy(
     {},
     {
       get:
         () =>
         ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
     }
-  ),
-}));
+  );
+  return {
+    motion: motionStub,
+    m: motionStub,
+  };
+});
 
 describe('verify-email token_hash flow (GOO-734)', () => {
   afterEach(() => {

@@ -49,14 +49,18 @@ function makeMotionComponent(tag: string) {
 // effect re-runs).
 const mockControls = { start: vi.fn() };
 
-vi.mock('framer-motion', () => ({
-  motion: new Proxy(
+vi.mock('framer-motion', () => {
+  const motionStub = new Proxy(
     {},
     { get: (_target, tag: string) => makeMotionComponent(tag) }
-  ),
-  AnimatePresence: ({ children }: React.PropsWithChildren) => <>{children}</>,
-  useAnimation: () => mockControls,
-}));
+  );
+  return {
+    motion: motionStub,
+    m: motionStub,
+    AnimatePresence: ({ children }: React.PropsWithChildren) => <>{children}</>,
+    useAnimation: () => mockControls,
+  };
+});
 
 // ---------------------------------------------------------------------------
 // Mock Radix Dialog so it renders its children without a Portal into document

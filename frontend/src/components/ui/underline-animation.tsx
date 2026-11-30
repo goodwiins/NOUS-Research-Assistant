@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  motion,
+  m,
   useAnimationControls,
   ValueAnimationTransition,
 } from 'framer-motion';
@@ -57,7 +57,7 @@ export function CenterUnderline({
   }, [underlineHeightRatio, underlinePaddingRatio]);
 
   return (
-    <motion.span
+    <m.span
       className={cn('relative inline-block cursor-pointer', className)}
       whileHover="visible"
       onClick={onClick}
@@ -65,7 +65,7 @@ export function CenterUnderline({
       {...props}
     >
       <span>{label}</span>
-      <motion.div
+      <m.div
         className="absolute left-1/2 bg-current -translate-x-1/2"
         style={{
           height: 'var(--underline-height)',
@@ -82,7 +82,7 @@ export function CenterUnderline({
           },
         }}
       />
-    </motion.span>
+    </m.span>
   );
 }
 
@@ -154,7 +154,7 @@ export function ComesInGoesOutUnderline({
   };
 
   return (
-    <motion.span
+    <m.span
       className={cn('relative inline-block cursor-pointer', className)}
       onHoverStart={animate}
       onClick={onClick}
@@ -162,7 +162,7 @@ export function ComesInGoesOutUnderline({
       {...props}
     >
       <span>{label}</span>
-      <motion.span
+      <m.span
         className={cn('absolute bg-current w-0', {
           'left-0': direction === 'left',
           'right-0': direction === 'right',
@@ -173,7 +173,7 @@ export function ComesInGoesOutUnderline({
         }}
         animate={controls}
       />
-    </motion.span>
+    </m.span>
   );
 }
 
@@ -245,7 +245,7 @@ export function GoesOutComesInUnderline({
   };
 
   return (
-    <motion.span
+    <m.span
       className={cn('relative inline-block cursor-pointer', className)}
       onHoverStart={animate}
       onClick={onClick}
@@ -254,7 +254,7 @@ export function GoesOutComesInUnderline({
     >
       <span className="sr-only">{label}</span>
       <span aria-hidden="true">{label}</span>
-      <motion.span
+      <m.span
         className={cn('absolute bg-current', {
           'left-0': direction === 'left',
           'right-0': direction === 'right',
@@ -267,6 +267,6 @@ export function GoesOutComesInUnderline({
         animate={controls}
         aria-hidden="true"
       />
-    </motion.span>
+    </m.span>
   );
 }

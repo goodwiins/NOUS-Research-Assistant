@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { AnimatePresence, m, useReducedMotion } from 'framer-motion';
 import { BookOpen, X } from 'lucide-react';
 import { IconButton } from '@/components/ui/icon-button';
 import { useIsMobile } from '@/hooks/use-mobile';
@@ -49,7 +49,7 @@ export function CitationPanel({
   return (
     <AnimatePresence>
       {isOpen && (
-        <motion.aside
+        <m.aside
           aria-label="Sources"
           initial={
             reduce
@@ -124,7 +124,7 @@ export function CitationPanel({
             diagnosticsTraceId={diagnosticsTraceId}
             activeCitationId={activeCitationId}
           />
-        </motion.aside>
+        </m.aside>
       )}
     </AnimatePresence>
   );

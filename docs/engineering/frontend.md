@@ -190,6 +190,24 @@ tests, `src/test`, comments, and the shared resolver's intentional development
 defaults are exempt. Endpoint and caller regression tests live in
 `src/utils/__tests__` and `src/services/__tests__/publicEndpoints.integration.test.ts`.
 
+## Animation
+
+- The app loads framer-motion through `<LazyMotion strict>` in
+  `frontend/app/providers.tsx`, which wraps every route. Its features load
+  asynchronously from `frontend/src/lib/motion-features.ts` (`domAnimation`),
+  so they stay out of each route's first-load chunk.
+- Components render `m.*` (`import { m } from 'framer-motion'`), never
+  `motion.*`. `AnimatePresence`, `useAnimation`, `useReducedMotion` and types
+  import as before.
+- `strict` throws in dev and tests when a `motion.*` component renders inside
+  `LazyMotion`. `src/test/motion/__tests__/lazyMotion.test.tsx` also fails on
+  any production import of `motion`.
+- A feature beyond `domAnimation` (`layout`, `layoutId`, drag) needs `domMax`.
+  Either update `src/lib/motion-features.ts` to export `domMax` for the whole
+  app, or wrap only that subtree in its own `<LazyMotion features={domMax}
+  strict>`, as `src/components/ui/agent-plan.tsx` does for its `layout`
+  animations.
+
 ## Toolchain
 
 - Node 24, `pnpm@10.18.2` (root `packageManager` + `.nvmrc`); root

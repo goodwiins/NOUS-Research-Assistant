@@ -38,14 +38,18 @@ function makeMotionComponent(tag: string) {
   };
 }
 
-vi.mock('framer-motion', () => ({
-  motion: new Proxy(
+vi.mock('framer-motion', () => {
+  const motionStub = new Proxy(
     {},
     { get: (_target, tag: string) => makeMotionComponent(tag) }
-  ),
-  AnimatePresence: ({ children }: React.PropsWithChildren) => <>{children}</>,
-  useAnimation: () => ({ start: vi.fn() }),
-}));
+  );
+  return {
+    motion: motionStub,
+    m: motionStub,
+    AnimatePresence: ({ children }: React.PropsWithChildren) => <>{children}</>,
+    useAnimation: () => ({ start: vi.fn() }),
+  };
+});
 
 vi.mock('@/components/ui/dialog', () => ({
   Dialog: ({ children, open }: { children: React.ReactNode; open: boolean }) =>
