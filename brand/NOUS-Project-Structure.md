@@ -210,11 +210,9 @@ Kubernetes manifests (`k8s/`), Terraform IaC (`terraform/`), Nginx reverse proxy
 | Type | Directory | Marker |
 |------|-----------|--------|
 | Unit | `tests/unit/` | `@unit` |
-| Integration | `tests/integration/` | `@integration` |
+| Backend unit, integration, contract, security | `backend/tests/` | `@unit`, `@integration` |
 | E2E | `tests/e2e/` | `@e2e` (Playwright) |
-| Contract | `tests/contract/` | API + WebSocket |
-| Performance | `tests/performance/` | `@performance` |
-| Security | `tests/security/` | Security scanning |
+| Performance | `tests/performance/load_test_scenarios.py` | Load scenarios for `scripts/deploy_performance_optimizations.sh` |
 | Load | `tests/load/` | Stress testing |
 | Factories | `tests/factories/` | Test data generation |
 
