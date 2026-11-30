@@ -5,6 +5,8 @@ import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import {
   m,
   AnimatePresence,
+  domMax,
+  LazyMotion,
   useAnimation,
   type Variants,
 } from 'framer-motion';
@@ -392,225 +394,229 @@ export function EnhancedNewChatDialog({
   }, [selectedAssistant, assistants, onSelectAssistant, onOpenChange]);
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <m.div variants={glassVariants} animate={controls} initial="hidden">
-        <DialogContent className="max-w-3xl max-h-[90vh] overflow-hidden bg-linear-to-br from-background/95 via-background/90 to-background/95 backdrop-blur-2xl border-border/20">
-          <m.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.3 }}
-            className="space-y-6"
-          >
-            {/* Header with gradient decoration */}
-            <DialogHeader className="text-center pb-4 border-b border-border/10">
-              <m.div
-                initial={{ scale: 0.9, opacity: 0 }}
-                animate={{ scale: 1, opacity: 1 }}
-                transition={{ type: 'spring', stiffness: 500 }}
-                className="inline-flex items-center justify-center p-3 rounded-2xl bg-linear-to-br from-orange-400 to-amber-500 text-white mb-4 mx-auto shadow-lg shadow-orange-500/25"
-              >
-                <Sparkles className="h-8 w-8" />
-              </m.div>
-              <DialogTitle className="text-3xl font-bold text-foreground">
-                Start a New Conversation
-              </DialogTitle>
-              <DialogDescription className="text-base mt-2">
-                Choose from our specialized AI assistants tailored to your needs
-              </DialogDescription>
-            </DialogHeader>
-
-            {/* Error state */}
-            <AnimatePresence>
-              {error && (
+    // `layout` animations need domMax; the app-wide LazyMotion loads only
+    // domAnimation, so this subtree loads the larger feature set itself.
+    <LazyMotion features={domMax} strict>
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <m.div variants={glassVariants} animate={controls} initial="hidden">
+          <DialogContent className="max-w-3xl max-h-[90vh] overflow-hidden bg-linear-to-br from-background/95 via-background/90 to-background/95 backdrop-blur-2xl border-border/20">
+            <m.div
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.3 }}
+              className="space-y-6"
+            >
+              {/* Header with gradient decoration */}
+              <DialogHeader className="text-center pb-4 border-b border-border/10">
                 <m.div
-                  initial={{ opacity: 0, y: -10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -10 }}
-                  className="flex items-center gap-2 p-3 rounded-lg bg-destructive/10 text-destructive border border-destructive/20"
+                  initial={{ scale: 0.9, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={{ type: 'spring', stiffness: 500 }}
+                  className="inline-flex items-center justify-center p-3 rounded-2xl bg-linear-to-br from-orange-400 to-amber-500 text-white mb-4 mx-auto shadow-lg shadow-orange-500/25"
                 >
-                  <AlertCircle className="h-4 w-4" />
-                  <span className="text-sm">{error}</span>
+                  <Sparkles className="h-8 w-8" />
                 </m.div>
-              )}
-            </AnimatePresence>
+                <DialogTitle className="text-3xl font-bold text-foreground">
+                  Start a New Conversation
+                </DialogTitle>
+                <DialogDescription className="text-base mt-2">
+                  Choose from our specialized AI assistants tailored to your needs
+                </DialogDescription>
+              </DialogHeader>
 
-            {/* Search and filters */}
-            <div className="space-y-4">
-              <m.div
-                initial={{ opacity: 0, x: -20 }}
-                animate={{ opacity: 1, x: 0 }}
-                transition={{ delay: 0.1 }}
-                className="relative"
-              >
-                <Search
-                  className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <Input
-                  placeholder="Search by name, capability, or category..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  aria-label="Search assistants"
-                  className="h-12 pl-12 pr-12 text-base bg-background/50 backdrop-blur-xs border-border/50 focus:border-orange-400/50 focus:ring-2 focus:ring-orange-400/20 transition-all duration-300"
-                />
-                {searchQuery && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setSearchQuery('')}
-                    aria-label="Clear search"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 h-8 w-8 p-0 hover:bg-muted/50"
+              {/* Error state */}
+              <AnimatePresence>
+                {error && (
+                  <m.div
+                    initial={{ opacity: 0, y: -10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -10 }}
+                    className="flex items-center gap-2 p-3 rounded-lg bg-destructive/10 text-destructive border border-destructive/20"
                   >
-                    ×
-                  </Button>
+                    <AlertCircle className="h-4 w-4" />
+                    <span className="text-sm">{error}</span>
+                  </m.div>
                 )}
-              </m.div>
+              </AnimatePresence>
 
-              {/* Category filters */}
-              {showCategories && categories.length > 0 && (
+              {/* Search and filters */}
+              <div className="space-y-4">
                 <m.div
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ delay: 0.2 }}
-                  className="flex items-center gap-2 overflow-x-auto pb-2 scrollbar-hide"
+                  initial={{ opacity: 0, x: -20 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  transition={{ delay: 0.1 }}
+                  className="relative"
                 >
-                  <Button
-                    variant={!selectedCategory ? 'default' : 'outline'}
-                    size="sm"
-                    onClick={() => setSelectedCategory(null)}
-                    className="whitespace-nowrap"
-                  >
-                    <Globe className="h-4 w-4 mr-1" />
-                    All
-                  </Button>
-                  {categories.map((category) => {
-                    const Icon = categoryIcons[category.id] || Sparkles;
-                    return (
-                      <Button
-                        key={category.id}
-                        variant={
-                          selectedCategory === category.id
-                            ? 'default'
-                            : 'outline'
-                        }
-                        size="sm"
-                        onClick={() => setSelectedCategory(category.id)}
-                        className="whitespace-nowrap"
-                      >
-                        <Icon className="h-4 w-4 mr-1" />
-                        {category.name}
-                      </Button>
-                    );
-                  })}
+                  <Search
+                    className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <Input
+                    placeholder="Search by name, capability, or category..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    aria-label="Search assistants"
+                    className="h-12 pl-12 pr-12 text-base bg-background/50 backdrop-blur-xs border-border/50 focus:border-orange-400/50 focus:ring-2 focus:ring-orange-400/20 transition-all duration-300"
+                  />
+                  {searchQuery && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setSearchQuery('')}
+                      aria-label="Clear search"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 h-8 w-8 p-0 hover:bg-muted/50"
+                    >
+                      ×
+                    </Button>
+                  )}
                 </m.div>
-              )}
 
-              {/* Recently used indicator */}
-              {recentlyUsed.length > 0 &&
-                searchQuery === '' &&
-                !selectedCategory && (
+                {/* Category filters */}
+                {showCategories && categories.length > 0 && (
+                  <m.div
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ delay: 0.2 }}
+                    className="flex items-center gap-2 overflow-x-auto pb-2 scrollbar-hide"
+                  >
+                    <Button
+                      variant={!selectedCategory ? 'default' : 'outline'}
+                      size="sm"
+                      onClick={() => setSelectedCategory(null)}
+                      className="whitespace-nowrap"
+                    >
+                      <Globe className="h-4 w-4 mr-1" />
+                      All
+                    </Button>
+                    {categories.map((category) => {
+                      const Icon = categoryIcons[category.id] || Sparkles;
+                      return (
+                        <Button
+                          key={category.id}
+                          variant={
+                            selectedCategory === category.id
+                              ? 'default'
+                              : 'outline'
+                          }
+                          size="sm"
+                          onClick={() => setSelectedCategory(category.id)}
+                          className="whitespace-nowrap"
+                        >
+                          <Icon className="h-4 w-4 mr-1" />
+                          {category.name}
+                        </Button>
+                      );
+                    })}
+                  </m.div>
+                )}
+
+                {/* Recently used indicator */}
+                {recentlyUsed.length > 0 &&
+                  searchQuery === '' &&
+                  !selectedCategory && (
+                    <m.div
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      transition={{ delay: 0.3 }}
+                      className="flex items-center gap-2 text-sm text-muted-foreground"
+                    >
+                      <Clock className="h-4 w-4" />
+                      Recently used assistants
+                    </m.div>
+                  )}
+              </div>
+
+              {/* Assistant grid */}
+              <div className="flex-1 overflow-y-auto pr-2 -mr-2 smooth-scrollbar max-h-[50vh]">
+                {isLoading ? (
                   <m.div
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
-                    transition={{ delay: 0.3 }}
-                    className="flex items-center gap-2 text-sm text-muted-foreground"
+                    className="flex flex-col items-center justify-center py-16"
                   >
-                    <Clock className="h-4 w-4" />
-                    Recently used assistants
+                    <Loader2 className="h-12 w-12 animate-spin text-orange-400 mb-4" />
+                    <p className="text-muted-foreground">Loading assistants...</p>
+                  </m.div>
+                ) : filteredAssistants.length === 0 ? (
+                  <m.div
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    className="text-center py-16"
+                  >
+                    <Bot className="h-16 w-16 text-muted-foreground mx-auto mb-4" />
+                    <p className="text-xl text-muted-foreground mb-2">
+                      No assistants found
+                    </p>
+                    <p className="text-sm text-muted-foreground">
+                      Try adjusting your search or filters
+                    </p>
+                  </m.div>
+                ) : (
+                  <m.div layout className="grid gap-4">
+                    <AnimatePresence mode="popLayout">
+                      {filteredAssistants.map((assistant, index) => (
+                        <m.div
+                          key={assistant.id}
+                          layout
+                          initial={{ opacity: 0, y: 20 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -20 }}
+                          transition={{
+                            delay: index * 0.05,
+                            type: 'spring',
+                            stiffness: 400,
+                            damping: 25,
+                          }}
+                        >
+                          <EnhancedAssistantCard
+                            assistant={assistant}
+                            isSelected={selectedAssistant === assistant.id}
+                            onSelect={() => handleSelectAssistant(assistant)}
+                            showMetrics={showTrending}
+                            variant="detailed"
+                          />
+                        </m.div>
+                      ))}
+                    </AnimatePresence>
                   </m.div>
                 )}
-            </div>
+              </div>
 
-            {/* Assistant grid */}
-            <div className="flex-1 overflow-y-auto pr-2 -mr-2 smooth-scrollbar max-h-[50vh]">
-              {isLoading ? (
-                <m.div
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  className="flex flex-col items-center justify-center py-16"
-                >
-                  <Loader2 className="h-12 w-12 animate-spin text-orange-400 mb-4" />
-                  <p className="text-muted-foreground">Loading assistants...</p>
-                </m.div>
-              ) : filteredAssistants.length === 0 ? (
-                <m.div
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  className="text-center py-16"
-                >
-                  <Bot className="h-16 w-16 text-muted-foreground mx-auto mb-4" />
-                  <p className="text-xl text-muted-foreground mb-2">
-                    No assistants found
-                  </p>
-                  <p className="text-sm text-muted-foreground">
-                    Try adjusting your search or filters
-                  </p>
-                </m.div>
-              ) : (
-                <m.div layout className="grid gap-4">
-                  <AnimatePresence mode="popLayout">
-                    {filteredAssistants.map((assistant, index) => (
-                      <m.div
-                        key={assistant.id}
-                        layout
-                        initial={{ opacity: 0, y: 20 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, y: -20 }}
-                        transition={{
-                          delay: index * 0.05,
-                          type: 'spring',
-                          stiffness: 400,
-                          damping: 25,
-                        }}
-                      >
-                        <EnhancedAssistantCard
-                          assistant={assistant}
-                          isSelected={selectedAssistant === assistant.id}
-                          onSelect={() => handleSelectAssistant(assistant)}
-                          showMetrics={showTrending}
-                          variant="detailed"
-                        />
-                      </m.div>
-                    ))}
-                  </AnimatePresence>
-                </m.div>
-              )}
-            </div>
-
-            {/* Action button */}
-            <m.div
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: 0.4 }}
-              className="pt-6 border-t border-border/10"
-            >
-              <Button
-                onClick={handleStartChat}
-                disabled={!selectedAssistant || isLoading}
-                size="lg"
-                className="w-full h-14 text-base font-semibold bg-linear-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white shadow-lg shadow-orange-500/25 transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed group"
+              {/* Action button */}
+              <m.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: 0.4 }}
+                className="pt-6 border-t border-border/10"
               >
-                {isLoading ? (
-                  <>
-                    <Loader2 className="h-5 w-5 animate-spin mr-2" />
-                    Loading...
-                  </>
-                ) : (
-                  <>
-                    Start Conversation
-                    <m.div
-                      animate={{ x: [0, 5, 0] }}
-                      transition={{ duration: 1.5, repeat: Infinity }}
-                    >
-                      <ChevronRight className="h-5 w-5 ml-2 group-hover:translate-x-1 transition-transform" />
-                    </m.div>
-                  </>
-                )}
-              </Button>
+                <Button
+                  onClick={handleStartChat}
+                  disabled={!selectedAssistant || isLoading}
+                  size="lg"
+                  className="w-full h-14 text-base font-semibold bg-linear-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white shadow-lg shadow-orange-500/25 transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed group"
+                >
+                  {isLoading ? (
+                    <>
+                      <Loader2 className="h-5 w-5 animate-spin mr-2" />
+                      Loading...
+                    </>
+                  ) : (
+                    <>
+                      Start Conversation
+                      <m.div
+                        animate={{ x: [0, 5, 0] }}
+                        transition={{ duration: 1.5, repeat: Infinity }}
+                      >
+                        <ChevronRight className="h-5 w-5 ml-2 group-hover:translate-x-1 transition-transform" />
+                      </m.div>
+                    </>
+                  )}
+                </Button>
+              </m.div>
             </m.div>
-          </m.div>
-        </DialogContent>
-      </m.div>
-    </Dialog>
+          </DialogContent>
+        </m.div>
+      </Dialog>
+    </LazyMotion>
   );
 }

@@ -48,6 +48,8 @@ vi.mock('framer-motion', () => {
     m: motionStub,
     AnimatePresence: ({ children }: React.PropsWithChildren) => <>{children}</>,
     useAnimation: () => ({ start: vi.fn() }),
+    LazyMotion: ({ children }: React.PropsWithChildren) => <>{children}</>,
+    domMax: {},
   };
 });
 

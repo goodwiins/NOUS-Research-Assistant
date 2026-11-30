@@ -195,7 +195,10 @@ defaults are exempt. Endpoint and caller regression tests live in
 - The app loads framer-motion through `<LazyMotion strict>` in
   `frontend/app/providers.tsx`, which wraps every route. Its features load
   asynchronously from `frontend/src/lib/motion-features.ts` (`domAnimation`),
-  so they stay out of each route's first-load chunk.
+  so they stay out of each route's first-load chunk. `MotionProvider` there
+  retries a failed load. If it still fails, it remounts the app with initial
+  animations blocked, so `m.*` elements render at their `animate` state
+  instead of staying at an `initial` style such as `opacity: 0`.
 - Components render `m.*` (`import { m } from 'framer-motion'`), never
   `motion.*`. `AnimatePresence`, `useAnimation`, `useReducedMotion` and types
   import as before.
@@ -205,8 +208,8 @@ defaults are exempt. Endpoint and caller regression tests live in
 - A feature beyond `domAnimation` (`layout`, `layoutId`, drag) needs `domMax`.
   Either update `src/lib/motion-features.ts` to export `domMax` for the whole
   app, or wrap only that subtree in its own `<LazyMotion features={domMax}
-  strict>`, as `src/components/ui/agent-plan.tsx` does for its `layout`
-  animations.
+  strict>`, as `src/components/ui/agent-plan.tsx`, `new-chat-dialog.tsx` and
+  `enhanced-new-chat-dialog.tsx` do for their `layout` animations.
 
 ## Toolchain
 

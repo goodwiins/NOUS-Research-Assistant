@@ -6,18 +6,70 @@ import '@/utils/artifactNavigation';
 // import { AnalyticsProvider } from '@/components/analytics/AnalyticsProvider';
 import { AuthProvider } from '@/hooks/useAuth';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { LazyMotion, type FeatureBundle } from 'framer-motion';
+import { AnimatePresence, LazyMotion, type FeatureBundle } from 'framer-motion';
 import { setAppQueryClient } from '@/lib/query-client';
 import { ThemeProvider } from 'next-themes';
 import React, { useState } from 'react';
 import { Toaster } from 'react-hot-toast';
 import { StatsigClientProvider } from './statsig-provider';
 
+const MAX_ATTEMPTS = 3;
+
 // Components render `m.*`; the animation features load asynchronously so
-// they stay out of every route's first-load chunk. `strict` throws in dev
-// and tests if a full `motion.*` component renders inside.
+// they stay out of every route's first-load chunk.
 const loadMotionFeatures = (): Promise<FeatureBundle> =>
   import('@/lib/motion-features').then((mod) => mod.default);
+
+interface MotionProviderProps {
+  children: React.ReactNode;
+  /** Replaces the feature import; tests use it to simulate a failed load. */
+  loadFeatures?: () => Promise<FeatureBundle>;
+}
+
+/**
+ * Loads framer-motion's features for every `m.*` component. `strict` throws
+ * in dev and tests if a full `motion.*` component renders inside.
+ *
+ * Without features an `m.*` element stays at its `initial` style, often
+ * `opacity: 0`. If the import still fails after retries, the children remount
+ * with initial animations blocked, so they render at their `animate` state
+ * instead of staying invisible.
+ */
+export function MotionProvider({
+  children,
+  loadFeatures = loadMotionFeatures,
+}: MotionProviderProps): React.JSX.Element {
+  const [unavailable, setUnavailable] = useState(false);
+  const [features] = useState(() => async (): Promise<FeatureBundle> => {
+    let lastError: unknown;
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      try {
+        return await loadFeatures();
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    console.error(
+      'Animation features failed to load; rendering without entry animations.',
+      lastError
+    );
+    setUnavailable(true);
+    // LazyMotion has no rejection handler: keep it waiting instead.
+    return new Promise<FeatureBundle>(() => {});
+  });
+
+  return (
+    <LazyMotion features={features} strict>
+      {unavailable ? (
+        <AnimatePresence initial={false}>
+          <React.Fragment key="motion-unavailable">{children}</React.Fragment>
+        </AnimatePresence>
+      ) : (
+        children
+      )}
+    </LazyMotion>
+  );
+}
 
 interface ProvidersProps {
   children: React.ReactNode;
@@ -54,9 +106,7 @@ export function Providers({ children }: ProvidersProps) {
       <QueryClientProvider client={queryClient}>
         <AuthProvider>
           <StatsigClientProvider>
-            <LazyMotion features={loadMotionFeatures} strict>
-              {children}
-            </LazyMotion>
+            <MotionProvider>{children}</MotionProvider>
             <Toaster
               position="top-right"
               toastOptions={{
