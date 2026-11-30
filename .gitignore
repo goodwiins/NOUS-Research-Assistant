@@ -242,6 +242,7 @@ browser-data/
 browser-temp/
 
 # Playwright and E2E test artifacts
+/.playwright-mcp/
 playwright/.brv/
 playwright-report/
 playwright-*-report/
@@ -289,6 +290,7 @@ backend/.langgraph_api/
 
 # Arxiv downloaded PDFs
 backend/data/arxiv/
+/scripts/data/arxiv/
 
 # Backend build/test artifacts
 backend/.build-timestamp
