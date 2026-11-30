@@ -192,7 +192,6 @@ ignore:
     - "frontend/app/visual-test/chat-mobile-controls/page.tsx"
     - "frontend/app/visual-test/response-renderer/page.tsx"
   routers:
-    - "backend/src/api/analytics/realtime.py"
     - "backend/src/api/arxiv/arxiv_bulk.py"
     - "backend/src/api/arxiv/arxiv_change_tracking.py"
     - "backend/src/api/arxiv/arxiv_extraction.py"

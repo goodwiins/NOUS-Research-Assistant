@@ -623,7 +623,9 @@ class UserBehaviorService:
                 SELECT
                     e.search_type,
                     COUNT(*) as count,
-                    AVG(e.response_time) as avg_response_time
+                    AVG(e.response_time) as avg_response_time,
+                    AVG(CASE WHEN e.clicked_results > 0 THEN 1.0 ELSE 0.0 END)
+                        as click_through_rate
                 FROM search_events e
                 JOIN search_sessions s ON e.session_id = s.id
                 WHERE s.organization_id = :org_id
@@ -840,7 +842,7 @@ class UserBehaviorService:
                         else 0
                     ),
                     "by_search_type": {
-                        st.search_type: float(st.avg_response_time or 0)  # Placeholder
+                        st.search_type: _measured(st.click_through_rate)
                         for st in search_types
                     },
                 },

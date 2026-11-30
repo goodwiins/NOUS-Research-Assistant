@@ -280,7 +280,8 @@ export interface paths {
         };
         /**
          * Get Thread Messages
-         * @description Get messages for a specific agent thread, verifying user ownership.
+         * @description Get messages for an agent thread the caller can read through the
+         *     workspace access funnel (owner, member, or public workspace).
          *
          *     With no query params this returns the full history (ascending) — unchanged.
          *     Pass ``limit`` to fetch the most recent N (and ``before`` to page older),
