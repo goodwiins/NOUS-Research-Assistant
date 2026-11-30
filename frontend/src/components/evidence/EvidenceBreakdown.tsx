@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useMemo } from 'react';
-import { m, AnimatePresence } from 'framer-motion';
+import { m } from 'framer-motion';
+import { AnimatePresence } from '@/lib/motion-fallback';
 import { ExternalLink, FileText, AlertTriangle } from 'lucide-react';
 import {
   Collapsible,

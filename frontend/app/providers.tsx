@@ -6,7 +6,8 @@ import '@/utils/artifactNavigation';
 // import { AnalyticsProvider } from '@/components/analytics/AnalyticsProvider';
 import { AuthProvider } from '@/hooks/useAuth';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { AnimatePresence, LazyMotion, type FeatureBundle } from 'framer-motion';
+import { LazyMotion, type FeatureBundle } from 'framer-motion';
+import { MotionUnavailable } from '@/lib/motion-fallback';
 import { setAppQueryClient } from '@/lib/query-client';
 import { ThemeProvider } from 'next-themes';
 import React, { useState } from 'react';
@@ -32,8 +33,10 @@ interface MotionProviderProps {
  *
  * Without features an `m.*` element stays at its `initial` style, often
  * `opacity: 0`. If the import still fails after retries, the children remount
- * with initial animations blocked, so they render at their `animate` state
- * instead of staying invisible.
+ * once under `MotionUnavailable`. Every `m.*` element, including those under
+ * `AnimatePresence` from `@/lib/motion-fallback` and those that mount later,
+ * then renders at its `animate` state instead of staying invisible. The
+ * remount resets client state, so it happens only on this failure path.
  */
 export function MotionProvider({
   children,
@@ -61,9 +64,7 @@ export function MotionProvider({
   return (
     <LazyMotion features={features} strict>
       {unavailable ? (
-        <AnimatePresence initial={false}>
-          <React.Fragment key="motion-unavailable">{children}</React.Fragment>
-        </AnimatePresence>
+        <MotionUnavailable key="motion-unavailable">{children}</MotionUnavailable>
       ) : (
         children
       )}

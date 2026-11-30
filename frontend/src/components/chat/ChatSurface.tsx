@@ -7,7 +7,8 @@ import {
   useState,
   type ReactElement,
 } from 'react';
-import { AnimatePresence, m } from 'framer-motion';
+import { m } from 'framer-motion';
+import { AnimatePresence } from '@/lib/motion-fallback';
 import toast from 'react-hot-toast';
 
 // ChatInput resolves through the barrel (not its own module path) — the

@@ -7,7 +7,8 @@
 
 import { useState, useCallback, useEffect } from 'react';
 import { useDropzone } from 'react-dropzone';
-import { m, AnimatePresence, MotionConfig } from 'framer-motion';
+import { m, MotionConfig } from 'framer-motion';
+import { AnimatePresence } from '@/lib/motion-fallback';
 import { v4 as uuidv4 } from 'uuid';
 import {
   Upload,

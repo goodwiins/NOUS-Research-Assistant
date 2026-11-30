@@ -1,6 +1,7 @@
 'use client';
 
-import { AnimatePresence, m, useReducedMotion } from 'framer-motion';
+import { m, useReducedMotion } from 'framer-motion';
+import { AnimatePresence } from '@/lib/motion-fallback';
 import React from 'react';
 
 import type { SlashCommand } from './slashCommands';
