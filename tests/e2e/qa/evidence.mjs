@@ -12,9 +12,19 @@ const STATUS_LABEL = { PASS: 'PASS', FAIL: 'FAILED', BLOCKED: 'BLOCKED (NOT RUN)
 function overall(report) {
   const summary = report.summary ?? {};
   if (summary.failed > 0) return 'FAILED';
+  if ((report.run?.configuration?.featureCoverage ?? []).some((entry) => entry.notRun)) return 'BLOCKED';
   if (summary.blocked > 0 || summary.skipped > 0 || summary.incomplete || !summary.selected) return 'BLOCKED';
   if (report.cleanup?.status !== 'complete') return 'BLOCKED';
   return 'PASS (assertions); visual confirmation pending';
+}
+
+function featureResult(entry, cases) {
+  if (entry.notRun) return `NOT RUN (${entry.notRun})`;
+  const statuses = entry.scenarios.map((id) => cases.find((item) => item.id === id)?.status);
+  if (statuses.includes('FAIL')) return 'FAILED';
+  if (statuses.includes(undefined)) return 'NOT RUN (scenario missing)';
+  if (statuses.every((status) => status === 'PASS')) return 'PASS';
+  return 'BLOCKED (NOT RUN)';
 }
 
 function cell(value) {
@@ -36,6 +46,7 @@ function displayDir(dir) {
 export function renderEvidenceReadme(report) {
   const run = report.run ?? {};
   const cases = report.cases ?? [];
+  const coverage = run.configuration?.featureCoverage ?? [];
   const features = run.configuration?.features?.length ? run.configuration.features.join(', ') : 'selected scenarios';
   const date = String(run.startedAt ?? '').slice(0, 10);
   const identity = run.observedIdentity?.backendSha
@@ -58,6 +69,15 @@ export function renderEvidenceReadme(report) {
     '',
     `Overall: ${overall(report)}. A PASS here is assertion-level only until the checkpoints below were viewed and the feature pass criteria confirmed by the operator (record that in the PR).`,
     '',
+    ...(coverage.length
+      ? [
+          '| Feature | Map status | Scenarios | Result |',
+          '| --- | --- | --- | --- |',
+          ...coverage.map((entry) =>
+            `| ${cell(entry.id)} | ${cell(entry.status)} | ${cell(entry.scenarios.join(', ') || 'none')} | ${featureResult(entry, cases)} |`),
+          '',
+        ]
+      : []),
     '| Scenario | Result | Reason |',
     '| --- | --- | --- |',
     ...cases.map((item) => `| ${cell(item.id)} | ${STATUS_LABEL[item.status] ?? cell(item.status)} | ${cell(item.reason ?? '')} |`),

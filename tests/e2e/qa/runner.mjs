@@ -4,6 +4,7 @@ import {
   CASE_STATUSES,
   REPORT_SCHEMA_VERSION,
   configForReport,
+  redactRun,
   redactText,
   redactValue,
   sanitizeError,
@@ -293,6 +294,8 @@ export function exitCodeForReport(report) {
   const summary = report?.summary ?? {};
   if (summary.failed > 0) return 1;
   if (summary.invalid || summary.blocked || summary.skipped || summary.incomplete || summary.selected === 0) return 2;
+  // A selected feature that is planned or maps no scenario was never verified.
+  if ((report?.run?.configuration?.featureCoverage ?? []).some((entry) => entry.notRun)) return 2;
   return 0;
 }
 
@@ -350,7 +353,7 @@ export async function runCampaign(config, options = {}) {
     // This branch intentionally returns before session setup. Apply the same
     // recursive redaction as the normal completion path so invalid selected
     // IDs and their diagnostic text cannot leak a configured secret.
-    report.run = redactValue(report.run, normalizedConfig.secrets ?? []);
+    report.run = redactRun(report.run, normalizedConfig.secrets ?? []);
     return report;
   }
 
@@ -534,6 +537,6 @@ export async function runCampaign(config, options = {}) {
   };
   report.run.modelTurns = modelTurns;
   report.run.finishedAt = nowIso(clock);
-  report.run = redactValue(report.run, normalizedConfig.secrets ?? []);
+  report.run = redactRun(report.run, normalizedConfig.secrets ?? []);
   return report;
 }

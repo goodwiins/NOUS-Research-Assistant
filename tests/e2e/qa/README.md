@@ -83,7 +83,15 @@ requests unless an operator invokes it after the deployment gate.
 `--features a,b` and `--changed-from <ref>` select scenarios through
 `docs/engineering/feature-map.yaml` (the suite becomes `all`). `--changed-from`
 diffs `<ref>...HEAD` plus untracked files against each feature's `owns`
-globs; when no mapped feature changed it exits 2, never a pass. `--list`
+globs; when no mapped feature changed it exits 2, never a pass. A selected
+feature whose map status is `planned` (even when it maps scenarios) or that
+maps no scenario is NOT RUN: the scenarios that exist still run, the JSON
+report records each feature under `run.configuration.featureCoverage`, the
+`--evidence-record` README marks it `NOT RUN (planned)` or
+`NOT RUN (no scenario)` in its per-feature table, and the run exits 2 even
+when every scenario passed (1 when one failed). When the selected features map
+no scenario at all it is a configuration error (exit 2) naming each feature
+NOT RUN. `--list`
 combined with either flag (or `--scenario`) prints only the selected
 scenarios, which is a dry run of the selection.
 
