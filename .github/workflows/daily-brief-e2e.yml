@@ -77,6 +77,8 @@ jobs:
         # The spec starts the fixture app with the repository's .venv Python.
         run: |
           python -m venv .venv
+          # A fresh 3.11 venv bundles pip 24.0; --build-constraint needs pip >= 25.3.
+          .venv/bin/python -m pip install pip==25.3
           .venv/bin/pip install --build-constraint backend/constraints-ci.txt -r backend/requirements-cpu-lock.txt -r backend/requirements-ci.txt
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
