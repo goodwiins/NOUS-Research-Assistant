@@ -159,8 +159,9 @@ def check_build(
         return True
     log(f"::error::{detail} after the {grace_seconds / 60:.0f} min rollout grace")
     log(
-        "::error::likely cause: the wave-1 migration Job (nous-dev-aws-migrate-*) "
-        "failed or is still running, so Argo CD did not start wave 2"
+        "::error::check in order: the wave-1 migration Job (nous-dev-aws-migrate-*) "
+        "failed or is still running, so Argo CD did not start wave 2; Argo CD has "
+        "not synced the values change; wave-2 pods crash-loop or cannot pull the image"
     )
     return False
 
