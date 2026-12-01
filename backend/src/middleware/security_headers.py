@@ -1,17 +1,16 @@
 """Security response headers (audit #10).
 
-The full ``APISecurityMiddleware`` in ``api_security.py`` is implemented but was
-never registered — so every backend response shipped with NO security headers
-(notably no ``X-Content-Type-Options: nosniff`` on document downloads served
-with an attacker-influenced ``Content-Type``). That middleware, however, also
-performs IP blocking, request-body validation and anomaly heuristics in its
-``dispatch``; registering it wholesale would be a large, risky behavioural
-change. This middleware does ONE thing — add the standard security headers to
-every response — with no request-handling side effects, so it is safe to wire
-into the app unconditionally.
+An earlier, broader security middleware was never registered — so every backend
+response shipped with NO security headers (notably no
+``X-Content-Type-Options: nosniff`` on document downloads served with an
+attacker-influenced ``Content-Type``). That middleware also performed IP
+blocking, request-body validation and anomaly heuristics; it has since been
+removed as dead code. This middleware does ONE thing — add the standard
+security headers to every response — with no request-handling side effects, so
+it is safe to wire into the app unconditionally.
 
-Differences from ``APISecurityMiddleware._add_security_headers``:
-  * ``script-src``/``style-src`` drop ``'unsafe-inline'``/``'unsafe-eval'`` —
+Header choices:
+  * ``script-src``/``style-src`` omit ``'unsafe-inline'``/``'unsafe-eval'`` —
     backend responses are JSON/files, never inline-script HTML.
   * Swagger/ReDoc/OpenAPI paths are exempted from CSP (their UI legitimately
     loads inline scripts + a CDN); they are DEBUG-only anyway.

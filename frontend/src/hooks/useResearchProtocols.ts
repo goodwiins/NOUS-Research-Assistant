@@ -204,9 +204,14 @@ export function useProtocolDeviations(
 export type DailyBriefProtocolSyncResult = 'synced' | 'stale';
 
 /**
- * Create the Daily Research Brief's question version and protocol draft (or
- * amendment) for a newly saved brief blueprint. Approval still belongs to an
- * independent assigned supervisor in ProtocolPanel.
+ * Sync the Daily Research Brief protocol with a newly saved brief blueprint.
+ * With no brief protocol yet, it creates a new question and the brief
+ * protocol. With an existing brief protocol, it creates a question version
+ * only when the trimmed question text changed, then an amendment on the
+ * current draft; it never creates a first draft there, and it throws when the
+ * draft or its question is missing. It returns `'stale'` when a newer save
+ * owns the brief. Approval still belongs to an independent assigned
+ * supervisor in ProtocolPanel.
  */
 export function useDailyBriefProtocolSync(
   projectId: string
@@ -216,7 +221,8 @@ export function useDailyBriefProtocolSync(
 ) => Promise<DailyBriefProtocolSyncResult> {
   const queryClient = useQueryClient();
   // A question created before a failed protocol call is reused on retry, so
-  // pressing Save again does not create a duplicate question record.
+  // pressing Save again does not create a duplicate question record. The
+  // reuse holds only while the same hook instance stays mounted.
   const unboundQuestion = useRef<{ text: string; versionId: string }>();
 
   return useCallback(
@@ -227,8 +233,9 @@ export function useDailyBriefProtocolSync(
           : '';
       const snapshot = dailyBriefProtocolSnapshot(parameters);
       // A newer save (for example in another tab) owns the brief once the
-      // project points at another blueprint. Each write below checks this
-      // first, so a save that loses the race writes nothing.
+      // project points at another blueprint. Each write below is preceded by
+      // this check as a separate request, so a question or question version
+      // created before a later check found the save stale stays in place.
       const isStale = async (): Promise<boolean> => {
         const project = (await getProject(projectId)) as {
           blueprint_id?: string | null;

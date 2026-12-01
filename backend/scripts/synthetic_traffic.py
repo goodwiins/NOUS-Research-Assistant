@@ -1029,7 +1029,12 @@ async def _main(args: argparse.Namespace) -> int:
     from src.core.database import AsyncSessionLocal
     from src.services.agent.observability import configure_langsmith
 
-    configure_langsmith()
+    # Dev hides run inputs/outputs because real users share the deployment.
+    # This process only ever drives the synthetic org (assert_safe_environment
+    # and _get_or_create_synth_user pin that), so its runs carry no user data,
+    # and the LangSmith online judges score nothing when I/O is hidden. Opt
+    # this process in explicitly; API pods and Celery keep the guard.
+    configure_langsmith(hide_io=False)
 
     # Field-level encryption must be initialized before any User write — the
     # User model encrypts first_name/last_name on insert. The app does this in

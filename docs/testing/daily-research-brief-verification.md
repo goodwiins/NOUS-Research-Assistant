@@ -547,3 +547,38 @@ preserved. Production scope, second-account owner-only checks, Safety,
 configured-model evaluation, controlled live create/start/export, live rollback
 and the remaining R8 methods/journey gates remain open. No live configuration,
 deployment or feature flag was changed by the refresh.
+
+## 2026-11-30 GOO-806 browser lifecycle amendment
+
+The `Browser → Next → FastAPI → PostgreSQL` row above (`NOT RUN`, "No CI job
+runs" the spec) is kept as written. Since then `/research-engine` redirects to
+`/projects`, and a run needs a protocol version approved by an independent
+supervisor (GOO-803), so the spec could not reach a run. GOO-806 rewrites
+`frontend/e2e/research-engine/daily-research-brief.spec.ts` for the current
+path: `/projects` → project → `?tab=workflow` → Daily Research Brief setup →
+save → `supervisor@example.test` approves the protocol draft in a second browser
+context → `Start run` → screening, extraction (with a page reload) and final
+review → Markdown, JSON and CSV downloads. `create_e2e_app` now also serves the
+real `/api/v1/projects` and research-engine `protocols` routers and seeds one
+project per scenario through the test-only `POST /api/v1/e2e/projects`.
+
+`frontend/playwright.daily-brief.config.ts` runs the spec with the Next
+environment from [Exact-source browser evidence](#exact-source-browser-evidence)
+on its own port with `reuseExistingServer: false`, and
+`.github/workflows/daily-brief-e2e.yml` runs it on pull requests that touch
+research-engine code. That workflow is not a required check.
+
+Local run on PostgreSQL 14.23, from `frontend/`:
+
+```bash
+ORCHESTRATION_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:54442/dbe2e \
+DAILY_RESEARCH_BRIEF_ENABLED=true CI=true \
+DAILY_BRIEF_NEXT_PORT=4442 DAILY_BRIEF_E2E_PORT=18442 \
+pnpm exec playwright test --config=playwright.daily-brief.config.ts --retries=0
+```
+
+| Check | Status | Evidence |
+| --- | --- | --- |
+| Browser lifecycle, all 10 scenarios | PASS | 10 passed, 0 failed, 0 skipped, with `--retries=0`, after merging `develop` at `4811048f4`. The 10 cover the full lifecycle with downloads and a reload at extraction review, a partial provider failure, a no-evidence brief, a verification failure, an override bound to the failed hash, a manual pause and reconnect, the 200-candidate review page, a stale review, a duplicate review, and cross-user denial. |
+| 200-candidate review page | PASS | The first run of this amendment, before the merge, failed in the screening stage with "fixed prompt instructions exceed the UTF-8 byte limit": the whole search `coverage` went into the screening prompt context. #2429 (GOO-838) summarizes that coverage, and the scenario now passes unchanged. |
+| `test_daily_research_brief_postgres.py` | PASS | 8 passed on the same database. |

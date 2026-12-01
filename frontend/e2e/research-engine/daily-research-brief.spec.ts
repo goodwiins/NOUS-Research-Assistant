@@ -1,4 +1,10 @@
-import { expect, test, type Browser, type Page } from '@playwright/test';
+import {
+  expect,
+  test,
+  type Browser,
+  type BrowserContext,
+  type Page,
+} from '@playwright/test';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -68,6 +74,57 @@ async function login(page: Page, email = 'owner@example.test'): Promise<void> {
   await expect(page).toHaveURL(/\/dashboard/);
 }
 
+async function signedInPage(
+  browser: Browser,
+  email: string
+): Promise<{ context: BrowserContext; page: Page }> {
+  const context = await browser.newContext({
+    baseURL: test.info().project.use.baseURL,
+  });
+  const page = await context.newPage();
+  await login(page, email);
+  return { context, page };
+}
+
+async function seedProject(page: Page, name: string): Promise<string> {
+  // The fixture seeds a canonical project with the workflow enabled, the
+  // owner as reviewer and supervisor@example.test as its supervisor.
+  return page.evaluate(async (projectName) => {
+    const response = await fetch('/api/v1/e2e/projects', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: projectName }),
+    });
+    if (!response.ok) throw new Error(`seed failed: ${response.status}`);
+    return ((await response.json()) as { project_id: string }).project_id;
+  }, name);
+}
+
+async function approveProtocolAsSupervisor(
+  browser: Browser,
+  projectId: string
+): Promise<void> {
+  const { context, page } = await signedInPage(
+    browser,
+    'supervisor@example.test'
+  );
+  try {
+    await page.goto(`/projects/${projectId}?tab=workflow`);
+    await expect(
+      page.getByRole('heading', { name: 'Supervisor approval' })
+    ).toBeVisible();
+    await page
+      .getByLabel('Approval reason')
+      .fill('Scope matches the controlled brief');
+    await page.getByRole('button', { name: 'Approve exact version' }).click();
+    await expect(
+      page.getByRole('heading', { name: 'Approved version 1' })
+    ).toBeVisible();
+  } finally {
+    await context.close();
+  }
+}
+
 async function startDailyBrief(
   page: Page,
   question: string,
@@ -75,19 +132,16 @@ async function startDailyBrief(
   options: { providerLabels?: string[]; resultsPerSource?: number } = {}
 ): Promise<string> {
   const projectName = `Daily Brief ${projectSuffix}`;
-  await page.goto('/research-engine');
-  await expect(
-    page.getByRole('heading', { name: 'Research engine' })
-  ).toBeVisible();
-  await page.getByRole('button', { name: 'New project' }).first().click();
+  const projectId = await seedProject(page, projectName);
+  await page.goto('/projects');
   await page
-    .getByPlaceholder('e.g., Transformer Architecture Survey')
-    .fill(projectName);
-  await page
-    .getByPlaceholder('Brief description of the research project')
-    .fill('Controlled PostgreSQL browser lifecycle');
-  await page.getByRole('button', { name: 'Create Project' }).click();
-  await page.getByRole('heading', { name: projectName }).click();
+    .getByRole('button')
+    .filter({ has: page.getByRole('heading', { name: projectName }) })
+    .getByRole('button', { name: 'Open workflow' })
+    .click();
+  await expect(page).toHaveURL(
+    new RegExp(`/projects/${projectId}\\?tab=workflow$`)
+  );
 
   await expect(
     page.getByRole('heading', { name: 'Choose a blueprint template' })
@@ -96,8 +150,10 @@ async function startDailyBrief(
     .getByRole('button')
     .filter({ hasText: 'Daily Research Brief' })
     .click();
-  await expect(page.getByLabel('Research question')).toBeVisible();
-  await page.getByLabel('Research question').fill(question);
+  // Before the first save the protocol panel has its own question field.
+  const briefQuestion = page.locator('#daily-brief-question');
+  await expect(briefQuestion).toBeVisible();
+  await briefQuestion.fill(question);
   await page
     .getByLabel('What to include')
     .fill('Controlled treatment outcomes\nPeer-reviewed evidence');
@@ -123,7 +179,25 @@ async function startDailyBrief(
   await page.getByLabel('Notes').fill('Playwright lifecycle certification');
   await page.getByRole('checkbox', { name: 'Confirm scope' }).click();
 
-  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  // Saving creates the brief's protocol draft; its author cannot approve it.
+  await expect(
+    page.getByText(
+      'An independent assigned supervisor must approve this exact draft version.'
+    )
+  ).toBeVisible();
+  const browser = page.context().browser();
+  if (!browser) throw new Error('The page has no browser');
+  await approveProtocolAsSupervisor(browser, projectId);
+
+  // The approval is another user's write: reload to read it, then confirm
+  // the saved scope again, as the owner would.
+  await page.reload();
+  await expect(
+    page.getByRole('heading', { name: 'Approved version 1' })
+  ).toBeVisible();
+  await expect(briefQuestion).toHaveValue(question);
+  await page.getByRole('checkbox', { name: 'Confirm scope' }).click();
   const start = page.getByRole('button', { name: 'Start run' });
   await expect(start).toBeEnabled();
   await start.click();
@@ -145,7 +219,8 @@ async function selectEveryDecision(
 
 async function approveAndResume(
   page: Page,
-  reviewKind: 'screening' | 'extraction' | 'final'
+  reviewKind: 'screening' | 'extraction' | 'final',
+  afterReload?: () => Promise<void>
 ): Promise<void> {
   const reviewResponse = page.waitForResponse(
     (response) =>
@@ -165,6 +240,7 @@ async function approveAndResume(
   await expect(
     page.getByRole('button', { name: 'Resume approved run' })
   ).toBeVisible();
+  await afterReload?.();
   await page.getByRole('button', { name: 'Resume approved run' }).click();
 }
 
@@ -187,12 +263,8 @@ async function assertDeniedRun(
   runId: string,
   email: string
 ): Promise<void> {
-  const context = await browser.newContext({
-    baseURL: 'http://localhost:3000',
-  });
-  const page = await context.newPage();
+  const { context, page } = await signedInPage(browser, email);
   try {
-    await login(page, email);
     const denied = page.waitForResponse(
       (response) =>
         response.url().includes(`/api/v1/research-engine/runs/${runId}`) &&
@@ -328,7 +400,27 @@ test.describe.serial('Daily Research Brief real lifecycle', () => {
       .nth(1)
       .getByLabel('Reason for rejection')
       .fill('Controlled mixed extraction decision');
-    await approveAndResume(page, 'extraction');
+    // The run stays paused at extraction review across the reload, and the
+    // decisions saved by the approval are selected again.
+    await approveAndResume(page, 'extraction', async () => {
+      await expect(
+        page.getByRole('heading', { name: 'Extraction review' })
+      ).toBeVisible();
+      await expect(extractionRows).toHaveCount(2);
+      await expect(
+        extractionRows
+          .nth(0)
+          .getByRole('radio', { name: 'accept', exact: true })
+      ).toBeChecked();
+      await expect(
+        extractionRows
+          .nth(1)
+          .getByRole('radio', { name: 'reject', exact: true })
+      ).toBeChecked();
+      await expect(
+        extractionRows.nth(1).getByLabel('Reason for rejection')
+      ).toHaveValue('Controlled mixed extraction decision');
+    });
 
     await expect(
       page.getByRole('heading', { name: 'Final review' })
@@ -478,9 +570,55 @@ test.describe.serial('Daily Research Brief real lifecycle', () => {
       deduplication: { before: number; after: number };
     };
     expect(coverage.partial).toBe(true);
+    // GOO-298 receipts keep the failed provider's attempt journal next to its
+    // outcome. Execution, attempt and page IDs and timestamps vary per run.
+    const timestamp = expect.any(String);
     expect(coverage.providers.crossref).toEqual({
       status: 'failed',
       error_type: 'TimeoutError',
+      completion: 'failed',
+      provider: 'crossref',
+      execution_id: expect.any(String),
+      attempt_id: expect.any(String),
+      started_at: timestamp,
+      completed_at: timestamp,
+      limit: 2,
+      requested_limit: 2,
+      returned: 0,
+      returned_count: 0,
+      imported_count: 0,
+      imported_source_ids: [],
+      unlinked_record_count: 0,
+      pages: [
+        {
+          attempt_id: expect.any(String),
+          page_id: expect.any(String),
+          page_index: 0,
+          page_status: 'failed',
+          record_keys: [],
+          imported_count: 0,
+          imported_source_ids: [],
+          unlinked_record_count: 0,
+          request: {
+            endpoint: '_E2EConnector',
+            method: 'GET',
+            params: {
+              max_results: 2,
+              query: 'What are the controlled treatment outcomes? [partial]',
+            },
+            requested_at: timestamp,
+          },
+          response: {
+            attempts: 1,
+            error_type: 'TimeoutError',
+            has_more: null,
+            parsed_count: 0,
+            received_at: timestamp,
+            request_attempts: [],
+            status_code: null,
+          },
+        },
+      ],
     });
     expect(coverage.deduplication).toEqual({ before: 2, after: 2 });
     expect(search.source_records).toHaveLength(2);

@@ -17,9 +17,9 @@ viewer roles with write policies and destructive retention/partition code in it.
 The legacy `migrations/` directory is gone. Fifteen unreferenced files were
 deleted on 2026-11-22 (GOO-681). The last five were deleted the same day
 (GOO-685): docs still told operators to `psql -f` them, but each failed even on
-a database Alembic built. The schema comes only from `alembic upgrade head`,
-which is also what the integration harness `tests/integration/run_tests.py`
-runs.
+a database Alembic built. The schema comes only from `alembic upgrade head`.
+The root integration harness that also ran it was deleted as dead code under
+GOO-528.
 
 ## What remains, and who uses it
 
