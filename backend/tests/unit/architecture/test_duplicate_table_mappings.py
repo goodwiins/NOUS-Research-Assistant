@@ -1,10 +1,10 @@
 """Freeze the set of tables mapped by more than one model class (audit D4).
 
-Owner decision: wontfix-with-guard. Two table names are each declared by two
-SQLAlchemy classes in different modules (legacy and newer model files that
-never merged). GOO-697 deleted the dead modules behind five more. Consolidating them is accepted design debt; a new duplicate
-``__tablename__`` is not, because two mappings of one table drift apart
-silently (columns, constraints, enum types).
+Owner decision: wontfix-with-guard. No table name is declared by two
+SQLAlchemy classes any more: GOO-697 and GOO-483 deleted the dead model
+modules behind the frozen duplicates. A new duplicate ``__tablename__`` is
+not allowed, because two mappings of one table drift apart silently
+(columns, constraints, enum types).
 
 ``FROZEN_DUPLICATES`` may only shrink.
 """
