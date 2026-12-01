@@ -62,7 +62,15 @@ COPY backend/requirements.txt backend/requirements-cpu-lock.txt ./
 # The CPU image and Linux CI use the same pinned runtime dependency set.
 RUN \
     pip install --upgrade pip wheel "setuptools<72" && \
-    if [ "$TORCH_CPU_ONLY" = "true" ]; then \
+    if [ "$TORCH_CPU_ONLY" = "true" ] && [ "$(uname -m)" = "aarch64" ]; then \
+        # requirements-cpu-lock.txt pins an x86_64 torch wheel; PyPI's aarch64
+        # torch pulls CUDA deps. Take torch from the CPU index, then the rest.
+        pip install -r requirements.txt && \
+        TV="$(python -c 'import torch; print(torch.__version__.split("+")[0])')" && \
+        pip install --force-reinstall --no-deps --index-url https://download.pytorch.org/whl/cpu "torch==${TV}" && \
+        pip freeze | grep -iE '^(nvidia-|cuda-|triton)' | cut -d= -f1 | xargs -r pip uninstall -y && \
+        python -c 'import torch; assert torch.version.cuda is None, torch.__version__'; \
+    elif [ "$TORCH_CPU_ONLY" = "true" ]; then \
         pip install -r requirements-cpu-lock.txt && \
         python -c 'import torch; assert torch.version.cuda is None, torch.__version__'; \
     else \
