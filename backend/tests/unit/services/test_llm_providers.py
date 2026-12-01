@@ -3,7 +3,7 @@
 import pytest
 
 # CI jobs that pytest-collect backend/tests/ but don't install respx
-# (resilience-tests, performance-tests) would error on collection without this.
+# (resilience-tests) would error on collection without this.
 pytest.importorskip("respx")
 
 from unittest.mock import AsyncMock, MagicMock, patch
