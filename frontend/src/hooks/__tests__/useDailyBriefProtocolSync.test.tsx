@@ -1,4 +1,4 @@
-import { renderHook } from '@testing-library/react';
+import { renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -119,20 +119,28 @@ describe('useDailyBriefProtocolSync', () => {
   });
 
   it('refreshes the protocol cache once after a successful sync', async () => {
+    let resolveProtocol: (value: never) => void = () => undefined;
     vi.mocked(researchProtocolService.listProtocols).mockResolvedValue([]);
     vi.mocked(researchProtocolService.createQuestion).mockResolvedValue({
       id: 'question-1',
       current_version_id: 'question-version-1',
     } as never);
-    vi.mocked(researchProtocolService.createProtocol).mockResolvedValue(
-      {} as never
+    vi.mocked(researchProtocolService.createProtocol).mockReturnValue(
+      new Promise((resolve) => {
+        resolveProtocol = resolve;
+      })
     );
     const { sync, invalidateQueries } = renderSync();
 
-    await expect(sync('blueprint-1', BRIEF_PARAMETERS)).resolves.toBe(
-      'synced'
+    const pending = sync('blueprint-1', BRIEF_PARAMETERS);
+    await waitFor(() =>
+      expect(researchProtocolService.createProtocol).toHaveBeenCalled()
     );
-    expect(researchProtocolService.createProtocol).toHaveBeenCalled();
+    // The refresh waits for the write, so it never refetches the old state.
+    expect(invalidateQueries).not.toHaveBeenCalled();
+
+    resolveProtocol({} as never);
+    await expect(pending).resolves.toBe('synced');
     expect(invalidateQueries).toHaveBeenCalledTimes(1);
     expect(invalidateQueries).toHaveBeenCalledWith({
       queryKey: ['project', 'project-1', 'protocols'],
@@ -143,14 +151,22 @@ describe('useDailyBriefProtocolSync', () => {
   });
 
   it('refreshes the protocol cache once after a sync that throws', async () => {
-    vi.mocked(researchProtocolService.listProtocols).mockRejectedValue(
-      new Error('Protocol service unavailable')
+    let rejectList: (reason: Error) => void = () => undefined;
+    vi.mocked(researchProtocolService.listProtocols).mockReturnValue(
+      new Promise((_resolve, reject) => {
+        rejectList = reject;
+      })
     );
     const { sync, invalidateQueries } = renderSync();
 
-    await expect(sync('blueprint-1', BRIEF_PARAMETERS)).rejects.toThrow(
-      'Protocol service unavailable'
+    const pending = sync('blueprint-1', BRIEF_PARAMETERS);
+    await waitFor(() =>
+      expect(researchProtocolService.listProtocols).toHaveBeenCalled()
     );
+    expect(invalidateQueries).not.toHaveBeenCalled();
+
+    rejectList(new Error('Protocol service unavailable'));
+    await expect(pending).rejects.toThrow('Protocol service unavailable');
     expect(invalidateQueries).toHaveBeenCalledTimes(1);
     expect(invalidateQueries).toHaveBeenCalledWith({
       queryKey: ['project', 'project-1', 'protocols'],
@@ -194,9 +210,7 @@ describe('useDailyBriefProtocolSync', () => {
     );
     const { sync } = renderSync();
 
-    await expect(sync('blueprint-1', BRIEF_PARAMETERS)).resolves.toBe(
-      'synced'
-    );
+    await expect(sync('blueprint-1', BRIEF_PARAMETERS)).resolves.toBe('synced');
     expect(researchProtocolService.createProtocolVersion).toHaveBeenCalledWith(
       'protocol-1',
       expect.objectContaining({
