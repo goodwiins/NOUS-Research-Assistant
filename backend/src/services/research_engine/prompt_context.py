@@ -63,6 +63,26 @@ class PromptContextBuilder:
         "synthesize": "extract",
         "verify": "synthesize",
     }
+    _SEARCH_COVERAGE_KEYS: ClassVar[tuple[str, ...]] = (
+        "partial",
+        "exhaustive",
+        "deduplication",
+        "requested_sources",
+        "aliases",
+        "strategy_version",
+    )
+    _SEARCH_PROVIDER_KEYS: ClassVar[tuple[str, ...]] = (
+        "provider",
+        "status",
+        "completion",
+        "requested_limit",
+        "returned_count",
+        "returned",
+        "limit",
+        "imported_count",
+        "unlinked_record_count",
+        "error_type",
+    )
     _UPSTREAM_KEYS: ClassVar[dict[str, tuple[str, ...]]] = {
         "search": (
             "contract_version",
@@ -154,6 +174,8 @@ class PromptContextBuilder:
             value = upstream_envelope[key]
             if key == "processing_coverage":
                 upstream[key] = cls._processing_coverage_summary(value)
+            elif key == "coverage":
+                upstream[key] = cls._search_coverage_summary(value)
             elif key == "diagnostics":
                 upstream[key] = cls._reason_counts(value)
             else:
@@ -225,6 +247,47 @@ class PromptContextBuilder:
                 coverage.get("omitted")
             )
             summary[str(stage_key)] = projected
+        return summary
+
+    @classmethod
+    def _search_coverage_summary(cls, value: Any) -> dict[str, Any]:
+        """Project search coverage to statuses and counts, without per-record lists."""
+
+        if not isinstance(value, Mapping):
+            return {}
+        summary: dict[str, Any] = {
+            key: copy.deepcopy(value[key])
+            for key in cls._SEARCH_COVERAGE_KEYS
+            if key in value
+        }
+        providers = value.get("providers")
+        if isinstance(providers, Mapping):
+            projected_providers: dict[str, Any] = {}
+            for provider_key in sorted(providers, key=str):
+                receipt = providers[provider_key]
+                if not isinstance(receipt, Mapping):
+                    continue
+                projected: dict[str, Any] = {
+                    key: copy.deepcopy(receipt[key])
+                    for key in cls._SEARCH_PROVIDER_KEYS
+                    if key in receipt
+                }
+                pages = receipt.get("pages")
+                if isinstance(pages, list):
+                    projected["page_count"] = len(pages)
+                    status_counts: dict[str, int] = {}
+                    for page in pages:
+                        if not isinstance(page, Mapping):
+                            continue
+                        status = page.get("page_status")
+                        if isinstance(status, str) and status:
+                            status_counts[status] = status_counts.get(status, 0) + 1
+                    projected["page_status_counts"] = {
+                        status: status_counts[status]
+                        for status in sorted(status_counts)
+                    }
+                projected_providers[str(provider_key)] = projected
+            summary["providers"] = projected_providers
         return summary
 
     @staticmethod
