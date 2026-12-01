@@ -65,8 +65,12 @@ Tune the phrase list, marker, and word floor at the top of `check_dir_docs.py`.
 - **pre-commit**: the local `dir-docs` hook in `.pre-commit-config.yaml` checks
   staged `README.md` / `doc.md` files.
 - **Make**: `make docs-lint` and `make docs-scaffold DIR=...`.
-- `check_doc_snippets.py` runs only through `make docs-snippets` (or by hand);
-  it is not wired into CI or pre-commit yet.
+- **CI (snippets)**: the `Doc snippet syntax (report-only)` step of the
+  `lightweight-checks` job in `.github/workflows/test-pipeline.yml` runs
+  `check_doc_snippets.py` on the changed Markdown files of a PR and on all
+  in-scope docs on pushes. It is report-only: no `--strict`, and the step
+  never fails the job. Locally, use `make docs-snippets` (or run it by hand);
+  it is not in pre-commit.
 
 ## Why this exists
 
