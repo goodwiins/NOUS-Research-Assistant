@@ -399,7 +399,8 @@ async def test_drain_bounds_slow_cancellation_cleanup(
 
 
 # ---------------------------------------------------------------------------
-# Test 8 — an explicit "remember that ..." request is never dropped by the cap
+# Test 8 — an explicit "remember that ..." request uses the reserve past the
+# cap, up to a hard ceiling
 # ---------------------------------------------------------------------------
 
 
@@ -452,6 +453,61 @@ async def test_cap_full_still_dispatches_explicit_memory_request() -> None:
             assert any("thread-exp-3" in t.get_name() for t in _BACKGROUND_TASKS)
             assert "remember that I prefer PyTorch" in saved_queries
             dropped.assert_not_called()
+        finally:
+            release.set()
+            await asyncio.gather(*list(_BACKGROUND_TASKS), return_exceptions=True)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_explicit_memory_requests_stop_at_hard_ceiling(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Explicit requests alone never grow the set past cap + reserve."""
+    release = asyncio.Event()
+    store = MagicMock()
+
+    async def blocking_save(*args, **kwargs) -> None:  # type: ignore[misc]
+        await release.wait()
+
+    dropped = MagicMock()
+    caplog.set_level(logging.WARNING, logger=_NODES_LOGGER)
+    with (
+        patch("src.services.agent._nodes_memory._MAX_IN_FLIGHT_PERSISTS", 2),
+        patch("src.services.agent._nodes_memory._EXPLICIT_PERSIST_RESERVE", 2),
+        patch(
+            "src.services.agent.memory.get_memory_store",
+            new=AsyncMock(return_value=store),
+        ),
+        patch("src.services.agent.memory.save_memory", new=blocking_save),
+        patch("src.services.agent.iteration_ledger.write_iteration"),
+        patch(_DROPPED_HELPER, new=dropped),
+    ):
+        try:
+            for i in range(7):
+                result = await memory_save_node(
+                    _explicit_memory_state(), _config(f"thread-ceil-{i}")
+                )
+                assert result == {}
+                assert len(_BACKGROUND_TASKS) <= 4
+
+            assert len(_BACKGROUND_TASKS) == 4
+            assert dropped.call_count == 3
+            assert all(c.args == ("cap_full",) for c in dropped.call_args_list)
+            drop_logs = [
+                r.getMessage()
+                for r in caplog.records
+                if r.getMessage().startswith("Memory persist dropped")
+            ]
+            assert len(drop_logs) == 3
+            assert all("thread-ceil-" in m for m in drop_logs)
+            assert all("PyTorch" not in m for m in drop_logs)
+
+            # The reserve is for explicit requests only: an implicit write
+            # is dropped at the plain cap.
+            await memory_save_node(_tool_bearing_state(), _config("thread-ceil-x"))
+            assert len(_BACKGROUND_TASKS) == 4
+            assert dropped.call_count == 4
         finally:
             release.set()
             await asyncio.gather(*list(_BACKGROUND_TASKS), return_exceptions=True)
