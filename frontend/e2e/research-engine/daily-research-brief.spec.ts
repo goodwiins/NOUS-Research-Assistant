@@ -517,6 +517,9 @@ test.describe.serial('Daily Research Brief real lifecycle', () => {
         browserDownload,
       ]);
       expect(completedDownload.status()).toBe(200);
+      expect(downloadedFile.suggestedFilename()).toMatch(
+        { markdown: /\.md$/, json: /\.json$/, csv: /\.csv$/ }[format]
+      );
       const downloadedPath = await downloadedFile.path();
       expect(downloadedPath).not.toBeNull();
       const body = await readFile(downloadedPath!, 'utf8');
