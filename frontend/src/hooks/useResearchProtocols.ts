@@ -29,6 +29,7 @@ import {
   DAILY_BRIEF_AMENDMENT_REASON,
   DAILY_BRIEF_PROTOCOL_NAME,
   dailyBriefProtocolSnapshot,
+  findDailyBriefProtocol,
 } from '@/utils/dailyBriefProtocol';
 
 export const researchProtocolKeys = {
@@ -206,13 +207,16 @@ export type DailyBriefProtocolSyncResult = 'synced' | 'stale';
 /**
  * Create the Daily Research Brief's question version and protocol draft (or
  * amendment) for a newly saved brief blueprint. Approval still belongs to an
- * independent assigned supervisor in ProtocolPanel.
+ * independent assigned supervisor in ProtocolPanel. `previousBlueprintId` is
+ * the brief blueprint saved before this save: a brief saved before the fixed
+ * protocol name existed amends the protocol bound to it.
  */
 export function useDailyBriefProtocolSync(
   projectId: string
 ): (
   blueprintId: string,
-  parameters: Record<string, unknown>
+  parameters: Record<string, unknown>,
+  previousBlueprintId?: string
 ) => Promise<DailyBriefProtocolSyncResult> {
   const queryClient = useQueryClient();
   // A question created before a failed protocol call is reused on retry, so
@@ -220,7 +224,7 @@ export function useDailyBriefProtocolSync(
   const unboundQuestion = useRef<{ text: string; versionId: string }>();
 
   return useCallback(
-    async (blueprintId, parameters) => {
+    async (blueprintId, parameters, previousBlueprintId) => {
       const questionText =
         typeof parameters.research_question === 'string'
           ? parameters.research_question.trim()
@@ -238,9 +242,12 @@ export function useDailyBriefProtocolSync(
       try {
         const protocols =
           await researchProtocolService.listProtocols(projectId);
-        const brief = protocols.find(
-          (candidate) => candidate.name === DAILY_BRIEF_PROTOCOL_NAME
-        );
+        // A legacy protocol is bound to the brief saved before this one, or,
+        // when an earlier attempt's amendment committed but its response was
+        // lost, already to this blueprint.
+        const brief =
+          findDailyBriefProtocol(protocols, previousBlueprintId) ??
+          findDailyBriefProtocol(protocols, blueprintId);
 
         if (!brief) {
           let questionVersionId =
@@ -275,6 +282,9 @@ export function useDailyBriefProtocolSync(
         if (!draftId || !draft) {
           throw new Error('The brief protocol has no draft version.');
         }
+        // Only a sync for this blueprint binds a draft to it, and the draft
+        // was built from the same saved setup, so it is already in place.
+        if (draft.blueprint_id === blueprintId) return 'synced';
         const questions =
           await researchProtocolService.listQuestions(projectId);
         const question = questions.find(
@@ -287,8 +297,20 @@ export function useDailyBriefProtocolSync(
         if (!question) {
           throw new Error('The brief protocol question was not found.');
         }
-        let questionVersionId = question.current_version_id;
-        if (question.current_version.question !== questionText) {
+        // Reuse the question version behind the draft when its text matches,
+        // else the current one (a retry after its question version was
+        // created); write a new version only when neither matches.
+        const draftQuestion = (question.versions ?? []).find(
+          (version) => version.id === draft.question_version_id
+        );
+        let questionVersionId =
+          draftQuestion?.question === questionText
+            ? draftQuestion.id
+            : question.current_version_id;
+        if (
+          draftQuestion?.question !== questionText &&
+          question.current_version.question !== questionText
+        ) {
           if (await isStale()) return 'stale';
           const updated = await researchProtocolService.createQuestionVersion(
             question.id,

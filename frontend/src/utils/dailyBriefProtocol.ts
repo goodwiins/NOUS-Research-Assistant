@@ -8,6 +8,38 @@ export const DAILY_BRIEF_PROTOCOL_NAME = 'Daily Research Brief protocol';
 export const DAILY_BRIEF_AMENDMENT_REASON =
   'Daily Research Brief setup changed and was saved again.';
 
+/** The protocol fields the brief lookup reads, from a list or query result. */
+export interface DailyBriefProtocolCandidate {
+  name: string;
+  current_approved_version_id?: string | null;
+  current_draft_version_id?: string | null;
+  versions?: ReadonlyArray<{ id: string; blueprint_id: string }> | null;
+}
+
+/**
+ * Find the Daily Research Brief's protocol: the record with the fixed name,
+ * else (for a brief saved before the fixed name existed) the first protocol
+ * whose approved version or draft is bound to the brief's saved blueprint.
+ * Without a blueprint only the name matches.
+ */
+export function findDailyBriefProtocol<T extends DailyBriefProtocolCandidate>(
+  protocols: readonly T[],
+  blueprintId?: string | null
+): T | undefined {
+  const named = protocols.find(
+    (candidate) => candidate.name === DAILY_BRIEF_PROTOCOL_NAME
+  );
+  if (named || !blueprintId) return named;
+  return protocols.find((candidate) =>
+    (candidate.versions ?? []).some(
+      (version) =>
+        version.blueprint_id === blueprintId &&
+        (version.id === candidate.current_approved_version_id ||
+          version.id === candidate.current_draft_version_id)
+    )
+  );
+}
+
 function stringList(value: unknown): string[] {
   return Array.isArray(value)
     ? value.filter((item): item is string => typeof item === 'string')

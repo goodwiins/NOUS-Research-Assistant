@@ -667,6 +667,55 @@ describe('ProtocolPanel', () => {
     );
   });
 
+  it('keeps a legacy draft bound to the brief blueprint under another protocol name', () => {
+    arrange(false);
+    // The legacy protocol has a draft bound to the brief, never approved.
+    const legacyDraft = {
+      ...draftVersion,
+      parent_version_id: null,
+      version: 1,
+      can_approve: false,
+    };
+    vi.mocked(useResearchProtocols).mockReturnValue({
+      data: [
+        {
+          id: 'protocol-1',
+          project_id: 'collection-1',
+          name: 'Research protocol',
+          current_draft_version_id: legacyDraft.id,
+          current_approved_version_id: null,
+          versions: [legacyDraft],
+          can_edit: true,
+          can_manage: true,
+          can_approve: false,
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-02T00:00:00Z',
+        },
+      ],
+      isLoading: false,
+      error: null,
+    } as ReturnType<typeof useResearchProtocols>);
+    const onApprovedVersionChange = vi.fn();
+    render(
+      <ProtocolPanel
+        projectId="collection-1"
+        blueprintId="blueprint-1"
+        dailyBrief
+        readOnly={false}
+        onApprovedVersionChange={onApprovedVersionChange}
+      />
+    );
+
+    expect(
+      screen.queryByText(/No protocol exists for this brief yet/)
+    ).not.toBeInTheDocument();
+    expect(screen.getByText('Protocol history')).toBeInTheDocument();
+    expect(
+      screen.getByText(/created from the Daily Research Brief setup/)
+    ).toBeInTheDocument();
+    expect(onApprovedVersionChange).toHaveBeenLastCalledWith(undefined);
+  });
+
   it('prefers the Daily Research Brief protocol over a legacy protocol bound to the same blueprint', () => {
     const briefDraft = {
       ...initialVersion,
