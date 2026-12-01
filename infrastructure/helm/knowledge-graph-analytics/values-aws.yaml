@@ -62,9 +62,9 @@ backend:
     # 267685730035 = terraform output account_id; repos pushed to ECR in Task 2.
     # Immutable source tag and ECR digest for the AWS image build.
     repository: "267685730035.dkr.ecr.us-east-1.amazonaws.com/nous/backend"
-    tag: "6b8ebe6110018fbec761387174cd1d6cd4a439e2"
-    digest: "sha256:5278805b6e36d0ba301613bf10c2cc5f81c10ed3661f98e3a9dd8d25fa0f98b1"
-    sourceSha: "6b8ebe6110018fbec761387174cd1d6cd4a439e2"
+    tag: "14f0e497e541e1d24370f37d9bff81c38b7b7b94"
+    digest: "sha256:49184a87d6ecc5cf2758903494882718c683428eb53a5298a7f2ddbce4f43ed7"
+    sourceSha: "14f0e497e541e1d24370f37d9bff81c38b7b7b94"
     pullPolicy: IfNotPresent
   service:
     type: ClusterIP
