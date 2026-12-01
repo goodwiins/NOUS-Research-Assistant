@@ -674,6 +674,155 @@ describe('BlueprintEditor Daily Research Brief protocol flow', () => {
     expect(researchProtocolService.createProtocol).not.toHaveBeenCalled();
   });
 
+  it('amends the legacy protocol bound to the saved brief on re-save', async () => {
+    // Saved and approved before the fixed protocol name existed.
+    const legacyProtocol = {
+      ...BRIEF_PROTOCOL,
+      id: 'protocol-legacy',
+      name: 'Research protocol',
+      current_approved_version_id: 'protocol-version-1',
+    };
+    vi.mocked(createBlueprint).mockResolvedValue(
+      savedBriefResponse('blueprint-2')
+    );
+    vi.mocked(researchProtocolService.listProtocols).mockResolvedValue([
+      legacyProtocol as never,
+    ]);
+    vi.mocked(researchProtocolService.listQuestions).mockResolvedValue([
+      questionRecord('What changed?'),
+    ]);
+    vi.mocked(researchProtocolService.createProtocolVersion).mockResolvedValue(
+      legacyProtocol as never
+    );
+
+    renderEditor();
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+
+    await waitFor(() =>
+      expect(researchProtocolService.createProtocolVersion).toHaveBeenCalled()
+    );
+    expect(researchProtocolService.createProtocolVersion).toHaveBeenCalledTimes(
+      1
+    );
+    expect(researchProtocolService.createProtocolVersion).toHaveBeenCalledWith(
+      'protocol-legacy',
+      {
+        question_version_id: 'question-version-1',
+        blueprint_id: 'blueprint-2',
+        snapshot: EXPECTED_SNAPSHOT,
+        parent_version_id: 'protocol-version-1',
+        amendment_reason:
+          'Daily Research Brief setup changed and was saved again.',
+      }
+    );
+    expect(researchProtocolService.createQuestion).not.toHaveBeenCalled();
+    expect(
+      researchProtocolService.createQuestionVersion
+    ).not.toHaveBeenCalled();
+    expect(researchProtocolService.createProtocol).not.toHaveBeenCalled();
+  });
+
+  it('creates the brief protocol on re-save when the only protocol is bound to another blueprint', async () => {
+    const otherProtocol = {
+      ...BRIEF_PROTOCOL,
+      id: 'protocol-other',
+      name: 'Research protocol',
+      current_approved_version_id: 'protocol-version-1',
+      versions: [
+        {
+          ...BRIEF_PROTOCOL.versions[0],
+          blueprint_id: 'blueprint-other',
+        },
+      ],
+    };
+    vi.mocked(createBlueprint).mockResolvedValue(
+      savedBriefResponse('blueprint-2')
+    );
+    vi.mocked(researchProtocolService.listProtocols).mockResolvedValue([
+      otherProtocol as never,
+    ]);
+    vi.mocked(researchProtocolService.createQuestion).mockResolvedValue(
+      questionRecord('What changed?', 'question-version-new')
+    );
+    vi.mocked(researchProtocolService.createProtocol).mockResolvedValue(
+      BRIEF_PROTOCOL as never
+    );
+
+    renderEditor();
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+
+    await waitFor(() =>
+      expect(researchProtocolService.createProtocol).toHaveBeenCalled()
+    );
+    expect(researchProtocolService.createQuestion).toHaveBeenCalledWith(
+      'project-1',
+      { question: 'What changed?', framework: {} }
+    );
+    expect(researchProtocolService.createProtocol).toHaveBeenCalledWith(
+      'project-1',
+      {
+        name: 'Daily Research Brief protocol',
+        question_version_id: 'question-version-new',
+        blueprint_id: 'blueprint-2',
+        snapshot: EXPECTED_SNAPSHOT,
+      }
+    );
+    expect(
+      researchProtocolService.createProtocolVersion
+    ).not.toHaveBeenCalled();
+  });
+
+  it('retries the legacy protocol amendment against the brief saved before Save', async () => {
+    const legacyProtocol = {
+      ...BRIEF_PROTOCOL,
+      id: 'protocol-legacy',
+      name: 'Research protocol',
+      current_approved_version_id: 'protocol-version-1',
+    };
+    vi.mocked(createBlueprint).mockResolvedValue(
+      savedBriefResponse('blueprint-2')
+    );
+    vi.mocked(researchProtocolService.listProtocols).mockResolvedValue([
+      legacyProtocol as never,
+    ]);
+    vi.mocked(researchProtocolService.listQuestions).mockResolvedValue([
+      questionRecord('What changed?'),
+    ]);
+    vi.mocked(researchProtocolService.createProtocolVersion)
+      .mockRejectedValueOnce(
+        new APIErrorClass({
+          message: 'Protocol service unavailable',
+          status_code: 503,
+          type: 'http_error',
+        })
+      )
+      .mockResolvedValueOnce(legacyProtocol as never);
+
+    renderEditor();
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Protocol service unavailable'
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() =>
+      expect(
+        researchProtocolService.createProtocolVersion
+      ).toHaveBeenCalledTimes(2)
+    );
+    expect(
+      vi.mocked(researchProtocolService.createProtocolVersion).mock.calls[1]
+    ).toEqual([
+      'protocol-legacy',
+      expect.objectContaining({
+        blueprint_id: 'blueprint-2',
+        parent_version_id: 'protocol-version-1',
+      }),
+    ]);
+    expect(researchProtocolService.createQuestion).not.toHaveBeenCalled();
+    expect(researchProtocolService.createProtocol).not.toHaveBeenCalled();
+  });
+
   it('leaves the protocol draft alone when another tab saved a newer brief during Save', async () => {
     vi.mocked(createBlueprint).mockResolvedValue(
       savedBriefResponse('blueprint-2')

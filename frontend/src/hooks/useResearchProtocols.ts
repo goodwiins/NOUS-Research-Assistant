@@ -29,6 +29,7 @@ import {
   DAILY_BRIEF_AMENDMENT_REASON,
   DAILY_BRIEF_PROTOCOL_NAME,
   dailyBriefProtocolSnapshot,
+  findDailyBriefProtocol,
 } from '@/utils/dailyBriefProtocol';
 
 export const researchProtocolKeys = {
@@ -206,13 +207,16 @@ export type DailyBriefProtocolSyncResult = 'synced' | 'stale';
 /**
  * Create the Daily Research Brief's question version and protocol draft (or
  * amendment) for a newly saved brief blueprint. Approval still belongs to an
- * independent assigned supervisor in ProtocolPanel.
+ * independent assigned supervisor in ProtocolPanel. `previousBlueprintId` is
+ * the brief blueprint saved before this save: a brief saved before the fixed
+ * protocol name existed amends the protocol bound to it.
  */
 export function useDailyBriefProtocolSync(
   projectId: string
 ): (
   blueprintId: string,
-  parameters: Record<string, unknown>
+  parameters: Record<string, unknown>,
+  previousBlueprintId?: string
 ) => Promise<DailyBriefProtocolSyncResult> {
   const queryClient = useQueryClient();
   // A question created before a failed protocol call is reused on retry, so
@@ -220,7 +224,7 @@ export function useDailyBriefProtocolSync(
   const unboundQuestion = useRef<{ text: string; versionId: string }>();
 
   return useCallback(
-    async (blueprintId, parameters) => {
+    async (blueprintId, parameters, previousBlueprintId) => {
       const questionText =
         typeof parameters.research_question === 'string'
           ? parameters.research_question.trim()
@@ -238,9 +242,7 @@ export function useDailyBriefProtocolSync(
       try {
         const protocols =
           await researchProtocolService.listProtocols(projectId);
-        const brief = protocols.find(
-          (candidate) => candidate.name === DAILY_BRIEF_PROTOCOL_NAME
-        );
+        const brief = findDailyBriefProtocol(protocols, previousBlueprintId);
 
         if (!brief) {
           let questionVersionId =

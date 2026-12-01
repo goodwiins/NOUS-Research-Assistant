@@ -17,7 +17,7 @@ import type {
   ResearchQuestionResponse,
 } from '@/services/researchProtocolService';
 import { useAuthStore } from '@/stores/authStore';
-import { DAILY_BRIEF_PROTOCOL_NAME } from '@/utils/dailyBriefProtocol';
+import { findDailyBriefProtocol } from '@/utils/dailyBriefProtocol';
 
 const SNAPSHOT_SECTIONS = [
   'eligibility',
@@ -110,18 +110,7 @@ export function ProtocolPanel(props: ProtocolPanelProps): ReactElement {
   const protocol =
     protocolOptions.find((candidate) => candidate.id === selectedProtocolId) ??
     (props.dailyBrief
-      ? (protocolOptions.find(
-          (candidate) => candidate.name === DAILY_BRIEF_PROTOCOL_NAME
-        ) ??
-        protocolOptions.find((candidate) =>
-          (candidate.versions ?? []).some(
-            (version) =>
-              Boolean(props.blueprintId) &&
-              version.blueprint_id === props.blueprintId &&
-              (version.id === candidate.current_approved_version_id ||
-                version.id === candidate.current_draft_version_id)
-          )
-        ))
+      ? findDailyBriefProtocol(protocolOptions, props.blueprintId)
       : protocolOptions[0]);
   const draftQuestionVersionId = protocol?.versions?.find(
     (version) =>

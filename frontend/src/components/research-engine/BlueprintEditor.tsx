@@ -126,6 +126,7 @@ export function BlueprintEditor({
   const [failedProtocolSync, setFailedProtocolSync] = useState<{
     blueprintId: string;
     parameters: Record<string, unknown>;
+    previousBlueprintId?: string;
   } | null>(null);
 
   const fetchData = useCallback((): Promise<void> => {
@@ -244,6 +245,9 @@ export function BlueprintEditor({
 
     const topologyRevisionAtSave = topologyRevisionRef.current;
     const parametersAtSave = globalParams;
+    // The brief blueprint saved before this one: a brief saved before the
+    // fixed protocol name existed keeps the protocol bound to it.
+    const previousBlueprintId = blueprint?.id;
     setSaving(true);
     setError(null);
     setFailedProtocolSync(null);
@@ -281,23 +285,32 @@ export function BlueprintEditor({
     // its protocol draft waits for a save that has one.
     const question = parametersAtSave.research_question;
     if (savedBrief && typeof question === 'string' && question.trim()) {
-      await runProtocolSync(savedBrief.id, parametersAtSave);
+      await runProtocolSync(
+        savedBrief.id,
+        parametersAtSave,
+        previousBlueprintId
+      );
     }
     setSaving(false);
   };
 
   const runProtocolSync = async (
     blueprintId: string,
-    parameters: Record<string, unknown>
+    parameters: Record<string, unknown>,
+    previousBlueprintId?: string
   ): Promise<void> => {
     try {
-      const result = await syncDailyBriefProtocol(blueprintId, parameters);
+      const result = await syncDailyBriefProtocol(
+        blueprintId,
+        parameters,
+        previousBlueprintId
+      );
       if (result === 'stale') {
         // Retry reloads the newer brief (no failed sync is kept).
         setError(STALE_BRIEF_MESSAGE);
       }
     } catch (err) {
-      setFailedProtocolSync({ blueprintId, parameters });
+      setFailedProtocolSync({ blueprintId, parameters, previousBlueprintId });
       setError(
         getApiErrorMessage(
           err,
@@ -322,7 +335,8 @@ export function BlueprintEditor({
         }
         await runProtocolSync(
           failedProtocolSync.blueprintId,
-          failedProtocolSync.parameters
+          failedProtocolSync.parameters,
+          failedProtocolSync.previousBlueprintId
         );
       } catch (err) {
         setFailedProtocolSync(failedProtocolSync);
