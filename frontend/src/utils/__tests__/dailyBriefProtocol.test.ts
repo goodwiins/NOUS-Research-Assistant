@@ -95,7 +95,15 @@ describe('findDailyBriefProtocol', () => {
   });
 
   it('finds a legacy protocol whose approved version is bound to the blueprint', () => {
-    const legacy = protocolRecord('legacy', 'Research protocol', 'v1', 'v1');
+    // The newer draft is bound to another blueprint, so only the approved
+    // version can match.
+    const legacy = {
+      ...protocolRecord('legacy', 'Research protocol', 'v1', 'v2'),
+      versions: [
+        { id: 'v1', blueprint_id: 'blueprint-1' },
+        { id: 'v2', blueprint_id: 'blueprint-2' },
+      ],
+    };
 
     expect(findDailyBriefProtocol([legacy], 'blueprint-1')).toBe(legacy);
   });

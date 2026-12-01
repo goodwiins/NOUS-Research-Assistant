@@ -115,6 +115,11 @@ export function BlueprintEditor({
     useState<DailyBriefScopeConfirmation | null>(null);
   const [topologyDirty, setTopologyDirty] = useState(false);
   const topologyRevisionRef = useRef(0);
+  // The saved brief blueprint its protocol is known to be bound to: the
+  // loaded blueprint, then each blueprint whose protocol sync succeeded. A
+  // brief saved before the fixed protocol name existed is found through it,
+  // so it moves only when a sync lands, not when Save leaves edits pending.
+  const protocolBlueprintRef = useRef<string>();
 
   // UI state
   const [loading, setLoading] = useState(true);
@@ -134,6 +139,7 @@ export function BlueprintEditor({
       .then(({ project: proj, blueprint: bp }) => {
         setError(null);
         setProject(proj);
+        protocolBlueprintRef.current = bp?.id;
         if (bp) {
           setBlueprint(bp);
           onBlueprintSaved?.(bp.id, bp.template_source ?? null);
@@ -170,6 +176,7 @@ export function BlueprintEditor({
   ): void => {
     setShowTemplateSelector(false);
     setBlueprint(null);
+    protocolBlueprintRef.current = undefined;
     setScopeConfirmation(null);
     markTopologyDirty();
     if (template) {
@@ -245,9 +252,7 @@ export function BlueprintEditor({
 
     const topologyRevisionAtSave = topologyRevisionRef.current;
     const parametersAtSave = globalParams;
-    // The brief blueprint saved before this one: a brief saved before the
-    // fixed protocol name existed keeps the protocol bound to it.
-    const previousBlueprintId = blueprint?.id;
+    const previousBlueprintId = protocolBlueprintRef.current;
     setSaving(true);
     setError(null);
     setFailedProtocolSync(null);
@@ -308,6 +313,8 @@ export function BlueprintEditor({
       if (result === 'stale') {
         // Retry reloads the newer brief (no failed sync is kept).
         setError(STALE_BRIEF_MESSAGE);
+      } else {
+        protocolBlueprintRef.current = blueprintId;
       }
     } catch (err) {
       setFailedProtocolSync({ blueprintId, parameters, previousBlueprintId });
