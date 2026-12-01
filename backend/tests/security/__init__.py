@@ -10,25 +10,23 @@ This module provides comprehensive security testing covering:
 - Logging and Auditing (Security Event Logging)
 
 Usage:
-    # Run all tests
-    pytest tests/security/ -v
-    
-    # Run specific test file
-    pytest tests/security/test_search_security.py -v
-    
-    # Run as standalone script
+    # Run the automated search security suite (no server needed)
+    pytest tests/security/search_security/ -v
+
+    # test_search_security.py is a manual script, not a pytest suite.
+    # It sends requests to a live server, so start one first.
     python tests/security/test_search_security.py
 """
 
 from .test_search_security import (
-    TestInputValidation,
+    SecurityTestRunner,
     TestAuthentication,
     TestAuthorization,
-    TestRateLimiting,
-    TestErrorHandling,
-    TestLoggingAuditing,
-    SecurityTestRunner,
     TestConfig,
+    TestErrorHandling,
+    TestInputValidation,
+    TestLoggingAuditing,
+    TestRateLimiting,
     TestUser,
 )
 

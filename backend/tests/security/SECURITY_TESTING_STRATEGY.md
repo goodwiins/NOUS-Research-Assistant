@@ -326,31 +326,28 @@ Audit Log Entry Format:
 
 ### Running Tests
 
+The automated search security suite runs with pytest and needs no server:
+
 ```bash
-# Run all security tests
-cd /home/clawdbot/clawd/dev/rag/backend
-pytest tests/security/test_search_security.py -v
+cd backend
 
-# Run specific category
-pytest tests/security/test_search_security.py -v -k "sql_injection"
-pytest tests/security/test_search_security.py -v -k "authentication"
-pytest tests/security/test_search_security.py -v -k "authorization"
+# Run the automated suite
+pytest tests/security/search_security/ -v
 
-# Run with coverage
-pytest tests/security/test_search_security.py -v --cov=src/api/search
-
-# Generate HTML report
-pytest tests/security/test_search_security.py -v --html=security_report.html
+# Run one category
+pytest tests/security/search_security/test_input_validation.py -v
+pytest tests/security/search_security/test_auth_security.py -v
 ```
 
-### Standalone Execution
+### Manual Live-Server Script
+
+`tests/security/test_search_security.py` is a manual script, not a pytest
+suite. It sends requests to a live server, so start the backend first, then
+run it with Python:
 
 ```bash
-# Run as standalone script
+cd backend
 python tests/security/test_search_security.py
-
-# With custom configuration
-BASE_URL=https://staging.example.com python tests/security/test_search_security.py
 ```
 
 ---
