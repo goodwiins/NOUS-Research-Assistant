@@ -97,15 +97,15 @@ it. A follow-up other than `none` is a filed issue named by that title.
 
 | Store file | Server data | Entity and source | Dual cache | Follow-up |
 |---|---|---|---|---|
-| `chat-store.ts` (+ `chat/`) | yes | Chat workspaces, conversations, threads and messages (`/api/v2/workspaces`, `/api/v2/conversations`, `/api/v2/threads`, `/api/v2/messages` and the chat SSE stream) | none: the sanctioned transcript owner | none |
-| `agentChatStore.ts` | yes | Global agent widget threads and messages (`/agent/threads`, `/agent/execute`, `/agent/stream`, `/agent/confirm`) | none (sanctioned transcript owner, see below) | none |
+| `chat-store.ts` (+ `chat/`) | yes | Chat workspaces, conversations, threads and messages (`/api/v2/workspaces`, `/api/v2/conversations`, `/api/v2/threads`, `/api/v2/messages` and the chat SSE stream) | yes, three partial copies of thread records. (1) `useThreadSearch` caches sidebar search hits (thread ids, titles, previews from `POST /api/v2/search/threads`) in Query under `['chat-thread-search', workspaceId, term]`; no thread mutation invalidates that key, so a thread deleted or renamed from the results stays in them until the query refetches. (2) `agentChatStore` holds the same `Thread` rows and their messages, see its row. (3) `projectChatStore` links copy thread titles and counts, see its row | chat-store: reconcile thread copies in search, the agent widget and project links |
+| `agentChatStore.ts` | yes | Global agent widget threads and messages (`/agent/threads`, `/agent/execute`, `/agent/stream`, `/agent/confirm`) | yes: `/agent/threads` returns the caller's agent threads, which are the same backend `Thread` rows (same ids, `conversation_id`, titles) that chat-store loads from the workspace feed, and `/agent/threads/{id}/messages` returns the same persisted messages. Neither store reconciles with the other, so a thread deleted or renamed in `/chat` can stay in the open widget | chat-store: reconcile thread copies in search, the agent widget and project links |
 | `agentActivityStore.ts` | yes | Live run progress (plan, tool steps, stream cursor, AgentRun id) derived from the chat SSE stream; ephemeral, never fetched | in-flight only: the same SSE `plan` event also fills chat-store `streamingPlan` (the inline transcript), while this store feeds the progress rail; the persisted plan lives on the chat-store message | none |
-| `projectStore.ts` | yes | Projects, current project, project documents and notes, bibliography (`/projects`, `/projects/{id}/documents`, `/projects/{id}/notes`, `/projects/{id}/bibliography`) | yes: documents and notes are also in Query under `['project', id, 'documents' \| 'notes']` (reconciled, see below); project records also sit in Query under `['projects', 'research-engine-link-options']` (`listWorkflowLinkOptions` pages the same `/projects` list for `CreateProjectModal` and `LegacyProjectRedirect`), which no store mutation invalidates | projectStore: move project documents and notes reads to Query |
-| `projectChatStore.ts` | yes | Project ↔ thread links (`/projects/{id}/chat/threads`) | only the chat-store binding mirror, reconciled by `threadBindingTokens` | none |
+| `projectStore.ts` | yes | Projects, current project, project documents and notes, bibliography (`/projects`, `/projects/{id}/documents`, `/projects/{id}/notes`, `/projects/{id}/bibliography`) | yes: documents and notes are also in Query under `['project', id, 'documents' \| 'notes']` (`useProjectWorkingFolders`; `ScreeningQueuePanel` reads the same documents key; reconciled, see below); project records also sit in Query under `['projects', 'research-engine-link-options']` (`listWorkflowLinkOptions` pages the same `/projects` list for `CreateProjectModal` and `LegacyProjectRedirect`), which no store mutation invalidates | projectStore: move project documents and notes reads to Query |
+| `projectChatStore.ts` | yes | Project ↔ thread links (`/projects/{id}/chat/threads`) | the chat-store binding mirror, reconciled by `threadBindingTokens`; each link also copies the thread's `thread_title`, `message_count` and `last_message_at` from the chat thread, refreshed only by `fetchProjectThreads`, so a rename or delete in `/chat` shows on the project page only after that refetch | chat-store: reconcile thread copies in search, the agent widget and project links |
 | `pipelineStore.ts` | yes | Research pipeline state (`/research/projects/{id}/pipeline`) | none | none |
 | `research-engine-store.ts` | yes | Research-engine projects (`/api/v1/research-engine/projects`), the active run and its steps (`/runs/{id}`, `/runs/{id}/steps`, SSE `/runs/{id}/stream`) and the pending review (`/runs/{id}/reviews/pending`), written by `ResearchDashboard` and `RunView` | none | research-engine-store: move projects and run reads to Query |
 | `authStore.ts` | yes | Signed-in user and organization profile (`/auth/me`) plus the Supabase session flags | none | authStore: decide the owner of the /auth/me profile |
-| `citationStore.ts` | yes | Citations per chat message (`/citations?message_id=`) | none; the store has no reader (only `authStore` clears it) | citationStore: remove the unused citation cache |
+| `citationStore.ts` | yes | Citations per chat message (`/citations?message_id=`) | yes, in effect: chat-store messages carry the same citations in `message.citations` (message payload and SSE); the store itself has no reader (only `authStore` clears it) | citationStore: remove the unused citation cache |
 | `analyticsStore.ts` | yes | RAG triad real-time metrics (`/analytics/real-time` and the `/analytics/metrics` WebSocket) in `realTimeMetrics`; `performanceData` has no writer | yes: `useRealTimeMetrics` writes the same metrics to Query `['real-time-metrics']` and to the store | analyticsStore: drop the real-time-metrics mirror of Query |
 | `analytics/analyticsStore.ts` | yes | Analytics reports (`/analytics/reports/{id}/generate`); metrics, graph data, dashboards and alert rules only through setters nobody calls | none; no runtime importer outside the `analytics/` barrel | analytics stores: remove the unused analytics/ store chain |
 | `analytics/realtimeStore.ts` | yes | Live analytics metrics from the `/ws/analytics` WebSocket, written by `services/analytics/websocketService.ts` | none; the WebSocket service has no runtime caller | analytics stores: remove the unused analytics/ store chain |
@@ -122,7 +122,8 @@ but writes no store, while `useRealTimeMetrics` mirrors Query data into
 `analyticsStore.ts` and `websocketService.ts` writes `analytics/realtimeStore`.
 Neither the hook nor the WebSocket service has a runtime caller today.
 
-The verdicts for the four stores audited in 2026-07 stand:
+The verdicts for the four stores audited in 2026-07 stand, with the GOO-566
+additions noted inline:
 
 - **`projectStore`** — *the* dual-cache: `projectDocuments`/`projectNotes`
   are also Query-cached by `useProjectWorkingFolders` under
@@ -142,13 +143,18 @@ The verdicts for the four stores audited in 2026-07 stand:
   documents/notes/drafts should use the Query keys, not new store fields.
 - **`agentChatStore`** — sanctioned transcript owner, same status as the
   chat store: server-canonical cache of the global agent widget's threads
-  and messages (`/api/v1/agent/*`), which no Query cache duplicates. Its
-  outbound obligation is the invalidation above whenever a
-  project-mutating tool completes.
+  and messages (`/api/v1/agent/*`), which no Query cache duplicates. Those
+  threads are the same backend `Thread` rows the chat store loads, so the
+  two stores hold overlapping copies with no reconciliation (GOO-566
+  audit; see the table). Its outbound obligation is the invalidation
+  above whenever a project-mutating tool completes.
 - **`projectChatStore`** — exemption: `linkedThreads` has no Query
-  duplicate. Its only second copy is the chat store's thread→project
-  binding mirror, reconciled by the in-file `threadBindingTokens`
-  contract (most recent link/unlink per thread wins).
+  duplicate. Its link copy is the chat store's thread→project binding
+  mirror, reconciled by the in-file `threadBindingTokens` contract (most
+  recent link/unlink per thread wins). Each link also copies display
+  fields of the chat thread (`thread_title`, `message_count`,
+  `last_message_at`), refreshed only when the project's links refetch
+  (GOO-566 audit; see the table).
 - **`pipelineStore`** — exemption: `PipelineState` has a single consumer
   (`ResearchPipeline`), no Query duplicate, and per-project supersession
   tokens; migrating it to Query would fix no live hazard.
