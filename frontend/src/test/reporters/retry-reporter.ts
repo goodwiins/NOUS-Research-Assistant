@@ -34,12 +34,23 @@ export default class RetryReporter implements Reporter {
   }
 
   reportRetries(): void {
-    process.stdout.write(`${this.retried.length} test(s) retried\n`);
     const summaryPath = process.env.GITHUB_STEP_SUMMARY;
-    if (!summaryPath) return;
-    const body = this.retried.length
-      ? `${this.retried.length} test(s) retried:\n\n${this.retried.map((name) => `- \`${name}\`\n`).join('')}`
-      : 'No test was retried.\n';
-    appendFileSync(summaryPath, `## Vitest retries\n\n${body}`);
+    if (summaryPath) {
+      const body = this.retried.length
+        ? `${this.retried.length} test(s) retried:\n\n${this.retried.map((name) => `- \`${name}\`\n`).join('')}`
+        : 'No test was retried.\n';
+      // The report must never fail the run: a summary file that cannot be
+      // written becomes a warning instead of an error from the close hook.
+      try {
+        appendFileSync(summaryPath, `## Vitest retries\n\n${body}`);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        process.stdout.write(
+          `::warning::Could not write the Vitest retry summary: ${reason}\n`
+        );
+      }
+    }
+    // Printed last so the count line ends the run output.
+    process.stdout.write(`${this.retried.length} test(s) retried\n`);
   }
 }

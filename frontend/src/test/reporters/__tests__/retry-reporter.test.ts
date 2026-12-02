@@ -99,4 +99,18 @@ describe('RetryReporter', () => {
     expect(output.at(-1)).toBe('1 test(s) retried\n');
     expect(readFileSync(summaryPath, 'utf8')).toBe('');
   });
+
+  it('warns and still prints the count when the summary file cannot be written', () => {
+    vi.stubEnv('GITHUB_STEP_SUMMARY', join(dir, 'missing-dir', 'summary.md'));
+    const { reporter, close } = startReporter();
+    reporter.onTestCaseResult(fakeTestCase('suite > flaky', 'passed', 1));
+
+    expect(() => close()).not.toThrow();
+    expect(
+      output.some((line) =>
+        line.startsWith('::warning::Could not write the Vitest retry summary:')
+      )
+    ).toBe(true);
+    expect(output.at(-1)).toBe('1 test(s) retried\n');
+  });
 });
