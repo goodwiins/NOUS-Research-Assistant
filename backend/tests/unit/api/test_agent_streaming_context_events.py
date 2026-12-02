@@ -296,3 +296,42 @@ def test_usage_payload_skips_a_start_without_messages() -> None:
     }
 
     assert _context_usage_payload(event) is None
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        None,
+        "not a dict",
+        {"input": None},
+        {"input": "prompt text"},
+        {"input": {"messages": None}},
+        {"input": {"messages": "prompt text"}},
+    ],
+)
+def test_usage_payload_skips_a_malformed_start(data: Any) -> None:
+    from src.api.agent.streaming import _context_usage_payload
+
+    event = {
+        "event": "on_chat_model_start",
+        "metadata": {"langgraph_node": "llm_node"},
+        "data": data,
+    }
+
+    assert _context_usage_payload(event) is None
+
+
+def test_usage_payload_skips_a_start_the_counter_rejects() -> None:
+    from src.api.agent.streaming import _context_usage_payload
+
+    event = {
+        "event": "on_chat_model_start",
+        "metadata": {"langgraph_node": "llm_node"},
+        "data": {"input": {"messages": [[HumanMessage(content="hi")]]}},
+    }
+
+    with patch(
+        "src.api.agent.streaming.estimate_context_usage",
+        side_effect=ValueError("unsupported content block"),
+    ):
+        assert _context_usage_payload(event) is None

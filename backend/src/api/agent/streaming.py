@@ -979,16 +979,31 @@ def _context_usage_payload(event: Dict[str, Any]) -> Optional[Dict[str, int]]:
     """Build the ``context.usage`` frame for a user-facing ``on_chat_model_start``.
 
     Integers only: the prompt is measured, never forwarded. None for internal
-    model calls and for a start whose input holds no messages.
+    model calls and for a start whose input holds no messages. The meter is
+    informational, so a malformed event or a counting failure also gives None
+    instead of ending the turn.
     """
-    if not _is_user_facing_token_event(event):
+    try:
+        if not _is_user_facing_token_event(event):
+            return None
+        data = event.get("data")
+        model_input = data.get("input") if isinstance(data, dict) else None
+        messages = (
+            model_input.get("messages") if isinstance(model_input, dict) else None
+        )
+        if not isinstance(messages, (list, tuple)) or not messages:
+            return None
+        if isinstance(messages[0], (list, tuple)):
+            messages = messages[0]
+        if not messages:
+            return None
+        used, reserved = estimate_context_usage(list(messages))
+    except Exception:
+        logger.warning(
+            "Failed to measure context usage; skipping the context.usage frame",
+            exc_info=True,
+        )
         return None
-    messages = (event.get("data") or {}).get("input", {}).get("messages") or []
-    if messages and isinstance(messages[0], list):
-        messages = messages[0]
-    if not messages:
-        return None
-    used, reserved = estimate_context_usage(list(messages))
     return {
         "used": used,
         "budget": MODEL_HISTORY_TOKEN_BUDGET,
