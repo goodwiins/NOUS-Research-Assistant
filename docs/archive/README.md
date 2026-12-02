@@ -28,6 +28,8 @@ current runtime behavior or setup commands.
 * [Archived architecture references](architecture/README.md) holds two
   architecture references with a Qdrant compose block and a `RAG_system/` root
   tree, moved from `docs/architecture/` on 2026-11-29.
+* [Archived feature specifications](specs/AGENTS.md) holds the numbered spec-kit
+  feature records `001`-`005`, moved from the repository root.
 * [Archived project status](projects/nous-status.md) is a single project status
   snapshot from 2026-03-23, moved from the repository root.
 

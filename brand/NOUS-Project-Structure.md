@@ -93,9 +93,6 @@ nous/
 │
 ├── brand/                      # Brand assets, guidelines, philosophy
 ├── docs/                       # Technical documentation
-├── specs/                      # 6 feature specifications
-├── notebooks/                  # Jupyter exploration + analysis
-├── memory/                     # Claude context system (syncs to Obsidian)
 └── daily-logs/                 # Development daily logs
 ```
 
