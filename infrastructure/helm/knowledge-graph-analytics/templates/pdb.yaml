@@ -30,6 +30,7 @@ metadata:
     {{- include "knowledge-graph-analytics.labels" . | nindent 4 }}
     app.kubernetes.io/component: celery-worker
 spec:
+  unhealthyPodEvictionPolicy: AlwaysAllow
   {{- if .Values.podDisruptionBudget.maxUnavailable }}
   maxUnavailable: {{ .Values.podDisruptionBudget.maxUnavailable }}
   {{- else if .Values.podDisruptionBudget.minAvailable }}
