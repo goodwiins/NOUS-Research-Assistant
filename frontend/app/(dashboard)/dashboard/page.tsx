@@ -11,7 +11,6 @@ import {
 import type { FileTypeStats } from '@/services/documentAnalyticsApi';
 import { motion, MotionConfig } from 'framer-motion';
 import {
-  Activity,
   ArrowUpRight,
   BarChart3,
   Bot,
@@ -149,10 +148,6 @@ export default function DashboardPage() {
       .catch(() => {
         setProcessingCount(null);
       });
-
-    // Service health has no backend source yet (`/analytics/performance` is
-    // not a route; GOO-720), so the panel below is static and nothing is
-    // requested for it.
 
     // TODO: wire to /activity or /events endpoint when available
   }, [isAuthenticated, authLoading]);
@@ -366,28 +361,7 @@ export default function DashboardPage() {
           </motion.div>
 
           {/* Main Grid */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            {/* Service health */}
-            <motion.div
-              initial={{ opacity: 0, x: -10 }}
-              animate={{ opacity: 1, x: 0 }}
-              transition={{ delay: 0.3 }}
-              className="lg:col-span-2 rounded-xl border border-border bg-card overflow-hidden shadow-xs"
-            >
-              <div className="flex items-center gap-3 px-5 py-4 border-b border-border bg-muted/30">
-                <Activity aria-hidden="true" className="w-4 h-4 text-primary" />
-                <span className="text-sm font-medium text-foreground">
-                  Service health
-                </span>
-              </div>
-
-              <div className="p-5">
-                <p role="status" className="p-4 text-sm text-muted-foreground">
-                  Service health isn&apos;t available yet.
-                </p>
-              </div>
-            </motion.div>
-
+          <div className="grid grid-cols-1 gap-6">
             {/* Recent activity */}
             <motion.div
               initial={{ opacity: 0, x: 10 }}
