@@ -11,7 +11,7 @@ summaries. Every file under `specs/` remains a dated design or project record,
 even when current code implements it or a consumer follows it. For the live
 HTTP contract, FastAPI/Pydantic alone is the source of truth. `backend/openapi.json`
 and `frontend/src/types/generated/api.d.ts` are generated outputs of the
-pipeline described in [`docs/engineering/api-contracts.md`](../docs/engineering/api-contracts.md),
+pipeline described in [`docs/engineering/api-contracts.md`](../../engineering/api-contracts.md),
 not independent authorities; these snapshot specs do not replace that
 pipeline.
 
@@ -53,7 +53,7 @@ There is no root-local automated validator for all files under `specs/`. For a
 corresponding live API change only, use
 `python scripts/ci/generate_openapi.py --check` as the OpenAPI freshness
 validation, together with the generated-type workflow in
-[`docs/engineering/api-contracts.md`](../docs/engineering/api-contracts.md).
+[`docs/engineering/api-contracts.md`](../../engineering/api-contracts.md).
 For historical edits, verify dates, links, status language, and checkbox
 interpretation by review; do not report the freshness command as proof that a
 snapshot spec or checklist is current.
