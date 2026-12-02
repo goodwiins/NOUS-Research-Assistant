@@ -11,7 +11,7 @@ const state = vi.hoisted(() => ({
   workspaceChanged: () => {},
   authChanged: () => {},
 }));
-vi.mock('@/stores/authStore', () => ({
+vi.mock('@/store/authStore', () => ({
   useAuthStore: {
     getState: () => state.auth,
     subscribe: (changed: () => void) => {

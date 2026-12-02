@@ -18,7 +18,7 @@ import {
   useChatStore,
 } from '@/store/chat-store';
 import { useProjectStore } from '@/store/projectStore';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import { MotionConfig } from 'framer-motion';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import {

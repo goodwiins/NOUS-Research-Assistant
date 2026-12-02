@@ -9,7 +9,7 @@ import type { ChatPageMessage } from '@/components/chat/shared/cloudMessageView'
 import { makeChatPageMessage } from '@/test/chatMessageFactory';
 import { useChatStore } from '@/store/chat-store';
 import { agentChatService } from '@/services/agentChatService';
-import { useAgentActivityStore } from '@/stores/agentActivityStore';
+import { useAgentActivityStore } from '@/store/agentActivityStore';
 import { workspaceService } from '@/services/workspaceService';
 
 function wrapper({ children }: { children: ReactNode }) {

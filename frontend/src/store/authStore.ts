@@ -24,7 +24,7 @@ import { usePipelineStore } from '@/store/pipelineStore';
 import { useCitationStore } from '@/store/citationStore';
 import { useNotificationStore } from '@/store/notificationStore';
 import { useLLMChatStore } from '@/store/llm-chat-store';
-import { useAgentActivityStore } from '@/stores/agentActivityStore';
+import { useAgentActivityStore } from '@/store/agentActivityStore';
 import { useResearchEngineStore } from '@/store/research-engine-store';
 import { Organization, RegisterResult, User } from '@/types';
 import { supabaseAuthErrorMessage } from '@/utils/supabaseAuthError';

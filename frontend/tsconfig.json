@@ -50,9 +50,6 @@
       "@/utils/*": [
         "./src/utils/*"
       ],
-      "@/stores/*": [
-        "./src/stores/*"
-      ],
       "@/styles/*": [
         "./src/styles/*"
       ],
@@ -83,13 +80,11 @@
     "playwright.config.ts",
     "src/components/ui/enhanced-new-chat-dialog.tsx",
     "src/components/ui/shadcn-io/**/*",
-    "src/services/monitoringWebsocketService.ts",
     "src/hooks/useAnalyticsTracking.ts",
     "src/components/analytics/AnalyticsProvider.tsx",
-    "src/utils/analytics/**/*",
+    "src/utils/analytics/formatUtils.ts",
+    "src/utils/analytics/index.ts",
     "app/components/AppNavbar.tsx",
-    "src/stores/graphStore.ts",
-    "src/stores/monitoringStore.ts",
     "src/test/setup.ts",
     "src/trigger/**/*",
     "trigger.config.ts"

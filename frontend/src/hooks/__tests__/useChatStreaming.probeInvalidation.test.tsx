@@ -50,7 +50,7 @@ vi.mock('@/services/workspaceService', () => ({
 }));
 
 import { useChatStreaming } from '@/hooks/chat/useChatStreaming';
-import { useAgentActivityStore } from '@/stores/agentActivityStore';
+import { useAgentActivityStore } from '@/store/agentActivityStore';
 
 type ProbeCallbacks = {
   onConfirmation: (threadId: string, c: Record<string, unknown>) => void;

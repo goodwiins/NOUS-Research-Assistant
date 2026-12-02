@@ -22,7 +22,7 @@ vi.mock('react-hot-toast', () => ({
 
 import { useChatPersistence } from '@/hooks/useChatPersistence';
 import { useChatStore } from '@/store/chat-store';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 
 interface Deferred<T> {
   promise: Promise<T>;

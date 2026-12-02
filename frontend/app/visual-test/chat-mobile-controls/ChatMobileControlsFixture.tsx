@@ -22,7 +22,7 @@ import type { UseChatThreadActionsReturn } from '@/hooks/chat/useChatThreadActio
 import type { UseSlashCommandsReturn } from '@/hooks/chat/useSlashCommands';
 import type { Workspace } from '@/types/workspace';
 import { useChatStore } from '@/store/chat-store';
-import { useAgentActivityStore } from '@/stores/agentActivityStore';
+import { useAgentActivityStore } from '@/store/agentActivityStore';
 
 const THREAD_ID = 'visual-thread';
 const WORKSPACE_ID = 'visual-workspace';

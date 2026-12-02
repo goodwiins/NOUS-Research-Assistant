@@ -9,7 +9,7 @@ const toastMocks = vi.hoisted(() => ({ error: vi.fn() }));
 // Unauthenticated => useChatSession's init effect settles immediately, leaves
 // conversations empty and skips all DB fetches. We then drive state purely via
 // the returned setters, so no init/URL/sync effect races our seeded state.
-vi.mock('@/stores/authStore', () => ({
+vi.mock('@/store/authStore', () => ({
   useAuthStore: () => ({ isAuthenticated: false }),
 }));
 

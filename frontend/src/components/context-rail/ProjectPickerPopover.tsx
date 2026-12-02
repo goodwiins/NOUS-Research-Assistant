@@ -2,7 +2,7 @@
 
 import { beginArtifactNavigation } from '@/utils/artifactNavigation';
 import { useChatStore } from '@/store/chat-store';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import {
   Popover,
   PopoverContent,

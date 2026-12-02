@@ -2,7 +2,7 @@ import React from 'react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { ProgressPanel } from '../ProgressPanel';
-import { useAgentActivityStore } from '@/stores/agentActivityStore';
+import { useAgentActivityStore } from '@/store/agentActivityStore';
 import { useAgentChatStore } from '@/store/agentChatStore';
 
 describe('ProgressPanel persisted fallback', () => {

@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ProfileUnavailableBanner } from '@/components/auth/ProfileUnavailableBanner';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 
 describe('ProfileUnavailableBanner (GOO-752)', () => {
   const retryProfile = vi.fn().mockResolvedValue(undefined);

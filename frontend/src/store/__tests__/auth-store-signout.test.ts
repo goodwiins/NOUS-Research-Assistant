@@ -24,8 +24,8 @@ describe('useAuthStore signOut', () => {
     }));
 
     const { useAuthStore } =
-      await vi.importActual<typeof import('@/stores/authStore')>(
-        '@/stores/authStore'
+      await vi.importActual<typeof import('@/store/authStore')>(
+        '@/store/authStore'
       );
 
     useAuthStore.setState({
@@ -72,8 +72,8 @@ describe('useAuthStore signOut', () => {
     }));
 
     const { useAuthStore } =
-      await vi.importActual<typeof import('@/stores/authStore')>(
-        '@/stores/authStore'
+      await vi.importActual<typeof import('@/store/authStore')>(
+        '@/store/authStore'
       );
 
     useAuthStore.setState({
@@ -115,8 +115,8 @@ describe('useAuthStore signOut', () => {
     }));
 
     const { useAuthStore } =
-      await vi.importActual<typeof import('@/stores/authStore')>(
-        '@/stores/authStore'
+      await vi.importActual<typeof import('@/store/authStore')>(
+        '@/store/authStore'
       );
 
     document.cookie = 'sb-example-auth-token=chunkless-session; Path=/';
@@ -168,8 +168,8 @@ describe('useAuthStore signOut', () => {
     }));
 
     const { useAuthStore } =
-      await vi.importActual<typeof import('@/stores/authStore')>(
-        '@/stores/authStore'
+      await vi.importActual<typeof import('@/store/authStore')>(
+        '@/store/authStore'
       );
     useAuthStore.setState({
       user: { id: 'user-A' } as User,
@@ -214,8 +214,8 @@ describe('useAuthStore signOut', () => {
     }));
 
     const { useAuthStore } =
-      await vi.importActual<typeof import('@/stores/authStore')>(
-        '@/stores/authStore'
+      await vi.importActual<typeof import('@/store/authStore')>(
+        '@/store/authStore'
       );
     useAuthStore.setState({
       user: null,
@@ -278,8 +278,8 @@ describe('useAuthStore signOut', () => {
     }));
 
     const { useAuthStore } =
-      await vi.importActual<typeof import('@/stores/authStore')>(
-        '@/stores/authStore'
+      await vi.importActual<typeof import('@/store/authStore')>(
+        '@/store/authStore'
       );
     useAuthStore.setState({
       user: { id: 'user-A' } as User,

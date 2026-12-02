@@ -1,5 +1,5 @@
 import { useArtifactPanelStore } from '@/store/artifactPanelStore';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 
 /** Guard user navigation only; identity transitions must always clear private UI. */
 export function confirmArtifactNavigation(): boolean {

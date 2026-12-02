@@ -5,15 +5,13 @@
     "src/components/ui/enhanced-new-chat-dialog.tsx",
     "src/components/ui/shadcn-io/**/*",
     "src/hooks/useAnalyticsTracking.ts",
-    "src/services/monitoringWebsocketService.ts",
-    "src/stores/graphStore.ts",
-    "src/stores/monitoringStore.ts",
     "src/trigger/**/*",
-    "src/utils/analytics/**/*"
+    "src/utils/analytics/formatUtils.ts",
+    "src/utils/analytics/index.ts"
   ],
   "eslint": {
-    "errors": 75,
-    "warnings": 1695,
+    "errors": 72,
+    "warnings": 1671,
     "byFile": {
       "app/(auth)/layout.tsx": {
         "errors": 0,
@@ -104,7 +102,7 @@
         "warnings": 9
       },
       "app/(dashboard)/documents/upload/page.tsx": {
-        "errors": 1,
+        "errors": 0,
         "warnings": 17
       },
       "app/(dashboard)/entities/layout.tsx": {
@@ -332,7 +330,7 @@
         "warnings": 6
       },
       "src/components/arxiv/ArxivManagement.tsx": {
-        "errors": 1,
+        "errors": 0,
         "warnings": 16
       },
       "src/components/arxiv/arxivTypes.ts": {
@@ -856,7 +854,7 @@
         "warnings": 5
       },
       "src/components/layout/GlobalJobCenter.tsx": {
-        "errors": 1,
+        "errors": 0,
         "warnings": 3
       },
       "src/components/layout/PageHeader.tsx": {
@@ -1479,6 +1477,10 @@
         "errors": 0,
         "warnings": 3
       },
+      "src/store/__tests__/agentActivityStore.test.ts": {
+        "errors": 0,
+        "warnings": 1
+      },
       "src/store/__tests__/auth-store-profile-fetch.test.ts": {
         "errors": 0,
         "warnings": 1
@@ -1507,13 +1509,41 @@
         "errors": 0,
         "warnings": 2
       },
+      "src/store/agentActivityStore.ts": {
+        "errors": 0,
+        "warnings": 1
+      },
       "src/store/agentChatStore.ts": {
         "errors": 0,
         "warnings": 1
       },
+      "src/store/analytics/analyticsStore.ts": {
+        "errors": 0,
+        "warnings": 10
+      },
+      "src/store/analytics/graphStore.ts": {
+        "errors": 0,
+        "warnings": 2
+      },
+      "src/store/analytics/index.ts": {
+        "errors": 0,
+        "warnings": 6
+      },
+      "src/store/analytics/realtimeStore.ts": {
+        "errors": 0,
+        "warnings": 4
+      },
+      "src/store/analyticsStore.ts": {
+        "errors": 0,
+        "warnings": 8
+      },
       "src/store/citationStore.ts": {
         "errors": 0,
         "warnings": 2
+      },
+      "src/store/monitoringStore.ts": {
+        "errors": 0,
+        "warnings": 46
       },
       "src/store/notificationStore.ts": {
         "errors": 0,
@@ -1526,42 +1556,6 @@
       "src/store/sidebar-store.ts": {
         "errors": 0,
         "warnings": 3
-      },
-      "src/stores/__tests__/agentActivityStore.test.ts": {
-        "errors": 0,
-        "warnings": 1
-      },
-      "src/stores/agentActivityStore.ts": {
-        "errors": 0,
-        "warnings": 1
-      },
-      "src/stores/analytics/analyticsStore.ts": {
-        "errors": 0,
-        "warnings": 10
-      },
-      "src/stores/analytics/graphStore.ts": {
-        "errors": 0,
-        "warnings": 2
-      },
-      "src/stores/analytics/index.ts": {
-        "errors": 0,
-        "warnings": 6
-      },
-      "src/stores/analytics/realtimeStore.ts": {
-        "errors": 0,
-        "warnings": 4
-      },
-      "src/stores/analyticsStore.ts": {
-        "errors": 0,
-        "warnings": 8
-      },
-      "src/stores/graphStore.ts": {
-        "errors": 0,
-        "warnings": 24
-      },
-      "src/stores/monitoringStore.ts": {
-        "errors": 0,
-        "warnings": 46
       },
       "src/test/a11y.ts": {
         "errors": 0,
@@ -1680,7 +1674,7 @@
   "coverage": {
     "lines": 64.0,
     "statements": 64.0,
-    "functions": 67.8,
+    "functions": 67.1,
     "branches": 81.0
   }
 }

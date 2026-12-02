@@ -2,7 +2,7 @@
 
 import { cn } from '@/lib/utils';
 import { api } from '@/services/api-client';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   AlertCircle,
@@ -145,6 +145,8 @@ export default function ArxivManagement() {
   };
 
   useEffect(() => {
+    // Pre-existing fetch-on-mount (not TanStack yet); the loading flip is intended.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchStats();
   }, []);
 

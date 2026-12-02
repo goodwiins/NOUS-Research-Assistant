@@ -4,7 +4,7 @@ import { AlertTriangle, Loader2, RotateCw } from 'lucide-react';
 import type { ReactElement } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 
 /**
  * GOO-752: getUser() verified the user, but /auth/me kept failing after

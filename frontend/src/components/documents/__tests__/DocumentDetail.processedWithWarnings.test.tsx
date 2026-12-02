@@ -17,7 +17,7 @@ vi.mock('next/navigation', () => ({
   useParams: () => ({ id: 'doc-1' }),
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn() }),
 }));
-vi.mock('@/stores/authStore', () => ({
+vi.mock('@/store/authStore', () => ({
   useAuthStore: () => ({ isAuthenticated: true }),
 }));
 vi.mock('@/services/api-client', () => ({

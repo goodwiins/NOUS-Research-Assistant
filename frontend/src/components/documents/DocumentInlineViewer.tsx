@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { api } from '@/services/api-client';
 import { APIErrorClass } from '@/types';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import { PdfDocumentViewer } from './PdfDocumentViewer';
 import type { PdfAskHandler } from '@/types/pdf-chat';
 
