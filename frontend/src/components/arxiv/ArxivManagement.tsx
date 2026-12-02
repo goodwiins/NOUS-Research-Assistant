@@ -50,7 +50,8 @@ export default function ArxivManagement() {
   const [isTracking, setIsTracking] = useState(false);
   const [isIngesting, setIsIngesting] = useState(false);
   const [isExtracting, setIsExtracting] = useState(false);
-  const [isStatsLoading, setIsStatsLoading] = useState(false);
+  // True from the first render: the mount effect below starts the stats load.
+  const [isStatsLoading, setIsStatsLoading] = useState(true);
   const [statsError, setStatsError] = useState('');
   const [trackingResult, setTrackingResult] = useState<TrackResult | null>(
     null
@@ -113,6 +114,35 @@ export default function ArxivManagement() {
     extractCitations ||
     extractSummaries;
 
+  // The request half of fetchStats. Every state update runs in a promise
+  // callback, so the mount effect can start the load directly.
+  const requestStats = (showFeedback: boolean): Promise<void> =>
+    api
+      .get<StatsResult>('/arxiv/tracking/stats')
+      .then(
+        (result) => {
+          setStats(result);
+
+          if (showFeedback) {
+            setProgress(100);
+            setMessage('Tracking metrics refreshed.');
+          }
+        },
+        (error: unknown) => {
+          console.error('Failed to fetch stats:', error);
+          const errorMessage = getErrorMessage(error);
+          setStatsError(errorMessage);
+
+          if (showFeedback) {
+            setProgress(0);
+            setMessage(`ERROR: ${errorMessage}`);
+          }
+        }
+      )
+      .finally(() => {
+        setIsStatsLoading(false);
+      });
+
   const fetchStats = async ({ showFeedback = false } = {}) => {
     setIsStatsLoading(true);
     setStatsError('');
@@ -122,32 +152,11 @@ export default function ArxivManagement() {
       setProgress(15);
     }
 
-    try {
-      const result = await api.get<StatsResult>('/arxiv/tracking/stats');
-      setStats(result);
-
-      if (showFeedback) {
-        setProgress(100);
-        setMessage('Tracking metrics refreshed.');
-      }
-    } catch (error: any) {
-      console.error('Failed to fetch stats:', error);
-      const errorMessage = getErrorMessage(error);
-      setStatsError(errorMessage);
-
-      if (showFeedback) {
-        setProgress(0);
-        setMessage(`ERROR: ${errorMessage}`);
-      }
-    } finally {
-      setIsStatsLoading(false);
-    }
+    await requestStats(showFeedback);
   };
 
   useEffect(() => {
-    // Pre-existing fetch-on-mount (not TanStack yet); the loading flip is intended.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    fetchStats();
+    requestStats(false);
   }, []);
 
   const toggleCategory = (category: string) => {

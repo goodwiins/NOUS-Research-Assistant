@@ -29,16 +29,19 @@ export function GlobalJobCenter() {
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cancelledRef = useRef(false);
 
-  useEffect(() => {
-    if (isAuthLoading) {
-      return;
-    }
-
-    if (!isAuthenticated) {
-      // Clear the job list on sign-out (pre-existing pattern).
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+  // Clear the job list on sign-out, during render rather than in the effect.
+  const isSignedOut = !isAuthLoading && !isAuthenticated;
+  const [wasSignedOut, setWasSignedOut] = useState(isSignedOut);
+  if (isSignedOut !== wasSignedOut) {
+    setWasSignedOut(isSignedOut);
+    if (isSignedOut) {
       setJobs([]);
       setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (isAuthLoading || !isAuthenticated) {
       return;
     }
 
