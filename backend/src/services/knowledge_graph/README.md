@@ -4,7 +4,7 @@ Neo4j-backed service responsible for storing, querying, and visualizing the enti
 
 ## Where it sits
 
-- **Agent data subgraph** — the LangGraph `data` route calls the KG tools (`_tool_search_knowledge_graph`, `_tool_explore_entity_neighborhood`, `_tool_find_entity_paths`, `_tool_get_graph_stats`) in `backend/src/services/agent/tools_impl.py` to answer entity/relationship questions.
+- **Agent data subgraph** — the LangGraph `data` route calls the KG tools (`_tool_search_knowledge_graph`, `_tool_explore_entity_neighborhood`, `_tool_find_entity_paths`, `_tool_get_graph_stats`) in `backend/src/services/agent/_tools_kg.py` (re-exported by `backend/src/services/agent/tools_impl.py`) to answer entity/relationship questions.
 - **KG REST API** — `backend/src/api/search/knowledge_graph.py` routes delegate CRUD and search to `KnowledgeGraphService`.
 - **Graph visualization panel** — the frontend graph explorer hits the visualization endpoints, which call `get_neighborhood`, `find_paths`.
 
