@@ -99,8 +99,8 @@ it. A follow-up other than `none` is a filed issue named by that title.
 |---|---|---|---|---|
 | `chat-store.ts` (+ `chat/`) | yes | Chat workspaces, conversations, threads and messages (`/api/v2/workspaces`, `/api/v2/conversations`, `/api/v2/threads`, `/api/v2/messages` and the chat SSE stream) | none: the sanctioned transcript owner | none |
 | `agentChatStore.ts` | yes | Global agent widget threads and messages (`/agent/threads`, `/agent/execute`, `/agent/stream`, `/agent/confirm`) | none (sanctioned transcript owner, see below) | none |
-| `agentActivityStore.ts` | yes | Live run progress (plan, tool steps, stream cursor, AgentRun id) derived from the chat SSE stream; ephemeral, never fetched | none: the persisted plan lives on the chat-store message | none |
-| `projectStore.ts` | yes | Projects, current project, project documents and notes, bibliography (`/projects`, `/projects/{id}/documents`, `/projects/{id}/notes`, `/projects/{id}/bibliography`) | yes: documents and notes are also in Query under `['project', id, 'documents' \| 'notes']` (reconciled, see below) | projectStore: move project documents and notes reads to Query |
+| `agentActivityStore.ts` | yes | Live run progress (plan, tool steps, stream cursor, AgentRun id) derived from the chat SSE stream; ephemeral, never fetched | in-flight only: the same SSE `plan` event also fills chat-store `streamingPlan` (the inline transcript), while this store feeds the progress rail; the persisted plan lives on the chat-store message | none |
+| `projectStore.ts` | yes | Projects, current project, project documents and notes, bibliography (`/projects`, `/projects/{id}/documents`, `/projects/{id}/notes`, `/projects/{id}/bibliography`) | yes: documents and notes are also in Query under `['project', id, 'documents' \| 'notes']` (reconciled, see below); project records also sit in Query under `['projects', 'research-engine-link-options']` (`listWorkflowLinkOptions` pages the same `/projects` list for `CreateProjectModal` and `LegacyProjectRedirect`), which no store mutation invalidates | projectStore: move project documents and notes reads to Query |
 | `projectChatStore.ts` | yes | Project ↔ thread links (`/projects/{id}/chat/threads`) | only the chat-store binding mirror, reconciled by `threadBindingTokens` | none |
 | `pipelineStore.ts` | yes | Research pipeline state (`/research/projects/{id}/pipeline`) | none | none |
 | `research-engine-store.ts` | yes | Research-engine projects (`/api/v1/research-engine/projects`), the active run and its steps (`/runs/{id}`, `/runs/{id}/steps`, SSE `/runs/{id}/stream`) and the pending review (`/runs/{id}/reviews/pending`), written by `ResearchDashboard` and `RunView` | none | research-engine-store: move projects and run reads to Query |
@@ -133,9 +133,13 @@ The verdicts for the four stores audited in 2026-07 stand:
   `src/lib/query-client.ts`'s registered client, agent tools via
   `useChatStreaming` (/chat) and `agentChatStore` (global widget). The
   store side refetches through its own actions (page effects +
-  `projectDataVersion`). `currentProject`/`projects`/`bibliography` have no
-  Query duplicate. New consumers of project documents/notes/drafts should
-  use the Query keys, not new store fields.
+  `projectDataVersion`). `currentProject` and `bibliography` have no Query
+  duplicate. `projects` has one partial duplicate: the workflow-link
+  options list, `['projects', 'research-engine-link-options']`, built from
+  the same `/projects` pages. No store mutation invalidates it, so a rename
+  or archive through the store shows there only after a refetch (GOO-566
+  audit; see the follow-up in the table). New consumers of project
+  documents/notes/drafts should use the Query keys, not new store fields.
 - **`agentChatStore`** — sanctioned transcript owner, same status as the
   chat store: server-canonical cache of the global agent widget's threads
   and messages (`/api/v1/agent/*`), which no Query cache duplicates. Its
