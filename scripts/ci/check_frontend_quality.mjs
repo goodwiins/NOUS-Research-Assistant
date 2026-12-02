@@ -7,7 +7,12 @@
  *  - a changed file has any error (touching a file means fixing its errors);
  *  - a changed file's warning count exceeds its baselined count
  *    (removing a warning buys headroom; net growth fails);
- *  - the global error or warning total exceeds the baseline.
+ *  - the global error or warning total exceeds the baseline;
+ *  - a global rule counter exceeds its cap in the baseline's "rules"
+ *    object: noExplicitAny (@typescript-eslint/no-explicit-any messages),
+ *    asUnknownAs (`as unknown as` casts in the file text) and eslintDisable
+ *    (`eslint-disable` directives in the file text). A counter missing from
+ *    the baseline is not checked.
  *
  * Unchanged files are constrained only by the global caps, so the ratchet
  * rejects new debt without demanding a whole-tree cleanup.
@@ -20,6 +25,7 @@
  * With --base, changed frontend files are resolved via
  * scripts/ci/changed_source_files.py. --emit-baseline prints the "eslint"
  * baseline object for the current report (reviewed, committed updates only).
+ * The text counters read each result's `source`; main() fills it from disk.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -31,12 +37,30 @@ import { fileURLToPath } from 'node:url';
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, '..', '..');
 
+const NO_EXPLICIT_ANY = '@typescript-eslint/no-explicit-any';
+const AS_UNKNOWN_AS = /\bas\s+unknown\s+as\b/g;
+const ESLINT_DISABLE = /eslint-disable/g;
+
+/** Global rule counters; a result without `source` counts 0 for the text ones. */
+function countRules(results) {
+  const rules = { noExplicitAny: 0, asUnknownAs: 0, eslintDisable: 0 };
+  for (const result of results) {
+    for (const message of result.messages ?? []) {
+      if (message.ruleId === NO_EXPLICIT_ANY) rules.noExplicitAny += 1;
+    }
+    const source = result.source ?? '';
+    rules.asUnknownAs += (source.match(AS_UNKNOWN_AS) ?? []).length;
+    rules.eslintDisable += (source.match(ESLINT_DISABLE) ?? []).length;
+  }
+  return rules;
+}
+
 /**
  * Pure comparison: returns an array of violation strings (empty = pass).
  *
  * @param {object} input
- * @param {Array<{filePath: string, errorCount: number, warningCount: number}>} input.results
- * @param {{errors: number, warnings: number, byFile: Record<string, {errors: number, warnings: number}>}} input.baseline
+ * @param {Array<{filePath: string, errorCount: number, warningCount: number, messages?: Array<{ruleId: string | null}>, source?: string}>} input.results
+ * @param {{errors: number, warnings: number, rules?: Record<string, number>, byFile: Record<string, {errors: number, warnings: number}>}} input.baseline
  * @param {string[]} input.changedFiles repo-relative paths (frontend/...)
  * @param {string} input.frontendRoot absolute path ESLint results are under
  */
@@ -85,6 +109,16 @@ export function compareEslint({ results, baseline, changedFiles, frontendRoot })
         `of ${baseline.warnings}.`,
     );
   }
+  const rules = countRules(results);
+  for (const [counter, measured] of Object.entries(rules)) {
+    const allowed = baseline.rules?.[counter];
+    if (allowed === undefined) continue;
+    if (measured > allowed) {
+      violations.push(
+        `GLOBAL-RULE: ${counter} is ${measured}, baseline allows ${allowed}.`,
+      );
+    }
+  }
   return violations;
 }
 
@@ -107,7 +141,7 @@ export function buildBaseline(results, frontendRoot) {
   const sorted = Object.fromEntries(
     Object.entries(byFile).sort(([a], [b]) => a.localeCompare(b)),
   );
-  return { errors, warnings, byFile: sorted };
+  return { errors, warnings, rules: countRules(results), byFile: sorted };
 }
 
 function parseArgs(argv) {
@@ -141,6 +175,11 @@ function main() {
     process.exit(2);
   }
   const results = JSON.parse(readFileSync(args.report, 'utf8'));
+  for (const result of results) {
+    if (result.source === undefined) {
+      result.source = readFileSync(result.filePath, 'utf8');
+    }
+  }
   const frontendRoot = path.join(REPO_ROOT, 'frontend');
 
   if (args.emitBaseline) {

@@ -140,7 +140,9 @@ necessary, extend the contract here first.
 - **Blocking**: `pnpm --dir frontend lint:changed` (ESLint JSON +
   `scripts/ci/check_frontend_quality.mjs` against
   `frontend/quality-baseline.json` — no new errors in changed files, no
-  growth of the global error/warning totals) and
+  growth of the global error/warning totals, and no growth of the global
+  `@typescript-eslint/no-explicit-any`, `as unknown as` and
+  `eslint-disable` counts capped in its `rules` object) and
   `pnpm --dir frontend quality:exclusions`
   (`scripts/ci/check_tsconfig_exclusions.py` — no new `tsconfig.json`
   production exclusion without an explicit, reviewed baseline update).

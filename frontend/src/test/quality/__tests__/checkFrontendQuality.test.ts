@@ -6,7 +6,9 @@
  *  - no errors in changed files (touching a file means fixing its errors);
  *  - warnings in a changed file may not exceed that file's baselined
  *    count (removing one buys headroom, net growth fails);
- *  - global error/warning totals may never exceed the baseline.
+ *  - global error/warning totals may never exceed the baseline;
+ *  - the global noExplicitAny, asUnknownAs and eslintDisable counts may
+ *    never exceed their caps in the baseline's `rules` object.
  *
  * Unchanged files with pre-existing findings are only constrained by the
  * global caps — the ratchet rejects new debt without demanding a
@@ -15,12 +17,14 @@
 import { describe, expect, it } from 'vitest';
 
 // @ts-expect-error — plain .mjs module outside the frontend package root
-import { compareEslint } from '../../../../../scripts/ci/check_frontend_quality.mjs';
+import { buildBaseline, compareEslint } from '../../../../../scripts/ci/check_frontend_quality.mjs';
 
 interface LintFileResult {
   filePath: string;
   errorCount: number;
   warningCount: number;
+  messages?: Array<{ ruleId: string | null; severity: number }>;
+  source?: string;
 }
 
 const ROOT = '/repo/frontend';
@@ -37,9 +41,12 @@ function result(
   };
 }
 
+type RuleCounter = 'noExplicitAny' | 'asUnknownAs' | 'eslintDisable';
+
 interface EslintBaseline {
   errors: number;
   warnings: number;
+  rules?: Partial<Record<RuleCounter, number>>;
   byFile: Record<string, { errors: number; warnings: number }>;
 }
 
@@ -148,5 +155,128 @@ describe('compareEslint', () => {
       frontendRoot: ROOT,
     });
     expect(violations).toEqual([]);
+  });
+});
+
+const NO_EXPLICIT_ANY = '@typescript-eslint/no-explicit-any';
+
+/** One file with `count` uses of the given counter and no other findings. */
+function ruleResult(counter: RuleCounter, count: number): LintFileResult {
+  const file = result('src/rules.ts', 0, counter === 'noExplicitAny' ? count : 0);
+  if (counter === 'noExplicitAny') {
+    file.messages = Array.from({ length: count }, () => ({
+      ruleId: NO_EXPLICIT_ANY,
+      severity: 1,
+    }));
+  } else if (counter === 'asUnknownAs') {
+    file.source = 'const x = y as unknown as Z;\n'.repeat(count);
+  } else {
+    file.source = '// eslint-disable-next-line no-console\n'.repeat(count);
+  }
+  return file;
+}
+
+describe('compareEslint rule counters', () => {
+  const counters: RuleCounter[] = ['noExplicitAny', 'asUnknownAs', 'eslintDisable'];
+
+  function check(
+    counter: RuleCounter,
+    count: number,
+    rules?: EslintBaseline['rules'],
+  ): string[] {
+    const file = ruleResult(counter, count);
+    return compareEslint({
+      results: [file],
+      baseline: { ...baseline(0, file.warningCount), rules },
+      changedFiles: [],
+      frontendRoot: ROOT,
+    });
+  }
+
+  it.each(counters)('passes when %s is at its cap', (counter) => {
+    expect(check(counter, 2, { [counter]: 2 })).toEqual([]);
+  });
+
+  it.each(counters)('fails when %s is one over its cap', (counter) => {
+    const violations = check(counter, 3, { [counter]: 2 });
+    expect(violations).toEqual([`GLOBAL-RULE: ${counter} is 3, baseline allows 2.`]);
+  });
+
+  it.each(counters)('does not check %s without rules in the baseline', (counter) => {
+    expect(check(counter, 3)).toEqual([]);
+  });
+
+  it.each(counters)('does not check %s when its key is missing from rules', (counter) => {
+    const others = Object.fromEntries(
+      counters.filter((other) => other !== counter).map((other) => [other, 0]),
+    );
+    expect(check(counter, 3, others)).toEqual([]);
+  });
+
+  it('counts nothing from the file text when a result has no source', () => {
+    const violations = compareEslint({
+      results: [result('src/a.ts', 0, 0)],
+      baseline: { ...baseline(0, 0), rules: { asUnknownAs: 0, eslintDisable: 0 } },
+      changedFiles: [],
+      frontendRoot: ROOT,
+    });
+    expect(violations).toEqual([]);
+  });
+
+  it('reports every counter over its cap from one file', () => {
+    const file: LintFileResult = {
+      ...result('src/a.ts', 0, 1),
+      messages: [{ ruleId: NO_EXPLICIT_ANY, severity: 1 }],
+      source: 'const x = y as unknown as Z; // eslint-disable-line\n',
+    };
+    const violations = compareEslint({
+      results: [file],
+      baseline: {
+        ...baseline(0, 1, { 'src/a.ts': { errors: 0, warnings: 1 } }),
+        rules: { noExplicitAny: 0, asUnknownAs: 0, eslintDisable: 0 },
+      },
+      changedFiles: [],
+      frontendRoot: ROOT,
+    });
+    expect(violations).toEqual([
+      'GLOBAL-RULE: noExplicitAny is 1, baseline allows 0.',
+      'GLOBAL-RULE: asUnknownAs is 1, baseline allows 0.',
+      'GLOBAL-RULE: eslintDisable is 1, baseline allows 0.',
+    ]);
+  });
+});
+
+describe('buildBaseline', () => {
+  it('emits rules measured from messages and source', () => {
+    const results: LintFileResult[] = [
+      {
+        ...result('src/a.ts', 0, 2),
+        messages: [
+          { ruleId: NO_EXPLICIT_ANY, severity: 1 },
+          { ruleId: NO_EXPLICIT_ANY, severity: 1 },
+        ],
+        source: [
+          'const a = b as unknown as C;',
+          'const d = e as  unknown\n  as F;',
+          'const g = h as unknown;',
+          '// eslint-disable-next-line @typescript-eslint/no-explicit-any',
+        ].join('\n'),
+      },
+      {
+        ...result('src/b.ts', 1, 0),
+        messages: [{ ruleId: 'no-undef', severity: 2 }],
+        source: '/* eslint-disable */\nfoo(); // eslint-disable-line\n',
+      },
+      result('src/clean.ts', 0, 0),
+    ];
+    expect(buildBaseline(results, ROOT)).toEqual({
+      errors: 1,
+      warnings: 2,
+      rules: { noExplicitAny: 2, asUnknownAs: 2, eslintDisable: 3 },
+      byFile: {
+        'src/a.ts': { errors: 0, warnings: 2 },
+        'src/b.ts': { errors: 1, warnings: 0 },
+      },
+    });
   });
 });
