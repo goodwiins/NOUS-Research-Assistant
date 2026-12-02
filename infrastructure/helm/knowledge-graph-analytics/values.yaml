@@ -70,6 +70,15 @@ backend:
   # in backend/docker/Dockerfile.prod) is 45s, so 45 left no margin before SIGKILL.
   terminationGracePeriodSeconds: 60
 
+  # wait-for-postgres init container. The image must be pinned by digest
+  # (rendering fails otherwise). The digest is the multi-arch index digest,
+  # resolved with: docker buildx imagetools inspect postgres:15-alpine
+  # The init container exits non-zero once timeoutSeconds pass without a ready
+  # database, so the pod shows Init:Error instead of hanging.
+  postgresWait:
+    image: postgres:15-alpine@sha256:71280c83ff4f237f613c69f706729310e1ab65f70f6c06824bc53ba6b7480875
+    timeoutSeconds: 300
+
   image:
     repository: your-registry/knowledge-graph-backend
     tag: "1.0.0"
