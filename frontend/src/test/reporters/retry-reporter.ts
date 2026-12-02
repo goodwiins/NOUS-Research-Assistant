@@ -42,7 +42,9 @@ export default class RetryReporter implements Reporter {
       // The report must never fail the run: a summary file that cannot be
       // written becomes a warning instead of an error from the close hook.
       try {
-        appendFileSync(summaryPath, `## Vitest retries\n\n${body}`);
+        // Leading blank line: earlier steps may leave the summary without a
+        // trailing newline, which would turn the heading into paragraph text.
+        appendFileSync(summaryPath, `\n## Vitest retries\n\n${body}`);
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         process.stdout.write(

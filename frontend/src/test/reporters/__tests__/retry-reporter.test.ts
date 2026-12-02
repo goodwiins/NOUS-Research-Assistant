@@ -113,4 +113,14 @@ describe('RetryReporter', () => {
     ).toBe(true);
     expect(output.at(-1)).toBe('1 test(s) retried\n');
   });
+
+  it('starts the section on its own line after existing summary text', () => {
+    writeFileSync(summaryPath, 'Existing step output');
+    const { close } = startReporter();
+    close();
+
+    expect(readFileSync(summaryPath, 'utf8')).toContain(
+      'Existing step output\n## Vitest retries\n'
+    );
+  });
 });
