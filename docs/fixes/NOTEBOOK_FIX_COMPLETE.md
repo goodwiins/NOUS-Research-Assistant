@@ -117,7 +117,7 @@ worker_response = tester.session.get(
 
 ### 1. Verify Everything Works
 ```bash
-cd /Users/goodwiinz/development/RAG_system/rag
+cd <repo-root>/rag
 ./verify_all_fixes.sh
 ```
 
@@ -246,7 +246,7 @@ curl -X GET "http://localhost:8000/api/v1/processing/documents/{doc_id}/status" 
 
 ### Project Location
 ```
-/Users/goodwiinz/development/RAG_system/rag
+<repo-root>/rag
 ```
 
 ### Key Files

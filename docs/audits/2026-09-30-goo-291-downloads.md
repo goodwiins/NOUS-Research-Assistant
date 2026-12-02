@@ -45,7 +45,7 @@ The Markdown APA References section also omits the year. Entries read `Vaswani, 
 ```python
 import json, glob, re, zipfile, sys
 import bibtexparser
-EV = "/Users/goodwiinz/development/RAG_system-wt-evidence3/docs/audits/2026-09-30-live-evidence"
+EV = "~/development/RAG_system-wt-evidence3/docs/audits/2026-09-30-live-evidence"
 DL = sys.argv[1]
 cites = json.load(open(f"{EV}/F1-02-draft-citations.json"))["response"]["citations"]
 docs = {}

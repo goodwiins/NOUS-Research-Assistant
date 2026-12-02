@@ -2,13 +2,13 @@
 # NOUS Memory → Obsidian Vault Sync Script
 # Copies memory files from the project to your Obsidian claude-memory vault
 
-VAULT="/Users/goodwiinz/Documents/claude-memory"
+VAULT="${OBSIDIAN_VAULT:-$HOME/Documents/claude-memory}"
 MEMORY="$(dirname "$0")/memory"
 
 # Check vault exists
 if [ ! -d "$VAULT" ]; then
   echo "❌ Obsidian vault not found at: $VAULT"
-  echo "   Update the VAULT variable in this script if your vault is elsewhere."
+  echo "   Set OBSIDIAN_VAULT to your vault path if your vault is elsewhere."
   exit 1
 fi
 

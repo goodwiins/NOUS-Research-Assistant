@@ -263,7 +263,7 @@ discrepancy; this is not a byte-identical text assertion or a proven product def
 
 The sanitized captures and `HOSTED-COMPARISON.md` are in the local evidence
 directory
-`/Users/goodwiinz/.codex/visualizations/2026/10/13/01a1377f-71aa-7dd3-9afe-c4eefbecc3d6/alphaxiv-hosted-2026-10-14`.
+`~/.codex/visualizations/2026/10/13/01a1377f-71aa-7dd3-9afe-c4eefbecc3d6/alphaxiv-hosted-2026-10-14`.
 This is manual hosted v2 evidence, not a registered workflow-test pass or
 NOUS deployment/parity claim. It demonstrated no required adapter code fix:
 the shipped SSE consumer tolerates NOUS lifecycle events and refetches history

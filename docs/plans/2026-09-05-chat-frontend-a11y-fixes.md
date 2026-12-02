@@ -12,7 +12,7 @@
 
 ## Ground rules for every task
 
-- Repo: `/Users/goodwiinz/development/RAG_system`. Never `git checkout`/`pull`/`reset`/`stash` in the main checkout. Per task: `git fetch origin develop && git worktree add /Users/goodwiinz/development/RAG_system/.worktrees/<branch> -b <branch> origin/develop`. Work in the worktree. `pnpm install --frozen-lockfile` in `<worktree>/frontend` if `node_modules` missing.
+- Repo: `<repo-root>`. Never `git checkout`/`pull`/`reset`/`stash` in the main checkout. Per task: `git fetch origin develop && git worktree add <repo-root>/.worktrees/<branch> -b <branch> origin/develop`. Work in the worktree. `pnpm install --frozen-lockfile` in `<worktree>/frontend` if `node_modules` missing.
 - Stage path-explicitly. Commit trailer (exact, two lines):
   `Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>`
   `Claude-Session: https://claude.ai/code/session_01DgdZGWxkRah4zDk1Ku4FCZ`

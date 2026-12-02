@@ -36,7 +36,7 @@ def test_dead_contract_suite_is_not_advertised_as_a_blocking_gate() -> None:
 Run:
 
 ```bash
-/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python -m pytest \
+<repo-root>/backend/.venv/bin/python -m pytest \
   backend/tests/unit/ci/test_api_contract_workflow.py -q
 ```
 

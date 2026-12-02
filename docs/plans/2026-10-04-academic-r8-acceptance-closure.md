@@ -33,7 +33,7 @@ This is a dated plan. The roadmap rationale stays in `docs/plans/2026-09-30-goo-
 
 ## Guardrails
 
-- Work only in `/Users/goodwiinz/development/RAG_system-wt-r8-live` on branch `docs/r8-acceptance-closure`. Never touch the main checkout. Unset the branch upstream (it tracks `origin/develop`) before any push.
+- Work only in `~/development/RAG_system-wt-r8-live` on branch `docs/r8-acceptance-closure`. Never touch the main checkout. Unset the branch upstream (it tracks `origin/develop`) before any push.
 - No `git pull`, `git checkout`, `git reset`; stage path-explicit, never `git add -A`; `git fetch` before each push.
 - No `rm`. Scratch resources are left in place and listed in the evidence README.
 - Process control is limited to processes the harness spawned itself (private `redis-server` on port 6391, one `celery worker`, up to two `celery beat`). The crash scenario hard-kills a harness-owned process group, which needs the owner's explicit OK (Task 5, Step 1).
@@ -83,15 +83,15 @@ Expected: both files named with passes. If the proofs are skipped (no PostgreSQL
 
 **Step 1:** Create a scratch database for the proofs.
 
-Run: `psql -h 127.0.0.1 -U goodwiinz -d postgres -c 'CREATE DATABASE r8_proofs_20261004'`
+Run: `psql -h 127.0.0.1 -U "$USER" -d postgres -c 'CREATE DATABASE r8_proofs_20261004'`
 Expected: `CREATE DATABASE`.
 
 **Step 2:** Run the proofs from `backend/` using the main checkout's venv and this worktree's source.
 
 ```sh
-cd /Users/goodwiinz/development/RAG_system-wt-r8-live/backend
-RESEARCH_DECISION_DATABASE_URL=postgresql://goodwiinz@127.0.0.1:5432/r8_proofs_20261004 \
-PYTHONPATH="$PWD" /Users/goodwiinz/development/RAG_system/backend/.venv/bin/python -m pytest -q \
+cd ~/development/RAG_system-wt-r8-live/backend
+RESEARCH_DECISION_DATABASE_URL=postgresql://$USER@127.0.0.1:5432/r8_proofs_20261004 \
+PYTHONPATH="$PWD" <repo-root>/backend/.venv/bin/python -m pytest -q \
   tests/integration/test_search_updates_postgres.py tests/integration/test_review_versions_postgres.py \
   -p no:cacheprovider --no-cov --junitxml=../docs/audits/2026-10-04-live-evidence-r8/junit-r8-proofs.xml
 ```
@@ -161,8 +161,8 @@ BEAT = (
 
 **Step 1 (boot spike):** create the scratch database and migrate it with the real chain.
 
-Run: `psql -h 127.0.0.1 -U goodwiinz -d postgres -c 'CREATE DATABASE r8_live_20261004'`, then
-`cd backend && DATABASE_URL=postgresql+asyncpg://goodwiinz@127.0.0.1:5432/r8_live_20261004 PYTHONPATH="$PWD" <venv>/bin/python -m alembic upgrade head`
+Run: `psql -h 127.0.0.1 -U "$USER" -d postgres -c 'CREATE DATABASE r8_live_20261004'`, then
+`cd backend && DATABASE_URL=postgresql+asyncpg://$USER@127.0.0.1:5432/r8_live_20261004 PYTHONPATH="$PWD" <venv>/bin/python -m alembic upgrade head`
 Expected: ends at the single head (`python ../scripts/ci/check_alembic.py` from `backend/` confirms the head). If a migration needs an extension the local server lacks, record the exact error and fall back to `Base.metadata.create_all` plus the R8 migrations (the proofs' own approach), and say so in the evidence README.
 
 **Step 2:** `r8_live_proof.py --self-check` starts Redis and a worker, confirms the worker registers `src.tasks.search_update_tasks.tick`, then stops them. Expected: prints the registered task and exits 0.

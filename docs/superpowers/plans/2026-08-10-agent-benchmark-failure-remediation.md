@@ -122,7 +122,7 @@ Run:
 
 ```bash
 cd backend
-/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python -m pytest \
+<repo-root>/backend/.venv/bin/python -m pytest \
   tests/unit/services/test_compare_documents_no_fabrication.py \
   -q
 ```
@@ -146,7 +146,7 @@ Run:
 
 ```bash
 cd backend
-/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python -m pytest \
+<repo-root>/backend/.venv/bin/python -m pytest \
   tests/unit/services/test_compare_documents_no_fabrication.py \
   tests/unit/services/test_kg_tenant_scope.py \
   tests/unit/services/test_agent_audit_security.py \
@@ -210,7 +210,7 @@ if len(search_executions) != 2:
 Run:
 
 ```bash
-/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python -m py_compile \
+<repo-root>/backend/.venv/bin/python -m py_compile \
   evals/agent-arxiv-research-flow-v1/environment/run_agent.py
 ```
 
@@ -221,7 +221,7 @@ Expected: exit 0.
 Generate each fixture once with the already-installed PyMuPDF module and validate it with `pypdf`. The page text must contain the title, authors, arXiv ID, and abstract from `papers.json`. Keep the generated binary committed so benchmark runs do not regenerate it.
 
 ```bash
-/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python - <<'PY'
+<repo-root>/backend/.venv/bin/python - <<'PY'
 import json
 from pathlib import Path
 
@@ -258,7 +258,7 @@ PY
 Validate both files:
 
 ```bash
-/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python - <<'PY'
+<repo-root>/backend/.venv/bin/python - <<'PY'
 from pathlib import Path
 from pypdf import PdfReader
 
@@ -427,7 +427,7 @@ assert "limit" in str(result["messages"][-1].content).lower()
 
 ```bash
 cd backend
-/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python -m pytest \
+<repo-root>/backend/.venv/bin/python -m pytest \
   tests/services/agent/test_subgraph_loop_ceiling.py \
   -q
 ```
@@ -589,7 +589,7 @@ Make the final answer report only exact trusted totals and literal relationship 
 
 ```bash
 cd backend
-/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python -m pytest \
+<repo-root>/backend/.venv/bin/python -m pytest \
   tests/services/agent/test_data_subgraph_prompt.py \
   tests/unit/services/test_agent_audit_security.py \
   tests/unit/services/test_kg_tenant_scope.py \
@@ -646,7 +646,7 @@ Use the existing `_CancelDuringEmitLuna` setup and mocks rather than creating an
 
 ```bash
 cd backend
-/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python -m pytest \
+<repo-root>/backend/.venv/bin/python -m pytest \
   tests/api/agent/test_stream_fast_path.py \
   -q
 ```
@@ -713,7 +713,7 @@ Use the confirm-specific function name in the confirm branch. Do not create a sh
 ```bash
 cd backend
 for run in 1 2 3 4 5; do
-  /Users/goodwiinz/development/RAG_system/backend/.venv/bin/python -m pytest \
+  <repo-root>/backend/.venv/bin/python -m pytest \
     tests/api/agent/test_stream_fast_path.py \
     tests/api/agent/test_stream_cancel_run_linkage.py \
     tests/api/agent/test_stream_cancel_buffer_prefix.py \
@@ -874,7 +874,7 @@ async def test_incidental_remember_word_does_not_bypass_general_gate():
 
 ```bash
 cd backend
-/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python -m pytest \
+<repo-root>/backend/.venv/bin/python -m pytest \
   tests/services/agent/test_memory_save_gating.py \
   -q
 ```
@@ -965,7 +965,7 @@ Keep the existing knowledge-graph cases unchanged.
 
 ```bash
 cd backend
-/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python -m pytest \
+<repo-root>/backend/.venv/bin/python -m pytest \
   tests/services/agent/test_classifier_intent.py \
   -q
 ```
@@ -988,7 +988,7 @@ Do not add bare `kb`; the current tests intentionally protect words such as `skb
 
 ```bash
 cd backend
-/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python -m pytest \
+<repo-root>/backend/.venv/bin/python -m pytest \
   tests/services/agent/test_classifier_intent.py \
   tests/unit/services/test_agent_graph_topology.py \
   -q
@@ -1039,7 +1039,7 @@ def test_writing_prompt_forbids_claiming_pending_artifacts_are_complete() -> Non
 
 ```bash
 cd backend
-/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python -m pytest \
+<repo-root>/backend/.venv/bin/python -m pytest \
   tests/services/agent/test_writing_grounded_context.py \
   -q
 ```
@@ -1062,7 +1062,7 @@ Change `pass.json` so the final says the comparison and bibliography completed a
 
 ```bash
 cd backend
-/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python -m pytest \
+<repo-root>/backend/.venv/bin/python -m pytest \
   tests/services/agent/test_writing_grounded_context.py \
   tests/services/agent/test_writing_subgraph_tools.py \
   -q
@@ -1098,11 +1098,11 @@ Collect changed Python paths with Git, then run the repository's blocking checks
 ```bash
 git diff --name-only origin/develop...HEAD -- '*.py' > /tmp/agent-benchmark-python-files.txt
 rg '^(backend/(src|tests)|evals)/' /tmp/agent-benchmark-python-files.txt \
-  | xargs /Users/goodwiinz/development/RAG_system/backend/.venv/bin/python -m ruff check
+  | xargs <repo-root>/backend/.venv/bin/python -m ruff check
 rg '^(backend/(src|tests)|evals)/' /tmp/agent-benchmark-python-files.txt \
-  | xargs /Users/goodwiinz/development/RAG_system/backend/.venv/bin/python -m black --check
+  | xargs <repo-root>/backend/.venv/bin/python -m black --check
 rg '^(backend/(src|tests)|evals)/' /tmp/agent-benchmark-python-files.txt \
-  | xargs /Users/goodwiinz/development/RAG_system/backend/.venv/bin/python -m isort --check-only
+  | xargs <repo-root>/backend/.venv/bin/python -m isort --check-only
 ```
 
 Do not bulk-format unrelated code.
@@ -1111,7 +1111,7 @@ Do not bulk-format unrelated code.
 
 ```bash
 cd backend
-/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python -m pytest \
+<repo-root>/backend/.venv/bin/python -m pytest \
   tests/unit/services/test_compare_documents_no_fabrication.py \
   tests/services/agent/test_memory_save_gating.py \
   tests/services/agent/test_classifier_intent.py \
@@ -1156,7 +1156,7 @@ do
     set +e
     BENCHMARK_CALIBRATION_FIXTURE="$fixture" \
       VERIFIER_REPORT_PATH="$report_path" \
-      /Users/goodwiinz/development/RAG_system/backend/.venv/bin/python \
+      <repo-root>/backend/.venv/bin/python \
       "evals/$benchmark_task/tests/verify.py" >/dev/null
     actual_rc=$?
     set -e
@@ -1178,7 +1178,7 @@ Expected: every `pass*` and honest-empty fixture exits 0; every `wrong-*` fixtur
 - [ ] **Step 4: Run shared Harbor self-test and diff hygiene**
 
 ```bash
-/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python \
+<repo-root>/backend/.venv/bin/python \
   evals/harbor_common/selftest.py
 git diff --check
 git status --short

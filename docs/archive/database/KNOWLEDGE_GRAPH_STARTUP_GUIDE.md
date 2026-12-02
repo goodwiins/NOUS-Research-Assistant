@@ -44,7 +44,7 @@ git clone <repository-url>
 cd rag
 
 # Set working directory
-cd /Users/goodwiinz/development/RAG_system/rag
+cd <repo-root>/rag
 ```
 
 ### 2. Start All Services

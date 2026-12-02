@@ -6,7 +6,7 @@
 
 **Architecture:** Each open PR gets one focused Codex audit pass (read the diff + the code it activates, hunt for regressions), then a verify pass (run the relevant tests / reproduce the fixed behavior). Findings route back as PR fixes or explicit accepts.
 
-**Tech Stack:** codex:codex-rescue subagent, pytest (main-repo venv `/Users/goodwiinz/development/RAG_system/backend/.venv`), gh CLI, live arXiv API.
+**Tech Stack:** codex:codex-rescue subagent, pytest (main-repo venv `<repo-root>/backend/.venv`), gh CLI, live arXiv API.
 
 ---
 
@@ -23,7 +23,7 @@
 4. Empty-after-sanitize edge: `_sanitize_arxiv_query` can return original stopword query; fielding then ANDs stopwords (`all:recent AND all:papers`) — is result acceptable (over-restrictive beats junk) or regression?
 
 **Verify:**
-- Run: `/Users/goodwiinz/development/RAG_system/backend/.venv/bin/pytest tests/api/test_arxiv_search_sanitize.py -q` (cwd `backend/`) — expect 19 pass.
+- Run: `<repo-root>/backend/.venv/bin/pytest tests/api/test_arxiv_search_sanitize.py -q` (cwd `backend/`) — expect 19 pass.
 - Live probe: fielded query returns on-topic titles under `sortBy=submittedDate` (script in PR body).
 
 ### Task 2: Codex audit — #1407 Option B activation (highest risk)

@@ -15,9 +15,9 @@
 
 ## Obsidian Vault
 
-- **Path:** `/Users/goodwiinz/Library/Mobile Documents/iCloud~md~obsidian/Documents/claude-memory`
+- **Path:** `~/Library/Mobile Documents/iCloud~md~obsidian/Documents/claude-memory`
 - **MCP server:** `obsidian-mcp` (npx package)
-- **Config location:** `/Users/goodwiinz/.claude/projects/-Users-goodwiinz-development-RAG-system/.mcp.json`
+- **Config location:** `~/.claude/projects/<project-slug>/.mcp.json`
 - **Sync method:** `sync-to-obsidian.sh` script + git post-commit hook (auto-syncs `memory/` changes)
 - **Status:** Active — iCloud synced, auto-sync via git hook
 
@@ -37,7 +37,7 @@
 
 | What | Path |
 |------|------|
-| Project root | `/Users/goodwiinz/development/RAG_system` |
-| Claude project config | `/Users/goodwiinz/.claude/projects/-Users-goodwiinz-development-RAG-system/` |
-| Obsidian vault | `/Users/goodwiinz/Library/Mobile Documents/iCloud~md~obsidian/Documents/claude-memory` |
-| Scheduled tasks | `/Users/goodwiinz/Documents/Claude/Scheduled/` |
+| Project root | `<repo-root>` |
+| Claude project config | `~/.claude/projects/<project-slug>/` |
+| Obsidian vault | `~/Library/Mobile Documents/iCloud~md~obsidian/Documents/claude-memory` |
+| Scheduled tasks | `~/Documents/Claude/Scheduled/` |

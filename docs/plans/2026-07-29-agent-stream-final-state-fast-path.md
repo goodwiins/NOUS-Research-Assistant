@@ -24,7 +24,7 @@ Add a fake graph that emits a root `on_chain_end` event containing the final ass
 Run:
 
 ```bash
-/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python -m pytest \
+<repo-root>/backend/.venv/bin/python -m pytest \
   tests/unit/api/test_agent_streaming_nonstreamed_final.py::test_completed_stream_reuses_root_output_without_final_checkpoint_read -q
 ```
 
@@ -60,7 +60,7 @@ Run the focused regression test from Task 1 and expect PASS.
 Run:
 
 ```bash
-/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python -m pytest \
+<repo-root>/backend/.venv/bin/python -m pytest \
   tests/unit/api/test_agent_streaming_nonstreamed_final.py \
   tests/unit/api/test_agent_streaming_done_tool_executions.py \
   tests/unit/api/test_agent_streaming_trace_event.py \

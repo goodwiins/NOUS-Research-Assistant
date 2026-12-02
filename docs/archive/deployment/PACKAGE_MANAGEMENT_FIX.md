@@ -142,7 +142,7 @@ RUN npm run build
 Test that everything works:
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system/rag
+cd <repo-root>/rag
 
 # Check workspace structure
 npm ls --workspaces

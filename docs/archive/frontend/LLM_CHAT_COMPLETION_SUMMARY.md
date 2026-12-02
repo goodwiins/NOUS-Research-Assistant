@@ -167,7 +167,7 @@ See `/tmp/INTEGRATION_GUIDE.md` for detailed step-by-step integration instructio
 ## 🧪 Testing
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system/frontend
+cd <repo-root>/frontend
 
 # Type checking
 npm run type-check

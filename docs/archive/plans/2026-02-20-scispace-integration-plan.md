@@ -40,7 +40,7 @@ class AgentType(Enum):
 
 **Step 2: Verify no regressions**
 
-Run: `cd /Users/goodwiinz/development/RAG_system && python -c "from src.services.search.multi_agent_search_service_v2 import AgentType; print(AgentType.STRUCTURED_EXTRACTION)"`
+Run: `cd <repo-root> && python -c "from src.services.search.multi_agent_search_service_v2 import AgentType; print(AgentType.STRUCTURED_EXTRACTION)"`
 Expected: `AgentType.STRUCTURED_EXTRACTION`
 
 **Step 3: Commit**
@@ -114,7 +114,7 @@ def test_extraction_column_schema():
 
 **Step 2: Run test to verify it fails**
 
-Run: `cd /Users/goodwiinz/development/RAG_system && python -m pytest tests/unit/test_scispace_schemas.py -v`
+Run: `cd <repo-root> && python -m pytest tests/unit/test_scispace_schemas.py -v`
 Expected: FAIL (ImportError)
 
 **Step 3: Write implementation**
@@ -229,7 +229,7 @@ class IntegrityScoreResponse(BaseModel):
 
 **Step 4: Run test to verify it passes**
 
-Run: `cd /Users/goodwiinz/development/RAG_system && python -m pytest tests/unit/test_scispace_schemas.py -v`
+Run: `cd <repo-root> && python -m pytest tests/unit/test_scispace_schemas.py -v`
 Expected: PASS (all 5 tests)
 
 **Step 5: Commit**
@@ -342,7 +342,7 @@ async def test_crossref_empty_response():
 
 **Step 2: Run test to verify it fails**
 
-Run: `cd /Users/goodwiinz/development/RAG_system && python -m pytest tests/unit/test_crossref_connector.py -v`
+Run: `cd <repo-root> && python -m pytest tests/unit/test_crossref_connector.py -v`
 Expected: FAIL (ImportError)
 
 **Step 3: Write implementation**
@@ -434,7 +434,7 @@ class CrossrefConnector(SourceConnector):
 
 **Step 4: Run test to verify it passes**
 
-Run: `cd /Users/goodwiinz/development/RAG_system && python -m pytest tests/unit/test_crossref_connector.py -v`
+Run: `cd <repo-root> && python -m pytest tests/unit/test_crossref_connector.py -v`
 Expected: PASS (all 3 tests)
 
 **Step 5: Commit**
@@ -544,7 +544,7 @@ async def test_pubmed_extracts_mesh_terms():
 
 **Step 2: Run test to verify it fails**
 
-Run: `cd /Users/goodwiinz/development/RAG_system && python -m pytest tests/unit/test_pubmed_connector.py -v`
+Run: `cd <repo-root> && python -m pytest tests/unit/test_pubmed_connector.py -v`
 Expected: FAIL (ImportError)
 
 **Step 3: Write implementation**
@@ -663,7 +663,7 @@ class PubMedConnector(SourceConnector):
 
 **Step 4: Run test to verify it passes**
 
-Run: `cd /Users/goodwiinz/development/RAG_system && python -m pytest tests/unit/test_pubmed_connector.py -v`
+Run: `cd <repo-root> && python -m pytest tests/unit/test_pubmed_connector.py -v`
 Expected: PASS (all 2 tests)
 
 **Step 5: Commit**
@@ -860,7 +860,7 @@ def test_extract_citations_empty():
 
 **Step 2: Run test to verify it fails**
 
-Run: `cd /Users/goodwiinz/development/RAG_system && python -m pytest tests/unit/test_tone_engine_service.py -v`
+Run: `cd <repo-root> && python -m pytest tests/unit/test_tone_engine_service.py -v`
 Expected: FAIL (ImportError)
 
 **Step 3: Write implementation**
@@ -940,7 +940,7 @@ class ToneEngineService:
 
 **Step 4: Run test to verify it passes**
 
-Run: `cd /Users/goodwiinz/development/RAG_system && python -m pytest tests/unit/test_tone_engine_service.py -v`
+Run: `cd <repo-root> && python -m pytest tests/unit/test_tone_engine_service.py -v`
 Expected: PASS (all 3 tests)
 
 **Step 5: Commit**
@@ -1356,12 +1356,12 @@ git commit -m "feat: add camelot, tabula, transformers dependencies for SciSpace
 
 ### Task 6.1: Run All Unit Tests
 
-Run: `cd /Users/goodwiinz/development/RAG_system && python -m pytest tests/unit/test_scispace_schemas.py tests/unit/test_crossref_connector.py tests/unit/test_pubmed_connector.py tests/unit/test_tone_engine_service.py tests/unit/test_extraction_matrix_service.py tests/unit/test_integrity_detection_service.py tests/unit/test_table_extraction_service.py -v`
+Run: `cd <repo-root> && python -m pytest tests/unit/test_scispace_schemas.py tests/unit/test_crossref_connector.py tests/unit/test_pubmed_connector.py tests/unit/test_tone_engine_service.py tests/unit/test_extraction_matrix_service.py tests/unit/test_integrity_detection_service.py tests/unit/test_table_extraction_service.py -v`
 Expected: All PASS
 
 ### Task 6.2: Run Database Migrations
 
-Run: `cd /Users/goodwiinz/development/RAG_system/backend && alembic upgrade head`
+Run: `cd <repo-root>/backend && alembic upgrade head`
 
 ### Task 6.3: Backend Smoke Test
 

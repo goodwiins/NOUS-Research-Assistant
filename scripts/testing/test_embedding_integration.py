@@ -4,13 +4,17 @@ Integration Tests for Azure OpenAI Embedding Service
 Tests the embedding service integration with the RAG system backend
 """
 
+import asyncio
 import os
 import sys
-import asyncio
 import time
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # Add backend to path
-sys.path.insert(0, '/Users/goodwiinz/development/RAG_system/rag/backend')
+sys.path.insert(0, str(REPO_ROOT / "backend"))
+
 
 async def test_backend_embedding_service():
     """Test the backend embedding service integration"""
@@ -19,19 +23,19 @@ async def test_backend_embedding_service():
 
     try:
         # Load environment
-        env_path = '/Users/goodwiinz/development/RAG_system/rag/.env'
+        env_path = str(REPO_ROOT / "backend" / ".env")
         if os.path.exists(env_path):
             print("✅ Loading environment variables...")
-            with open(env_path, 'r') as f:
+            with open(env_path, "r") as f:
                 for line in f:
-                    if line.strip() and not line.startswith('#') and '=' in line:
-                        key, value = line.split('=', 1)
+                    if line.strip() and not line.startswith("#") and "=" in line:
+                        key, value = line.split("=", 1)
                         os.environ[key.strip()] = value.strip()
 
         # Import backend services
+        from src.models.vector import BatchEmbeddingRequest, EmbeddingRequest
         from src.services.azure_openai_service import azure_openai_service
         from src.services.embedding_service import embedding_service
-        from src.models.vector import EmbeddingRequest, BatchEmbeddingRequest
 
         print("✅ Backend services imported successfully")
 
@@ -43,7 +47,9 @@ async def test_backend_embedding_service():
             # Get model info
             model_info = azure_openai_service.get_model_info()
             print(f"   Provider: {model_info.get('provider', 'Unknown')}")
-            print(f"   Embedding Deployment: {model_info.get('embedding_deployment', 'Unknown')}")
+            print(
+                f"   Embedding Deployment: {model_info.get('embedding_deployment', 'Unknown')}"
+            )
             print(f"   Chat Deployment: {model_info.get('chat_deployment', 'Unknown')}")
             print(f"   Endpoint: {model_info.get('endpoint', 'Unknown')}")
         else:
@@ -56,7 +62,7 @@ async def test_backend_embedding_service():
             test_texts = [
                 "This is a test document for embedding generation.",
                 "Azure OpenAI provides high-quality text embeddings.",
-                "Multimodal RAG systems use vector search for retrieval."
+                "Multimodal RAG systems use vector search for retrieval.",
             ]
 
             start_time = time.time()
@@ -66,7 +72,9 @@ async def test_backend_embedding_service():
             print(f"✅ Generated {len(embeddings)} embeddings successfully")
             print(f"   Dimension: {len(embeddings[0])}")
             print(f"   Generation time: {generation_time:.3f}s")
-            print(f"   Average time per embedding: {generation_time/len(embeddings):.3f}s")
+            print(
+                f"   Average time per embedding: {generation_time/len(embeddings):.3f}s"
+            )
             print(f"   First embedding preview: {embeddings[0][:5]}")
 
         except Exception as e:
@@ -78,12 +86,14 @@ async def test_backend_embedding_service():
         try:
             # Set provider to Azure OpenAI
             embedding_service.set_provider("azure_openai")
-            print(f"✅ Embedding provider set to: {embedding_service.embedding_provider}")
+            print(
+                f"✅ Embedding provider set to: {embedding_service.embedding_provider}"
+            )
 
             # Test single embedding
             request = EmbeddingRequest(
                 text="Test single embedding through backend service",
-                provider="azure_openai"
+                provider="azure_openai",
             )
 
             start_time = time.time()
@@ -108,31 +118,38 @@ async def test_backend_embedding_service():
                 "Second document for batch processing",
                 "Third document for batch processing",
                 "Fourth document for batch processing",
-                "Fifth document for batch processing"
+                "Fifth document for batch processing",
             ]
 
             batch_request = BatchEmbeddingRequest(
-                texts=batch_texts,
-                provider="azure_openai"
+                texts=batch_texts, provider="azure_openai"
             )
 
             start_time = time.time()
-            batch_response = await embedding_service.generate_batch_embeddings(batch_request)
+            batch_response = await embedding_service.generate_batch_embeddings(
+                batch_request
+            )
             batch_time = time.time() - start_time
 
             if batch_response.failed_count == 0:
                 print(f"✅ Batch embedding successful")
                 print(f"   Processed: {len(batch_texts)} texts")
-                print(f"   Generated: {len([e for e in batch_response.embeddings if e is not None])} embeddings")
+                print(
+                    f"   Generated: {len([e for e in batch_response.embeddings if e is not None])} embeddings"
+                )
                 print(f"   Batch time: {batch_time:.3f}s")
-                print(f"   Average time per embedding: {batch_time/len(batch_texts):.3f}s")
+                print(
+                    f"   Average time per embedding: {batch_time/len(batch_texts):.3f}s"
+                )
                 print(f"   Dimension: {batch_response.dimension}")
                 print(f"   Provider: {batch_response.provider}")
             else:
                 print(f"⚠️  Batch partially successful")
                 print(f"   Failed: {batch_response.failed_count}/{len(batch_texts)}")
                 if batch_response.errors:
-                    print(f"   Errors: {[e['error'] for e in batch_response.errors[:3]]}")
+                    print(
+                        f"   Errors: {[e['error'] for e in batch_response.errors[:3]]}"
+                    )
 
         except Exception as e:
             print(f"❌ Backend batch embedding failed: {str(e)}")
@@ -156,10 +173,10 @@ async def test_backend_embedding_service():
             """
 
             metadata = {
-                'document_type': 'test_document',
-                'source': 'integration_test',
-                'created_at': time.time(),
-                'author': 'test_suite'
+                "document_type": "test_document",
+                "source": "integration_test",
+                "created_at": time.time(),
+                "author": "test_suite",
             }
 
             document_embeddings = embedding_service.generate_document_embeddings(
@@ -167,14 +184,18 @@ async def test_backend_embedding_service():
                 text=document_content.strip(),
                 metadata=metadata,
                 chunk_size=100,
-                overlap=20
+                overlap=20,
             )
 
             print(f"✅ Document workflow completed")
             print(f"   Original document length: {len(document_content)} chars")
             print(f"   Generated chunks: {len(document_embeddings)}")
-            print(f"   Chunk metadata preserved: {all('metadata' in chunk for chunk in document_embeddings)}")
-            print(f"   Embedding dimensions: {[len(chunk['embedding']) for chunk in document_embeddings[:3]]}")
+            print(
+                f"   Chunk metadata preserved: {all('metadata' in chunk for chunk in document_embeddings)}"
+            )
+            print(
+                f"   Embedding dimensions: {[len(chunk['embedding']) for chunk in document_embeddings[:3]]}"
+            )
 
         except Exception as e:
             print(f"❌ Document workflow failed: {str(e)}")
@@ -212,6 +233,7 @@ async def test_backend_embedding_service():
         print(f"❌ Unexpected Error: {str(e)}")
         return False
 
+
 async def test_api_endpoint_integration():
     """Test embedding functionality through API endpoints"""
     print("\n🌐 Testing API Endpoint Integration")
@@ -222,23 +244,26 @@ async def test_api_endpoint_integration():
 
     api_tests = [
         {
-            'endpoint': '/api/v1/vectors/embeddings',
-            'method': 'POST',
-            'description': 'Single text embedding',
-            'payload': {'text': 'Test single embedding', 'provider': 'azure_openai'}
+            "endpoint": "/api/v1/vectors/embeddings",
+            "method": "POST",
+            "description": "Single text embedding",
+            "payload": {"text": "Test single embedding", "provider": "azure_openai"},
         },
         {
-            'endpoint': '/api/v1/vectors/embeddings/batch',
-            'method': 'POST',
-            'description': 'Batch text embeddings',
-            'payload': {'texts': ['Text 1', 'Text 2', 'Text 3'], 'provider': 'azure_openai'}
+            "endpoint": "/api/v1/vectors/embeddings/batch",
+            "method": "POST",
+            "description": "Batch text embeddings",
+            "payload": {
+                "texts": ["Text 1", "Text 2", "Text 3"],
+                "provider": "azure_openai",
+            },
         },
         {
-            'endpoint': '/api/v1/documents/upload',
-            'method': 'POST',
-            'description': 'Document upload with embedding',
-            'payload': {'file': 'document.pdf', 'provider': 'azure_openai'}
-        }
+            "endpoint": "/api/v1/documents/upload",
+            "method": "POST",
+            "description": "Document upload with embedding",
+            "payload": {"file": "document.pdf", "provider": "azure_openai"},
+        },
     ]
 
     print("📋 API Endpoint Tests (Structure):")
@@ -254,6 +279,7 @@ async def test_api_endpoint_integration():
 
     return True
 
+
 async def main():
     """Run all integration tests"""
     print("🚀 AZURE OPENAI EMBEDDING INTEGRATION TEST SUITE")
@@ -268,8 +294,12 @@ async def main():
     print("\n" + "=" * 70)
     print("📊 INTEGRATION TEST SUMMARY")
     print("=" * 70)
-    print(f"   Backend Service Integration: {'✅ PASSED' if backend_success else '❌ FAILED'}")
-    print(f"   API Endpoint Structure:      {'✅ PASSED' if api_success else '❌ FAILED'}")
+    print(
+        f"   Backend Service Integration: {'✅ PASSED' if backend_success else '❌ FAILED'}"
+    )
+    print(
+        f"   API Endpoint Structure:      {'✅ PASSED' if api_success else '❌ FAILED'}"
+    )
 
     if backend_success and api_success:
         print(f"\n🎉 INTEGRATION TESTS PASSED!")
@@ -284,6 +314,7 @@ async def main():
         print(f"   Please check the error messages above.")
 
     return backend_success and api_success
+
 
 if __name__ == "__main__":
     success = asyncio.run(main())

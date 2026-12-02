@@ -521,7 +521,7 @@ git commit -m "chore(frontend): remove Jest dependencies (jest, ts-jest, jest-ju
 **Step 1: Confirm nothing imports them**
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system/.worktrees/vitest-pr2-plan
+cd <repo-root>/.worktrees/vitest-pr2-plan
 grep -rn 'jest.config\\|setupTests' frontend --include='*.ts' --include='*.tsx' --include='*.js' --include='*.json' 2>/dev/null | grep -v node_modules
 ```
 
@@ -641,7 +641,7 @@ If `package.json` has any `"start": "craco start"` or similar, those are dead Cr
 **Step 2: If dead — delete**
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system/.worktrees/vitest-pr2-plan
+cd <repo-root>/.worktrees/vitest-pr2-plan
 git rm frontend/craco.config.js
 # Also remove any "craco" scripts from package.json (manual edit)
 ```
@@ -703,7 +703,7 @@ This lets `pnpm/action-setup@v4` infer the version automatically and prevents fu
 **Step 5: Validate YAML and commit**
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system/.worktrees/vitest-pr2-plan
+cd <repo-root>/.worktrees/vitest-pr2-plan
 python3 -c 'import yaml; yaml.safe_load(open(".github/workflows/fast-ci.yml")); print("OK")'
 git add .github/workflows/fast-ci.yml frontend/package.json
 git commit -m "ci(frontend): make Vitest job required, drop npm-based test job, surface result in summary"
@@ -733,7 +733,7 @@ Expected: passes; both files exist; coverage figures are real (not 0%).
 **Step 3: No residual Jest references**
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system/.worktrees/vitest-pr2-plan
+cd <repo-root>/.worktrees/vitest-pr2-plan
 grep -rEn "(\\bjest\\b|jest\\.config|setupTests|next/jest|ts-jest|jest-junit|jest-html-reporters|jest-environment-jsdom|identity-obj-proxy|jest-circus)" frontend --include='*.ts' --include='*.tsx' --include='*.js' --include='*.mts' --include='*.json' --include='*.yml' 2>/dev/null | grep -v node_modules | grep -v '/coverage/' | grep -v '@testing-library/jest-dom'
 ```
 
@@ -764,7 +764,7 @@ If anything fails, fix and create a follow-up commit. Do not proceed to the PR u
 **Step 1: Push**
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system/.worktrees/vitest-pr2-plan
+cd <repo-root>/.worktrees/vitest-pr2-plan
 git push -u origin chore/vitest-codemod
 ```
 

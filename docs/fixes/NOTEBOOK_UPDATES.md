@@ -247,7 +247,7 @@ All endpoints now use the `/api/v1/` prefix for versioning.
 ### 1. Start Services
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system/rag
+cd <repo-root>/rag
 docker-compose up -d
 ```
 

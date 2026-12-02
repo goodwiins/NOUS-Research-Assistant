@@ -58,13 +58,13 @@ curl "http://localhost:8000/api/v1/files/$FILE_ID" \
 
 ### Option 1: Shell Script (Automated)
 ```bash
-cd /Users/goodwiinz/development/RAG_system/rag
+cd <repo-root>/rag
 ./test_video_api.sh /path/to/video.mp4
 ```
 
 ### Option 2: Python Script (Detailed)
 ```bash
-cd /Users/goodwiinz/development/RAG_system/rag/backend
+cd <repo-root>/rag/backend
 pip3 install requests  # Only needed once
 python3 test_video_integration.py /path/to/video.mp4
 ```

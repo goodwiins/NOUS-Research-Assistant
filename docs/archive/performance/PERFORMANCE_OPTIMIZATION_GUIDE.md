@@ -969,7 +969,7 @@ groups:
 set -e
 
 # Configuration
-RAG_DIR="/Users/goodwiinz/development/RAG_system/rag"
+RAG_DIR="<repo-root>/rag"
 BACKUP_DIR="$RAG_DIR/backups/$(date +%Y%m%d_%H%M%S)"
 
 # Create backup

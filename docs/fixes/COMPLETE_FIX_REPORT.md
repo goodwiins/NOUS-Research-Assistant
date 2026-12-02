@@ -284,7 +284,7 @@ See [NOTEBOOK_UPDATES.md](NOTEBOOK_UPDATES.md) for detailed instructions.
 
 1. **Pull latest backend changes:**
    ```bash
-   cd /Users/goodwiinz/development/RAG_system/rag
+   cd <repo-root>/rag
    docker-compose pull backend
    docker-compose restart backend
    ```
@@ -312,7 +312,7 @@ If issues occur, rollback using:
 
 ```bash
 # Rollback backend
-cd /Users/goodwiinz/development/RAG_system/rag/backend
+cd <repo-root>/rag/backend
 git checkout HEAD~1 src/services/auth_service.py
 git checkout HEAD~1 src/api/workers.py
 git checkout HEAD~1 src/main.py
