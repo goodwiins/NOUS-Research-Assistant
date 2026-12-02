@@ -215,15 +215,17 @@ describe('DashboardPage stat cards (GOO-649)', () => {
     expect(statCard('Documents')).not.toHaveTextContent('Unavailable');
   });
 
-  it('shows service health as not available yet, with no request and no Retry', async () => {
+  it('has no service health panel and never requests /analytics/performance (GOO-720)', async () => {
     get.mockRejectedValue(new Error('outage'));
 
     render(<DashboardPage />);
 
-    expect(
-      await screen.findByText("Service health isn't available yet.")
-    ).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(statCard('Processing')).toHaveTextContent('Unavailable right now')
+    );
+    expect(screen.queryByText(/Service health/)).toBeNull();
+    expect(screen.getByText('Recent activity')).toBeInTheDocument();
+    expect(screen.getByText('No recent activity yet.')).toBeInTheDocument();
     expect(get.mock.calls.map(([url]) => url)).not.toContain('/analytics/performance');
   });
 });
