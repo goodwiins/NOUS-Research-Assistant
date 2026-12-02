@@ -5,6 +5,12 @@
 # Dev runs one backend and one Celery worker.  maxUnavailable must therefore be
 # used so a voluntary drain can evict the only replica.  Production keeps its
 # minAvailable policy and does not inherit the dev override.
+#
+# The Celery worker PDB sets unhealthyPodEvictionPolicy: AlwaysAllow.  Worker
+# readiness pings through the broker, so a broker outage marks every worker not
+# ready at once.  With the default IfHealthyBudget those pods could not be
+# evicted once the budget is spent, and node drains would wait for the broker.
+# The backend PDB keeps the default.
 
 set -euo pipefail
 
@@ -32,6 +38,21 @@ if grep -q '^  minAvailable:' <<<"${dev_pdb}"; then
   echo "dev still renders minAvailable; single-replica workloads remain undrainable" >&2
   exit 1
 fi
+
+# assert_worker_eviction_policy <name> <rendered PDBs>
+assert_worker_eviction_policy() {
+  local count
+  count="$(grep -c '^  unhealthyPodEvictionPolicy: AlwaysAllow$' <<<"$2" || true)"
+  if [[ "${count}" -ne 1 ]]; then
+    echo "expected $1 to render unhealthyPodEvictionPolicy: AlwaysAllow once (worker PDB only); got ${count}" >&2
+    exit 1
+  fi
+}
+
+assert_worker_eviction_policy dev "${dev_pdb}"
+
+aws_pdb="$(render nous-dev-aws values-aws.yaml)"
+assert_worker_eviction_policy aws "${aws_pdb}"
 
 prod_pdb="$(render nous-production values-production.yaml)"
 if [[ "$(grep -c '^  minAvailable: 1$' <<<"${prod_pdb}" || true)" -ne 1 ]]; then

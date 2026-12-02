@@ -125,16 +125,20 @@ broker:
   about 750 MB of resident memory.
 - Readiness (`celeryWorker.readinessProbe.*`, default 30 s ping timeout, 45 s
   probe timeout, every 60 s, 3 failures) uses `-b "$REDIS_URL"` and imports no
-  application code: about 0.7 s and 70 MB for the same ping. It gates rollout
-  availability and the worker PDB. `REDIS_URL` is the variable the worker
+  application code: about 0.7 s and 70 MB for the same ping. The command runs
+  under `timeout 40`, so a hung ping ends after 40 s, before the 45 s probe
+  timeout. It gates rollout availability. `REDIS_URL` is the variable the worker
   itself reads its broker from (`backend.env`, or an `envFrom` secret on AWS).
   For a `rediss://` URL Kombu applies the same no-verify TLS that `celery_app`
   sets.
 
 Both probes go through the broker. During a broker outage every worker pod
-turns not ready at once (after 3 failed probes), Argo CD shows the app as
-Degraded, and the worker PDB blocks voluntary disruptions such as node drains
-until the broker is back.
+turns not ready at once (after 3 failed probes). Argo CD then shows the worker
+Deployment as `Progressing`, not `Healthy`; it shows `Degraded` only once the
+rollout's progress deadline passes. The worker PDB sets
+`unhealthyPodEvictionPolicy: AlwaysAllow`, so not-ready workers can still be
+evicted and node drains do not wait for the broker. The backend PDB keeps the
+default policy.
 
 Beat runs with `--schedule=/app/celerybeat-schedule`, the same path as Celery's
 implicit default. Its liveness probe fails when no `celerybeat-schedule*` file in
