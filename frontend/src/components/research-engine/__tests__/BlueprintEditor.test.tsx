@@ -194,11 +194,40 @@ describe('BlueprintEditor loading', () => {
     await waitFor(() =>
       expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     );
-    expect(
-      screen.getByRole('textbox', { name: 'Blueprint name' })
-    ).toHaveValue('Edited name');
+    expect(screen.getByRole('textbox', { name: 'Blueprint name' })).toHaveValue(
+      'Edited name'
+    );
     expect(getProject).toHaveBeenCalledTimes(1);
     expect(getBlueprint).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers Retry for a failed save only while the save could run', async () => {
+    vi.mocked(createBlueprint)
+      .mockRejectedValueOnce(new Error('Save unavailable'))
+      .mockResolvedValueOnce({
+        id: 'blueprint-2',
+        name: 'Edited name',
+        steps: [],
+        parameters: {},
+      });
+
+    renderEditor();
+    const name = await screen.findByRole('textbox', { name: 'Blueprint name' });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Failed to save blueprint.'
+    );
+
+    fireEvent.change(name, { target: { value: '  ' } });
+    const retry = screen.getByRole('button', { name: 'Retry' });
+    expect(retry).toBeDisabled();
+    fireEvent.click(retry);
+    expect(createBlueprint).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(name, { target: { value: 'Edited name' } });
+    expect(retry).toBeEnabled();
+    fireEvent.click(retry);
+    await waitFor(() => expect(createBlueprint).toHaveBeenCalledTimes(2));
   });
 
   it('shows the server reason when a save is rejected', async () => {
@@ -1114,6 +1143,52 @@ describe('BlueprintEditor Daily Research Brief protocol flow', () => {
       expect.objectContaining({ protocol_version_id: 'protocol-version-2' })
     );
     expect(researchProtocolService.createProtocol).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers Retry for a failed start only while the start could run', async () => {
+    vi.mocked(startRun)
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce({ id: 'run-1' });
+
+    renderEditor();
+    const start = await screen.findByRole('button', { name: 'Start run' });
+    const confirm = screen.getByRole('checkbox', { name: 'Confirm scope' });
+    fireEvent.click(confirm);
+    fireEvent.click(start);
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Failed to start run.'
+    );
+
+    // Clearing the scope confirmation blocks Start run, so Retry is blocked too.
+    fireEvent.click(confirm);
+    const retry = screen.getByRole('button', { name: 'Retry' });
+    expect(start).toBeDisabled();
+    expect(retry).toBeDisabled();
+    fireEvent.click(retry);
+    expect(startRun).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(confirm);
+    expect(retry).toBeEnabled();
+    fireEvent.click(retry);
+    await waitFor(() => expect(startRun).toHaveBeenCalledTimes(2));
+  });
+
+  it('shows the reason the protocol step gave when the brief protocol has no draft', async () => {
+    vi.mocked(createBlueprint).mockResolvedValue(
+      savedBriefResponse('blueprint-2')
+    );
+    vi.mocked(researchProtocolService.listProtocols).mockResolvedValue([
+      { ...BRIEF_PROTOCOL, current_draft_version_id: null } as never,
+    ]);
+
+    renderEditor();
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('The brief protocol has no draft version.');
+    expect(alert).not.toHaveTextContent(
+      'The brief was saved, but its protocol draft could not be created.'
+    );
   });
 
   it('shows fixed text instead of a raw client error when a start fails', async () => {

@@ -65,6 +65,19 @@ function failureMessage(err: unknown, fallback: string): string {
     : fallback;
 }
 
+// Reasons useDailyBriefProtocolSync throws on purpose as plain errors. They are
+// written for the user, unlike the raw text of a client exception.
+const PROTOCOL_SYNC_REASONS = new Set([
+  'The brief protocol has no draft version.',
+  'The brief protocol question was not found.',
+]);
+
+function protocolSyncFailureMessage(err: unknown): string {
+  return err instanceof Error && PROTOCOL_SYNC_REASONS.has(err.message)
+    ? err.message
+    : failureMessage(err, PROTOCOL_SYNC_FAILED_MESSAGE);
+}
+
 let _stepKeyCounter = 0;
 function nextStepKey(): string {
   return `step_${Date.now()}_${_stepKeyCounter++}`;
@@ -255,10 +268,22 @@ export function BlueprintEditor({
     setSteps((prev) => [...prev, withKey({ ...DEFAULT_STEP })]);
   };
 
+  // The Save and Start run guards, shared by the buttons and by Retry, so
+  // Retry is never offered for a step that would not run.
+  const canSave =
+    !readOnly && !saving && !!blueprintName.trim() && !globalParamsError;
+  const canStart =
+    !readOnly &&
+    !starting &&
+    !!blueprint?.id &&
+    !topologyDirty &&
+    steps.length > 0 &&
+    !!approvedProtocolVersionId &&
+    !(templateSource === 'daily_research_brief' && scopeConfirmation === null);
+  const canRetryProtocolSync = !readOnly && !saving;
+
   const handleSave = async (): Promise<void> => {
-    if (readOnly || saving) return;
-    if (!blueprintName.trim()) return;
-    if (globalParamsError) return;
+    if (!canSave) return;
 
     const topologyRevisionAtSave = topologyRevisionRef.current;
     const parametersAtSave = globalParams;
@@ -319,7 +344,7 @@ export function BlueprintEditor({
     } catch (err) {
       setFailure({
         step: 'protocol_sync',
-        message: failureMessage(err, PROTOCOL_SYNC_FAILED_MESSAGE),
+        message: protocolSyncFailureMessage(err),
         blueprintId,
         parameters,
       });
@@ -332,6 +357,7 @@ export function BlueprintEditor({
     blueprintId: string,
     parameters: Record<string, unknown>
   ): Promise<void> => {
+    if (!canRetryProtocolSync) return;
     setFailure(null);
     setSaving(true);
     try {
@@ -346,7 +372,7 @@ export function BlueprintEditor({
     } catch (err) {
       setFailure({
         step: 'protocol_sync',
-        message: failureMessage(err, PROTOCOL_SYNC_FAILED_MESSAGE),
+        message: protocolSyncFailureMessage(err),
         blueprintId,
         parameters,
       });
@@ -377,15 +403,7 @@ export function BlueprintEditor({
   };
 
   const handleStartRun = async (): Promise<void> => {
-    if (readOnly || starting) return;
-    if (!blueprint?.id || topologyDirty || !approvedProtocolVersionId) return;
-    if (steps.length === 0) return;
-    if (
-      templateSource === 'daily_research_brief' &&
-      scopeConfirmation === null
-    ) {
-      return;
-    }
+    if (!canStart || !blueprint?.id || !approvedProtocolVersionId) return;
     setStarting(true);
     setFailure(null);
     try {
@@ -409,6 +427,13 @@ export function BlueprintEditor({
   };
 
   const isDailyBrief = templateSource === DAILY_BRIEF_TEMPLATE_SOURCE;
+  const canRetryStep: Record<EditorFailure['step'], boolean> = {
+    load: true,
+    stale: true,
+    save: canSave,
+    protocol_sync: canRetryProtocolSync,
+    start: canStart,
+  };
 
   // Loading state
   if (loading) {
@@ -509,9 +534,7 @@ export function BlueprintEditor({
           <button
             type="button"
             onClick={handleSave}
-            disabled={
-              readOnly || saving || !blueprintName.trim() || !!globalParamsError
-            }
+            disabled={!canSave}
             className="flex items-center gap-2 px-4 py-2 rounded-lg border border-border bg-card text-sm font-medium text-foreground hover:border-primary/40 hover:bg-muted/50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
           >
             {saving ? (
@@ -526,15 +549,7 @@ export function BlueprintEditor({
             <button
               type="button"
               onClick={handleStartRun}
-              disabled={
-                readOnly ||
-                starting ||
-                topologyDirty ||
-                steps.length === 0 ||
-                !approvedProtocolVersionId ||
-                (templateSource === 'daily_research_brief' &&
-                  scopeConfirmation === null)
-              }
+              disabled={!canStart}
               className="flex items-center gap-2 px-4 py-2 rounded-lg bg-primary text-primary-foreground text-sm font-medium hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
             >
               {starting ? (
@@ -577,7 +592,8 @@ export function BlueprintEditor({
             <button
               type="button"
               onClick={() => void handleRetry()}
-              className="mt-1 text-sm font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 rounded"
+              disabled={!canRetryStep[failure.step]}
+              className="mt-1 text-sm font-medium text-primary underline-offset-4 hover:underline disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 rounded"
             >
               Retry
             </button>
