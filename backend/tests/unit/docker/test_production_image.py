@@ -21,6 +21,8 @@ RUNTIME_PACKAGES = {
     "libgomp1",
     "libgl1",
     "libmagic1",
+    # psycopg 3 (pure Python) loads the system libpq at import time.
+    "libpq5",
     "libpango-1.0-0",
     "libpangoft2-1.0-0",
     "libharfbuzz-subset0",
