@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { m, useReducedMotion } from 'framer-motion';
+import { AnimatePresence } from '@/lib/motion-fallback';
 import {
   Activity,
   ArrowUpRight,
@@ -210,7 +211,7 @@ function SourceGroupRow({
 
       <AnimatePresence initial={false}>
         {expanded && (
-          <motion.div
+          <m.div
             id={`${headingId}-panel`}
             role="region"
             aria-labelledby={headingId}
@@ -282,7 +283,7 @@ function SourceGroupRow({
                 )}
               </div>
             </div>
-          </motion.div>
+          </m.div>
         )}
       </AnimatePresence>
     </div>

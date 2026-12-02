@@ -3,7 +3,8 @@
 import { cn } from '@/lib/utils';
 import { api } from '@/services/api-client';
 import { useAuthStore } from '@/stores/authStore';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { m, useReducedMotion } from 'framer-motion';
+import { AnimatePresence } from '@/lib/motion-fallback';
 import {
   AlertCircle,
   ArrowRight,
@@ -145,6 +146,8 @@ export default function ArxivManagement() {
   };
 
   useEffect(() => {
+    // Load stats once on mount; fetchStats owns the loading/error state.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchStats();
   }, []);
 
@@ -565,7 +568,7 @@ export default function ArxivManagement() {
 
         <div className="p-4 sm:p-6 lg:p-7">
           <AnimatePresence>
-            <motion.section
+            <m.section
               key={activeTab}
               id={`panel-${activeTab}`}
               role="tabpanel"
@@ -676,7 +679,7 @@ export default function ArxivManagement() {
                   onRefresh={() => fetchStats({ showFeedback: true })}
                 />
               )}
-            </motion.section>
+            </m.section>
           </AnimatePresence>
         </div>
       </div>

@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useMemo } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { m } from 'framer-motion';
+import { AnimatePresence } from '@/lib/motion-fallback';
 import { ExternalLink, FileText, AlertTriangle } from 'lucide-react';
 import {
   Collapsible,
@@ -78,7 +79,7 @@ function SourceItem({
   };
   
   return (
-    <motion.div
+    <m.div
       initial={{ opacity: 0, x: -10 }}
       animate={{ opacity: 1, x: 0 }}
       exit={{ opacity: 0, x: -10 }}
@@ -134,7 +135,7 @@ function SourceItem({
           <span>This source has been retracted</span>
         </div>
       )}
-    </motion.div>
+    </m.div>
   );
 }
 
@@ -177,13 +178,13 @@ function StanceSection({
               {stanceLabels[stance]} ({sources.length})
             </span>
           </div>
-          <motion.span
+          <m.span
             animate={{ rotate: isOpen ? 180 : 0 }}
             transition={{ duration: 0.2 }}
             className="text-muted-foreground"
           >
             ▼
-          </motion.span>
+          </m.span>
         </Button>
       </CollapsibleTrigger>
       

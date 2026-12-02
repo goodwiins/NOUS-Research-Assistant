@@ -190,6 +190,35 @@ tests, `src/test`, comments, and the shared resolver's intentional development
 defaults are exempt. Endpoint and caller regression tests live in
 `src/utils/__tests__` and `src/services/__tests__/publicEndpoints.integration.test.ts`.
 
+## Animation
+
+- The app loads framer-motion through `<LazyMotion strict>` in
+  `frontend/app/providers.tsx`, which wraps every route. Its features load
+  asynchronously from `frontend/src/lib/motion-features.ts` (`domAnimation`),
+  so they stay out of each route's first-load chunk.
+- Without those features an `m.*` element keeps the `initial` style it
+  mounted with, such as `opacity: 0`. `MotionProvider` in `app/providers.tsx`
+  tries the import 3 times. If every attempt fails, it remounts the app once
+  under `MotionUnavailable` (`src/lib/motion-fallback.tsx`), so every `m.*`
+  element renders at its `animate` state. That remount resets client state,
+  so it happens only on this failure path.
+- Components render `m.*` (`import { m } from 'framer-motion'`), never
+  `motion.*`. They import `AnimatePresence` from `@/lib/motion-fallback`: under
+  `MotionUnavailable` it renders its children at their `animate` state, where
+  framer-motion's own would start them at `initial`. Only a file that renders
+  its own static `<LazyMotion features={domMax}>` may import framer-motion's
+  `AnimatePresence`. `useAnimation`, `useReducedMotion` and types import from
+  `framer-motion` as before.
+- `strict` throws in dev and tests when a `motion.*` component renders inside
+  `LazyMotion`. `src/test/motion/__tests__/lazyMotion.test.tsx` also fails on
+  any production import of `motion`, and on an `AnimatePresence` import that
+  breaks the rule above.
+- A feature beyond `domAnimation` (`layout`, `layoutId`, drag) needs `domMax`.
+  Either update `src/lib/motion-features.ts` to export `domMax` for the whole
+  app, or wrap only that subtree in its own `<LazyMotion features={domMax}
+  strict>`, as `src/components/ui/agent-plan.tsx`, `new-chat-dialog.tsx` and
+  `enhanced-new-chat-dialog.tsx` do for their `layout` animations.
+
 ## Toolchain
 
 - Node 24, `pnpm@10.18.2` (root `packageManager` + `.nvmrc`); root

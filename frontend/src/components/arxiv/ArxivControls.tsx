@@ -3,7 +3,7 @@
 import { cn } from '@/lib/utils';
 import { Slider } from '@/components/ui/slider';
 import { Switch } from '@/components/ui/switch';
-import { motion, useReducedMotion } from 'framer-motion';
+import { m, useReducedMotion } from 'framer-motion';
 import React, { useId } from 'react';
 
 export const ToggleSwitch: React.FC<{
@@ -58,7 +58,7 @@ export const ProgressBar: React.FC<{ value: number; label?: string }> = ({
         aria-valuemax={100}
         aria-label={label}
       >
-        <motion.div
+        <m.div
           initial={reduce ? false : { scaleX: 0 }}
           animate={{ scaleX: value / 100 }}
           transition={{ duration: reduce ? 0 : 0.35, ease: 'easeOut' }}

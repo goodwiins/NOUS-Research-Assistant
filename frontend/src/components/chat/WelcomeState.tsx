@@ -1,6 +1,6 @@
 'use client';
 
-import { motion, useReducedMotion } from 'framer-motion';
+import { m, useReducedMotion } from 'framer-motion';
 import {
   CornerDownLeft,
   GitCompare,
@@ -41,7 +41,7 @@ export function WelcomeState({ onPromptSelect }: WelcomeStateProps) {
     // scroll frame on short (~800px) viewports instead of being sliced at its
     // edge.
     <div className="flex min-h-full flex-col items-center justify-center px-6 pt-16 pb-28">
-      <motion.div
+      <m.div
         initial={reduceMotion ? false : { opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.4, ease: NOUS_EASE }}
@@ -116,7 +116,7 @@ export function WelcomeState({ onPromptSelect }: WelcomeStateProps) {
         >
           Press Enter to send, Shift + Enter for a new line.
         </p>
-      </motion.div>
+      </m.div>
     </div>
   );
 }

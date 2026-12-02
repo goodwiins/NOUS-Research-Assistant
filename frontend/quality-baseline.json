@@ -2,7 +2,6 @@
   "tsconfigProductionExclusions": [
     "app/components/AppNavbar.tsx",
     "src/components/analytics/AnalyticsProvider.tsx",
-    "src/components/ui/enhanced-new-chat-dialog.tsx",
     "src/components/ui/shadcn-io/**/*",
     "src/hooks/useAnalyticsTracking.ts",
     "src/services/monitoringWebsocketService.ts",
@@ -12,8 +11,8 @@
     "src/utils/analytics/**/*"
   ],
   "eslint": {
-    "errors": 75,
-    "warnings": 1695,
+    "errors": 55,
+    "warnings": 1688,
     "byFile": {
       "app/(auth)/layout.tsx": {
         "errors": 0,
@@ -24,12 +23,8 @@
         "warnings": 5
       },
       "app/(auth)/reset-password/page.tsx": {
-        "errors": 1,
+        "errors": 0,
         "warnings": 3
-      },
-      "app/(auth)/verify-email/page.tsx": {
-        "errors": 3,
-        "warnings": 0
       },
       "app/(dashboard)/analytics/layout.tsx": {
         "errors": 0,
@@ -104,7 +99,7 @@
         "warnings": 9
       },
       "app/(dashboard)/documents/upload/page.tsx": {
-        "errors": 1,
+        "errors": 0,
         "warnings": 17
       },
       "app/(dashboard)/entities/layout.tsx": {
@@ -112,8 +107,8 @@
         "warnings": 1
       },
       "app/(dashboard)/entities/page.tsx": {
-        "errors": 3,
-        "warnings": 25
+        "errors": 0,
+        "warnings": 23
       },
       "app/(dashboard)/layout.tsx": {
         "errors": 0,
@@ -168,7 +163,7 @@
         "warnings": 1
       },
       "app/(dashboard)/search/page.tsx": {
-        "errors": 4,
+        "errors": 0,
         "warnings": 7
       },
       "app/(dashboard)/settings/layout.tsx": {
@@ -312,8 +307,8 @@
         "warnings": 2
       },
       "src/components/analytics/AnalyticsDashboard.tsx": {
-        "errors": 1,
-        "warnings": 14
+        "errors": 0,
+        "warnings": 11
       },
       "src/components/analytics/AnalyticsOverview.tsx": {
         "errors": 1,
@@ -332,7 +327,7 @@
         "warnings": 6
       },
       "src/components/arxiv/ArxivManagement.tsx": {
-        "errors": 1,
+        "errors": 0,
         "warnings": 16
       },
       "src/components/arxiv/arxivTypes.ts": {
@@ -392,15 +387,15 @@
         "warnings": 1
       },
       "src/components/chat/__tests__/ChatInput-attach.test.tsx": {
-        "errors": 1,
+        "errors": 0,
         "warnings": 8
       },
       "src/components/chat/__tests__/ChatInput-streaming.test.tsx": {
-        "errors": 1,
+        "errors": 0,
         "warnings": 8
       },
       "src/components/chat/__tests__/ChatInput-voice.test.tsx": {
-        "errors": 1,
+        "errors": 0,
         "warnings": 8
       },
       "src/components/chat/__tests__/ChatMessageList.loadOlder.test.tsx": {
@@ -476,8 +471,8 @@
         "warnings": 3
       },
       "src/components/chat/CitationPanel.tsx": {
-        "errors": 1,
-        "warnings": 3
+        "errors": 0,
+        "warnings": 1
       },
       "src/components/chat/CitationPreview.tsx": {
         "errors": 0,
@@ -1115,10 +1110,6 @@
         "errors": 0,
         "warnings": 1
       },
-      "src/components/ui/agent-plan.tsx": {
-        "errors": 1,
-        "warnings": 0
-      },
       "src/components/ui/alert-dialog.tsx": {
         "errors": 0,
         "warnings": 2
@@ -1152,7 +1143,7 @@
         "warnings": 1
       },
       "src/components/ui/enhanced-new-chat-dialog.tsx": {
-        "errors": 1,
+        "errors": 0,
         "warnings": 1
       },
       "src/components/ui/form-field.tsx": {

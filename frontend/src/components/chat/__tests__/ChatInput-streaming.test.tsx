@@ -9,20 +9,24 @@ import React from 'react';
 import { screen, fireEvent, waitFor } from '@testing-library/react';
 
 // Mock framer-motion to avoid animation issues in tests
-vi.mock('framer-motion', () => ({
-  motion: {
+vi.mock('framer-motion', () => {
+  const motionStub = {
     div: ({ children, ...props }: any) => <div {...props}>{children}</div>,
     span: ({ children, ...props }: any) => <span {...props}>{children}</span>,
     button: ({ children, ...props }: any) => (
       <button {...props}>{children}</button>
     ),
-  },
-  AnimatePresence: ({ children }: any) => <>{children}</>,
-  useMotionValue: () => ({ set: vi.fn(), get: () => 0 }),
-  useSpring: (v: any) => v,
-  useTransform: () => ({ set: vi.fn(), get: () => 0 }),
-  useReducedMotion: () => false,
-}));
+  };
+  return {
+    motion: motionStub,
+    m: motionStub,
+    AnimatePresence: ({ children }: any) => <>{children}</>,
+    useMotionValue: () => ({ set: vi.fn(), get: () => 0 }),
+    useSpring: (v: any) => v,
+    useTransform: () => ({ set: vi.fn(), get: () => 0 }),
+    useReducedMotion: () => false,
+  };
+});
 
 // Mock @assistant-ui/react primitives at the DOM boundary so ChatInput
 // can render under test without a real runtime provider.

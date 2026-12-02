@@ -12,7 +12,8 @@ import { getAnalytics } from '@/lib/analytics';
 import { searchService } from '@/services/searchService';
 import { SearchRequest } from '@/types/search';
 import type { Citation } from '@/utils/citationParser';
-import { AnimatePresence, motion } from 'framer-motion';
+import { m } from 'framer-motion';
+import { AnimatePresence } from '@/lib/motion-fallback';
 import { Brain, Database, FileText, Zap } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -33,7 +34,8 @@ export default function SearchPage() {
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
-  const loadingTimestampRef = useRef(Date.now());
+  // Start time of the pending search, shown on the typing bubble.
+  const [loadingTimestamp, setLoadingTimestamp] = useState(0);
 
   const suggestedQueries = [
     {
@@ -131,7 +133,7 @@ export default function SearchPage() {
       setMessages((prev) => [...prev, userMessage]);
       setInput('');
 
-      loadingTimestampRef.current = Date.now();
+      setLoadingTimestamp(Date.now());
       setIsLoading(true);
 
       try {
@@ -203,6 +205,7 @@ export default function SearchPage() {
   useEffect(() => {
     const q = new URLSearchParams(window.location.search).get('q');
     if (q && q.trim()) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setInput(q);
       void runSearch(q);
     }
@@ -227,7 +230,7 @@ export default function SearchPage() {
 
             <div className="grid w-full max-w-2xl grid-cols-1 gap-3 sm:grid-cols-2">
               {suggestedQueries.map((suggestion, idx) => (
-                <motion.button
+                <m.button
                   key={suggestion.cmd}
                   initial={{ opacity: 0, y: 6 }}
                   animate={{ opacity: 1, y: 0 }}
@@ -241,7 +244,7 @@ export default function SearchPage() {
                   <span className="truncate text-sm text-foreground">
                     {suggestion.label}
                   </span>
-                </motion.button>
+                </m.button>
               ))}
             </div>
           </div>
@@ -249,7 +252,7 @@ export default function SearchPage() {
           <div className="mx-auto flex min-h-full w-full max-w-5xl flex-col justify-end px-4 pb-4 pt-4 2xl:max-w-6xl">
             <AnimatePresence>
               {messages.map((message, idx) => (
-                <motion.div
+                <m.div
                   key={message.id || `search-msg-${idx}`}
                   initial={{ opacity: 0, y: 12 }}
                   animate={{ opacity: 1, y: 0 }}
@@ -271,11 +274,11 @@ export default function SearchPage() {
                       setIsCitationPanelOpen(true);
                     }}
                   />
-                </motion.div>
+                </m.div>
               ))}
 
               {isLoading && (
-                <motion.div
+                <m.div
                   key="search-loading-message"
                   initial={{ opacity: 0, y: 12 }}
                   animate={{ opacity: 1, y: 0 }}
@@ -286,13 +289,13 @@ export default function SearchPage() {
                     message={{
                       role: 'assistant',
                       content: '',
-                      timestamp: loadingTimestampRef.current,
+                      timestamp: loadingTimestamp,
                     }}
                     index={messages.length}
                     isTyping={true}
                     modelName="NOUS"
                   />
-                </motion.div>
+                </m.div>
               )}
             </AnimatePresence>
 

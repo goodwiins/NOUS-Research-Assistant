@@ -1,7 +1,7 @@
 'use client';
 
 import { createClient } from '@/lib/supabase/client';
-import { motion } from 'framer-motion';
+import { m } from 'framer-motion';
 import { Mail, RefreshCw } from 'lucide-react';
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
@@ -63,20 +63,20 @@ export default function PendingEmailConfirmation({
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-(--nous-bg-1)">
-      <motion.div
+      <m.div
         initial={{ opacity: 0, scale: 0.95 }}
         animate={{ opacity: 1, scale: 1 }}
         className="max-w-md w-full mx-6"
       >
         <div className="rounded-2xl border border-(--nous-border-1) bg-(--nous-bg-2) p-10 text-center">
           {/* Animated mail icon */}
-          <motion.div
+          <m.div
             animate={{ scale: [1, 1.05, 1] }}
             transition={{ duration: 2, repeat: Infinity, ease: 'easeInOut' }}
             className="flex items-center justify-center w-16 h-16 rounded-full bg-(--nous-sol)/10 border border-(--nous-sol)/30 mx-auto mb-6"
           >
             <Mail className="w-8 h-8 text-(--nous-sol)" />
-          </motion.div>
+          </m.div>
 
           <h2 className="text-xl font-mono font-bold text-(--nous-fg-1) uppercase tracking-[0.15em] mb-3">
             Verify Your Identity
@@ -149,33 +149,33 @@ export default function PendingEmailConfirmation({
 
           {/* Resend status feedback */}
           {resendStatus === 'sent' && resendCooldown > 0 && (
-            <motion.p
+            <m.p
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               className="text-[10px] font-mono text-(--nous-sol) mb-4"
             >
               Verification email sent!
-            </motion.p>
+            </m.p>
           )}
           {resendStatus === 'error' && (
-            <motion.p
+            <m.p
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               className="text-[10px] font-mono text-red-400 mb-4"
             >
               Failed to resend. Please try again.
-            </motion.p>
+            </m.p>
           )}
 
           {/* Spam hint */}
           {showSpamHint && (
-            <motion.p
+            <m.p
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               className="text-[10px] font-mono text-(--nous-fg-3) mb-6"
             >
               Not seeing it? Check your spam or junk folder.
-            </motion.p>
+            </m.p>
           )}
 
           {/* Wrong email / back links */}
@@ -194,7 +194,7 @@ export default function PendingEmailConfirmation({
             </Link>
           </div>
         </div>
-      </motion.div>
+      </m.div>
     </div>
   );
 }

@@ -8,7 +8,8 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { m, useReducedMotion } from 'framer-motion';
+import { AnimatePresence } from '@/lib/motion-fallback';
 import { ArrowDown } from 'lucide-react';
 import { InlineAgentSummary } from '@/components/chat/shared/InlineAgentSummary';
 import { ChatBubble } from '@/components/chat/shared/ChatBubble';
@@ -328,7 +329,7 @@ export const ChatMessageList = React.memo(function ChatMessageList({
 
         if (shouldAnimate) {
           return (
-            <motion.div
+            <m.div
               key={message.runtimeId}
               data-runtime-id={message.runtimeId}
               data-persisted-id={message.id}
@@ -340,7 +341,7 @@ export const ChatMessageList = React.memo(function ChatMessageList({
               }}
             >
               {bubble}
-            </motion.div>
+            </m.div>
           );
         }
 
@@ -453,7 +454,7 @@ export const ChatMessageList = React.memo(function ChatMessageList({
       <AnimatePresence>
         {showScrollButton && (
           <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-50 pointer-events-none">
-            <motion.button
+            <m.button
               initial={{ opacity: 0, y: 10, scale: 0.9 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 10, scale: 0.9 }}
@@ -470,7 +471,7 @@ export const ChatMessageList = React.memo(function ChatMessageList({
               <span className="hidden sm:inline">
                 {hasUnseenContent ? 'New messages' : 'Jump to latest'}
               </span>
-            </motion.button>
+            </m.button>
           </div>
         )}
       </AnimatePresence>

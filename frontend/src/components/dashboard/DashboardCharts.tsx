@@ -1,6 +1,6 @@
 'use client';
 
-import { motion } from 'framer-motion';
+import { m } from 'framer-motion';
 import {
   Activity,
   FileText,
@@ -31,7 +31,7 @@ interface UploadTrendsProps {
 
 export const UploadTrendsChart: React.FC<UploadTrendsProps> = ({ data }) => {
   return (
-    <motion.div
+    <m.div
       initial={{ opacity: 0, y: 20 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.5 }}
@@ -96,7 +96,7 @@ export const UploadTrendsChart: React.FC<UploadTrendsProps> = ({ data }) => {
           />
         </AreaChart>
       </ResponsiveContainer>
-    </motion.div>
+    </m.div>
   );
 };
 
@@ -124,7 +124,7 @@ export const DocumentTypeDistribution: React.FC<
   };
 
   return (
-    <motion.div
+    <m.div
       initial={{ opacity: 0, scale: 0.9 }}
       animate={{ opacity: 1, scale: 1 }}
       transition={{ duration: 0.5, delay: 0.1 }}
@@ -191,7 +191,7 @@ export const DocumentTypeDistribution: React.FC<
           </div>
         ))}
       </div>
-    </motion.div>
+    </m.div>
   );
 };
 
@@ -203,7 +203,7 @@ export const SearchActivitySparkline: React.FC<SearchActivityProps> = ({
   data,
 }) => {
   return (
-    <motion.div
+    <m.div
       initial={{ opacity: 0, x: -20 }}
       animate={{ opacity: 1, x: 0 }}
       transition={{ duration: 0.5, delay: 0.2 }}
@@ -233,6 +233,6 @@ export const SearchActivitySparkline: React.FC<SearchActivityProps> = ({
           +{data[data.length - 1]?.searches || 0} searches
         </span>
       </div>
-    </motion.div>
+    </m.div>
   );
 };

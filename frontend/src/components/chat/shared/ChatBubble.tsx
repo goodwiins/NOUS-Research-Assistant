@@ -10,7 +10,7 @@ import {
   RefreshCw,
   Sparkles,
 } from 'lucide-react';
-import { motion, useReducedMotion } from 'framer-motion';
+import { m, useReducedMotion } from 'framer-motion';
 import React, { useMemo, useState } from 'react';
 import { CitationRenderer } from '../CitationRenderer';
 import { ChatInlinePlan } from './ChatInlinePlan';
@@ -352,7 +352,7 @@ export const ChatBubble = React.memo(function ChatBubble({
 function ThinkingPill({ label }: { label: string }) {
   const reduce = useReducedMotion();
   return (
-    <motion.div
+    <m.div
       className="nous-streaming-pill"
       role="status"
       aria-live="polite"
@@ -362,7 +362,7 @@ function ThinkingPill({ label }: { label: string }) {
     >
       <ThinkingMatrix />
       <span>{label}</span>
-    </motion.div>
+    </m.div>
   );
 }
 

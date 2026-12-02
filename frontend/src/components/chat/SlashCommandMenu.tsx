@@ -1,6 +1,7 @@
 'use client';
 
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { m, useReducedMotion } from 'framer-motion';
+import { AnimatePresence } from '@/lib/motion-fallback';
 import React from 'react';
 
 import type { SlashCommand } from './slashCommands';
@@ -88,7 +89,7 @@ export function SlashCommandMenu({
   return (
     <AnimatePresence>
       {open && (
-        <motion.div
+        <m.div
           role="listbox"
           id={SLASH_LISTBOX_ID}
           aria-label="Slash commands"
@@ -175,7 +176,7 @@ export function SlashCommandMenu({
           >
             ↑↓ navigate · ↵ run · esc close
           </div>
-        </motion.div>
+        </m.div>
       )}
     </AnimatePresence>
   );

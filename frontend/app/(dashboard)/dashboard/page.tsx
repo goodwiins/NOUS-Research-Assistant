@@ -9,7 +9,7 @@ import {
   searchAnalyticsApi,
 } from '@/services/documentAnalyticsApi';
 import type { FileTypeStats } from '@/services/documentAnalyticsApi';
-import { motion, MotionConfig } from 'framer-motion';
+import { m, MotionConfig } from 'framer-motion';
 import {
   Activity,
   ArrowUpRight,
@@ -238,7 +238,7 @@ export default function DashboardPage() {
           className="relative p-6 space-y-6 flex-1 overflow-y-auto"
         >
           {/* Header */}
-          <motion.div
+          <m.div
             data-testid="dashboard-header"
             initial={{ opacity: 0, y: -10 }}
             animate={{ opacity: 1, y: 0 }}
@@ -280,10 +280,10 @@ export default function DashboardPage() {
                 </div>
               </div>
             </div>
-          </motion.div>
+          </m.div>
 
           {/* Quick Actions */}
-          <motion.div
+          <m.div
             data-testid="quick-actions"
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
@@ -296,7 +296,7 @@ export default function DashboardPage() {
                 href={action.href}
                 className="rounded-xl focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
               >
-                <motion.div
+                <m.div
                   whileHover={{ y: -2 }}
                   className="group p-4 rounded-xl border border-border bg-card shadow-xs hover:border-(--nous-helios) hover:shadow-md transition-all duration-300 cursor-pointer"
                 >
@@ -312,20 +312,20 @@ export default function DashboardPage() {
                       className="w-3.5 h-3.5 text-muted-foreground ml-auto group-hover:text-primary group-hover:translate-x-0.5 transition-all"
                     />
                   </div>
-                </motion.div>
+                </m.div>
               </Link>
             ))}
-          </motion.div>
+          </m.div>
 
           {/* Stats Grid */}
-          <motion.div
+          <m.div
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.2 }}
             className="grid grid-cols-2 lg:grid-cols-4 gap-4"
           >
             {statCards.map((stat, idx) => (
-              <motion.div
+              <m.div
                 key={stat.label}
                 initial={{ opacity: 0, scale: 0.98 }}
                 animate={{ opacity: 1, scale: 1 }}
@@ -361,14 +361,14 @@ export default function DashboardPage() {
                     <span className="block">{NOT_MEASURED_NOTE}</span>
                   )}
                 </div>
-              </motion.div>
+              </m.div>
             ))}
-          </motion.div>
+          </m.div>
 
           {/* Main Grid */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             {/* Service health */}
-            <motion.div
+            <m.div
               initial={{ opacity: 0, x: -10 }}
               animate={{ opacity: 1, x: 0 }}
               transition={{ delay: 0.3 }}
@@ -386,10 +386,10 @@ export default function DashboardPage() {
                   Service health isn&apos;t available yet.
                 </p>
               </div>
-            </motion.div>
+            </m.div>
 
             {/* Recent activity */}
-            <motion.div
+            <m.div
               initial={{ opacity: 0, x: 10 }}
               animate={{ opacity: 1, x: 0 }}
               transition={{ delay: 0.4 }}
@@ -413,7 +413,7 @@ export default function DashboardPage() {
                 ) : (
                   <div className="space-y-3">
                     {recentActivity.map((item, idx) => (
-                      <motion.div
+                      <m.div
                         key={`${item.type}-${idx}`}
                         initial={{ opacity: 0, x: 5 }}
                         animate={{ opacity: 1, x: 0 }}
@@ -432,18 +432,18 @@ export default function DashboardPage() {
                             {item.time}
                           </p>
                         </div>
-                      </motion.div>
+                      </m.div>
                     ))}
                   </div>
                 )}
               </div>
-            </motion.div>
+            </m.div>
           </div>
 
           {/* Document types & Insights */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pb-6">
             {/* Document types */}
-            <motion.div
+            <m.div
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: 0.5 }}
@@ -499,7 +499,7 @@ export default function DashboardPage() {
                             aria-valuemax={totalDocCount || doc.count}
                             aria-label={`${doc.type} document count`}
                           >
-                            <motion.div
+                            <m.div
                               initial={{ width: 0 }}
                               animate={{
                                 width: `${(doc.count / (totalDocCount || 1)) * 100}%`,
@@ -517,10 +517,10 @@ export default function DashboardPage() {
                   </div>
                 )}
               </div>
-            </motion.div>
+            </m.div>
 
             {/* Insights */}
-            <motion.div
+            <m.div
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: 0.6 }}
@@ -535,7 +535,7 @@ export default function DashboardPage() {
 
               <div className="p-6 space-y-4">
                 {insights.map((insight, idx) => (
-                  <motion.div
+                  <m.div
                     key={idx}
                     initial={{ opacity: 0, x: -5 }}
                     animate={{ opacity: 1, x: 0 }}
@@ -548,7 +548,7 @@ export default function DashboardPage() {
                     <p className="text-sm text-muted-foreground leading-relaxed">
                       {insight.text}
                     </p>
-                  </motion.div>
+                  </m.div>
                 ))}
 
                 <Link
@@ -572,7 +572,7 @@ export default function DashboardPage() {
                   </div>
                 </Link>
               </div>
-            </motion.div>
+            </m.div>
           </div>
         </div>
 

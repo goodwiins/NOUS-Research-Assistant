@@ -1,11 +1,11 @@
 "use client";
 
 import React from "react";
-import { motion } from "framer-motion";
+import { m } from "framer-motion";
 
 export const StatsCardSkeleton: React.FC = () => {
   return (
-    <motion.div
+    <m.div
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       className="relative overflow-hidden rounded-xl bg-linear-to-br from-amber-50/50 to-orange-50/30 backdrop-blur-lg border border-amber-200/20 shadow-lg"
@@ -21,13 +21,13 @@ export const StatsCardSkeleton: React.FC = () => {
           <div className="h-12 w-12 bg-gray-200/50 rounded-2xl animate-pulse" />
         </div>
       </div>
-    </motion.div>
+    </m.div>
   );
 };
 
 export const AIInsightSkeleton: React.FC = () => {
   return (
-    <motion.div
+    <m.div
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       className="relative overflow-hidden rounded-xl bg-linear-to-br from-blue-50/50 to-indigo-50/30 backdrop-blur-lg border border-blue-200/20 shadow-lg"
@@ -46,13 +46,13 @@ export const AIInsightSkeleton: React.FC = () => {
           </div>
         </div>
       </div>
-    </motion.div>
+    </m.div>
   );
 };
 
 export const ActivityFeedSkeleton: React.FC = () => {
   return (
-    <motion.div
+    <m.div
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       className="space-y-4"
@@ -67,18 +67,18 @@ export const ActivityFeedSkeleton: React.FC = () => {
           </div>
         </div>
       ))}
-    </motion.div>
+    </m.div>
   );
 };
 
 export const ChartSkeleton: React.FC<{ height: string }> = ({ height }) => {
   return (
-    <motion.div
+    <m.div
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       className={`${height} rounded-xl bg-linear-to-br from-amber-50/30 to-orange-50/20 backdrop-blur-lg border border-amber-200/20 shadow-lg p-4`}
     >
       <div className="h-full bg-gray-200/30 rounded-lg animate-pulse" />
-    </motion.div>
+    </m.div>
   );
 };
