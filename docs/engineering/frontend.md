@@ -201,6 +201,11 @@ defaults are exempt. Endpoint and caller regression tests live in
   `pnpm --dir frontend lint`, `pnpm --dir frontend type-check`,
   `pnpm --dir frontend test` are the exact commands CI's
   `lint-frontend`/`frontend-tests` jobs run.
+- The root `vercel.json` is the only Vercel config. The Vercel project Root
+  Directory is the repo root (confirmed by the owner on 2026-12-01), so the
+  deploy installs with `pnpm install --frozen-lockfile` from there; there is
+  no `vercel.json` under `frontend/`. Enforced by
+  `frontend/src/test/architecture/__tests__/vercelInstall.test.ts`.
 
 ## Commands
 
