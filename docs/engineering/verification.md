@@ -53,7 +53,9 @@ only says scenarios and checkpoint calls exist, never that they passed), `surfac
 `scenarios` (ids from `tests/e2e/qa/scenarios.mjs`), `owns` (path globs,
 `fnmatch` semantics: `*` also crosses `/`). `ignore.pages` and
 `ignore.routers` list unclaimed `frontend/app/**/page.tsx` and
-`backend/src/api/**/*.py` routers; the lists only shrink.
+`backend/src/api/**/*.py` routers; the lists only shrink. The nous-verify
+reader (`tests/e2e/qa/feature-map.mjs`) also rejects any other or missing
+`status` when it loads the map.
 
 `scripts/ci/check_feature_map.py` fails when a mapped scenario id does not
 exist, a `covered` feature's flow checkpoint has no `checkpoint('<name>')`

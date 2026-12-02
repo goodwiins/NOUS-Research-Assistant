@@ -77,6 +77,14 @@ _DEPLOY_ENV_ALIASES = {
 # a LIVE deployment with real user prompts, it was never a laptop).
 _IO_VISIBLE_ENVS = frozenset({"local", "test", "testing", "ci"})
 
+# Both SDK generations read their own pair of hide flags.
+_HIDE_IO_ENV_NAMES = (
+    "LANGCHAIN_HIDE_INPUTS",
+    "LANGCHAIN_HIDE_OUTPUTS",
+    "LANGSMITH_HIDE_INPUTS",
+    "LANGSMITH_HIDE_OUTPUTS",
+)
+
 
 def _raw_deploy_env() -> str:
     return (
@@ -95,13 +103,19 @@ def _normalize_deploy_env() -> Optional[str]:
     return _DEPLOY_ENV_ALIASES.get(_raw_deploy_env())
 
 
-def configure_langsmith():
+def configure_langsmith(*, hide_io: Optional[bool] = None) -> None:
     """Configure LangSmith tracing if an API key is available.
 
     Accepts either the modern ``LANGSMITH_*`` names (preferred by the current
     ``langsmith`` SDK) or the legacy ``LANGCHAIN_*`` names. Whichever is
     provided, this propagates to both so libraries on either convention pick
     it up.
+
+    ``hide_io`` lets a caller that knows its whole process carries no user
+    data decide the I/O policy itself. ``None`` (every API and Celery caller)
+    keeps the environment-derived PII guard. ``False`` is for
+    ``scripts/synthetic_traffic.py`` only: its runs belong to the synthetic
+    org, and the LangSmith judges need their inputs and outputs to score them.
     """
     api_key = os.environ.get("LANGSMITH_API_KEY") or os.environ.get("LANGCHAIN_API_KEY")
     if not api_key:
@@ -163,17 +177,22 @@ def configure_langsmith():
     # it serves real users) and any unrecognised value hides it. Override with
     # LANGSMITH_HIDE_IO=false to opt back in.
     hide_io_default = "false" if _raw_deploy_env() in _IO_VISIBLE_ENVS else "true"
-    hide_io = os.environ.get("LANGSMITH_HIDE_IO", hide_io_default).lower() == "true"
+    caller_opt_in = hide_io is False
+    if hide_io is None:
+        hide_io = os.environ.get("LANGSMITH_HIDE_IO", hide_io_default).lower() == "true"
+    if caller_opt_in:
+        # The caller's explicit decision is forced the same way the guard is,
+        # so a stale injected *_HIDE_INPUTS=true can't silently outvote it.
+        for name in _HIDE_IO_ENV_NAMES:
+            os.environ[name] = "false"
     if hide_io:
         # Force (not setdefault) — same discipline as LANGSMITH_PROJECT above:
         # a stale injected LANGCHAIN_HIDE_INPUTS=false must not outvote the
         # guard while the log line below claims hide_io=True (audit S2-M14).
         # LANGSMITH_HIDE_IO is the single decision knob; explicit opt-out is
         # LANGSMITH_HIDE_IO=false, not per-name env surgery.
-        os.environ["LANGCHAIN_HIDE_INPUTS"] = "true"
-        os.environ["LANGCHAIN_HIDE_OUTPUTS"] = "true"
-        os.environ["LANGSMITH_HIDE_INPUTS"] = "true"
-        os.environ["LANGSMITH_HIDE_OUTPUTS"] = "true"
+        for name in _HIDE_IO_ENV_NAMES:
+            os.environ[name] = "true"
 
     endpoint = os.environ.get("LANGSMITH_ENDPOINT") or os.environ.get(
         "LANGCHAIN_ENDPOINT"
@@ -183,23 +202,25 @@ def configure_langsmith():
         os.environ.setdefault("LANGCHAIN_ENDPOINT", endpoint)
 
     if hide_io:
-        _enforce_hide_io_on_client()
+        _enforce_io_on_client(hide=True)
+    elif caller_opt_in:
+        _enforce_io_on_client(hide=False)
 
     logger.info(
         "LangSmith tracing enabled (project: %s, hide_io: %s)", project, hide_io
     )
 
 
-def _enforce_hide_io_on_client() -> None:
-    """Make the shared LangSmith client honour hide-IO (R8-C8).
+def _enforce_io_on_client(*, hide: bool) -> None:
+    """Make the shared LangSmith client honour the I/O decision (R8-C8).
 
     The env writes above are not enough: langsmith caches ``get_env_var``
     with ``lru_cache`` and reads the hide flags once in ``Client.__init__``.
     In a Celery worker another traced task can build the process-wide client
     before this runs, and that client keeps uploading inputs and outputs.
     Clear the env cache so a client built later reads the new values, and
-    replace a non-hiding client with one given the flags explicitly. A client
-    that already hides is kept: this runs on every agent turn.
+    replace a client whose flags disagree with one given the flags explicitly.
+    A client that already matches is kept: this runs on every agent turn.
     """
     from langsmith import Client, run_trees
     from langsmith import utils as ls_utils
@@ -207,11 +228,11 @@ def _enforce_hide_io_on_client() -> None:
     ls_utils.get_env_var.cache_clear()
     client = run_trees._CLIENT  # noqa: SLF001 - langsmith exposes no getter
     if client is None or (
-        getattr(client, "_hide_inputs", None) is True
-        and getattr(client, "_hide_outputs", None) is True
+        getattr(client, "_hide_inputs", None) is hide
+        and getattr(client, "_hide_outputs", None) is hide
     ):
         return
-    run_trees.configure(client=Client(hide_inputs=True, hide_outputs=True))
+    run_trees.configure(client=Client(hide_inputs=hide, hide_outputs=hide))
 
 
 def get_langsmith_base_url() -> str:
@@ -381,6 +402,15 @@ try:
         "agent_memory_recall_total",
         "Memory recall outcomes per call",
         ["outcome"],  # "hit" | "miss"
+    )
+
+    # Background memory writes lost before they reached the store: dropped
+    # because the in-flight cap was full, or cancelled (shutdown drain
+    # timeout, loop teardown). See _nodes_memory.memory_save_node.
+    AGENT_MEMORY_PERSIST_DROPPED = _get_or_create_counter(
+        "agent_memory_persist_dropped_total",
+        "Background memory writes dropped before persisting",
+        ["reason"],  # "cap_full" | "cancelled"
     )
 
     # Background assistant-row persistence failures — Task 5 of
@@ -782,6 +812,13 @@ def record_memory_recall(hit: bool, max_score: float | None = None) -> None:
 
 # Backwards-compat alias — earlier code paths referenced the old name.
 record_memory_retrieval = record_memory_recall
+
+
+def record_memory_persist_dropped(reason: str) -> None:
+    """Record one background memory write lost before persisting."""
+    if not _METRICS_AVAILABLE:
+        return
+    AGENT_MEMORY_PERSIST_DROPPED.labels(reason=reason).inc()
 
 
 @asynccontextmanager
