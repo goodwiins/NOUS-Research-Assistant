@@ -64,4 +64,3 @@ Frontend CI uses `pnpm` only; `pnpm-lock.yaml` at the root is the single lockfil
 
 - Monitoring and observability → `docs/operations/`, `docs/runbooks/`
 - Cluster monitoring manifests → `infrastructure/kubernetes/monitoring/`
-- Prometheus/Grafana Helm values → `infrastructure/helm/kube-prometheus-stack-values.yaml`

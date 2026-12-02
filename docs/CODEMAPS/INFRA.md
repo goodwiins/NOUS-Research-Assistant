@@ -31,11 +31,10 @@ After a green Test Pipeline on `develop`, `.github/workflows/release-dev.yml` bu
 | Path | Purpose |
 |---|---|
 | `infrastructure/helm/knowledge-graph-analytics/` | The deployed chart (values, values-dev, values-aws, templates, tests) |
-| `infrastructure/helm/` | Values for `argocd`, `cert-manager`, `kube-prometheus-stack`; `monitoring-stack/` |
-| `deployment/helm/rag-system/` | Older chart (`values.yaml` only); legacy, carries dead Qdrant references |
-| `infrastructure/kubernetes/base`, `configmaps`, `secrets`, `manifests`, `monitoring`, `services`, `jobs` | Kustomize bases and one-off manifests |
+| `infrastructure/helm/` | Values for `argocd`; `monitoring-stack/` |
+| `infrastructure/kubernetes/base`, `configmaps`, `secrets`, `monitoring`, `services`, `jobs` | Legacy Kustomize bases and one-off Kubernetes YAML |
 | `infrastructure/kubernetes/overlays/aws-dev`, `overlays/production` | Overlays (`aws-dev` has ingress and kustomization) |
-| `infrastructure/kubernetes/aws-bootstrap`, `aws-addons.md`, `infisical-bootstrap.md` | AWS cluster bootstrap notes and manifests |
+| `infrastructure/kubernetes/aws-bootstrap`, `aws-addons.md`, `infisical-bootstrap.md` | AWS cluster bootstrap notes and YAML |
 
 ## Terraform (`infrastructure/terraform/`)
 
@@ -61,4 +60,4 @@ Compose files live in `config/docker-compose/`. Root symlinks exist for only fou
 
 ## Monitoring
 
-Configs in `monitoring/` (Prometheus rules, Grafana dashboards, Alertmanager routing); cluster manifests in `infrastructure/kubernetes/monitoring/`; Helm values in `infrastructure/helm/kube-prometheus-stack-values.yaml`; docs in `docs/operations/`.
+Configs in `monitoring/` (Prometheus rules, Grafana dashboards, Alertmanager routing); cluster monitoring YAML in `infrastructure/kubernetes/monitoring/`; docs in `docs/operations/`.

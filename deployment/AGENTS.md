@@ -2,11 +2,9 @@
 
 ## Scope and sources of truth
 
-This directory contains the older Helm/Kubernetes deployment tree.
-Its duplicate GitHub Actions workflows have been removed. Treat it as a
-consumer-specific, partly-retired surface, not as proof of what is deployed. Check the named
-workflow or manifest consumer before editing a similarly named chart, values
-file, manifest, or script.
+This directory holds only the legacy `deploy.sh` script, plus its README and
+this file. Its duplicate GitHub Actions workflows have been removed. Treat it
+as a retired surface, not as proof of what is deployed.
 
 The current status evidence is the deployment-source entry in
 [`docs/engineering/gotchas.md`](../docs/engineering/gotchas.md). Only `dev` is
@@ -29,9 +27,8 @@ legacy and points to the live path.
 
 ## Invalid patterns
 
-- Do not call the staging or production values files, the legacy
-  `deployment/` chart, or the old deployment workflow live without proving a
-  current consumer. Do not revive retired Argo CD paths or infer reachability
+- Do not call the staging or production values files, `deploy.sh`, or the
+  old deployment workflow live without proving a current consumer. Do not revive retired Argo CD paths or infer reachability
   from a filename, a directory tree, or an old README.
 - Do not copy or synchronize same-named deployment and infrastructure
   manifests blindly. Trace the workflow, Argo CD application, or other
@@ -53,21 +50,13 @@ it, reconcile that evidence with `docs/engineering/gotchas.md` and
 unresolved. Keep validation read-only and keep any later deploy, apply,
 rollback, or secret operation as a separately authorized action.
 
-The legacy chart has a narrow, read-only lint command:
-
-```sh
-helm lint deployment/helm/rag-system/
-```
-
-This checks only the legacy `deployment/helm/rag-system/` chart package. It
-does not validate the live Argo CD path, which is
-`infrastructure/helm/knowledge-graph-analytics` rendered with `values.yaml`
-plus `values-aws.yaml`.
-
 ## Verification
 
-Run the legacy lint above with the repository-compatible Helm binary when the
-chart itself is in scope. A successful lint is syntax/chart evidence only; it
-does not establish live reachability, cluster health, rollout success, or
-authorization to mutate an environment. If the required binary or chart
-consumer evidence is unavailable, report the check as `NOT RUN` or unresolved.
+For chart or infrastructure changes, run the read-only "Required workflow"
+block in [`infrastructure/AGENTS.md`](../infrastructure/AGENTS.md): it lints
+and templates `infrastructure/helm/knowledge-graph-analytics` for each
+environment overlay and runs the chart render tests. A passing render is
+syntax/chart evidence only; it does not establish live reachability, cluster
+health, rollout success, or authorization to mutate an environment. If the
+required binary or consumer evidence is unavailable, report the check as
+`NOT RUN` or unresolved.

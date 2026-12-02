@@ -6,9 +6,6 @@
 > [`infrastructure/terraform/monitoring.tf`](../infrastructure/terraform/monitoring.tf)
 > (CloudWatch alarms and an SNS topic); see
 > [`infrastructure/terraform/README.md`](../infrastructure/terraform/README.md).
-> Unconsumed legacy cluster manifests live in
-> [`deployment/monitoring/`](../deployment/monitoring/README.md). Same-named
-> files across these trees are not shared copies.
 
 ## Security-First Setup
 
