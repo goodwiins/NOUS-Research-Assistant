@@ -64,6 +64,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6
+        id: py
         with:
           python-version: "3.12"
 
@@ -84,15 +85,18 @@ jobs:
       # AFTER checkout's clean, so the restored venv survives. On a hit the
       # `if [ ! -d .venv ]` guard skips the rebuild and pip finds everything
       # already satisfied — the ~49-package ML tree is no longer re-downloaded.
+      # The key carries the full Python version setup-python resolved (e.g.
+      # 3.12.8): the venv's bin/python links to that patch release's toolcache
+      # path, so a venv cached under an older patch must never be restored.
       - name: Cache pip + venv
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
         with:
           path: |
             ~/.cache/pip
             backend/.venv
-          key: ${{ runner.os }}-py3.12-pip-eval-${{ hashFiles('backend/requirements.txt', 'backend/requirements-ci.txt') }}
+          key: ${{ runner.os }}-py${{ steps.py.outputs.python-version }}-pip-eval-${{ hashFiles('backend/requirements.txt', 'backend/requirements-ci.txt') }}
           restore-keys: |
-            ${{ runner.os }}-py3.12-pip-eval-
+            ${{ runner.os }}-py${{ steps.py.outputs.python-version }}-pip-eval-
       - name: Ensure venv
         run: |
           if [ ! -d .venv ]; then
