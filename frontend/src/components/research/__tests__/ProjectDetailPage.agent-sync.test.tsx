@@ -19,7 +19,7 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(window.location.search),
 }));
 
-vi.mock('@/stores/authStore', () => ({
+vi.mock('@/store/authStore', () => ({
   useAuthStore: () => ({ isAuthenticated: true }),
 }));
 

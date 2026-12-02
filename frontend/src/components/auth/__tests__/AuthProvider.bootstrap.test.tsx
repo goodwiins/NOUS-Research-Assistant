@@ -8,7 +8,7 @@ import {
 import type { ReactNode } from 'react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { AuthProvider } from '@/hooks/useAuth';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import LoginPage from '../../../../app/(auth)/login/page';
 import ForgotPasswordPage from '../../../../app/(auth)/forgot-password/page';
 

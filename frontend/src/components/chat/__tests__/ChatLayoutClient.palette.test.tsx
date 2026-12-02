@@ -28,7 +28,7 @@ vi.mock('@/store/chat-store', () => ({
   resolveBoundProjectId: () => undefined,
 }));
 
-vi.mock('@/stores/authStore', () => ({
+vi.mock('@/store/authStore', () => ({
   useAuthStore: Object.assign(
     (selector: (state: unknown) => unknown) =>
       selector({ isAuthenticated: false }),

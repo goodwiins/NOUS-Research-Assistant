@@ -9,7 +9,7 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import type { ChatPageMessage } from '@/components/chat/shared/cloudMessageView';
 import { makeChatPageMessage } from '@/test/chatMessageFactory';
 import { useChatStore } from '@/store/chat-store';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import { UNSENT_CHAT_STORAGE_KEY } from '@/hooks/chat/unsentChatStorage';
 
 vi.mock('next/navigation', () => ({

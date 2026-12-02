@@ -88,7 +88,7 @@ import { AlertList } from '@/components/monitoring';
 The monitoring system uses Zustand for state management:
 
 ```tsx
-import { useMonitoringStore } from '@/stores/monitoringStore';
+import { useMonitoringStore } from '@/store/monitoringStore';
 
 // Access monitoring state
 const systemHealth = useMonitoringStore(state => state.systemHealth);
@@ -118,7 +118,7 @@ useEffect(() => {
 Flexible time range selection:
 
 ```tsx
-import { useMonitoringStore } from '@/stores/monitoringStore';
+import { useMonitoringStore } from '@/store/monitoringStore';
 
 const setTimeRange = useMonitoringStore(state => state.setTimeRange);
 
@@ -329,7 +329,7 @@ Playwright test coverage:
 ```tsx
 import React from 'react';
 import { SystemOverviewDashboard, PerformanceMetricsDashboard } from '@/components/monitoring';
-import { useMonitoringStore } from '@/stores/monitoringStore';
+import { useMonitoringStore } from '@/store/monitoringStore';
 import { useMonitoringWebSocket } from '@/services/monitoringWebsocketService';
 
 const MonitoringDashboard: React.FC = () => {

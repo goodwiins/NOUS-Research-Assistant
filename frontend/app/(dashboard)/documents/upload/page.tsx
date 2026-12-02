@@ -33,7 +33,7 @@ import {
   WebSocketProgressUpdate,
 } from '@/services/enhancedDocumentService';
 import { api } from '@/services/api-client';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import { cn } from '@/lib/utils';
 
 async function computeSHA256(file: File): Promise<string> {
@@ -81,6 +81,8 @@ export default function DocumentUploadPage() {
   const [isUploading, setIsUploading] = useState(false);
 
   useEffect(() => {
+    // Hydration guard: flip once after mount (pre-existing pattern).
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setMounted(true);
   }, []);
 

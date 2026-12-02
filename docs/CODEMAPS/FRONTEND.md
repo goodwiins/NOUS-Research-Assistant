@@ -63,8 +63,8 @@ src/
     chat-store.ts + chat/   Conversation transcript (the one sanctioned Zustand cache of server data)
     agentChatStore.ts, llm-chat-store.ts, projectChatStore.ts, citationStore.ts,
     projectStore.ts, pipelineStore.ts, research-engine-store.ts, sidebar-store.ts,
-    artifactPanelStore.ts, notificationStore.ts
-  stores/           Remaining legacy stores (authStore, graphStore, monitoringStore, analyticsStore, ...)
+    artifactPanelStore.ts, notificationStore.ts, authStore.ts, agentActivityStore.ts,
+    analyticsStore.ts, monitoringStore.ts, analytics/
   hooks/            Cross-feature React hooks
   lib/              Framework glue (cn, Supabase client, animations)
   types/            Cross-feature TypeScript types
@@ -93,7 +93,7 @@ State that comes from requests is owned by TanStack Query; the chat Zustand stor
 
 | Concept | Files | Note |
 |---|---|---|
-| Store root | `src/store/` and `src/stores/` | `src/stores/` still holds several stores; migrate deliberately |
+| Store root | `src/store/` | The only store directory; the former plural `stores` directory was merged into it (GOO-566) |
 | Format utils | `src/lib/format-utils.ts`, `src/utils/formatUtils.ts`, `src/utils/analytics/formatUtils.ts` | Three files, no single `utils/format.ts` exists |
 
 ## Adding a new feature

@@ -30,7 +30,7 @@ import {
 } from '@/components/chat/shared/cloudMessageView';
 import { ChatSurface } from '@/components/chat/ChatSurface';
 import { useChatStore } from '@/store/chat-store';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import type { UseChatStreamingParams } from '@/hooks/chat/useChatStreaming';
 import type { UseChatSessionReturn } from '@/hooks/chat/useChatSession';
 import type { UseChatThreadActionsReturn } from '@/hooks/chat/useChatThreadActions';

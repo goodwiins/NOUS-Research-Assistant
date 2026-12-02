@@ -5,7 +5,7 @@ import { render, screen } from '@testing-library/react';
 
 import DiagnosticsPage from '../../../../app/(dashboard)/diagnostics/page';
 
-vi.mock('@/stores/authStore', () => ({
+vi.mock('@/store/authStore', () => ({
   useAuthStore: () => ({
     user: { role: 'admin' },
   }),

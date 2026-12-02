@@ -80,7 +80,7 @@ vi.mock('@/store/chat-store', async (importOriginal) => ({
   useChatStore: chatStoreMocks.useStore,
 }));
 
-vi.mock('@/stores/authStore', () => ({
+vi.mock('@/store/authStore', () => ({
   useAuthStore: () => ({ isAuthenticated: authMocks.isAuthenticated }),
 }));
 

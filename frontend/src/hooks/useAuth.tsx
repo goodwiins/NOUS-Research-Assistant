@@ -14,7 +14,7 @@ import {
   getAccountSessionRevision,
   onAccountSessionReset,
 } from '@/lib/account-session';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import { isBackendSessionFailure } from '@/lib/backendAuthFailure';
 import { useShallow } from 'zustand/react/shallow';
 

@@ -94,7 +94,6 @@ component_management:
       name: Frontend · State
       paths:
         - frontend/src/store/**
-        - frontend/src/stores/**
     - component_id: frontend_services
       name: Frontend · Services & hooks
       paths:

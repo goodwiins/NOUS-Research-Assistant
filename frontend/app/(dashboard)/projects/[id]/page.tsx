@@ -52,7 +52,7 @@ import {
 } from '@/services/projectService';
 import { useProjectStore } from '@/store/projectStore';
 import { useAgentChatStore } from '@/store/agentChatStore';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import { normalizeProjectId } from '@/utils/projectId';
 import { useShallow } from 'zustand/react/shallow';
 import toast from 'react-hot-toast';

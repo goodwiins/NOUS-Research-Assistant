@@ -55,7 +55,7 @@ import toast from 'react-hot-toast';
 import { useChatSession } from '@/hooks/chat/useChatSession';
 import { useChatPersistence } from '@/hooks/useChatPersistence';
 import { useChatStore } from '@/store/chat-store';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import { api } from '@/services/api-client';
 import { makeChatPageMessage } from '@/test/chatMessageFactory';
 import type { User } from '@/types';

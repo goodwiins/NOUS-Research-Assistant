@@ -50,7 +50,7 @@ vi.mock('react-hot-toast', () => ({
 }));
 
 import { useChatStreaming } from '@/hooks/chat/useChatStreaming';
-import { useAgentActivityStore } from '@/stores/agentActivityStore';
+import { useAgentActivityStore } from '@/store/agentActivityStore';
 import { workspaceService } from '@/services/workspaceService';
 
 type StreamCallbacks = {

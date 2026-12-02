@@ -14,7 +14,7 @@ import {
   captureChatSession,
   MAX_REINIT_RETRIES,
 } from '@/store/chat-store';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import { workspaceService } from '@/services/workspaceService';
 import {
   ChatMessage,

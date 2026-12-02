@@ -7,7 +7,7 @@
  * them: that is when a send failed and the user reloads.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import { api } from '@/services/api-client';
 import {
   UNSENT_CHAT_STORAGE_KEY,

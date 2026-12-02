@@ -11,7 +11,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
 import { entityService, ProcessingJobStatus } from '@/services/entityService';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 
 const isActive = (status: string) =>
   ['queued', 'running', 'retrying'].includes(status);
@@ -35,6 +35,8 @@ export function GlobalJobCenter() {
     }
 
     if (!isAuthenticated) {
+      // Clear the job list on sign-out (pre-existing pattern).
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setJobs([]);
       setLoading(false);
       return;

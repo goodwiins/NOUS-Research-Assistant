@@ -1,7 +1,7 @@
 'use client';
 
 import type { JSX } from 'react';
-import { useAgentActivityStore } from '@/stores/agentActivityStore';
+import { useAgentActivityStore } from '@/store/agentActivityStore';
 import { useAgentChatStore } from '@/store/agentChatStore';
 import { cn } from '@/lib/utils';
 import { Check } from 'lucide-react';

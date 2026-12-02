@@ -1,7 +1,7 @@
 'use client';
 
 import { useLayoutEffect } from 'react';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import { selectCurrentThreadProjectId, useChatStore } from '@/store/chat-store';
 import { refreshCommittedArtifactRoute } from '@/utils/artifactNavigation';
 import { useArtifactPanelStore } from '@/store/artifactPanelStore';

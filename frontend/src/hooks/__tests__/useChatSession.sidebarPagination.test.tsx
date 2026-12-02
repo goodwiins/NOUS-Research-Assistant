@@ -7,7 +7,7 @@ import { ThreadStatus } from '@/types/workspace';
 // Unauthenticated => init effect settles immediately without DB fetches; we
 // drive state via loadThreadsFromDb/loadMoreThreads directly (same pattern as
 // the sibling I1 bleed test).
-vi.mock('@/stores/authStore', () => ({
+vi.mock('@/store/authStore', () => ({
   useAuthStore: () => ({ isAuthenticated: false }),
 }));
 

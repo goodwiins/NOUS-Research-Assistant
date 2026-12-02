@@ -18,7 +18,7 @@ import type {
   UseChatStreamingReturn,
 } from '@/hooks/chat/useChatStreaming';
 import { useChatStore } from '@/store/chat-store';
-import { useAgentActivityStore } from '@/stores/agentActivityStore';
+import { useAgentActivityStore } from '@/store/agentActivityStore';
 
 const realRefreshMessages = useChatStore.getState().refreshMessages;
 

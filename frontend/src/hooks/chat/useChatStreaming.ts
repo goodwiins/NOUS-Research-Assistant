@@ -51,7 +51,7 @@ import {
   useChatStore,
   type RefreshExpectation,
 } from '@/store/chat-store';
-import { useAgentActivityStore } from '@/stores/agentActivityStore';
+import { useAgentActivityStore } from '@/store/agentActivityStore';
 import { useArtifactPanelStore } from '@/store/artifactPanelStore';
 import { projectIdFromToolResult } from '@/store/agentChatStore';
 import {
@@ -84,7 +84,7 @@ import {
   useState,
 } from 'react';
 import { useProjectStore } from '@/store/projectStore';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import { v5 as uuidv5 } from 'uuid';
 import { PROJECT_MUTATING_TOOLS } from '@/lib/agent-tools';
 

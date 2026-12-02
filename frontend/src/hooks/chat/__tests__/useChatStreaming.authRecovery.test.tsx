@@ -28,8 +28,8 @@ import {
   stageChatAuthRecovery,
 } from '@/hooks/chat/chatAuthRecovery';
 import { useChatStore } from '@/store/chat-store';
-import { useAgentActivityStore } from '@/stores/agentActivityStore';
-import { useAuthStore } from '@/stores/authStore';
+import { useAgentActivityStore } from '@/store/agentActivityStore';
+import { useAuthStore } from '@/store/authStore';
 import { AuthProvider } from '@/hooks/useAuth';
 
 const THREAD_ID = 'thread-A';

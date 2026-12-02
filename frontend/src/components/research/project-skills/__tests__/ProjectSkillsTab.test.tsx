@@ -22,7 +22,7 @@ vi.mock('@/services/projectSkillService', () => ({
   },
 }));
 
-vi.mock('@/stores/authStore', () => ({
+vi.mock('@/store/authStore', () => ({
   useAuthStore: () => ({ user: { id: 'user-1' } }),
 }));
 

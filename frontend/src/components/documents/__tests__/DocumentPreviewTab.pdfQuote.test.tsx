@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => ({
   ask: (() => {}) as PdfAskHandler,
 }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: mocks.push }) }));
-vi.mock('@/stores/authStore', () => ({
+vi.mock('@/store/authStore', () => ({
   useAuthStore: {
     getState: () => mocks.auth,
     subscribe: (listener: () => void) => {

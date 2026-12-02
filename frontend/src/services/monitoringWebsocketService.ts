@@ -4,7 +4,7 @@
  */
 
 import EventEmitter from 'events';
-import { useMonitoringStore } from '@/stores/monitoringStore';
+import { useMonitoringStore } from '@/store/monitoringStore';
 import {
   RealTimeUpdate,
   SystemHealthScore,
@@ -538,6 +538,7 @@ export class MonitoringWebSocketClient extends EventEmitter {
 // ============================================================================
 
 class MonitoringWebSocketManager {
+  private static declare instance: MonitoringWebSocketManager | null;
   private client: MonitoringWebSocketClient | null = null;
   private instance: MonitoringWebSocketManager | null = null;
 

@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import { useChatStore } from '@/store/chat-store';
 import { useArtifactPanelStore } from '@/store/artifactPanelStore';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';

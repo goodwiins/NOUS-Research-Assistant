@@ -10,7 +10,7 @@ import type {
   NativeDecision,
   NativeRequestView,
 } from '@/services/harnessService';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 
 export type HarnessProvider = 'nous' | 'codex';
 export type HarnessConnectionState =

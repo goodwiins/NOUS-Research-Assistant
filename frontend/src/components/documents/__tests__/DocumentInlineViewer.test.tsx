@@ -2,7 +2,7 @@ import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DocumentInlineViewer } from '../DocumentInlineViewer';
 import { api } from '@/services/api-client';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import type { User } from '@/types/auth';
 import { APIErrorClass } from '@/types';
 

@@ -7,7 +7,7 @@ import { v5 as uuidv5 } from 'uuid';
 import type { ChatPageMessage } from '@/components/chat/shared/cloudMessageView';
 import { useChatStreaming } from '@/hooks/chat/useChatStreaming';
 import { useChatStore } from '@/store/chat-store';
-import { useAgentActivityStore } from '@/stores/agentActivityStore';
+import { useAgentActivityStore } from '@/store/agentActivityStore';
 import { makeChatPageMessage } from '@/test/chatMessageFactory';
 import type { ChatMessage } from '@/types/workspace';
 

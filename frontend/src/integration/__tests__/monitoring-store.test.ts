@@ -29,7 +29,7 @@ import {
   useCriticalAlerts,
   useActiveAlertsCount,
   useUnacknowledgedAlerts,
-} from '../../stores/monitoringStore';
+} from '../../store/monitoringStore';
 
 // Zustand stores are module-scoped singletons, so state mutations from one
 // test leak into the next. Reset before every test.
