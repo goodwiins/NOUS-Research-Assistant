@@ -1,6 +1,6 @@
 # WS3 Blueprint — Figure Extraction (PyMuPDF, Phase 1)
 
-Target repo: `/Users/goodwiinz/development/RAG_system/backend`. Three PRs, each its own branch off `origin/develop`. Docling is deferred (record at bottom). Zero new pip deps, one new config flag, **no migrations**.
+Target repo: `<repo-root>/backend`. Three PRs, each its own branch off `origin/develop`. Docling is deferred (record at bottom). Zero new pip deps, one new config flag, **no migrations**.
 
 ---
 

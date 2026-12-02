@@ -6,7 +6,7 @@
 
 **Architecture:** The four tools are split across the RESEARCH and WRITING subgraphs, and routing is single-shot, so no specialist route holds all four. Fix it *symmetrically* — cross-bind the project-CRUD tools so both RESEARCH and WRITING can complete the whole flow — and add a classifier few-shot so multi-action instructions land somewhere capability-complete. All authz stays tool/service-level (unchanged); HITL is registry-derived (automatic from `policy_tags`).
 
-**Tech Stack:** Python 3.11, LangGraph, FastAPI, pytest. Backend venv: `/Users/goodwiinz/development/RAG_system/backend/.venv/bin`.
+**Tech Stack:** Python 3.11, LangGraph, FastAPI, pytest. Backend venv: `<repo-root>/backend/.venv/bin`.
 
 **Model roles (per session request):**
 - **Planning / review:** Fable (already produced the adversarial review this plan encodes).
@@ -27,8 +27,8 @@ Confirm the baseline is green so later failures are attributable to this change.
 
 Run:
 ```bash
-cd /Users/goodwiinz/development/rag-wt-capfix/backend
-/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python -m pytest \
+cd ~/development/rag-wt-capfix/backend
+<repo-root>/backend/.venv/bin/python -m pytest \
   tests/unit/services/test_agent_tool_registry.py \
   tests/services/agent/test_writing_subgraph_tools.py \
   tests/unit/services/test_subgraph_factory.py \
@@ -78,8 +78,8 @@ def test_project_crud_reachable_from_research() -> None:
 
 Run:
 ```bash
-cd /Users/goodwiinz/development/rag-wt-capfix/backend
-/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python -m pytest \
+cd ~/development/rag-wt-capfix/backend
+<repo-root>/backend/.venv/bin/python -m pytest \
   tests/services/agent/test_writing_subgraph_tools.py::test_project_crud_reachable_from_writing \
   tests/services/agent/test_writing_subgraph_tools.py::test_project_crud_reachable_from_research \
   -q -p no:cacheprovider
@@ -153,7 +153,7 @@ Run the Step-2 command. Expected: PASS (both).
 **Step 5: Commit**
 
 ```bash
-cd /Users/goodwiinz/development/rag-wt-capfix
+cd ~/development/rag-wt-capfix
 git add backend/src/services/agent/tools.py backend/tests/services/agent/test_writing_subgraph_tools.py
 git commit -m "feat(agent): cross-bind project CRUD so one route completes capability 14"
 ```
@@ -171,8 +171,8 @@ This test asserts **exact** subgraph membership (`==`, not `issubset`), so Task 
 
 Run:
 ```bash
-cd /Users/goodwiinz/development/rag-wt-capfix/backend
-/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python -m pytest \
+cd ~/development/rag-wt-capfix/backend
+<repo-root>/backend/.venv/bin/python -m pytest \
   tests/unit/services/test_agent_tool_registry.py -q -p no:cacheprovider
 ```
 Expected: FAIL — the `research`/`writing` sets no longer match.
@@ -226,8 +226,8 @@ def test_research_prompt_lists_note_creation() -> None:
 
 Run:
 ```bash
-cd /Users/goodwiinz/development/rag-wt-capfix/backend
-/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python -m pytest \
+cd ~/development/rag-wt-capfix/backend
+<repo-root>/backend/.venv/bin/python -m pytest \
   tests/services/agent/test_writing_subgraph_tools.py::test_writing_prompt_lists_project_creation \
   tests/services/agent/test_writing_subgraph_tools.py::test_research_prompt_lists_note_creation \
   -q -p no:cacheprovider
@@ -259,7 +259,7 @@ In `AGENTS_research.md`, under `## Your tools`, add:
 
 Run the Step-2 command, plus the prompt-content regression already in the file:
 ```bash
-/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python -m pytest \
+<repo-root>/backend/.venv/bin/python -m pytest \
   tests/services/agent/test_writing_subgraph_tools.py -q -p no:cacheprovider
 ```
 Expected: PASS (all, including `test_writing_prompt_documents_title_resolution`).
@@ -300,7 +300,7 @@ Replace the comment block in the `Field(description=...)` (239-244) with:
 
 Run:
 ```bash
-cd /Users/goodwiinz/development/rag-wt-capfix
+cd ~/development/rag-wt-capfix
 grep -rn "research-only" backend/src/services/agent/tools.py
 ```
 Expected: no hit tied to create_project.
@@ -341,8 +341,8 @@ Append to `backend/tests/unit/services/test_agent_classifier.py` (inside the fal
 
 Run:
 ```bash
-cd /Users/goodwiinz/development/rag-wt-capfix/backend
-/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python -m pytest \
+cd ~/development/rag-wt-capfix/backend
+<repo-root>/backend/.venv/bin/python -m pytest \
   tests/unit/services/test_agent_classifier.py -k multi_action -q -p no:cacheprovider
 ```
 Expected: FAIL (no such example yet).
@@ -381,8 +381,8 @@ git commit -m "feat(agent): teach classifier that multi-action project instructi
 
 Run:
 ```bash
-cd /Users/goodwiinz/development/rag-wt-capfix/backend
-/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python -m pytest tests/unit tests/services -q -p no:cacheprovider
+cd ~/development/rag-wt-capfix/backend
+<repo-root>/backend/.venv/bin/python -m pytest tests/unit tests/services -q -p no:cacheprovider
 ```
 Expected: all pass (baseline was 3962 passed / 77 skipped on develop; expect ≥ that plus the new tests, 0 failures).
 
@@ -390,7 +390,7 @@ Expected: all pass (baseline was 3962 passed / 77 skipped on develop; expect ≥
 
 Run:
 ```bash
-V=/Users/goodwiinz/development/RAG_system/backend/.venv/bin
+V=<repo-root>/backend/.venv/bin
 $V/black --check backend/src/services/agent/tools.py backend/src/services/agent/classifier.py \
   backend/tests/services/agent/test_writing_subgraph_tools.py \
   backend/tests/unit/services/test_agent_tool_registry.py \
@@ -413,8 +413,8 @@ The unit tests prove the binding; only a real run proves the *flow* completes wi
 
 ```bash
 # Build a throwaway verify tree = eval task (#1354) + this fix, both in one context
-git worktree add -b bench/capfix-verify /Users/goodwiinz/development/rag-wt-capfix-verify pr-1354
-cd /Users/goodwiinz/development/rag-wt-capfix-verify
+git worktree add -b bench/capfix-verify ~/development/rag-wt-capfix-verify pr-1354
+cd ~/development/rag-wt-capfix-verify
 git merge --no-edit origin/fix/project-crud-both-subgraphs
 
 infisical run --env=dev --path=/do-kb --silent -- \

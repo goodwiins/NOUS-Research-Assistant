@@ -161,7 +161,7 @@ In the header actions toolbar, add:
 ## 🧪 Testing
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system/frontend
+cd <repo-root>/frontend
 
 # Check types
 npm run type-check

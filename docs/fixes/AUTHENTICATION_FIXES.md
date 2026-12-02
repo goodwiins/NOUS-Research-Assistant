@@ -115,7 +115,7 @@ All core functionality now working:
 ### Test Command
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system/rag/notebooks
+cd <repo-root>/rag/notebooks
 # Run the complete test in quick_rag_test.ipynb
 ```
 
@@ -126,7 +126,7 @@ cd /Users/goodwiinz/development/RAG_system/rag/notebooks
 If you need to rebuild the backend:
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system/rag
+cd <repo-root>/rag
 docker-compose build --no-cache backend
 docker-compose up -d backend
 ```

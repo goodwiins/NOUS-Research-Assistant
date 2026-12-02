@@ -238,7 +238,7 @@ export function useProjectChatWidget({
 
 **Step 3: Verify types compile**
 
-Run: `cd /Users/goodwiinz/development/RAG_system/frontend && npx tsc --noEmit --pretty 2>&1 | head -30`
+Run: `cd <repo-root>/frontend && npx tsc --noEmit --pretty 2>&1 | head -30`
 
 If there are type errors related to the new files, fix them. Common issue: `bibliography.citations` shape may differ — adjust the mapping in the `bibliography` case accordingly.
 
@@ -361,7 +361,7 @@ export function ChatPanel({ onClose }: ChatPanelProps) {
 
 **Step 3: Verify it compiles**
 
-Run: `cd /Users/goodwiinz/development/RAG_system/frontend && npx tsc --noEmit --pretty 2>&1 | head -20`
+Run: `cd <repo-root>/frontend && npx tsc --noEmit --pretty 2>&1 | head -20`
 
 **Step 4: Commit**
 
@@ -397,7 +397,7 @@ Then render it at the end of the return JSX, after the `DraftExportModal` closin
 
 **Step 2: Verify it compiles and renders**
 
-Run: `cd /Users/goodwiinz/development/RAG_system/frontend && npx tsc --noEmit --pretty 2>&1 | head -20`
+Run: `cd <repo-root>/frontend && npx tsc --noEmit --pretty 2>&1 | head -20`
 
 Visually verify at `http://localhost:3000/projects/<any-project-id>` — you should see the FAB in the bottom-right corner. Clicking it should toggle the placeholder panel.
 
@@ -521,7 +521,7 @@ export function ChatContextBar({
 
 **Step 2: Verify it compiles**
 
-Run: `cd /Users/goodwiinz/development/RAG_system/frontend && npx tsc --noEmit --pretty 2>&1 | head -20`
+Run: `cd <repo-root>/frontend && npx tsc --noEmit --pretty 2>&1 | head -20`
 
 **Step 3: Commit**
 
@@ -651,7 +651,7 @@ export function ChatMessageList({ messages, isStreaming }: ChatMessageListProps)
 
 **Step 3: Verify it compiles**
 
-Run: `cd /Users/goodwiinz/development/RAG_system/frontend && npx tsc --noEmit --pretty 2>&1 | head -20`
+Run: `cd <repo-root>/frontend && npx tsc --noEmit --pretty 2>&1 | head -20`
 
 **Step 4: Commit**
 
@@ -741,7 +741,7 @@ export function ChatPanelInput({ value, isStreaming, onChange, onSend }: ChatPan
 
 **Step 2: Verify it compiles**
 
-Run: `cd /Users/goodwiinz/development/RAG_system/frontend && npx tsc --noEmit --pretty 2>&1 | head -20`
+Run: `cd <repo-root>/frontend && npx tsc --noEmit --pretty 2>&1 | head -20`
 
 **Step 3: Commit**
 
@@ -866,7 +866,7 @@ export function ChatPanel({
 
 **Step 2: Verify it compiles**
 
-Run: `cd /Users/goodwiinz/development/RAG_system/frontend && npx tsc --noEmit --pretty 2>&1 | head -20`
+Run: `cd <repo-root>/frontend && npx tsc --noEmit --pretty 2>&1 | head -20`
 
 **Step 3: Visual verification**
 
@@ -952,7 +952,7 @@ In `frontend/src/components/chat-widget/ProjectChatWidget.tsx`, add a backdrop o
 
 **Step 2: Verify it compiles**
 
-Run: `cd /Users/goodwiinz/development/RAG_system/frontend && npx tsc --noEmit --pretty 2>&1 | head -20`
+Run: `cd <repo-root>/frontend && npx tsc --noEmit --pretty 2>&1 | head -20`
 
 **Step 3: Commit**
 
@@ -1035,13 +1035,13 @@ git commit -m "feat(chat-widget): add focus trap and accessibility improvements"
 
 **Step 1: Run full type-check**
 
-Run: `cd /Users/goodwiinz/development/RAG_system/frontend && npx tsc --noEmit --pretty`
+Run: `cd <repo-root>/frontend && npx tsc --noEmit --pretty`
 
 Fix any type errors.
 
 **Step 2: Run lint**
 
-Run: `cd /Users/goodwiinz/development/RAG_system/frontend && npm run lint 2>&1 | tail -20`
+Run: `cd <repo-root>/frontend && npm run lint 2>&1 | tail -20`
 
 Fix any lint issues.
 

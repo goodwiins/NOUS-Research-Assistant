@@ -43,7 +43,7 @@ npm run dev
 Start the supporting services if needed:
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system/rag
+cd <repo-root>/rag
 docker-compose up -d
 ```
 

@@ -1103,9 +1103,9 @@ test('the recorded command replaces path-valued flag values with [path]', async 
     const state = join(dir, 'state.json');
     await writeFile(state, '{}', 'utf8');
     const config = await parseArgs([
-      '--evidence-dir', '/Users/someone/private/ev',
-      '--evidence-record', '/Users/someone/repo/docs/testing/evidence/verify-x',
-      '--output-dir', '/Users/someone/reports',
+      '--evidence-dir', '/opt/someone/private/ev',
+      '--evidence-record', '/opt/someone/repo/docs/testing/evidence/verify-x',
+      '--output-dir', '/opt/someone/reports',
       '--storage-state', state,
       '--timeout-ms', '1000',
     ], {});
@@ -1124,7 +1124,7 @@ test('evidence README shows the evidence dir relative to the repo root, not the 
   try {
     const text = renderEvidenceReadme({ ...REPORT, run: { ...REPORT.run, evidenceDir: join(repoRoot, '.verify-artifacts', 'r1') } });
     assert.match(text, /Binaries \(not committed\): `\.verify-artifacts\/r1`/);
-    const outside = renderEvidenceReadme({ ...REPORT, run: { ...REPORT.run, evidenceDir: '/Users/someone/elsewhere/r1' } });
+    const outside = renderEvidenceReadme({ ...REPORT, run: { ...REPORT.run, evidenceDir: '/opt/someone/elsewhere/r1' } });
     assert.doesNotMatch(outside, /someone/);
   } finally {
     process.chdir(original);

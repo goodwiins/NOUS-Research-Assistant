@@ -149,7 +149,7 @@ Test scenarios and recommendations:
 #### Immediate Actions
 1. **Install Dependencies**:
    ```bash
-   cd /Users/goodwiinz/development/RAG_system/backend
+   cd <repo-root>/backend
    pip install -r requirements.txt
    pip install crewai>=0.36.0
    ```
@@ -236,7 +236,7 @@ The multi-agent search system has passed all core logic tests with flying colors
 
 ### Test Execution Command
 ```bash
-cd /Users/goodwiinz/development/RAG_system/backend
+cd <repo-root>/backend
 python3 test_agents_minimal.py
 ```
 

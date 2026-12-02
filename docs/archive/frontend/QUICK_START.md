@@ -19,7 +19,7 @@ Your RAG system frontend has been fully migrated to Next.js with the App Router 
 ## Start Developing
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system/rag/frontend
+cd <repo-root>/rag/frontend
 npm run dev
 ```
 

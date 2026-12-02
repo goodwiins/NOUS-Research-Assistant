@@ -37,7 +37,7 @@ RED, before the production edit:
 
 ```sh
 cd backend
-/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python -m pytest \
+<repo-root>/backend/.venv/bin/python -m pytest \
   tests/unit/services/test_knowledge_graph_neighborhood.py -q --no-cov
 ```
 

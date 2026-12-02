@@ -5,6 +5,12 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
+# A macOS home-directory path such as /Users/<name>/. The name must start with
+# a letter, digit or underscore, so a <name> placeholder or a "..." ellipsis
+# in place of the name does not match. Valid as both a Python and a git grep -E
+# regex.
+HOME_PATH_PATTERN = r"/Users/[A-Za-z0-9_][A-Za-z0-9._-]*/"
+
 
 def _read(path: str) -> str:
     return (REPO_ROOT / path).read_text(encoding="utf-8")
@@ -125,3 +131,27 @@ def test_ci_runs_secret_scan() -> None:
     assert "gitleaks" in workflow
     assert "pull_request" in workflow
     assert ".gitleaks.toml" in workflow
+
+
+def test_home_path_pattern_matches_only_real_home_paths() -> None:
+    pattern = re.compile(HOME_PATH_PATTERN)
+
+    # Built from parts so this file does not itself contain a home path.
+    assert pattern.search("/Users/" + "jdoe/x")
+    assert not pattern.search("/Users/<name>/x")
+    assert not pattern.search("/Users/" + ".../x")
+
+
+def test_tracked_files_do_not_contain_home_directory_paths() -> None:
+    result = subprocess.run(
+        ["git", "grep", "-nI", "-E", HOME_PATH_PATTERN],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    # git grep exits 1 when nothing matches; any other code is an error.
+    assert result.returncode in (0, 1), result.stderr
+
+    # Report path:line only, never the matched text: it would print the name.
+    hits = [":".join(line.split(":", 2)[:2]) for line in result.stdout.splitlines()]
+    assert hits == []

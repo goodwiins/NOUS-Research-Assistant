@@ -1,6 +1,6 @@
 # WS1 Blueprint — Citation-Faithfulness Verifier + Reviewer Pass
 
-All anchors below verified against the working tree (2026-07-09). Branches cut from `origin/develop` (local develop is a diverged fork). All paths relative to `/Users/goodwiinz/development/RAG_system/backend`.
+All anchors below verified against the working tree (2026-07-09). Branches cut from `origin/develop` (local develop is a diverged fork). All paths relative to `<repo-root>/backend`.
 
 **Explore-report corrections (verified):**
 1. `_tool_create_draft` is at `src/api/agent/tools_impl.py:2190-2241`, **not** L2388-2439 (L2383+ is `_tool_execute_code`). The dispatch is at L641; the fresh-session block is L2216-2230.

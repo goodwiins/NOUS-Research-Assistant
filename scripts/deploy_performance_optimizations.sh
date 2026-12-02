@@ -30,7 +30,7 @@ log_error() {
 }
 
 # Configuration
-RAG_DIR="/Users/goodwiinz/development/RAG_system/rag"
+RAG_DIR="${RAG_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 DOCKER_COMPOSE_FILE="$RAG_DIR/docker-compose.yml"
 BACKUP_DIR="$RAG_DIR/backups/$(date +%Y%m%d_%H%M%S)"
 

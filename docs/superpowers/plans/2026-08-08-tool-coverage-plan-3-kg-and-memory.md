@@ -39,7 +39,7 @@ This branch **stacks on plan 2** (`feat/tool-coverage-bench-plan2`, PR #1360) be
 ---
 
 ### Task 0: Branch — DONE
-Worktree `feat/tool-coverage-bench-plan3` created off plan-2 HEAD. Backend venv `/Users/goodwiinz/development/RAG_system/backend/.venv/bin`.
+Worktree `feat/tool-coverage-bench-plan3` created off plan-2 HEAD. Backend venv `<repo-root>/backend/.venv/bin`.
 
 ---
 

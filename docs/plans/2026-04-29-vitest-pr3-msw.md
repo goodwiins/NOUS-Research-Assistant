@@ -534,7 +534,7 @@ Expected: same baseline as `develop`.
 **Step 4: No residual ad-hoc network mocks**
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system/.worktrees/vitest-pr3-plan
+cd <repo-root>/.worktrees/vitest-pr3-plan
 echo "=== should all be empty ==="
 grep -rE "(global|window|globalThis)\\.fetch\\s*=" frontend/src frontend/cli --include='*.test.ts' --include='*.test.tsx' 2>/dev/null
 grep -rlE "mockResolvedValue.*Response|new Response\\(\\s*JSON|fetchMock" frontend/src frontend/cli --include='*.test.ts' --include='*.test.tsx' 2>/dev/null
@@ -564,7 +564,7 @@ Expected: 3 matches.
 **Step 1: Push**
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system/.worktrees/vitest-msw  # adjust to actual worktree path
+cd <repo-root>/.worktrees/vitest-msw  # adjust to actual worktree path
 git push -u origin chore/vitest-msw
 ```
 

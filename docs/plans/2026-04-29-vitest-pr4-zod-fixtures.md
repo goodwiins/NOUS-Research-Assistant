@@ -541,7 +541,7 @@ grep -rn "createMock(User|Document|Thread|Message|Project)" src --include='*.ts'
 ## Task 8: Open the PR
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system/.worktrees/vitest-fixtures   # adjust to actual worktree
+cd <repo-root>/.worktrees/vitest-fixtures   # adjust to actual worktree
 git push -u origin chore/vitest-fixtures
 gh pr create --base develop --title "chore(frontend): Zod-validated test fixtures (PR 4/5)" --body "$(cat <<'EOF'
 ## Summary

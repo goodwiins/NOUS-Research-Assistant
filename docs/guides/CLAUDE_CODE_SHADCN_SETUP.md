@@ -15,11 +15,11 @@ Your Claude Code has been successfully configured with the **official** shadcn/u
 ### What Was Set Up
 
 1. **MCP Configuration File**:
-   - Created `/Users/goodwiinz/.claude/plugins/repos/shadcn-ui-mcp/.mcp.json`
+   - Created `~/.claude/plugins/repos/shadcn-ui-mcp/.mcp.json`
    - Uses official shadcn CLI: `npx shadcn@latest mcp`
 
 2. **Plugin Registration**:
-   - Updated `/Users/goodwiinz/.claude/plugins/config.json` to include the shadcn-ui-mcp repository
+   - Updated `~/.claude/plugins/config.json` to include the shadcn-ui-mcp repository
    - Claude Code will now recognize and load the MCP server
 
 3. **Permissions**:
@@ -75,7 +75,7 @@ Perfect for your RAG system frontend:
 
 **MCP Server Configuration**:
 ```json
-// /Users/goodwiinz/.claude/plugins/repos/shadcn-ui-mcp/.mcp.json
+// ~/.claude/plugins/repos/shadcn-ui-mcp/.mcp.json
 {
   "mcpServers": {
     "shadcn": {
@@ -88,11 +88,11 @@ Perfect for your RAG system frontend:
 
 **Plugin Registration**:
 ```json
-// /Users/goodwiinz/.claude/plugins/config.json
+// ~/.claude/plugins/config.json
 {
   "repositories": {
     "shadcn-ui-mcp": {
-      "path": "/Users/goodwiinz/.claude/plugins/repos/shadcn-ui-mcp"
+      "path": "~/.claude/plugins/repos/shadcn-ui-mcp"
     }
   }
 }

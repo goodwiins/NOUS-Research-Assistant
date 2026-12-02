@@ -26,7 +26,7 @@
 - `tests/unit/scripts/test_nous_loop_contract.py` constrains `docs/engineering/nous-loop.md`: no `Claude|Codex|Fable|Opus|ScheduleWakeup|pr-review-toolkit`, no `20dd-dd-dd` dates, and the only lines matching `^- \`x\` —` must be exactly `merged`, `ready-for-human`, `dry`. `.claude/commands/nous-loop.md` must stay ≤ 60 lines. Keep both true in PR3.
 - No `.claude/skills/` directory exists in the repo (only `.claude/commands/nous-loop.md`). Skill format reference: `~/.claude/skills/nous-merge-loop/SKILL.md` (YAML frontmatter `name`, `description`).
 - Backend routers: 100 files under `backend/src/api/**` contain `APIRouter(` (incl. `README.md` — exclude non-`.py`). Frontend: 42 `frontend/app/**/page.tsx`. The v1 map claims a handful; everything else goes on the shrink-only ignore list.
-- Python: `backend/.venv` (fallback `/Users/goodwiinz/development/RAG_system/backend/.venv`), PyYAML 6.0.3 present. Pinned linters: `ruff==0.15.15 black==26.5.1 isort==5.13.2 mypy==1.7.1`. Added `.py` files get mypy `--disallow-untyped-defs`-style checking in CI: type every def.
+- Python: `backend/.venv` (fallback `<repo-root>/backend/.venv`), PyYAML 6.0.3 present. Pinned linters: `ruff==0.15.15 black==26.5.1 isort==5.13.2 mypy==1.7.1`. Added `.py` files get mypy `--disallow-untyped-defs`-style checking in CI: type every def.
 - Local machine Node is v22.23.1 (repo pins 24.x). `node --test` and `path.matchesGlob` both exist on 22+, but the plan uses its own glob→RegExp to match Python `fnmatch` semantics exactly.
 
 Live-service honesty: every scenario run needs a reachable frontend+backend and `NOUS_QA_EMAIL`/`NOUS_QA_PASSWORD` (plus `--allow-writes` for write/model cases). Without them the CLI reports `BLOCKED` and exits 2. Every task below that says "NOT RUN" must be reported exactly that way, never as passing.
@@ -1667,8 +1667,8 @@ BACKEND_PORT="${NOUS_VERIFY_BACKEND_PORT:-8000}"
 FRONTEND_PORT="${NOUS_VERIFY_FRONTEND_PORT:-3000}"
 TIMEOUT="${NOUS_VERIFY_BOOT_TIMEOUT:-180}"
 BACKEND_PY="${PYTHON:-$ROOT/backend/.venv/bin/python}"
-if [ ! -x "$BACKEND_PY" ] && [ -x "/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python" ]; then
-  BACKEND_PY="/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python"
+if [ ! -x "$BACKEND_PY" ] && [ -x "<repo-root>/backend/.venv/bin/python" ]; then
+  BACKEND_PY="<repo-root>/backend/.venv/bin/python"
 fi
 
 usage() { echo "usage: $0 start|stop|status" >&2; exit 2; }

@@ -6,7 +6,7 @@
 
 ### 1. Docker Compose Warnings Fixed ✅
 
-**Issue**: `WARN[0000] /Users/goodwiinz/development/RAG_system/rag/docker-compose.yml: the attribute 'version' is obsolete`
+**Issue**: `WARN[0000] <repo-root>/rag/docker-compose.yml: the attribute 'version' is obsolete`
 
 **Solution**: ✅ **FIXED** - Removed the obsolete `version: '3.8'` attribute from docker-compose.yml
 

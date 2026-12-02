@@ -116,7 +116,7 @@ print(f"Upload: {upload.status_code}")  # Should be 200
 ## If You Need to Rebuild
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system/rag
+cd <repo-root>/rag
 docker-compose build --no-cache backend
 docker-compose up -d backend
 

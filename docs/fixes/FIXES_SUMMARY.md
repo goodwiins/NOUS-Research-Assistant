@@ -187,7 +187,7 @@ except Exception as e:
 ### 1. Verify Registration Fix
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system/rag
+cd <repo-root>/rag
 ./test_registration_fix.sh
 ```
 
@@ -196,7 +196,7 @@ Expected output: 3 users successfully registered to the same organization.
 ### 2. Verify Workers Endpoint
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system/rag
+cd <repo-root>/rag
 ./test_workers_endpoint.sh
 ```
 

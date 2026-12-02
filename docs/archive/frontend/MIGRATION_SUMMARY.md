@@ -100,7 +100,7 @@ Your application currently uses React Router with extensive routing. You need to
 
 Start the development server:
 ```bash
-cd /Users/goodwiinz/development/RAG_system/rag/frontend
+cd <repo-root>/rag/frontend
 npm run dev
 ```
 

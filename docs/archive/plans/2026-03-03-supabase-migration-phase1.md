@@ -41,7 +41,7 @@ Expected: Version number printed (e.g., `1.x.x`)
 Run:
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system
+cd <repo-root>
 supabase init
 ```
 
@@ -126,7 +126,7 @@ These are handled by Supabase automatically.
 Run:
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system
+cd <repo-root>
 supabase start
 ```
 
@@ -272,7 +272,7 @@ This is documentation only for Phase 1 — SSL will be configured when deploying
 Run:
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system/backend
+cd <repo-root>/backend
 SUPABASE_DB_URL="postgresql://postgres:postgres@localhost:54322/postgres" python -c "from src.core.database import DATABASE_URL, ASYNC_DATABASE_URL; print(f'DB: {DATABASE_URL}'); print(f'Async: {ASYNC_DATABASE_URL}')"
 ```
 
@@ -303,7 +303,7 @@ git commit -m "feat: support Supabase database connection with PgBouncer compati
 Run:
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system/backend
+cd <repo-root>/backend
 SUPABASE_DB_URL="postgresql://postgres:postgres@localhost:54322/postgres" uvicorn src.main:app --host 0.0.0.0 --port 8000
 ```
 
@@ -324,7 +324,7 @@ Expected: Shows admin@multimodal-rag.com, demo@multimodal-rag.com, and lab admin
 Run:
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system/frontend
+cd <repo-root>/frontend
 npm run dev
 ```
 
@@ -379,7 +379,7 @@ Comment out `postgres_dev_data` from the `volumes:` section at the bottom of the
 Run:
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system
+cd <repo-root>
 docker-compose -f config/docker-compose/docker-compose.development.yml up -d backend
 docker-compose -f config/docker-compose/docker-compose.development.yml logs -f backend
 ```
@@ -432,7 +432,7 @@ def get_url():
 Run:
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system/backend
+cd <repo-root>/backend
 SUPABASE_DB_URL="postgresql://postgres:postgres@localhost:54322/postgres" alembic current
 ```
 
@@ -463,7 +463,7 @@ Read both task files and verify they use the same `DATABASE_URL` from `database.
 Run:
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system/backend
+cd <repo-root>/backend
 SUPABASE_DB_URL="postgresql://postgres:postgres@localhost:54322/postgres" celery -A src.tasks.celery_app worker --loglevel=info --concurrency=1
 ```
 
@@ -489,7 +489,7 @@ git commit -m "chore: update Celery workers for Supabase database connection"
 Run:
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system/backend
+cd <repo-root>/backend
 pip install supabase
 ```
 
@@ -558,7 +558,7 @@ git commit -m "feat: add Supabase Python client with singleton initialization"
 Run:
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system
+cd <repo-root>
 supabase status
 ```
 
@@ -569,7 +569,7 @@ Expected: Shows all services running with URLs/keys
 Run:
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system/backend
+cd <repo-root>/backend
 SUPABASE_DB_URL="postgresql://postgres:postgres@localhost:54322/postgres" uvicorn src.main:app --reload --port 8000
 ```
 
@@ -598,7 +598,7 @@ Expected: All endpoints return 200 OK with valid data
 Run:
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system/frontend
+cd <repo-root>/frontend
 npm run dev
 ```
 
@@ -614,7 +614,7 @@ Navigate to `http://localhost:3000`, log in, verify:
 Run:
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system/frontend
+cd <repo-root>/frontend
 npm run type-check && npm run lint
 ```
 
@@ -623,7 +623,7 @@ Expected: No errors
 **Step 6: Final commit**
 
 ```bash
-cd /Users/goodwiinz/development/RAG_system
+cd <repo-root>
 git add -A
 git commit -m "chore: Phase 1 complete — database connection migrated to Supabase"
 ```
