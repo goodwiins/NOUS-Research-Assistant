@@ -75,6 +75,28 @@ The legacy dev/staging overlays retain their API init path; the retired
 production overlay still opts out of automatic migration. Their rendering
 remains covered without declaring them active.
 
+### wait-for-postgres init container
+
+Every backend pod starts with the `wait-for-postgres` init container, which
+polls `pg_isready` until the database answers. Two values configure it:
+
+- `backend.postgresWait.image`: a full image reference that must end in
+  `@sha256:<64 lowercase hex>`. Rendering fails on a tag-only reference. To bump
+  it, resolve the multi-arch index digest with
+  `docker buildx imagetools inspect postgres:15-alpine` and replace the digest
+  in `values.yaml`.
+- `backend.postgresWait.timeoutSeconds` (default `300`, a positive integer, or
+  rendering fails): once this deadline passes without a ready database, the
+  container prints the host, port and timeout and exits non-zero. The pod then
+  shows `Init:Error` or `Init:CrashLoopBackOff` instead of hanging in
+  `Init:0/N`, and Kubernetes retries it with backoff.
+
+The container receives only `POSTGRES_HOST` (required) and `POSTGRES_PORT`
+(optional, default `5432`), each through a `secretKeyRef` to
+`backend.postgresSecretName` (default `database-credentials`). No other database
+secret value reaches it. `pg_isready` uses the fixed, non-secret role name
+`wait-for-postgres`, because the pod's UID has no passwd entry.
+
 Read-only rollout and environment checks (Helm 3.13.0, Python 3 + PyYAML):
 
 ```sh

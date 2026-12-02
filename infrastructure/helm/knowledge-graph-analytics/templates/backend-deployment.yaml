@@ -50,15 +50,33 @@ spec:
       terminationGracePeriodSeconds: {{ .Values.backend.terminationGracePeriodSeconds | default 60 }}
       securityContext:
         {{- toYaml .Values.securityContext | nindent 8 }}
+      {{- $pgWaitImage := required "backend.postgresWait.image is required" .Values.backend.postgresWait.image }}
+      {{- if not (regexMatch "@sha256:[a-f0-9]{64}$" $pgWaitImage) }}
+      {{- fail "backend.postgresWait.image must be pinned by an immutable digest (<image>@sha256:<64 lowercase hex>)" }}
+      {{- end }}
+      {{- $pgWaitTimeout := toString .Values.backend.postgresWait.timeoutSeconds }}
+      {{- if not (regexMatch "^[1-9][0-9]*$" $pgWaitTimeout) }}
+      {{- fail "backend.postgresWait.timeoutSeconds must be a positive integer" }}
+      {{- end }}
+      {{- $pgSecretName := .Values.backend.postgresSecretName | default "database-credentials" }}
       initContainers:
         - name: wait-for-postgres
-          image: postgres:15-alpine
+          image: {{ $pgWaitImage | quote }}
           command:
             - sh
             - -c
             - |
-              echo "Waiting for PostgreSQL..."
-              until pg_isready -h "$POSTGRES_HOST" -p "$POSTGRES_PORT" -U "$POSTGRES_USER" 2>/dev/null; do
+              # The pod runs as a UID without a passwd entry, so pg_isready needs
+              # an explicit role; it is a fixed name, never a credential.
+              timeout={{ $pgWaitTimeout }}
+              port="${POSTGRES_PORT:-5432}"
+              deadline=$(( $(date +%s) + timeout ))
+              echo "Waiting for PostgreSQL at $POSTGRES_HOST:$port (timeout ${timeout}s)..."
+              until pg_isready -h "$POSTGRES_HOST" -p "$port" -U wait-for-postgres 2>/dev/null; do
+                if [ "$(date +%s)" -ge "$deadline" ]; then
+                  echo "PostgreSQL at $POSTGRES_HOST:$port not ready after ${timeout}s; giving up" >&2
+                  exit 1
+                fi
                 echo "PostgreSQL is unavailable - sleeping"
                 sleep 3
               done
@@ -70,9 +88,18 @@ spec:
             limits:
               cpu: 50m
               memory: 64Mi
-          envFrom:
-            - secretRef:
-                name: {{ .Values.backend.postgresSecretName | default "database-credentials" }}
+          env:
+            - name: POSTGRES_HOST
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $pgSecretName }}
+                  key: POSTGRES_HOST
+            - name: POSTGRES_PORT
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $pgSecretName }}
+                  key: POSTGRES_PORT
+                  optional: true
         {{- if .Values.backend.initContainers.runMigrations }}
         - name: run-migrations
           image: {{ include "knowledge-graph-analytics.backendImage" . | quote }}
