@@ -185,10 +185,29 @@ class ApprovalResolvedPayload(_Payload):
     decision: str = Field(max_length=32)
 
 
+class ContextUsagePayload(_Payload):
+    """Context-window reading for one model call. Integers only: no message
+    content can ride along (extra="forbid")."""
+
+    used: int = Field(ge=0)
+    budget: int = Field(gt=0)
+    reserved: int = Field(ge=0)
+
+
+class ContextCompactionPayload(_Payload):
+    """Tool-result compaction fact. Integers only, like ContextUsagePayload."""
+
+    round: int = Field(ge=1)
+    tokens_before: int = Field(ge=0)
+    tokens_after: int = Field(ge=0)
+
+
 class UsageUpdatedPayload(_Payload):
     input_tokens: int | None = None
     output_tokens: int | None = None
     total_tokens: int | None = None
+    context: ContextUsagePayload | None = None
+    compaction: ContextCompactionPayload | None = None
 
 
 class RunCompletedPayload(_Payload):

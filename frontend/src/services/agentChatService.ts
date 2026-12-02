@@ -166,6 +166,19 @@ export interface AgentStreamCallbacks {
   /** ID-only announcement that an artifact version was committed for this run. */
   onArtifactVersion?: (ref: { artifactId: string; versionId: string }) => void;
   onUsage?: (inputTokens: number, outputTokens: number) => void;
+  /** Context-window reading for one user-facing model call: the prompt
+   * history against the history budget, plus the system-prompt share. */
+  onContextUsage?: (usage: {
+    used: number;
+    budget: number;
+    reserved: number;
+  }) => void;
+  /** Older tool results were summarized to keep the history in budget. */
+  onContextCompacted?: (compaction: {
+    round: number;
+    tokensBefore: number;
+    tokensAfter: number;
+  }) => void;
   /** Fires for every frame carrying an `id: <seq>` line — the resumable-SSE
    * cursor. Persist the latest value to resume after a disconnect. */
   onSeq?: (seq: number) => void;
@@ -292,7 +305,14 @@ export const HANDLED_STREAM_EVENTS: ReadonlySet<AgentStreamEvent> = new Set([
   'done',
   'error',
   'artifact',
+  'context.usage',
+  'context.compacted',
 ]);
+
+/** A finite, non-negative number off the wire. */
+function isTokenCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
 
 /**
  * Shared SSE consume loop: reads `response.body`, parses `id:`/`event:`/
@@ -484,6 +504,37 @@ async function consumeSse(
             Number(data.input_tokens) || 0,
             Number(data.output_tokens) || 0
           );
+          break;
+        case 'context.usage': {
+          // Malformed readings are dropped, never coerced into a fake meter.
+          const reserved = data.reserved ?? 0;
+          if (
+            isTokenCount(data.budget) &&
+            data.budget > 0 &&
+            isTokenCount(data.used) &&
+            isTokenCount(reserved)
+          ) {
+            callbacks.onContextUsage?.({
+              used: data.used,
+              budget: data.budget,
+              reserved,
+            });
+          }
+          break;
+        }
+        case 'context.compacted':
+          if (
+            isTokenCount(data.round) &&
+            data.round >= 1 &&
+            isTokenCount(data.tokens_before) &&
+            isTokenCount(data.tokens_after)
+          ) {
+            callbacks.onContextCompacted?.({
+              round: data.round,
+              tokensBefore: data.tokens_before,
+              tokensAfter: data.tokens_after,
+            });
+          }
           break;
         case 'done':
           // Server-canonical persistence: the done payload carries the

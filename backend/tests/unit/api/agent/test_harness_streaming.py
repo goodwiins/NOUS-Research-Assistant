@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
@@ -25,6 +26,45 @@ def test_external_resume_cursor_resets_stale_run_identity() -> None:
     assert (
         harness_streaming.external_resume_cursor(91, str(run_id).upper(), run_id) == 91
     )
+
+
+def _usage_frame(payload: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    row = SimpleNamespace(
+        seq=7, event_type=RunEventType.USAGE_UPDATED.value, payload=payload
+    )
+    frame = harness_streaming._frame_for_event(row, run_id=uuid4())
+    assert frame is not None
+    lines = frame.splitlines()
+    event = next(line for line in lines if line.startswith("event: "))
+    data = next(line for line in lines if line.startswith("data: "))
+    return event.removeprefix("event: "), json.loads(data.removeprefix("data: "))
+
+
+def test_usage_updated_with_compaction_maps_to_context_compacted() -> None:
+    event, data = _usage_frame(
+        {"compaction": {"round": 1, "tokens_before": 9000, "tokens_after": 800}}
+    )
+
+    assert event == "context.compacted"
+    assert data == {"round": 1, "tokens_before": 9000, "tokens_after": 800}
+
+
+def test_usage_updated_with_context_maps_to_context_usage() -> None:
+    event, data = _usage_frame(
+        {"context": {"used": 12000, "budget": 24000, "reserved": 1500}}
+    )
+
+    assert event == "context.usage"
+    assert data == {"used": 12000, "budget": 24000, "reserved": 1500}
+
+
+def test_usage_updated_with_tokens_only_still_maps_to_usage() -> None:
+    event, data = _usage_frame(
+        {"input_tokens": 10, "output_tokens": 4, "total_tokens": 14}
+    )
+
+    assert event == "usage"
+    assert data == {"input_tokens": 10, "output_tokens": 4}
 
 
 class _Session:

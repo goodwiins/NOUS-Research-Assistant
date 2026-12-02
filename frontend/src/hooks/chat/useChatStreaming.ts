@@ -294,6 +294,45 @@ function resetStreamingTurnState(): void {
   });
 }
 
+/** A `context.usage` reading replaces the usage fields of the turn's thread
+ * and keeps any compaction already shown. */
+function recordContextUsage(
+  threadId: string,
+  usage: { used: number; budget: number; reserved: number }
+): void {
+  useChatStore.setState((state) => ({
+    contextUsage: {
+      ...state.contextUsage,
+      [threadId]: {
+        ...usage,
+        compaction: state.contextUsage[threadId]?.compaction ?? null,
+      },
+    },
+  }));
+}
+
+/** A `context.compacted` fact keeps the usage fields; before any reading it
+ * creates a zero entry, which the meter treats as "no reading". */
+function recordContextCompaction(
+  threadId: string,
+  compaction: { round: number; tokensBefore: number; tokensAfter: number }
+): void {
+  useChatStore.setState((state) => {
+    const current = state.contextUsage[threadId];
+    return {
+      contextUsage: {
+        ...state.contextUsage,
+        [threadId]: {
+          used: current?.used ?? 0,
+          budget: current?.budget ?? 0,
+          reserved: current?.reserved ?? 0,
+          compaction,
+        },
+      },
+    };
+  });
+}
+
 // ============================================
 // TYPES
 // ============================================
@@ -1657,6 +1696,14 @@ export function useChatStreaming(
             onUsage: (inputTokens, outputTokens) => {
               if (!isCurrentSession()) return;
               turnTokenUsage = { input: inputTokens, output: outputTokens };
+            },
+            onContextUsage: (usage) => {
+              if (!isCurrentSession() || !turnThreadId) return;
+              recordContextUsage(turnThreadId, usage);
+            },
+            onContextCompacted: (compaction) => {
+              if (!isCurrentSession() || !turnThreadId) return;
+              recordContextCompaction(turnThreadId, compaction);
             },
             onReflection: (_passed, _issues, _round, revising) => {
               if (!isCurrentSession()) return;
@@ -3711,6 +3758,14 @@ export function useChatStreaming(
                   input: inputTokens,
                   output: outputTokens,
                 };
+              },
+              onContextUsage: (usage) => {
+                if (!isCurrentSession() || !confirmationThreadId) return;
+                recordContextUsage(confirmationThreadId, usage);
+              },
+              onContextCompacted: (compaction) => {
+                if (!isCurrentSession() || !confirmationThreadId) return;
+                recordContextCompaction(confirmationThreadId, compaction);
               },
               onReflection: (_passed, _issues, _round, revising) => {
                 if (!isCurrentSession()) return;
