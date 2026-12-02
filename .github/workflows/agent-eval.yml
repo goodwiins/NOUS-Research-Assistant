@@ -1,8 +1,9 @@
 name: Agent Regression Eval
 
 # Runs the LangSmith golden-set sweep against the compiled agent graph.
-# Scheduled weekly + manual dispatch. Self-hosted runner so the backend
-# stack (Postgres, Redis, Neo4j) is reachable.
+# Scheduled weekly + manual dispatch. Runs on a GitHub-hosted runner: Redis is
+# a service container, and Postgres and Neo4j are reached through the
+# EVAL_DATABASE_URL and EVAL_NEO4J_* secrets.
 
 on:
   schedule:
@@ -19,7 +20,7 @@ permissions:
 
 jobs:
   eval:
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     # Redis is only a cache for the eval. The old EVAL_REDIS_URL pointed at a
     # DigitalOcean Valkey that stopped resolving (Error -2 on every cache call in
@@ -62,6 +63,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
 
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6
+        with:
+          python-version: "3.12"
+
       - name: Resolve experiment prefix
         env:
           # `job.services` is not available in job-level env, so export it here.
@@ -85,10 +90,9 @@ jobs:
           path: |
             ~/.cache/pip
             backend/.venv
-          key: ${{ runner.os }}-pip-eval-${{ hashFiles('backend/requirements.txt', 'backend/requirements-ci.txt') }}
+          key: ${{ runner.os }}-py3.12-pip-eval-${{ hashFiles('backend/requirements.txt', 'backend/requirements-ci.txt') }}
           restore-keys: |
-            ${{ runner.os }}-pip-eval-
-            ${{ runner.os }}-pip-
+            ${{ runner.os }}-py3.12-pip-eval-
       - name: Ensure venv
         run: |
           if [ ! -d .venv ]; then
@@ -124,11 +128,15 @@ jobs:
         #
         # One rerun per failed case: these cases call the live model, which is not
         # deterministic. From 2026-09-07 to 2026-11-09 the job failed 9 of 10
-        # weeks, each time on 1-2 of 26 cases, and a DIFFERENT case most
-        # weeks (writing_summarize, ingest_arxiv_id_only, retry_after_failed_search,
-        # the dataset sweep). A red that never clears is ignored. One rerun keeps
-        # a DETERMINISTIC regression red (it fails twice) while one-off sampling
-        # noise passes. It can mask a regression that is itself probabilistic
+        # weeks, each time on 1-2 of 26 cases. Most of those weeks failed on
+        # ingest_arxiv_id_only (locally and as the dataset sweep's 96ed4e35
+        # example), which was not sampling noise: the harness has no
+        # authenticated user, so the list_projects call the save-target rule
+        # makes first always failed. GOO-611 fixed that case. The rest were
+        # one-off noise on a different case each time (writing_summarize,
+        # retry_after_failed_search). A red that never clears is ignored. One
+        # rerun keeps a DETERMINISTIC regression red (it fails twice) while
+        # one-off sampling noise passes. It can mask a regression that is itself probabilistic
         # (a case now failing 40% of the time passes ~84% of weeks), so the next
         # step annotates every rerun: green-with-reruns is a warning, not silence.
         # It also writes the rerun count and case names to the job summary, so
