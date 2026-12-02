@@ -376,6 +376,17 @@ def test_postgres_lane_selects_by_the_postgres_mark() -> None:
     assert _marker_expression(step["run"]) == "requires_postgres or integration"
 
 
+def test_unit_tests_deselect_postgres_tests() -> None:
+    """The Unit Tests job has no database, so a PostgreSQL test there could
+    only skip, and a skipped test is green (GOO-808). Its -m must deselect
+    requires_postgres, even on a test also marked unit; the PostgreSQL lane
+    runs those."""
+    expr = _marker_expression(_unit_tests_step()["run"])
+    assert not _selects(expr, frozenset({"requires_postgres"}))
+    assert not _selects(expr, frozenset({"unit", "requires_postgres"}))
+    assert _selects(expr, frozenset({"unit"}))
+
+
 def _collect(paths: list[str], marker: str) -> set[str]:
     result = _pytest(*paths, "--collect-only", "-qq", "-m", marker, env=_clean_env())
     assert result.returncode in (0, 5), result.stdout[-4000:] + result.stderr

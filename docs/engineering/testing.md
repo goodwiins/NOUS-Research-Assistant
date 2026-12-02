@@ -106,7 +106,7 @@ over the others.
 | `lint-frontend` | Lint Frontend | Type check and the frontend quality ratchet; full lint is advisory. |
 | `migration-check` | Alembic Migration Check | Alembic head and migration checks. |
 | `openapi-contract` | OpenAPI Contract Ratchet | `backend/openapi.json` drift and breaking-change checks. |
-| `unit-tests` | Unit Tests | Backend unit suite. |
+| `unit-tests` | Unit Tests | Backend unit suite without the `requires_postgres` tests; those run in the PostgreSQL lane of the integration job. |
 | `golden-replay` | Golden Replay | Deterministic replay of `backend/tests/eval/test_agent_regression.py`, no credentials. |
 | `integration-tests` | Integration Tests (sharded) | Backend integration tests. |
 | `resilience-tests` | Resilience Tests | Retry, circuit-breaker and bulkhead tests. |

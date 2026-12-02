@@ -424,7 +424,7 @@ fi
 # from backend/ (or `python -m pytest`, which also puts the cwd on sys.path)
 # hides import-path bugs in tests that start subprocesses; -P (Python 3.11+,
 # the CI version) keeps sys.path the way the console script sees it.
-BACKEND_UNIT_MARKERS="unit or not (integration or e2e or slow)"
+BACKEND_UNIT_MARKERS="(unit or not (integration or e2e or slow)) and not requires_postgres"
 backend_pytest() {
   ENVIRONMENT=testing \
     DATABASE_URL="sqlite:///:memory:" \
