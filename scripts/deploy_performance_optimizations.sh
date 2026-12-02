@@ -30,9 +30,17 @@ log_error() {
 }
 
 # Configuration
-RAG_DIR="${RAG_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+# RAG_DIR defaults to the repo root and is resolved to an absolute path,
+# because the script changes directory before it uses the paths below.
+RAG_DIR="$(cd "${RAG_DIR:-$(dirname "${BASH_SOURCE[0]}")/..}" && pwd)"
 DOCKER_COMPOSE_FILE="$RAG_DIR/docker-compose.yml"
 BACKUP_DIR="$RAG_DIR/backups/$(date +%Y%m%d_%H%M%S)"
+# Generated files go to the run's backup directory (gitignored), never into
+# the checkout: a docker-compose.override.yml at the root would be loaded by
+# every later `docker compose up`.
+COMPOSE_OVERRIDE_FILE="$BACKUP_DIR/docker-compose.override.yml"
+POSTGRES_PERF_CONF="$BACKUP_DIR/postgresql_perf.conf"
+DEPLOYMENT_REPORT="$BACKUP_DIR/performance_deployment_report.md"
 
 log "Starting performance optimization deployment for RAG System..."
 
@@ -89,7 +97,7 @@ apply_database_optimizations() {
     fi
 
     # Update PostgreSQL configuration
-    cat <<EOF > "$RAG_DIR/database/postgresql_perf.conf"
+    cat <<EOF > "$POSTGRES_PERF_CONF"
 # Performance optimizations
 shared_buffers = 256MB
 effective_cache_size = 1GB
@@ -106,7 +114,7 @@ track_activity_query_size = 2048
 pg_stat_statements.track = all
 EOF
 
-    log_success "PostgreSQL configuration updated"
+    log_success "PostgreSQL configuration written to $POSTGRES_PERF_CONF"
 }
 
 # Function to apply Neo4j optimizations
@@ -278,7 +286,7 @@ optimize_docker_resources() {
     log "Optimizing Docker resource allocation..."
 
     # Update docker-compose with resource optimizations
-    cat <<EOF > "$RAG_DIR/docker-compose.override.yml"
+    cat <<EOF > "$COMPOSE_OVERRIDE_FILE"
 version: '3.8'
 
 services:
@@ -387,7 +395,7 @@ main() {
 
     # Restart services with new configurations
     log "Restarting services with optimized configurations..."
-    docker-compose -f docker-compose.yml -f docker-compose.override.yml up -d --force-recreate
+    docker-compose -f "$DOCKER_COMPOSE_FILE" -f "$COMPOSE_OVERRIDE_FILE" up -d --force-recreate
 
     # Wait for services to be healthy
     sleep 60
@@ -399,7 +407,7 @@ main() {
     verify_performance_targets
 
     # Generate performance report
-    cat <<EOF > "$RAG_DIR/performance_deployment_report.md"
+    cat <<EOF > "$DEPLOYMENT_REPORT"
 # Performance Optimization Deployment Report
 
 **Deployment Date:** $(date)
@@ -457,7 +465,7 @@ docker-compose up -d
 EOF
 
     log_success "Performance optimization deployment completed!"
-    log "Performance report generated: $RAG_DIR/performance_deployment_report.md"
+    log "Performance report generated: $DEPLOYMENT_REPORT"
     log "Backup location: $BACKUP_DIR"
     log ""
     log "Monitoring Dashboards:"
