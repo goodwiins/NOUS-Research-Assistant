@@ -63,7 +63,12 @@ def _unfollowable(
     if sources is None:
         sources = [
             (p.name, (_AGENT / p.name).read_text())
-            for p in (_AGENT / "tools_impl.py", _AGENT / "tools.py")
+            for p in (
+                _AGENT / "tools_impl.py",
+                _AGENT / "_tools_kg.py",
+                _AGENT / "_tools_external_db.py",
+                _AGENT / "tools.py",
+            )
         ]
 
     known = set(bound)
@@ -142,7 +147,12 @@ def _declared_suggestion_problems() -> List[str]:
     """``"suggestion": "<tool>"`` literals are delivered now — check them too."""
     bound = _bindings()
     problems: List[str] = []
-    for filename in ("tools_impl.py", "tools.py"):
+    for filename in (
+        "tools_impl.py",
+        "_tools_kg.py",
+        "_tools_external_db.py",
+        "tools.py",
+    ):
         source = (_AGENT / filename).read_text()
         for match in re.finditer(r"(?:async )?def (?:_tool_)?(\w+)\(", source):
             name = match.group(1)
