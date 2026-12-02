@@ -120,6 +120,23 @@ def _frame_for_event(event: Any, *, run_id: UUID) -> str | None:
             "phase": "writing",
             "detail": "Native request resolved",
         }
+    elif kind is RunEventType.USAGE_UPDATED and payload.get("compaction"):
+        # A producer writes one fact per usage.updated row; when a row carries
+        # more than one, compaction wins over context, and context over the
+        # plain token counts.
+        compaction = payload["compaction"]
+        event_type, data = AgentStreamEvent.CONTEXT_COMPACTED, {
+            "round": compaction.get("round"),
+            "tokens_before": compaction.get("tokens_before"),
+            "tokens_after": compaction.get("tokens_after"),
+        }
+    elif kind is RunEventType.USAGE_UPDATED and payload.get("context"):
+        context = payload["context"]
+        event_type, data = AgentStreamEvent.CONTEXT_USAGE, {
+            "used": context.get("used"),
+            "budget": context.get("budget"),
+            "reserved": context.get("reserved"),
+        }
     elif kind is RunEventType.USAGE_UPDATED:
         event_type, data = AgentStreamEvent.USAGE, {
             "input_tokens": payload.get("input_tokens", 0),

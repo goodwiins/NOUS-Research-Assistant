@@ -63,4 +63,5 @@ export const initialState: ChatState = {
   streamingPhase: null,
   streamingStatusDetail: null,
   streamingThreadId: null,
+  contextUsage: {},
 };

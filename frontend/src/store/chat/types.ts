@@ -153,6 +153,26 @@ export interface ChatState {
   // its own activeThreadId to avoid rendering another thread's in-flight
   // turn. null when no stream is active.
   streamingThreadId: string | null;
+  /**
+   * Latest context-window reading per workspace thread, from the stream's
+   * `context.usage` / `context.compacted` frames. Outlives the turn so the
+   * composer meter stays up between turns; never persisted, so a reload
+   * shows nothing until the next live reading. `budget: 0` means "no
+   * reading yet" (a compaction arrived before any usage frame).
+   */
+  contextUsage: Record<
+    string,
+    {
+      used: number;
+      budget: number;
+      reserved: number;
+      compaction: {
+        round: number;
+        tokensBefore: number;
+        tokensAfter: number;
+      } | null;
+    }
+  >;
 }
 
 export interface ChatActions {

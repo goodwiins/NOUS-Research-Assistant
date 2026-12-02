@@ -63,6 +63,10 @@ from src.services.agent.agent_submission_service import (
     finalize_submission,
     mark_submission_dispatched,
 )
+from src.services.agent.compactor import (
+    MODEL_HISTORY_TOKEN_BUDGET,
+    estimate_context_usage,
+)
 from src.services.agent.confirmation_service import (
     ApprovalExpired,
     pending_confirmation,
@@ -969,6 +973,45 @@ def _is_user_facing_token_event(event: Dict[str, Any]) -> bool:
     metadata = event.get("metadata") or {}
     node = metadata.get("langgraph_node")
     return node in _USER_FACING_LLM_NODES
+
+
+def _context_usage_payload(event: Dict[str, Any]) -> Optional[Dict[str, int]]:
+    """Build the ``context.usage`` frame for a user-facing ``on_chat_model_start``.
+
+    Integers only: the prompt is measured, never forwarded. None for internal
+    model calls and for a start whose input holds no messages.
+    """
+    if not _is_user_facing_token_event(event):
+        return None
+    messages = (event.get("data") or {}).get("input", {}).get("messages") or []
+    if messages and isinstance(messages[0], list):
+        messages = messages[0]
+    if not messages:
+        return None
+    used, reserved = estimate_context_usage(list(messages))
+    return {
+        "used": used,
+        "budget": MODEL_HISTORY_TOKEN_BUDGET,
+        "reserved": reserved,
+    }
+
+
+def _context_compacted_payload(event: Dict[str, Any]) -> Optional[Dict[str, int]]:
+    """Relay ``compactor_node``'s ``context.compacted`` custom event as integers.
+
+    None for any other custom event, or when a field is missing or not numeric.
+    """
+    if event.get("name") != AgentStreamEvent.CONTEXT_COMPACTED.value:
+        return None
+    data = event.get("data")
+    if not isinstance(data, dict):
+        return None
+    try:
+        return {
+            key: int(data[key]) for key in ("round", "tokens_before", "tokens_after")
+        }
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def _bootstrap_langsmith() -> None:
@@ -2893,6 +2936,25 @@ async def stream_event_generator(
                                 if not client_disconnected:
                                     yield frame
 
+                        elif kind == "on_chat_model_start":
+                            usage_payload = _context_usage_payload(event)
+                            if usage_payload is not None:
+                                frame = await emitter.emit(
+                                    AgentStreamEvent.CONTEXT_USAGE, usage_payload
+                                )
+                                if not client_disconnected:
+                                    yield frame
+
+                        elif kind == "on_custom_event":
+                            compacted_payload = _context_compacted_payload(event)
+                            if compacted_payload is not None:
+                                frame = await emitter.emit(
+                                    AgentStreamEvent.CONTEXT_COMPACTED,
+                                    compacted_payload,
+                                )
+                                if not client_disconnected:
+                                    yield frame
+
                         elif kind == "on_chat_model_end":
                             inp, out = _extract_usage_tokens(event)
                             turn_input_tokens += inp
@@ -4329,6 +4391,24 @@ async def stream_confirm_event_generator(
                         if not client_disconnected:
                             yield frame
                         tokens_emitted = True
+
+                elif kind == "on_chat_model_start":
+                    usage_payload = _context_usage_payload(event)
+                    if usage_payload is not None:
+                        frame = await emitter.emit(
+                            AgentStreamEvent.CONTEXT_USAGE, usage_payload
+                        )
+                        if not client_disconnected:
+                            yield frame
+
+                elif kind == "on_custom_event":
+                    compacted_payload = _context_compacted_payload(event)
+                    if compacted_payload is not None:
+                        frame = await emitter.emit(
+                            AgentStreamEvent.CONTEXT_COMPACTED, compacted_payload
+                        )
+                        if not client_disconnected:
+                            yield frame
 
                 elif kind == "on_chat_model_end":
                     inp, out = _extract_usage_tokens(event)

@@ -228,6 +228,88 @@ describe('agentChatService.streamMessage SSE parsing', () => {
     expect(onUsage).toHaveBeenCalledWith(1234, 340);
   });
 
+  it('forwards context usage and compaction frames', async () => {
+    global.fetch = fetchWith([
+      'event: context.usage\ndata: {"used":12000,"budget":24000,"reserved":1500}\n\n',
+      'event: context.compacted\ndata: {"round":1,"tokens_before":9000,"tokens_after":800}\n\n',
+      'event: done\ndata: {"status":"complete"}\n\n',
+    ]);
+    const onContextUsage = vi.fn();
+    const onContextCompacted = vi.fn();
+    const onDone = vi.fn();
+
+    await agentChatService.streamMessage(request, {
+      onContextUsage,
+      onContextCompacted,
+      onDone,
+    });
+
+    expect(onContextUsage).toHaveBeenCalledTimes(1);
+    expect(onContextUsage).toHaveBeenCalledWith({
+      used: 12000,
+      budget: 24000,
+      reserved: 1500,
+    });
+    expect(onContextCompacted).toHaveBeenCalledTimes(1);
+    expect(onContextCompacted).toHaveBeenCalledWith({
+      round: 1,
+      tokensBefore: 9000,
+      tokensAfter: 800,
+    });
+    expect(onDone).toHaveBeenCalled();
+  });
+
+  it('defaults a missing reserved share to zero', async () => {
+    global.fetch = fetchWith([
+      'event: context.usage\ndata: {"used":12000,"budget":24000}\n\n',
+    ]);
+    const onContextUsage = vi.fn();
+
+    await agentChatService.streamMessage(request, { onContextUsage });
+
+    expect(onContextUsage).toHaveBeenCalledWith({
+      used: 12000,
+      budget: 24000,
+      reserved: 0,
+    });
+  });
+
+  it.each([
+    ['a zero budget', '{"used":12000,"budget":0,"reserved":1500}'],
+    ['a missing budget', '{"used":12000,"reserved":1500}'],
+    ['a negative used', '{"used":-1,"budget":24000,"reserved":0}'],
+    ['a string used', '{"used":"12000","budget":24000,"reserved":0}'],
+    ['a negative reserved', '{"used":1,"budget":24000,"reserved":-5}'],
+  ])('ignores a context.usage frame with %s', async (_label, payload) => {
+    global.fetch = fetchWith([`event: context.usage\ndata: ${payload}\n\n`]);
+    const onContextUsage = vi.fn();
+    const onContextCompacted = vi.fn();
+
+    await agentChatService.streamMessage(request, {
+      onContextUsage,
+      onContextCompacted,
+    });
+
+    expect(onContextUsage).not.toHaveBeenCalled();
+    expect(onContextCompacted).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['round 0', '{"round":0,"tokens_before":9000,"tokens_after":800}'],
+    ['a missing field', '{"round":1,"tokens_before":9000}'],
+    ['a negative count', '{"round":1,"tokens_before":-1,"tokens_after":800}'],
+    ['a string count', '{"round":1,"tokens_before":"9000","tokens_after":800}'],
+  ])('ignores a context.compacted frame with %s', async (_label, payload) => {
+    global.fetch = fetchWith([
+      `event: context.compacted\ndata: ${payload}\n\n`,
+    ]);
+    const onContextCompacted = vi.fn();
+
+    await agentChatService.streamMessage(request, { onContextCompacted });
+
+    expect(onContextCompacted).not.toHaveBeenCalled();
+  });
+
   it('forwards heartbeat elapsed_ms as live progress', async () => {
     // The keepalive is the ONLY signal during a silent planner/LLM phase —
     // dropping it (as the consumer used to) leaves a 60s run with no progress.

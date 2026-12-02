@@ -306,6 +306,35 @@ async def test_run_event_org_scope_null_safe(db: AsyncSession) -> None:
     assert "agent_run_events.organization_id IS NULL" in recorder.compiled(Select)
 
 
+async def test_context_usage_rows_replay_unchanged_and_stay_tenant_scoped(
+    db: AsyncSession,
+) -> None:
+    """usage.updated rows carrying the context reading or a compaction fact
+    come back from read_events byte-identical, and only for their tenant."""
+    run_id = await _make_run(db, organization_id=ORG_A)
+    context_payload = {"context": {"used": 12000, "budget": 24000, "reserved": 1500}}
+    compaction_payload = {
+        "compaction": {"round": 1, "tokens_before": 9000, "tokens_after": 800}
+    }
+    for payload in (context_payload, compaction_payload):
+        await append_event(
+            db,
+            run_id=run_id,
+            event_type=RunEventType.USAGE_UPDATED,
+            payload=payload,
+            organization_id=ORG_A,
+        )
+    await db.commit()
+
+    replayed = await read_events(db, run_id, organization_id=ORG_A, user_id=USER_A)
+    assert [(e.event_type, e.payload) for e in replayed] == [
+        (RunEventType.USAGE_UPDATED.value, context_payload),
+        (RunEventType.USAGE_UPDATED.value, compaction_payload),
+    ]
+
+    assert await read_events(db, run_id, organization_id=ORG_B, user_id=USER_A) == []
+
+
 async def test_append_writes_org_scope_null_safely(db: AsyncSession) -> None:
     run_id = await _make_run(db, organization_id=ORG_A)
     event = await append_event(
