@@ -145,3 +145,27 @@ implicit default. Its liveness probe fails when no `celerybeat-schedule*` file i
 `/app` was modified in the last 10 minutes. The PersistentScheduler rewrites the
 file about every 180 s while it ticks, so a stalled scheduler loop gets
 restarted. Beat is PID 1, so a process check (`pgrep`) could never fail.
+
+## Availability: accepted dev risk
+
+The AWS dev overlay (`values-aws.yaml`) runs without pod-level redundancy.
+This is accepted dev risk. It is not a production setup.
+
+- The backend and the Celery worker run one replica each, with autoscaling
+  off. Their PDBs set `maxUnavailable: 1`, so a node drain may evict the only
+  pod. The PDBs do not prevent an outage.
+- Neo4j is a single-replica Community StatefulSet with no PDB, on purpose.
+  Community edition has no clustering, so a second replica is not an option.
+  A `minAvailable: 1` PDB would block node drains and node-group updates. A
+  `maxUnavailable: 1` PDB would protect nothing.
+- Impact: a node drain, a SPOT reclaim or an AZ event takes the service down
+  until the pods reschedule.
+
+Production keeps `minAvailable: 1` (`values-production.yaml`). Before any
+production use on AWS, add an on-demand base node and run at least two
+backend replicas with a `minAvailable: 1` PDB.
+
+The NAT, node group and Redis gaps under this chart are recorded in
+[the Terraform README](../../terraform/README.md#availability-accepted-dev-risk).
+The finding is in the
+[2026-11-13 project improvement audit](../../../docs/audits/2026-11-13-project-improvement-audit.md).
