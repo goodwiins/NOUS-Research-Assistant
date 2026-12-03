@@ -23,7 +23,7 @@ interface LintFileResult {
   filePath: string;
   errorCount: number;
   warningCount: number;
-  messages?: Array<{ ruleId: string | null; severity: number }>;
+  messages?: Array<{ ruleId: string | null; severity: number; fatal?: boolean }>;
   source?: string;
 }
 
@@ -261,6 +261,69 @@ describe('compareEslint rule counters', () => {
       asUnknownAs: 1,
       eslintDisable: 2,
     });
+  });
+
+  it('counts only nested casts to unknown and complete directive names', () => {
+    const file: LintFileResult = {
+      ...result('src/a.ts', 0, 0),
+      source: [
+        'export const as = (): void => {};',
+        'export const value = 1 as unknown',
+        'as();',
+        'const w = (x as unknown) as Y;',
+        'const v = (x as string) as Y;',
+        '// eslint-disable-checks are described in the docs',
+        '// eslint-disable no-console',
+        '/* eslint-disable-line -- reason */',
+        '// eslint-disable-next-line',
+      ].join('\n'),
+    };
+    expect(buildBaseline([file], ROOT).rules).toEqual({
+      noExplicitAny: 0,
+      asUnknownAs: 1,
+      eslintDisable: 2,
+    });
+  });
+
+  it('parses a file that starts with a BOM and a shebang, as ESLint does', () => {
+    const file: LintFileResult = {
+      ...result('src/a.ts', 0, 0),
+      source: '\uFEFF#!/usr/bin/env node\nconst x = y as unknown as Z;\n',
+    };
+    expect(buildBaseline([file], ROOT).rules.asUnknownAs).toBe(1);
+  });
+
+  it('skips a file ESLint could not parse and still reports its error', () => {
+    const file: LintFileResult = {
+      ...result('src/broken.ts', 1, 0),
+      messages: [{ ruleId: null, severity: 2, fatal: true }],
+      source: 'export const broken = (;\n',
+    };
+    const violations = compareEslint({
+      results: [file],
+      baseline: { ...baseline(1, 0), rules: { asUnknownAs: 0, eslintDisable: 0 } },
+      changedFiles: ['frontend/src/broken.ts'],
+      frontendRoot: ROOT,
+    });
+    expect(violations).toHaveLength(1);
+    expect(violations[0]).toContain('CHANGED-FILE-ERRORS: src/broken.ts');
+  });
+
+  it('reports a file the counter cannot parse, next to the other violations', () => {
+    const file: LintFileResult = {
+      ...result('src/odd.ts', 0, 1),
+      source: 'export const broken = (;\n',
+    };
+    const violations = compareEslint({
+      results: [file],
+      baseline: baseline(0, 0),
+      changedFiles: [],
+      frontendRoot: ROOT,
+    });
+    expect(violations).toHaveLength(2);
+    expect(violations[0]).toContain('GLOBAL-WARNINGS');
+    expect(violations[1]).toContain('GLOBAL-RULE: cannot count rules in src/odd.ts');
+    expect(() => buildBaseline([file], ROOT)).toThrow('/repo/frontend/src/odd.ts');
   });
 });
 

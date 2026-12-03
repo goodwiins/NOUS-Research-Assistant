@@ -10,10 +10,12 @@
  *  - the global error or warning total exceeds the baseline;
  *  - a global rule counter exceeds its cap in the baseline's "rules"
  *    object: noExplicitAny (@typescript-eslint/no-explicit-any messages),
- *    asUnknownAs (`as unknown as` casts in the code tokens) and eslintDisable
- *    (comments that start with an `eslint-disable` directive, plus inline
- *    `eslint <rule>: ...` config block comments). Strings and other comments
- *    do not count. A counter missing from the baseline is not checked.
+ *    asUnknownAs (`x as unknown as T` casts in the parsed code) and
+ *    eslintDisable (`eslint-disable*` directive comments ESLint honours, plus
+ *    inline `eslint <rule>: ...` config block comments). Strings and other
+ *    comments do not count. A counter missing from the baseline is not
+ *    checked. A file ESLint could not parse is left to the error checks; any
+ *    other file the counter cannot parse is a GLOBAL-RULE violation.
  *
  * Unchanged files are constrained only by the global caps, so the ratchet
  * rejects new debt without demanding a whole-tree cleanup.
@@ -39,56 +41,83 @@ import { fileURLToPath } from 'node:url';
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, '..', '..');
 
-// The frontend's own ESLint parser tokenizes the source, so strings and
-// comments never count as casts and only real directive comments count.
+// The frontend's own ESLint parser builds the AST, so strings and comments
+// never count as casts and only real directive comments count.
 const { parse } = createRequire(path.join(REPO_ROOT, 'frontend', 'package.json'))(
   '@typescript-eslint/parser',
 );
 
 const NO_EXPLICIT_ANY = '@typescript-eslint/no-explicit-any';
-const ESLINT_DISABLE_DIRECTIVE = /^\s*eslint-disable/;
+// ESLint honours `eslint-disable` only in block comments; the -line forms
+// work in both comment types.
+const BLOCK_DISABLE_DIRECTIVE = /^\s*eslint-disable(?:-next-line|-line)?(?:\s|$)/;
+const LINE_DISABLE_DIRECTIVE = /^\s*eslint-disable(?:-next-line|-line)(?:\s|$)/;
 // Inline config (`/* eslint rule: "off" */`) can switch rules off too.
-const ESLINT_CONFIG_DIRECTIVE = /^\s*eslint\s/;
+const CONFIG_DIRECTIVE = /^\s*eslint\s/;
+
+/** True for an `x as unknown as T` node: an assertion wrapping one to unknown. */
+function isAsUnknownAs(node) {
+  return (
+    node.type === 'TSAsExpression' &&
+    node.expression.type === 'TSAsExpression' &&
+    node.expression.typeAnnotation.type === 'TSUnknownKeyword'
+  );
+}
+
+function countAsUnknownAs(node) {
+  let count = isAsUnknownAs(node) ? 1 : 0;
+  for (const [key, value] of Object.entries(node)) {
+    if (key === 'parent') continue;
+    for (const child of Array.isArray(value) ? value : [value]) {
+      if (child && typeof child.type === 'string') count += countAsUnknownAs(child);
+    }
+  }
+  return count;
+}
+
+function isDisableComment(comment) {
+  if (comment.type === 'Line') return LINE_DISABLE_DIRECTIVE.test(comment.value);
+  return BLOCK_DISABLE_DIRECTIVE.test(comment.value) || CONFIG_DIRECTIVE.test(comment.value);
+}
 
 /** `as unknown as` casts and eslint-disable/config comments in one file. */
 function countSource(source, filePath) {
-  const ast = parse(source, { filePath, comment: true, tokens: true, range: false });
-  let asUnknownAs = 0;
-  const { tokens } = ast;
-  for (let i = 0; i + 2 < tokens.length; i += 1) {
-    if (
-      tokens[i].value === 'as' &&
-      tokens[i + 1].value === 'unknown' &&
-      tokens[i + 2].value === 'as'
-    ) {
-      asUnknownAs += 1;
-    }
-  }
-  let eslintDisable = 0;
-  for (const comment of ast.comments) {
-    if (
-      ESLINT_DISABLE_DIRECTIVE.test(comment.value) ||
-      (comment.type === 'Block' && ESLINT_CONFIG_DIRECTIVE.test(comment.value))
-    ) {
-      eslintDisable += 1;
-    }
-  }
-  return { asUnknownAs, eslintDisable };
+  // Normalise like ESLint: drop a BOM and blank out a leading shebang line.
+  const text = source
+    .replace(/^\uFEFF/, '')
+    .replace(/^#!.*/, (shebang) => `//${shebang.slice(2)}`);
+  const ast = parse(text, { filePath, jsx: true, comment: true, range: false });
+  return {
+    asUnknownAs: countAsUnknownAs(ast),
+    eslintDisable: ast.comments.filter(isDisableComment).length,
+  };
 }
 
-/** Global rule counters; a result without `source` counts 0 for the text ones. */
+/**
+ * Global rule counters; a result without `source` counts 0 for the text ones.
+ * A file ESLint could not parse (a fatal message) is skipped: the error checks
+ * already report it. Other parse failures are returned per file in `unparsed`.
+ */
 function countRules(results) {
   const rules = { noExplicitAny: 0, asUnknownAs: 0, eslintDisable: 0 };
+  const unparsed = [];
   for (const result of results) {
     for (const message of result.messages ?? []) {
       if (message.ruleId === NO_EXPLICIT_ANY) rules.noExplicitAny += 1;
     }
     if (result.source === undefined) continue;
-    const counts = countSource(result.source, result.filePath);
+    if ((result.messages ?? []).some((message) => message.fatal)) continue;
+    let counts;
+    try {
+      counts = countSource(result.source, result.filePath);
+    } catch (error) {
+      unparsed.push({ filePath: result.filePath, reason: error.message });
+      continue;
+    }
     rules.asUnknownAs += counts.asUnknownAs;
     rules.eslintDisable += counts.eslintDisable;
   }
-  return rules;
+  return { rules, unparsed };
 }
 
 /**
@@ -145,7 +174,11 @@ export function compareEslint({ results, baseline, changedFiles, frontendRoot })
         `of ${baseline.warnings}.`,
     );
   }
-  const rules = countRules(results);
+  const { rules, unparsed } = countRules(results);
+  for (const { filePath, reason } of unparsed) {
+    const rel = path.relative(frontendRoot, filePath).split(path.sep).join('/');
+    violations.push(`GLOBAL-RULE: cannot count rules in ${rel}: ${reason}`);
+  }
   for (const [counter, measured] of Object.entries(rules)) {
     const allowed = baseline.rules?.[counter];
     if (allowed === undefined) continue;
@@ -177,7 +210,12 @@ export function buildBaseline(results, frontendRoot) {
   const sorted = Object.fromEntries(
     Object.entries(byFile).sort(([a], [b]) => a.localeCompare(b)),
   );
-  return { errors, warnings, rules: countRules(results), byFile: sorted };
+  const { rules, unparsed } = countRules(results);
+  if (unparsed.length > 0) {
+    const files = unparsed.map(({ filePath, reason }) => `${filePath}: ${reason}`);
+    throw new Error(`cannot count rules in:\n${files.join('\n')}`);
+  }
+  return { errors, warnings, rules, byFile: sorted };
 }
 
 function parseArgs(argv) {
