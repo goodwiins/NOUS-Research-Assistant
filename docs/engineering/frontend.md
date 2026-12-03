@@ -142,7 +142,9 @@ necessary, extend the contract here first.
   `frontend/quality-baseline.json` — no new errors in changed files, no
   growth of the global error/warning totals, and no growth of the global
   `@typescript-eslint/no-explicit-any`, `as unknown as` and
-  `eslint-disable` counts capped in its `rules` object) and
+  `eslint-disable` counts capped in its `rules` object; casts count only in
+  code, and `eslint-disable` or inline `/* eslint <rule>: ... */` config
+  comments count, never strings) and
   `pnpm --dir frontend quality:exclusions`
   (`scripts/ci/check_tsconfig_exclusions.py` — no new `tsconfig.json`
   production exclusion without an explicit, reviewed baseline update).

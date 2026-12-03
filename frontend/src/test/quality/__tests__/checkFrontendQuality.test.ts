@@ -244,6 +244,24 @@ describe('compareEslint rule counters', () => {
       'GLOBAL-RULE: eslintDisable is 1, baseline allows 0.',
     ]);
   });
+
+  it('counts code casts and directive comments, not text in strings or prose', () => {
+    const file: LintFileResult = {
+      ...result('src/a.tsx', 0, 0),
+      source: [
+        "const s = 'y as unknown as Z // eslint-disable-line';",
+        'const t = `as unknown as ${u as unknown as V}`;',
+        '// a note: this used to be `x as unknown as Y`, see eslint-disable docs',
+        '/* eslint @typescript-eslint/no-explicit-any: "off" */',
+        'const el = <p>as unknown as {/* eslint-disable-next-line */}</p>;',
+      ].join('\n'),
+    };
+    expect(buildBaseline([file], ROOT).rules).toEqual({
+      noExplicitAny: 0,
+      asUnknownAs: 1,
+      eslintDisable: 2,
+    });
+  });
 });
 
 describe('buildBaseline', () => {
@@ -257,7 +275,7 @@ describe('buildBaseline', () => {
         ],
         source: [
           'const a = b as unknown as C;',
-          'const d = e as  unknown\n  as F;',
+          'const d = e as\n  unknown  as F;',
           'const g = h as unknown;',
           '// eslint-disable-next-line @typescript-eslint/no-explicit-any',
         ].join('\n'),

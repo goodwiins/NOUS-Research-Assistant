@@ -16,8 +16,8 @@
     "warnings": 1575,
     "rules": {
       "noExplicitAny": 438,
-      "asUnknownAs": 262,
-      "eslintDisable": 44
+      "asUnknownAs": 258,
+      "eslintDisable": 39
     },
     "byFile": {
       "app/(auth)/layout.tsx": {

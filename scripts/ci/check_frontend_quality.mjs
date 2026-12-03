@@ -10,9 +10,10 @@
  *  - the global error or warning total exceeds the baseline;
  *  - a global rule counter exceeds its cap in the baseline's "rules"
  *    object: noExplicitAny (@typescript-eslint/no-explicit-any messages),
- *    asUnknownAs (`as unknown as` casts in the file text) and eslintDisable
- *    (`eslint-disable` directives in the file text). A counter missing from
- *    the baseline is not checked.
+ *    asUnknownAs (`as unknown as` casts in the code tokens) and eslintDisable
+ *    (comments that start with an `eslint-disable` directive, plus inline
+ *    `eslint <rule>: ...` config block comments). Strings and other comments
+ *    do not count. A counter missing from the baseline is not checked.
  *
  * Unchanged files are constrained only by the global caps, so the ratchet
  * rejects new debt without demanding a whole-tree cleanup.
@@ -30,6 +31,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
@@ -37,9 +39,42 @@ import { fileURLToPath } from 'node:url';
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, '..', '..');
 
+// The frontend's own ESLint parser tokenizes the source, so strings and
+// comments never count as casts and only real directive comments count.
+const { parse } = createRequire(path.join(REPO_ROOT, 'frontend', 'package.json'))(
+  '@typescript-eslint/parser',
+);
+
 const NO_EXPLICIT_ANY = '@typescript-eslint/no-explicit-any';
-const AS_UNKNOWN_AS = /\bas\s+unknown\s+as\b/g;
-const ESLINT_DISABLE = /eslint-disable/g;
+const ESLINT_DISABLE_DIRECTIVE = /^\s*eslint-disable/;
+// Inline config (`/* eslint rule: "off" */`) can switch rules off too.
+const ESLINT_CONFIG_DIRECTIVE = /^\s*eslint\s/;
+
+/** `as unknown as` casts and eslint-disable/config comments in one file. */
+function countSource(source, filePath) {
+  const ast = parse(source, { filePath, comment: true, tokens: true, range: false });
+  let asUnknownAs = 0;
+  const { tokens } = ast;
+  for (let i = 0; i + 2 < tokens.length; i += 1) {
+    if (
+      tokens[i].value === 'as' &&
+      tokens[i + 1].value === 'unknown' &&
+      tokens[i + 2].value === 'as'
+    ) {
+      asUnknownAs += 1;
+    }
+  }
+  let eslintDisable = 0;
+  for (const comment of ast.comments) {
+    if (
+      ESLINT_DISABLE_DIRECTIVE.test(comment.value) ||
+      (comment.type === 'Block' && ESLINT_CONFIG_DIRECTIVE.test(comment.value))
+    ) {
+      eslintDisable += 1;
+    }
+  }
+  return { asUnknownAs, eslintDisable };
+}
 
 /** Global rule counters; a result without `source` counts 0 for the text ones. */
 function countRules(results) {
@@ -48,9 +83,10 @@ function countRules(results) {
     for (const message of result.messages ?? []) {
       if (message.ruleId === NO_EXPLICIT_ANY) rules.noExplicitAny += 1;
     }
-    const source = result.source ?? '';
-    rules.asUnknownAs += (source.match(AS_UNKNOWN_AS) ?? []).length;
-    rules.eslintDisable += (source.match(ESLINT_DISABLE) ?? []).length;
+    if (result.source === undefined) continue;
+    const counts = countSource(result.source, result.filePath);
+    rules.asUnknownAs += counts.asUnknownAs;
+    rules.eslintDisable += counts.eslintDisable;
   }
   return rules;
 }
