@@ -167,6 +167,57 @@ describe('BlueprintEditor loading', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
+  it('saves the current edits again through Retry after a failed save', async () => {
+    vi.mocked(createBlueprint)
+      .mockRejectedValueOnce(new Error('Save unavailable'))
+      .mockResolvedValueOnce({
+        id: 'blueprint-2',
+        name: 'Edited name',
+        steps: [],
+        parameters: {},
+      });
+
+    renderEditor();
+    const name = await screen.findByRole('textbox', { name: 'Blueprint name' });
+    fireEvent.change(name, { target: { value: 'Edited name' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Failed to save blueprint.'
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(createBlueprint).toHaveBeenCalledTimes(2));
+    expect(createBlueprint).toHaveBeenLastCalledWith(
+      'project-1',
+      expect.objectContaining({ name: 'Edited name' })
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    );
+    expect(
+      screen.getByRole('textbox', { name: 'Blueprint name' })
+    ).toHaveValue('Edited name');
+    expect(getProject).toHaveBeenCalledTimes(1);
+    expect(getBlueprint).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the server reason when a save is rejected', async () => {
+    vi.mocked(createBlueprint).mockRejectedValue(
+      new APIErrorClass({
+        message: 'Blueprint was changed elsewhere',
+        status_code: 409,
+        type: 'http_error',
+      })
+    );
+
+    renderEditor();
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Blueprint was changed elsewhere');
+    expect(alert).not.toHaveTextContent('Failed to save blueprint.');
+  });
+
   it('fetches full template detail before applying and saves its template source', async () => {
     vi.mocked(getProject).mockResolvedValue({
       id: 'project-1',
@@ -974,6 +1025,108 @@ describe('BlueprintEditor Daily Research Brief protocol flow', () => {
       'Scope confirmation does not match effective Daily Brief parameters'
     );
     expect(alert).not.toHaveTextContent('Failed to start run.');
+  });
+
+  it('retries the start from the alert after a rejected start', async () => {
+    vi.mocked(startRun)
+      .mockRejectedValueOnce(
+        new APIErrorClass({
+          message:
+            'Scope confirmation does not match effective Daily Brief parameters',
+          status_code: 422,
+          type: 'http_error',
+        })
+      )
+      .mockResolvedValueOnce({ id: 'run-1' });
+
+    renderEditor();
+    const start = await screen.findByRole('button', { name: 'Start run' });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Confirm scope' }));
+    fireEvent.click(start);
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Scope confirmation does not match effective Daily Brief parameters'
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(startRun).toHaveBeenCalledTimes(2));
+    const [first, second] = vi.mocked(startRun).mock.calls;
+    expect(second).toEqual(first);
+    expect(second[0]).toBe('blueprint-1');
+    expect(second[1]).toEqual(
+      expect.objectContaining({
+        scope_confirmation: expect.objectContaining({ confirmed: true }),
+      })
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    );
+    expect(getProject).toHaveBeenCalledTimes(1);
+    for (const method of Object.values(researchProtocolService)) {
+      expect(method).not.toHaveBeenCalled();
+    }
+  });
+
+  it('retries the failed start, not an earlier protocol step', async () => {
+    vi.mocked(createBlueprint).mockResolvedValue(
+      savedBriefResponse('blueprint-2')
+    );
+    vi.mocked(researchProtocolService.listProtocols).mockResolvedValue([]);
+    vi.mocked(researchProtocolService.createQuestion).mockResolvedValue(
+      questionRecord('What changed?', 'question-version-new')
+    );
+    vi.mocked(researchProtocolService.createProtocol).mockRejectedValueOnce(
+      new APIErrorClass({
+        message: 'Protocol service unavailable',
+        status_code: 503,
+        type: 'http_error',
+      })
+    );
+    vi.mocked(startRun)
+      .mockRejectedValueOnce(
+        new APIErrorClass({
+          message: 'Run queue unavailable',
+          status_code: 503,
+          type: 'http_error',
+        })
+      )
+      .mockResolvedValueOnce({ id: 'run-1' });
+
+    renderEditor();
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Protocol service unavailable'
+    );
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Confirm scope' }));
+    const start = screen.getByRole('button', { name: 'Start run' });
+    await waitFor(() => expect(start).toBeEnabled());
+    fireEvent.click(start);
+    const alert = await screen.findByRole('alert');
+    await waitFor(() =>
+      expect(alert).toHaveTextContent('Run queue unavailable')
+    );
+    expect(alert).not.toHaveTextContent('Protocol service unavailable');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(startRun).toHaveBeenCalledTimes(2));
+    expect(startRun).toHaveBeenLastCalledWith(
+      'blueprint-2',
+      expect.objectContaining({ protocol_version_id: 'protocol-version-2' })
+    );
+    expect(researchProtocolService.createProtocol).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows fixed text instead of a raw client error when a start fails', async () => {
+    vi.mocked(startRun).mockRejectedValue(new TypeError('Failed to fetch'));
+
+    renderEditor();
+    const start = await screen.findByRole('button', { name: 'Start run' });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Confirm scope' }));
+    fireEvent.click(start);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Failed to start run.');
+    expect(alert).not.toHaveTextContent('Failed to fetch');
   });
 
   it('reports a failed protocol step and retries Save without a duplicate question', async () => {
