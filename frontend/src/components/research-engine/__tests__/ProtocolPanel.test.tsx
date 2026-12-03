@@ -617,6 +617,69 @@ describe('ProtocolPanel', () => {
     ).not.toBeInTheDocument();
   });
 
+  it('shows the question behind the brief draft through an older question version', () => {
+    arrange(true, [], true, 'Daily Research Brief protocol');
+    // The brief draft is bound to question-version-1, which question-1 has
+    // since moved past; only its version history still holds it.
+    const protocolResult = vi.mocked(useResearchProtocols)('collection-1');
+    const [briefProtocol] = protocolResult.data ?? [];
+    vi.mocked(useResearchProtocols).mockReturnValue({
+      ...protocolResult,
+      data: [
+        {
+          ...briefProtocol,
+          versions: (briefProtocol.versions ?? []).map((version) =>
+            version.id === draftVersion.id
+              ? { ...version, question_version_id: 'question-version-1' }
+              : version
+          ),
+        },
+      ],
+    } as ReturnType<typeof useResearchProtocols>);
+    const olderVersion = {
+      ...question.current_version,
+      id: 'question-version-1',
+      version: 1,
+      parent_version_id: null,
+      question: 'Does the intervention help recovery?',
+    };
+    const manualVersion = {
+      ...question.current_version,
+      id: 'manual-question-version',
+      question_id: 'question-manual',
+      version: 1,
+      parent_version_id: null,
+      question: 'Which sources cover recovery?',
+    };
+    vi.mocked(useResearchQuestions).mockReturnValue({
+      data: [
+        {
+          ...question,
+          id: 'question-manual',
+          current_version_id: manualVersion.id,
+          current_version: manualVersion,
+          versions: [manualVersion],
+        },
+        { ...question, versions: [olderVersion, question.current_version] },
+      ],
+      isLoading: false,
+      error: null,
+    } as ReturnType<typeof useResearchQuestions>);
+    render(
+      <ProtocolPanel
+        projectId="collection-1"
+        blueprintId="blueprint-1"
+        dailyBrief
+        readOnly={false}
+        onApprovedVersionChange={vi.fn()}
+      />
+    );
+
+    expect(screen.getByLabelText('Research question record')).toHaveValue(
+      'question-1'
+    );
+  });
+
   it('shows an empty state without approve controls when a brief has no protocol yet', () => {
     // The only protocol is bound to a different blueprint than the brief.
     arrange(true);
