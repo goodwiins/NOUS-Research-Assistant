@@ -139,7 +139,7 @@ export const Navbar02 = React.forwardRef<HTMLElement, Navbar02Props>(
     ref
   ) => {
     const [isMobile, setIsMobile] = useState(false);
-    const containerRef = useRef<HTMLElement>(null);
+    const containerRef = useRef<HTMLElement | null>(null);
 
     useEffect(() => {
       const checkWidth = () => {

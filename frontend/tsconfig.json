@@ -82,16 +82,9 @@
     "**/*.stories.tsx",
     "playwright.config.ts",
     "src/components/ui/enhanced-new-chat-dialog.tsx",
-    "src/components/ui/shadcn-io/**/*",
-    "src/services/monitoringWebsocketService.ts",
-    "src/hooks/useAnalyticsTracking.ts",
-    "src/components/analytics/AnalyticsProvider.tsx",
     "src/utils/analytics/**/*",
-    "app/components/AppNavbar.tsx",
     "src/stores/graphStore.ts",
-    "src/stores/monitoringStore.ts",
     "src/test/setup.ts",
-    "src/trigger/**/*",
     "trigger.config.ts"
   ]
 }
