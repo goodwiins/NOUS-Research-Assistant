@@ -4,7 +4,7 @@ services:
   # Frontend Service
   frontend:
     build:
-      context: .
+      context: ../../
       dockerfile: frontend/Dockerfile.prod
       args:
         BACKEND_URL: ${BACKEND_URL:-http://backend:8000}
@@ -33,7 +33,7 @@ services:
     build:
       context: ../../
       target: production
-      dockerfile: backend/Dockerfile
+      dockerfile: backend/docker/Dockerfile
     container_name: rag-backend
     ports:
       - "8000:8000"
@@ -84,7 +84,7 @@ services:
     build:
       context: ../../
       target: worker
-      dockerfile: backend/Dockerfile
+      dockerfile: backend/docker/Dockerfile
     environment:
       - DATABASE_URL=postgresql://raguser:${DB_PASSWORD}@postgres:5432/ragdb
       - REDIS_URL=redis://redis:6379/0
@@ -122,7 +122,7 @@ services:
     build:
       context: ../../
       target: worker
-      dockerfile: backend/Dockerfile
+      dockerfile: backend/docker/Dockerfile
     container_name: rag-celery-beat
     command: celery -A src.tasks.celery_app beat --loglevel=info
     environment:
