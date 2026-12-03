@@ -24736,8 +24736,11 @@ export interface components {
          * @description User behavior analytics
          */
         UserBehaviorAnalytics: {
-            /** Avg Response Time */
-            avg_response_time: number;
+            /**
+             * Avg Response Time
+             * @description Average search response time; null when no search was timed
+             */
+            avg_response_time: number | null;
             /** Avg Session Duration */
             avg_session_duration: number;
             /**
