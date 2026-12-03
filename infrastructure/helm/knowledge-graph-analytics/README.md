@@ -154,16 +154,25 @@ This is accepted dev risk. It is not a production setup.
 - The backend and the Celery worker run one replica each, with autoscaling
   off. Their PDBs set `maxUnavailable: 1`, so a node drain may evict the only
   pod. The PDBs do not prevent an outage.
+- Celery beat runs one replica with no PDB, on purpose: a second beat would
+  schedule every periodic task twice.
 - Neo4j is a single-replica Community StatefulSet with no PDB, on purpose.
   Community edition has no clustering, so a second replica is not an option.
   A `minAvailable: 1` PDB would block node drains and node-group updates. A
   `maxUnavailable: 1` PDB would protect nothing.
-- Impact: a node drain, a SPOT reclaim or an AZ event takes the service down
-  until the pods reschedule.
+- Impact: a node drain or a SPOT reclaim takes the service down until the
+  pods reschedule. Neo4j's data volume is EBS, which is bound to one AZ, so
+  the Neo4j pod cannot start in another AZ. After an AZ event the knowledge
+  graph stays down until that AZ recovers or the data is restored from a
+  snapshot.
 
-Production keeps `minAvailable: 1` (`values-production.yaml`). Before any
-production use on AWS, add an on-demand base node and run at least two
-backend replicas with a `minAvailable: 1` PDB.
+The production render fixture (`values-production.yaml`) sets
+`minAvailable: 1`. Before any production use on AWS, add an on-demand base
+node and run at least two backend replicas and at least two Celery worker
+replicas. `templates/pdb.yaml` applies the same
+`podDisruptionBudget.minAvailable` to the backend and the worker PDBs. With
+`minAvailable: 1` and one worker replica, a node drain hangs on the healthy
+worker pod (`AlwaysAllow` only evicts unhealthy pods).
 
 The NAT, node group and Redis gaps under this chart are recorded in
 [the Terraform README](../../terraform/README.md#availability-accepted-dev-risk).

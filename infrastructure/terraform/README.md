@@ -72,12 +72,14 @@ They are not a production setup.
   one NAT gateway shared by all AZs. If its AZ fails, private-subnet egress
   fails in every AZ.
 - Nodes: the only EKS managed node group, `default`, uses
-  `capacity_type = "SPOT"`. A SPOT reclaim takes down the pods on that node
-  until they reschedule.
-- Redis: `terraform.tfvars.example` sets `redis_number_nodes = 1`, so
-  `main.tf` sets `automatic_failover_enabled = false` and
-  `multi_az_enabled = false`. If the node fails, the Celery broker and the
-  cache are gone until ElastiCache replaces it.
+  `capacity_type = "SPOT"`. `terraform.tfvars.example` sets `min_nodes` and
+  `desired_nodes` to 1, so a SPOT reclaim of that node takes the whole
+  workload down until a new node joins and the pods reschedule.
+- Redis: `terraform.tfvars.example` sets `redis_number_nodes = 1`, and
+  `main.tf` hard-codes `automatic_failover_enabled = false` and
+  `multi_az_enabled = false` whatever `redis_number_nodes` is. If the node
+  fails, the Celery broker and the cache are gone until ElastiCache replaces
+  it.
 
 Before production use, change all three:
 
@@ -85,7 +87,8 @@ Before production use, change all three:
   `single_nat_gateway = false`.
 - Add an on-demand node group as a base for the SPOT group.
 - Set `redis_number_nodes >= 2`, and turn `automatic_failover_enabled` and
-  `multi_az_enabled` on in `main.tf`.
+  `multi_az_enabled` on in `main.tf`. Raising the node count alone does not
+  turn failover on.
 
 The pod-level side (single replicas, PDBs, Neo4j) is recorded in
 [the chart README](../helm/knowledge-graph-analytics/README.md#availability-accepted-dev-risk).
