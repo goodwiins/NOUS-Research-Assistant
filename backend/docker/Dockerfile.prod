@@ -3,34 +3,39 @@
 # Multi-stage build with security hardening and performance optimization
 # Optimized for remote builds
 
+# The base is pinned by digest (multi-platform index for python:3.11-slim);
+# Dependabot refreshes it. PYTHON_VERSION no longer selects the base: the
+# runtime stage checks that the pinned interpreter matches it.
 ARG PYTHON_VERSION=3.11
-FROM python:${PYTHON_VERSION}-slim AS base
+FROM python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34 AS base
 
-# Install system dependencies with security updates
+ARG PYTHON_VERSION
+RUN actual="$(python -c 'import sys; print("%d.%d" % sys.version_info[:2])')" && \
+    if [ "$actual" != "$PYTHON_VERSION" ]; then \
+        echo "Base image Python $actual does not match PYTHON_VERSION=$PYTHON_VERSION" >&2; \
+        exit 1; \
+    fi
+
+# Install runtime system dependencies only; build tools live in the
+# dependencies stage. libpq5 is the libpq that psycopg (3) loads at import.
 # Note: Using libgl1 instead of libgl1-mesa-glx for Debian Trixie compatibility
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
     curl \
-    git \
-    libpq-dev \
-    libffi-dev \
-    libssl-dev \
+    procps \
     tesseract-ocr \
     tesseract-ocr-eng \
     libglib2.0-0 \
     libsm6 \
     libxext6 \
-    libxrender-dev \
+    libxrender1 \
     libgomp1 \
     libgl1 \
     libmagic1 \
+    libpq5 \
     libpango-1.0-0 \
     libpangoft2-1.0-0 \
     libharfbuzz-subset0 \
     fonts-dejavu-core \
-    wget \
-    procps \
-    netcat-openbsd \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get clean
 
@@ -52,6 +57,15 @@ WORKDIR /app
 
 # Stage 2: Build dependencies
 FROM base AS dependencies
+
+# Build tools to compile wheels; not copied into the production stage.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    libpq-dev \
+    libffi-dev \
+    libssl-dev \
+    && rm -rf /var/lib/apt/lists/* \
+    && apt-get clean
 
 # When true, install CPU-only PyTorch (saves ~5GB, used in CI)
 ARG TORCH_CPU_ONLY=false
