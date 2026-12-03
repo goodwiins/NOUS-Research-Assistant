@@ -163,8 +163,9 @@ This is accepted dev risk. It is not a production setup.
 - Impact: a node drain or a SPOT reclaim takes the service down until the
   pods reschedule. Neo4j's data volume is EBS, which is bound to one AZ, so
   the Neo4j pod cannot start in another AZ. After an AZ event the knowledge
-  graph stays down until that AZ recovers or the data is restored from a
-  snapshot.
+  graph stays down until that AZ recovers or the graph is rebuilt from
+  source. No Neo4j snapshot or backup exists to restore from; see
+  [the Neo4j DR decision](../../../docs/decisions/neo4j-dr.md).
 
 The production render fixture (`values-production.yaml`) sets
 `minAvailable: 1`. Before any production use on AWS, add an on-demand base
