@@ -41,7 +41,7 @@ jobs:
       - name: Run opencode
         # SHA-pinned (v1.18.18): @latest is a mutable tag the vendor controls;
         # with secrets in env, a tag hijack is remote code execution here.
-        uses: anomalyco/opencode/github@fc31a485317970bcf6be7b431a9830aaef875731 # v2.4.2
+        uses: anomalyco/opencode/github@5b84793faccfc258d866080ae3d9bdc3586c6ae9 # v2.4.4
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
         with:
