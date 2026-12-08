@@ -214,7 +214,7 @@ async def test_get_thread_messages_full_history_excludes_superseded(
     from src.services.threads import workspace_access
 
     async def _thread(*a: Any, **k: Any) -> Any:
-        return SimpleNamespace(id=uuid4())
+        return SimpleNamespace(id=uuid4(), message_branching=False)
 
     monkeypatch.setattr(workspace_access, "get_thread", _thread)
 
@@ -238,7 +238,7 @@ async def test_get_thread_messages_window_page_and_count_agree(
     from src.services.threads import workspace_access
 
     async def _thread(*a: Any, **k: Any) -> Any:
-        return SimpleNamespace(id=uuid4())
+        return SimpleNamespace(id=uuid4(), message_branching=False)
 
     monkeypatch.setattr(workspace_access, "get_thread", _thread)
 
