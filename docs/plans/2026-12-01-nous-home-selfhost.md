@@ -1,4 +1,4 @@
-# Plan: self-host NOUS RAG_system on the Mac mini
+# Plan: nous-home — self-host NOUS RAG_system on the Mac mini
 
 Drafted 2026-12-01 by a read-only planning agent (Fable). Nothing has been executed.
 
@@ -28,7 +28,7 @@ None of the existing compose files works as-is:
 - `docker-compose.development.yml` bind-mounts source, sets `DEBUG=true` and uses Python 3.14.
 - `docker-compose.ci.yml` is test-only, but its build stanzas are correct.
 
-Add a new file, `config/docker-compose/docker-compose.mini.yml`. Leave the others unchanged. Copy the build stanzas from `docker-compose.ci.yml` and the runtime settings from `values-dev.yaml`. Postgres and Auth come from the Supabase CLI stack (`host.docker.internal:54322` / `:54321`).
+Add a new file, `config/docker-compose/docker-compose.nous-home.yml`. Leave the others unchanged. Copy the build stanzas from `docker-compose.ci.yml` and the runtime settings from `values-dev.yaml`. Postgres and Auth come from the Supabase CLI stack (`host.docker.internal:54322` / `:54321`).
 
 | Service | Image / build | Limit | Notes |
 |---|---|---|---|
@@ -87,7 +87,7 @@ Risks:
 
 ## 7. Secrets
 
-- Keep them in `~/nous/.env.mini` on the mini, `chmod 600`, outside the repo.
+- Keep them in `~/nous/.env.nous-home` on the mini, `chmod 600`, outside the repo.
 - Pull them from Infisical: `infisical export --env=dev --path=/app --format=dotenv`.
 - **Do not copy** `SUPABASE_DB_URL`, the Valkey URL, the Spaces keys or `DO_API_TOKEN`. Any one of them would point the mirror at live systems.
 - Generate fresh values for `SECRET_KEY`, `JWT_SECRET_KEY`, `REDIS_PASSWORD`, `NEO4J_PASSWORD` and the MinIO keys with `openssl rand -base64 32`.
@@ -102,15 +102,15 @@ NEO4J_URI=bolt://neo4j:7687
 DO_KB_ENABLED=false
 ALLOW_MEMORY_FALLBACK=false
 AGENT_DISPATCH_BACKEND=background
-CORS_ORIGINS=https://app-mini.<domain>
-FRONTEND_BASE_URL=https://app-mini.<domain>
-TRUSTED_HOSTS=localhost,127.0.0.1,backend,frontend,api-mini.<domain>
-SENTRY_ENVIRONMENT=mini
-LANGSMITH_PROJECT=rag-agent-mini
-NEXT_PUBLIC_SUPABASE_URL=https://auth-mini.<domain>
+CORS_ORIGINS=https://nous-home.<domain>
+FRONTEND_BASE_URL=https://nous-home.<domain>
+TRUSTED_HOSTS=localhost,127.0.0.1,backend,frontend,api-nous-home.<domain>
+SENTRY_ENVIRONMENT=nous-home
+LANGSMITH_PROJECT=rag-agent-nous-home
+NEXT_PUBLIC_SUPABASE_URL=https://auth-nous-home.<domain>
 NEXT_PUBLIC_SUPABASE_ANON_KEY=<local anon key>
-NEXT_PUBLIC_API_URL=https://api-mini.<domain>
-NEXT_PUBLIC_WS_URL=wss://api-mini.<domain>
+NEXT_PUBLIC_API_URL=https://api-nous-home.<domain>
+NEXT_PUBLIC_WS_URL=wss://api-nous-home.<domain>
 BACKEND_URL=http://backend:8000
 SUPABASE_SERVER_URL=http://host.docker.internal:54321
 ```
@@ -135,12 +135,12 @@ Keep the Azure OpenAI, Cohere and E2B keys. Turn off synthetic traffic.
 
 6. Clone the repo to `~/nous/RAG_system` and check out `develop`.
 7. Start Supabase from a copy of `supabase/config.toml` that has **no `migrations/` folder**:
-   `supabase start -x realtime,storage-api,imgproxy,edge-runtime,logflare,vector,supavisor,mailpit --workdir ~/nous/supabase-mini`
+   `supabase start -x realtime,storage-api,imgproxy,edge-runtime,logflare,vector,supavisor,mailpit --workdir ~/nous/supabase-nous-home`
    Then change the default `postgres` password.
-8. Write `~/nous/.env.mini`.
-9. Add `docker-compose.mini.yml` on a branch.
+8. Write `~/nous/.env.nous-home`.
+9. Add `docker-compose.nous-home.yml` on a branch.
 10. Validate, build and start the data services:
-   - `docker compose -f config/docker-compose/docker-compose.mini.yml --project-directory . --env-file ~/nous/.env.mini config --quiet`
+   - `docker compose -f config/docker-compose/docker-compose.nous-home.yml --project-directory . --env-file ~/nous/.env.nous-home config --quiet`
    - `docker compose ... build`
    - `docker compose ... up -d redis neo4j minio minio-init`
 
@@ -164,14 +164,14 @@ Keep the Azure OpenAI, Cohere and E2B keys. Turn off synthetic traffic.
     ```
     If APOC is missing, rebuild the graph from Postgres with `repair_kg`.
 13. Qdrant: nothing to copy. Redis: don't migrate it.
-14. Spaces: `rclone sync spaces:rag-system-storage mini:rag-system-storage --checksum --transfers 8`, then `rclone check`.
+14. Spaces: `rclone sync spaces:rag-system-storage nous-home:rag-system-storage --checksum --transfers 8`, then `rclone check`.
 
 **D. Start the app and expose it**
 
 15. `docker compose ... up -d backend celery-worker celery-beat frontend`
 16. Choose how to reach it:
     - **Tailscale (recommended):** `tailscale serve --bg --https=443 http://127.0.0.1:3000`, plus the ports for the API (8000) and auth (54321).
-    - **Cloudflare Tunnel:** map `app-mini`, `api-mini` and `auth-mini` hostnames to the services, and put Cloudflare Access in front. Uploads are capped at 100 MB, and non-streaming requests time out after about 100 s idle.
+    - **Cloudflare Tunnel:** map `nous-home`, `api-nous-home` and `auth-nous-home` hostnames to the services, and put Cloudflare Access in front. Uploads are capped at 100 MB, and non-streaming requests time out after about 100 s idle.
 
     Never port-forward on the router. Never expose 54322, 7687, 6379, 9000 or 54323.
 17. Add the mirror's hostnames to GoTrue `site_url` and `additional_redirect_urls`.
@@ -189,12 +189,12 @@ Keep the Azure OpenAI, Cohere and E2B keys. Turn off synthetic traffic.
 20. Monitoring:
     - An external uptime check on `/health/readiness`.
     - A dead-man ping at the end of the backup.
-    - Sentry and LangSmith using the `mini` environment and project.
+    - Sentry and LangSmith using the `nous-home` environment and project.
     - A local check every 15 minutes for disk, container health and memory pressure.
 
 ## 9. Risks
 
-- **The mirror writing to live systems.** This happens if any live URL or key is left in `.env.mini`. Dev runs with `RECONCILER_APPLY=true` and `RETENTION_APPLY=true`. Before first start, grep `docker compose config` for `ondigitalocean`, `supabase.co` and `digitaloceanspaces`.
+- **The mirror writing to live systems.** This happens if any live URL or key is left in `.env.nous-home`. Dev runs with `RECONCILER_APPLY=true` and `RETENTION_APPLY=true`. Before first start, grep `docker compose config` for `ondigitalocean`, `supabase.co` and `digitaloceanspaces`.
 - **Personal data on a home machine.** You have to choose: FileVault on, which means a manual unlock after every reboot, or FileVault off and rely on physical security. Encrypt the backups either way.
 - **Postgres version and roles.** The restore needs the Supabase stack on PG 17. Check the source with `select version()`.
 - **JWT secret change.** Users have to log in again. Clear `SUPABASE_JWT_ISSUER` if it is set.
@@ -264,4 +264,4 @@ Rollback is a DNS flip plus a reverse sync. Define that procedure before cutting
 - `supabase/config.toml`
 - `backend/src/core/s3_client.py`
 - `frontend/Dockerfile.prod`
-- New: `config/docker-compose/docker-compose.mini.yml`
+- New: `config/docker-compose/docker-compose.nous-home.yml`
