@@ -77,11 +77,11 @@ BEDROCK_KB_DATA_SOURCE_ID: ""
 DO_KB_ENABLED: "false"
 DO_KB_PRIMARY_READ: "false"
 AWS_EC2_METADATA_DISABLED: "true"
+AWS_CONFIG_FILE: /dev/null
+AWS_SHARED_CREDENTIALS_FILE: /dev/null
 AWS_ACCESS_KEY_ID: ""
 AWS_SECRET_ACCESS_KEY: ""
 AWS_SESSION_TOKEN: ""
-AWS_PROFILE: ""
-AWS_ROLE_ARN: ""
 ```
 
 - **Hard rule:** The `nous-home` runtime must never hold AWS credentials, AWS profiles, RDS endpoints, ElastiCache endpoints, or AWS S3 URLs. All source reads during rehearsal and cutover run in a separate, explicitly approved operator process on the host.
