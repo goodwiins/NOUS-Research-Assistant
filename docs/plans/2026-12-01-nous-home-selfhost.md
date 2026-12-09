@@ -1,267 +1,155 @@
-# Plan: nous-home — self-host NOUS RAG_system on the Mac mini
+# Plan: nous-home — migrate NOUS from AWS us-east-1 to Mac mini
 
-Drafted 2026-12-01 by a read-only planning agent (Fable). Nothing has been executed.
+Originally drafted 2026-12-01 as a DigitalOcean staging-mirror sketch; **rewritten 2026-12-08 on PR #2436** for the live AWS `us-east-1` source and a controlled production cutover to the Mac mini (`nous-home`).
 
-## 0. Facts verified in the repo
+## 0. Approved Goal & Architectural Decisions
 
-Sources: `docs/engineering/gotchas.md`, `infrastructure/helm/knowledge-graph-analytics/values-dev.yaml`, `infrastructure/argocd/applications/dev.yaml`.
+Move the NOUS backend, Celery worker, Celery beat, PostgreSQL, Neo4j, Redis, and S3-compatible object storage from AWS `us-east-1` to the Mac mini (`nous-home`).
 
-- Only `dev` is live: ArgoCD app `nous-dev`, namespace `rag-dev`, chart `infrastructure/helm/knowledge-graph-analytics`. `deployment/helm` is legacy.
-- Qdrant is removed. Retrieval is PostgreSQL fulltext; `DO_KB_ENABLED` is off. Qdrant appears only in `docker-compose.ci.yml`.
-- Postgres is hosted Supabase (`postgresql.enabled: false`; `SUPABASE_DB_URL` overrides `DATABASE_URL`). `supabase/config.toml` has `major_version = 17`, so `postgres:15-alpine` cannot restore the dump.
-- Auth is Supabase Auth. Migrations enable RLS and depend on Supabase roles.
-- Redis is DO Managed Valkey (TLS). The frontend runs on Vercel.
-- Workloads in the cluster: backend, celery-worker, celery-beat, neo4j `5.26-community`, and a synthetic-traffic CronJob.
-- The root compose files are symlinks to `config/docker-compose/`.
-- `ssh mini` failed: `connect to host 10.10.1.1 port 22: Operation timed out`. `~/.ssh/config` has `HostName 10.10.1.1` with `HostKeyAlias 10.10.0.1`. The mini's RAM, disk and installed tools are **unverified**.
+1. **Keep Supabase cloud Auth.** Existing users retain their accounts and sessions. The local backend uses Supabase Auth for JWT verification only; `SUPABASE_DB_URL` is forced empty so it never overrides the local PostgreSQL `DATABASE_URL`.
+2. **Disable AWS Bedrock on the mini.** `BEDROCK_KB_ID` and `BEDROCK_KB_DATA_SOURCE_ID` (and `DO_KB_ENABLED` / `DO_KB_PRIMARY_READ`) are forced empty/false; retrieval runs through PostgreSQL full-text search.
+3. **Keep the frontend on Vercel.** No frontend container runs on the Mac mini. At cutover, point Vercel (`goodwiinz.tech` / `www.goodwiinz.tech`) at the mini's public API URL.
+4. **Publish the API through a Cloudflare Tunnel.** Never open or forward router ports. All local Compose service ports bind strictly to `127.0.0.1`.
 
-## 1. Goal
+## 1. Verified Source (AWS us-east-1) & Target (Mac mini)
 
-Recommended scope: a **staging mirror, not a replacement**. DOKS, Supabase, Spaces and Vercel stay as they are and remain the source of truth, so rollback costs nothing. Revisit a full cutover after 2–4 weeks of stable running (section 12).
+### Production source (AWS `us-east-1`)
 
-## 2. Compose file
+Sources: [`values-aws.yaml`](../../infrastructure/helm/knowledge-graph-analytics/values-aws.yaml), [`gotchas.md`](../engineering/gotchas.md), Terraform configuration.
 
-None of the existing compose files works as-is:
+- **EKS cluster:** `nous-dev-cluster`, namespace `multimodal-rag-system`, ArgoCD app `nous-dev-aws`.
+- **Current public API:** `https://dev-api.goodwiinz.tech` behind an AWS ALB.
+- **PostgreSQL:** RDS PostgreSQL 16 (`nous-postgres.cqvm2i08i6qf.us-east-1.rds.amazonaws.com`, database `nous_merged_preflight`); credentials managed in AWS Secrets Manager.
+- **Object storage:** S3 bucket `nous-development-storage-3ilp9pj2`. Database rows store `s3://nous-development-storage-3ilp9pj2/<key>`; the local object store preserves this exact bucket name.
+- **Redis:** AWS ElastiCache (TLS). Not migrated—local Redis starts empty.
+- **Neo4j:** `neo4j:5.26-community` running in EKS.
+- **Retrieval:** Bedrock knowledge base `GGYNMOGZAH` (`BEDROCK_KB_ID` / `BEDROCK_KB_DATA_SOURCE_ID`) — disabled on `nous-home`.
+- **Auth & Frontend:** Supabase cloud Auth; frontend hosted on Vercel (`https://goodwiinz.tech`).
 
-- `docker-compose.yml` points at a Dockerfile that doesn't exist and has no S3 env.
-- `docker-compose.prod.yml` uses neo4j enterprise and placeholder Traefik domains.
-- `docker-compose.development.yml` bind-mounts source, sets `DEBUG=true` and uses Python 3.14.
-- `docker-compose.ci.yml` is test-only, but its build stanzas are correct.
+### Target host (Mac mini — `nous-home`)
 
-Add a new file, `config/docker-compose/docker-compose.nous-home.yml`. Leave the others unchanged. Copy the build stanzas from `docker-compose.ci.yml` and the runtime settings from `values-dev.yaml`. Postgres and Auth come from the Supabase CLI stack (`host.docker.internal:54322` / `:54321`).
+- **Hardware:** `Mac17,16` (Apple M5 Pro), 24 GiB unified memory, LocalHostName `Abdelghafours-Mac-Mini`, FileVault On.
+- **Power management (`pmset -g custom`):** `sleep 0`, `disksleep 0`, `autorestart 1`, `womp 1`, `powernap 0`.
+- **Container runtime isolation:** Dedicated Colima profile `nous-home` (`6 CPUs`, `12 GiB RAM`, `100 GiB` sparse disk, `vz` + Rosetta), managed by a profile-specific user LaunchAgent (`~/Library/LaunchAgents/com.nous-home.colima.plist`). The pre-existing `default` Colima profile (which holds legacy `nous-mini` containers and volumes) stays **stopped**; all NOUS Docker commands pass `--context colima-nous-home` explicitly. Native MLX remains untouched.
+- **Operator tools:** PostgreSQL 17 client tools (`/opt/homebrew/opt/postgresql@17/bin/pg_dump` / `psql`, used explicitly over older default `psql`), `cloudflared`, `restic`, `rclone`, `gitleaks`.
 
-| Service | Image / build | Limit | Notes |
-|---|---|---|---|
-| backend | `backend/docker/Dockerfile.prod`, args `PYTHON_VERSION=3.11`, `TORCH_CPU_ONLY=true` | 2G, 2 CPU | `GUNICORN_WORKERS=1`, `MALLOC_ARENA_MAX=2`, `extra_hosts: host.docker.internal:host-gateway` |
-| celery-worker | same image | 2G, 2 CPU | override `entrypoint` with `celery -A src.tasks.celery_app worker -Q celery,document_processing,high_priority,low_priority,entity_processing,graph_processing,agent_runs,text_processing,vector_processing` |
-| celery-beat | same image | 1536M | values-dev documents OOM below this |
-| redis | `redis:7-alpine` | 512M | `--requirepass`, `--appendonly yes` |
-| neo4j | `neo4j:5.26-community` | 2G | heap 1g, pagecache 512m |
-| minio | pinned `minio/minio:RELEASE.<date>` | 512M | `MINIO_REGION=nyc3` |
-| minio-init | `minio/mc` | – | `mc mb --ignore-existing local/rag-system-storage` |
-| frontend | `frontend/Dockerfile.prod` | 512M | `NEXT_PUBLIC_*` are build args |
-| cloudflared | optional profile | 128M | only for public access |
+## 2. Local Stack & Compose Architecture
 
-Bind every port to `127.0.0.1`. Leave out flower, adminer, redis-commander, serena, prometheus and grafana.
+Canonical Compose file: [`docker-compose.nous-home.yml`](../../config/docker-compose/docker-compose.nous-home.yml).
+PostgreSQL 17 init SQL: [`nous-home-postgres-init.sql`](../../config/docker-compose/nous-home-postgres-init.sql).
+Environment template: [`.env.nous-home.example`](../../.env.nous-home.example).
 
-## 3. ARM64
+| Service | Image / build | Limits | Ports (`127.0.0.1` only) | Notes |
+|---|---|---|---|---|
+| `postgres` | `pgvector/pgvector:pg17` | 2G, 2 CPU | `127.0.0.1:5432:5432` | PG 17 + `pgvector` (required by `jd01_document_embeddings` HNSW), `pg_trgm`, `uuid-ossp`, `pgcrypto`, and `NOLOGIN` stub roles (`anon`, `authenticated`, `service_role`) |
+| `redis` | `redis:7-alpine` | 512M, 0.5 CPU | `127.0.0.1:6379:6379` | `--requirepass`, `--appendonly yes`; starts empty |
+| `neo4j` | `neo4j:5.26-community` | 2G, 1 CPU | `127.0.0.1:7474`, `:7687` | Heap `1g`, pagecache `512m`, APOC plugin enabled |
+| `minio` | Pinned `chrislusf/seaweedfs@sha256:...` | 512M, 0.5 CPU | `127.0.0.1:9000:9000` | S3-compatible object store; service keeps name `minio` (`http://minio:9000`) |
+| `minio-init` | `amazon/aws-cli:latest` | 256M, 0.5 CPU | — | One-shot bucket creation for `nous-development-storage-3ilp9pj2` against `http://minio:9000` |
+| `backend` | [`Dockerfile.prod`](../../backend/docker/Dockerfile.prod) (`PYTHON_VERSION=3.11`, `TORCH_CPU_ONLY=true`) | 2G, 2 CPU | `127.0.0.1:8000:8000` | `GUNICORN_WORKERS=1`, `GUNICORN_MAX_REQUESTS=0`, `MALLOC_ARENA_MAX=2`, `ALLOW_MEMORY_FALLBACK=false` |
+| `celery-worker` | `nous-home/backend:local` | 2G, 2 CPU | — | `--concurrency=2`, all 9 queues, worker DB pool `1/1/1/0` |
+| `celery-beat` | `nous-home/backend:local` | 1536M, 0.5 CPU | — | Schedule stored in `/tmp/celerybeat-schedule`, worker DB pool `1/1/1/0` |
 
-- No Dockerfile has arch-specific lines. `docker-bake.hcl` already declares `linux/arm64` for backend, frontend and worker.
-- CI builds `linux/amd64` only, so build the images on the mini.
-- Use `Dockerfile.prod` (Python 3.11), not the 3.14 Dockerfiles.
-- Wheels to watch during the build: torch, opencv-python 4.13.0.92, PyMuPDF 1.28.2, spacy 3.8.16, camelot-py[cv], py-spy, psycopg2-binary. The Dockerfile's own smoke test fails the build if any of them broke.
-- Fallback: run the prod amd64 image under Rosetta (`platform: linux/amd64`). This needs DOCR pull credentials.
-- MLX stays native, because containers have no Metal. Containers reach it through `host.docker.internal`.
+- **No `frontend` container** (stays on Vercel).
+- **No `flower`, `adminer`, `redis-commander`, `prometheus`, or `grafana`.**
+- **RAM & disk budget:** Long-lived container memory limits sum to **10.5 GiB** inside the **12 GiB** `nous-home` Colima VM (idle usage ~5–6 GiB). On a 24 GiB Mac mini, ~8–10 GiB remains for macOS + native MLX (small models only while heavy ingest runs). Maintain ≥ 60 GiB free on `/System/Volumes/Data` before image builds.
 
-## 4. Runtime
+## 3. PostgreSQL 17 Image & Schema Compatibility
 
-Use **OrbStack**. Its memory is dynamic and returns RAM to MLX, it supports Rosetta, and it starts at login. Commercial use needs a paid license. The free alternative is Colima: `colima start --cpu 6 --memory 12 --disk 100 --vm-type vz --vz-rosetta`, which holds the 12G permanently.
+Inspecting `backend/alembic/versions/` and [`gotchas.md`](../engineering/gotchas.md) established two requirements for the local database container:
 
-## 5. RAM and disk budget
+1. **`pgvector` (`vector` extension ≥ 0.8):** `jd01_document_embeddings.py` creates `embedding vector(1024)` with an HNSW index (`vector_cosine_ops`), and `semantic_search_service.py` uses `hnsw.iterative_scan` when pgvector ≥ 0.8 is present. Using `pgvector/pgvector:pg17` provides PostgreSQL 17 (compatible with PG 16 RDS dumps and local `pg_dump` 17.12) plus pgvector HNSW support.
+2. **Legacy PostgREST/Supabase role references:** Several Alembic migrations and RDS tables carried over from Supabase reference `anon` and `authenticated` in `ENABLE ROW LEVEL SECURITY` / `REVOKE` / policies. [`nous-home-postgres-init.sql`](../../config/docker-compose/nous-home-postgres-init.sql) creates `anon`, `authenticated`, and `service_role` as `NOLOGIN NOINHERIT` stub roles so restores and migrations never fail on missing roles while keeping them non-login and unprivileged.
+3. **`SUPABASE_DB_URL` override guard:** [`config.py`](../../backend/src/core/config.py) overrides `DATABASE_URL` whenever `SUPABASE_DB_URL` is non-empty. Compose forces `SUPABASE_DB_URL: ""` directly in container `environment:`.
 
-The stack's limits add up to about 10.5G; at idle it should use roughly 6–7G. macOS takes about 4G on top.
+## 4. Object Storage & Runtime Isolation From AWS
 
-- **16G mini:** the stack and MLX can't run at the same time.
-- **24G mini:** about 9G is left for MLX, so small models only.
-- **32G or more:** comfortable. Cap the VM at 12G.
-- Set `cpus:` limits on the containers and keep `WORKER_CONCURRENCY=2`.
-- Disk: keep at least 60G free. Images and build cache take about 25G.
+[`s3_client.py`](../../backend/src/core/s3_client.py) needs no code change. Compose enforces:
 
-## 6. MinIO replacing Spaces
-
-`s3_client.py` needs no code change. Set:
-
-```
-STORAGE_BACKEND=s3
-S3_ENDPOINT_URL=http://minio:9000
-S3_ACCESS_KEY=<minio app key>
-S3_SECRET_KEY=<...>
-S3_BUCKET_NAME=rag-system-storage   # keep: DB rows hold s3://rag-system-storage/<key>
-S3_REGION=nyc3                      # must equal MINIO_REGION
-S3_CDN_ENDPOINT=                    # must be empty
-```
-
-Risks:
-- If presigned URLs reach the browser, `http://minio:9000` won't resolve there. In that case use a routable host.
-- Pin a MinIO tag, because the community edition no longer ships regular image releases.
-
-## 7. Secrets
-
-- Keep them in `~/nous/.env.nous-home` on the mini, `chmod 600`, outside the repo.
-- Pull them from Infisical: `infisical export --env=dev --path=/app --format=dotenv`.
-- **Do not copy** `SUPABASE_DB_URL`, the Valkey URL, the Spaces keys or `DO_API_TOKEN`. Any one of them would point the mirror at live systems.
-- Generate fresh values for `SECRET_KEY`, `JWT_SECRET_KEY`, `REDIS_PASSWORD`, `NEO4J_PASSWORD` and the MinIO keys with `openssl rand -base64 32`.
-- Take the Supabase keys from `supabase status -o env`.
-
-```
-ENVIRONMENT=dev
-DATABASE_URL=postgresql://postgres:<pw>@host.docker.internal:54322/postgres
-SUPABASE_URL=http://host.docker.internal:54321
-REDIS_URL=redis://:<pw>@redis:6379/0
-NEO4J_URI=bolt://neo4j:7687
-DO_KB_ENABLED=false
-ALLOW_MEMORY_FALLBACK=false
-AGENT_DISPATCH_BACKEND=background
-CORS_ORIGINS=https://nous-home.<domain>
-FRONTEND_BASE_URL=https://nous-home.<domain>
-TRUSTED_HOSTS=localhost,127.0.0.1,backend,frontend,api-nous-home.<domain>
-SENTRY_ENVIRONMENT=nous-home
-LANGSMITH_PROJECT=rag-agent-nous-home
-NEXT_PUBLIC_SUPABASE_URL=https://auth-nous-home.<domain>
-NEXT_PUBLIC_SUPABASE_ANON_KEY=<local anon key>
-NEXT_PUBLIC_API_URL=https://api-nous-home.<domain>
-NEXT_PUBLIC_WS_URL=wss://api-nous-home.<domain>
-BACKEND_URL=http://backend:8000
-SUPABASE_SERVER_URL=http://host.docker.internal:54321
+```yaml
+STORAGE_BACKEND: s3
+S3_ENDPOINT_URL: http://minio:9000
+S3_BUCKET_NAME: nous-development-storage-3ilp9pj2
+S3_REGION: us-east-1
+S3_CDN_ENDPOINT: ""
+BEDROCK_KB_ID: ""
+BEDROCK_KB_DATA_SOURCE_ID: ""
+DO_KB_ENABLED: "false"
+DO_KB_PRIMARY_READ: "false"
+AWS_EC2_METADATA_DISABLED: "true"
+AWS_ACCESS_KEY_ID: ""
+AWS_SECRET_ACCESS_KEY: ""
+AWS_SESSION_TOKEN: ""
+AWS_PROFILE: ""
+AWS_ROLE_ARN: ""
 ```
 
-Keep the Azure OpenAI, Cohere and E2B keys. Turn off synthetic traffic.
+- **Hard rule:** The `nous-home` runtime must never hold AWS credentials, AWS profiles, RDS endpoints, ElastiCache endpoints, or AWS S3 URLs. All source reads during rehearsal and cutover run in a separate, explicitly approved operator process on the host.
+- **Presigned URL note:** If any flow returns raw S3 presigned URLs directly to the browser, `http://minio:9000` is unreachable externally; document downloads should proxy through the backend API or use an approved public storage route.
 
-## 8. Steps
+## 5. Secrets & Environment Files
 
-**A. Host prep**
+- Committed template (placeholders only): [`.env.nous-home.example`](../../.env.nous-home.example).
+- Real runtime file (outside Git, `chmod 600`): `~/nous/.env.nous-home`. Never reuse or source `~/nous/.env.mini`.
+- Generate fresh URL-safe hex credentials for local PostgreSQL, Redis, Neo4j, SeaweedFS (`S3_ACCESS_KEY` / `S3_SECRET_KEY`), `SECRET_KEY`, and `JWT_SECRET_KEY` (`openssl rand -hex 24` / `32`).
+- Cloud Auth (`SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_JWT_SECRET`, `SUPABASE_JWT_ISSUER`), `ENCRYPTION_MASTER_KEY`, and Azure OpenAI / Cohere keys are populated only through an explicitly approved operator route.
+- Keep `RECONCILER_APPLY=false` and `RETENTION_APPLY=false` during empty-stack and rehearsal phases; flip to `true` only at cutover.
 
-1. Fix `HostName` in `~/.ssh/config` (it says 10.10.1.1; the mini is 10.10.0.1). Using the Tailscale name instead is better.
-2. Take an inventory and check it against the section 5 budget:
-   `ssh mini 'sysctl -n hw.memsize; df -h /System/Volumes/Data; pmset -g'`
-3. Install the tools:
-   `brew install --cask orbstack && brew install supabase/tap/supabase rclone restic cloudflared infisical`
-   Also install Tailscale.
-4. Set power options:
-   `sudo pmset -a sleep 0 disksleep 0 displaysleep 10 womp 1 autorestart 1 powernap 0`
-5. Turn on auto-login. It conflicts with FileVault; see section 9.
+## 6. Execution Phases & Approval Gates
 
-**B. Start an empty stack**
+### Phase 1 — Local Host Preparation (complete)
+1. Verify disk capacity (≥ 60 GiB free on `/System/Volumes/Data`), `pmset -g custom`, FileVault On, PostgreSQL 17 client tools, `cloudflared`, `restic`, `rclone`, `gitleaks`.
+2. Create isolated Colima profile `nous-home` (`6 CPUs`, `12 GiB`, `100 GiB`, `vz`, Rosetta). Keep `default` profile stopped.
+3. Configure profile-specific user LaunchAgent `~/Library/LaunchAgents/com.nous-home.colima.plist` starting `--profile nous-home -f` (with `SSH_AUTH_SOCK=""` so a stale launchd ssh-agent cannot stall Lima SSH). Verify `launchctl` and `colima list`.
 
-6. Clone the repo to `~/nous/RAG_system` and check out `develop`.
-7. Start Supabase from a copy of `supabase/config.toml` that has **no `migrations/` folder**:
-   `supabase start -x realtime,storage-api,imgproxy,edge-runtime,logflare,vector,supavisor,mailpit --workdir ~/nous/supabase-nous-home`
-   Then change the default `postgres` password.
-8. Write `~/nous/.env.nous-home`.
-9. Add `docker-compose.nous-home.yml` on a branch.
-10. Validate, build and start the data services:
-   - `docker compose -f config/docker-compose/docker-compose.nous-home.yml --project-directory . --env-file ~/nous/.env.nous-home config --quiet`
-   - `docker compose ... build`
-   - `docker compose ... up -d redis neo4j minio minio-init`
+### Phase 2 — Plan, Compose & Template on PR #2436
+1. Update this plan, [`docker-compose.nous-home.yml`](../../config/docker-compose/docker-compose.nous-home.yml), [`nous-home-postgres-init.sql`](../../config/docker-compose/nous-home-postgres-init.sql), and [`.env.nous-home.example`](../../.env.nous-home.example) in worktree `~/development/RAG_system/.worktrees/nous-home`.
+2. Validate Compose from the worktree root:
+   ```sh
+   NOUS_ENV_FILE=~/nous/.env.nous-home docker --context colima-nous-home compose \
+     -f config/docker-compose/docker-compose.nous-home.yml --project-directory . \
+     --env-file ~/nous/.env.nous-home config --quiet
+   ```
+3. Run `gitleaks` before pushing; push only via `git push origin HEAD:chore/mac-mini-staging-mirror`.
 
-**C. Copy the data (read-only on the source side)**
+### Phase 3 — Empty Local Stack Build & Verification
+1. Build `nous-home/backend:local` on the Mac mini for `linux/arm64` (`PYTHON_VERSION=3.11`, `TORCH_CPU_ONLY=true`) and verify `docker --context colima-nous-home image inspect nous-home/backend:local --format '{{.Architecture}}'` returns `arm64`.
+2. Scan the fully rendered Compose config for `amazonaws|rds\.|elasticache|digitalocean` and require **0 matches**. Verify effective database, Redis, Neo4j, object storage destinations, and Bedrock disabled (redacted output only).
+3. Start data services (`postgres`, `redis`, `neo4j`, `minio`, `minio-init`), verify healthy, then start `backend`, `celery-worker`, `celery-beat`.
+4. Verify `--context colima-nous-home`, container health, `127.0.0.1` port bindings only, and HTTP 200 on `http://127.0.0.1:8000/health` and `http://127.0.0.1:8000/health/readiness`.
 
-11. Postgres. Use the session pooler URL as `$SRC`:
-    ```
-    supabase db dump --db-url "$SRC" -f roles.sql --role-only
-    supabase db dump --db-url "$SRC" -f schema.sql
-    supabase db dump --db-url "$SRC" -f data.sql --data-only --use-copy
-    psql --single-transaction -v ON_ERROR_STOP=1 -f roles.sql -f schema.sql \
-      -c 'SET session_replication_role = replica' -f data.sql \
-      -d postgresql://postgres:<pw>@127.0.0.1:54322/postgres
-    ```
-    Then run `alembic upgrade heads`. It should change nothing.
-12. Neo4j. Export with APOC; run `RETURN apoc.version()` first to confirm it exists. The output comes back quoted and needs unquoting before the import.
-    ```
-    kubectl -n rag-dev exec <neo4j-pod> -- cypher-shell -u neo4j -p "$NEO4J_PASSWORD" --format plain \
-      "CALL apoc.export.cypher.all(null,{stream:true,format:'cypher-shell'}) YIELD cypherStatements RETURN cypherStatements" > kg.cypher
-    docker compose ... exec -T neo4j cypher-shell -u neo4j -p "$NEO4J_PASSWORD" < kg.cypher
-    ```
-    If APOC is missing, rebuild the graph from Postgres with `repair_kg`.
-13. Qdrant: nothing to copy. Redis: don't migrate it.
-14. Spaces: `rclone sync spaces:rag-system-storage nous-home:rag-system-storage --checksum --transfers 8`, then `rclone check`.
+### Phase 4 — Rehearsal Copy, Verification & Backups (requires batch approval for read-only AWS/source reads)
+1. **PostgreSQL:** Read-only dump from RDS using `/opt/homebrew/opt/postgresql@17/bin/pg_dump` and restore into local PG 17 using `/opt/homebrew/opt/postgresql@17/bin/psql`. Compare row counts for `users`, `documents`, `chat_messages`, and other large tables. Compare `alembic_version` before running `alembic upgrade heads` locally and prove it is a no-op (stop on schema drift).
+2. **Neo4j:** Check `RETURN apoc.version()` in the EKS Neo4j pod. If available, stream `apoc.export.cypher.all`, import locally, and compare node and relationship counts. Otherwise rebuild from local PostgreSQL via `repair_kg` and report reconstruction counts.
+3. **Object storage:** Copy `s3://nous-development-storage-3ilp9pj2` into local SeaweedFS bucket `nous-development-storage-3ilp9pj2` with `rclone` (dry-run before any destructive sync) and require `rclone check` to report **0 differences**.
+4. **Functional verification:** Test login with an existing Supabase cloud Auth account, PDF upload → indexed → download, chat SSE streaming, HITL interrupt/resume across a local backend restart, and knowledge graph view. Confirm all test writes land locally on the Mac mini.
+5. **Backups & monitoring:** Configure a nightly LaunchAgent performing PostgreSQL dumps (`pg_dump` 17), consistent Neo4j dump, object sync, and encrypted `restic` backup to an approved off-box target. Complete and record one tested restore. Configure an external readiness uptime check against `/health/readiness`.
+6. **Rollback runbook:** Before cutover, write a dedicated rollback runbook covering write preservation for mini-accepted writes, reverse-sync to AWS RDS/Neo4j/S3 + verification, DNS restore to the AWS ALB, restoring recorded EKS replica counts, Vercel/Auth revert if applicable, and preventing dual writable production stacks.
 
-**D. Start the app and expose it**
+### Phase 5 — Production Cutover (one explicit approval per numbered step)
+1. Lower `dev-api.goodwiinz.tech` DNS TTL to 60 seconds at least 24 hours ahead and verify effective TTL.
+2. Record current EKS replica counts and freeze AWS writes by scaling EKS `backend`, `celery-worker`, and `celery-beat` to `0`; confirm no other writers remain (including synthetic-traffic CronJob).
+3. Run final PostgreSQL, Neo4j, and S3 delta sync and repeat integrity checks (separate approval required for any destructive local overwrite).
+4. Configure Cloudflare Tunnel for the approved API hostname(s), point `dev-api.goodwiinz.tech` at the tunnel, update Vercel `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_WS_URL`, and redeploy.
+5. Update Supabase cloud Auth site URL and redirect URLs as needed for the approved public URLs.
+6. Smoke-test public URLs and critical flows. Keep AWS resources intact (scaled to 0 writers) for a **14-day rollback window**.
 
-15. `docker compose ... up -d backend celery-worker celery-beat frontend`
-16. Choose how to reach it:
-    - **Tailscale (recommended):** `tailscale serve --bg --https=443 http://127.0.0.1:3000`, plus the ports for the API (8000) and auth (54321).
-    - **Cloudflare Tunnel:** map `nous-home`, `api-nous-home` and `auth-nous-home` hostnames to the services, and put Cloudflare Access in front. Uploads are capped at 100 MB, and non-streaming requests time out after about 100 s idle.
+## 7. Operational Risks & Mitigations
 
-    Never port-forward on the router. Never expose 54322, 7687, 6379, 9000 or 54323.
-17. Add the mirror's hostnames to GoTrue `site_url` and `additional_redirect_urls`.
+- **Dual-writer / accidental AWS write:** Mitigated by forcing local endpoints and empty AWS/Bedrock/Supabase-DB vars directly in Compose `environment:`, scanning rendered Compose before every boot, and scaling EKS writers to 0 before cutover.
+- **24 GiB RAM shared with native MLX:** Colima VM is capped at 12 GiB (containers capped at 10.5 GiB). Large MLX models running concurrently with heavy document ingestion can cause memory pressure or swap; monitor `memory_pressure` and `docker stats`.
+- **FileVault unlock after power loss / reboot:** FileVault is On, so an unattended power cycle stops at the pre-boot unlock screen until manually unlocked. Pair with a UPS if high uptime is required.
+- **Single home uplink & Cloudflare Tunnel limits:** Home ISP outages take the API offline; Cloudflare Tunnel enforces a ~100 s non-streaming idle timeout (SSE stays alive while streaming chunks) and upload body limits (keep `MAX_FILE_SIZE_MB` within tunnel limits).
+- **Backup durability:** `/Volumes/DevDrive` is an unencrypted local USB drive used for Hugging Face caches—never treat it as the off-box backup target. Off-box backups must be encrypted (`restic`) and restore-tested.
 
-**E. Operations**
+## Key Files
 
-18. Autostart: turn on OrbStack's start-at-login and set `restart: unless-stopped`. Create a LaunchAgent at `~/Library/LaunchAgents/com.nous.stack.plist` that runs `~/nous/bin/up.sh`. Don't touch `/Users/Shared/mlx-cluster/run.sh`.
-19. Nightly backups to an off-box location (B2 or a separate Spaces bucket), from a LaunchAgent at 03:30:
-    - `pg_dumpall`
-    - `neo4j-admin database dump`, with neo4j stopped for about a minute
-    - `rclone sync` of the objects
-    - `restic backup`, then `restic forget --keep-daily 7 --keep-weekly 4 --prune`
-
-    Test a restore before relying on the backups. Also check whether `scripts/backup/backup_database.sh` can be reused.
-20. Monitoring:
-    - An external uptime check on `/health/readiness`.
-    - A dead-man ping at the end of the backup.
-    - Sentry and LangSmith using the `nous-home` environment and project.
-    - A local check every 15 minutes for disk, container health and memory pressure.
-
-## 9. Risks
-
-- **The mirror writing to live systems.** This happens if any live URL or key is left in `.env.nous-home`. Dev runs with `RECONCILER_APPLY=true` and `RETENTION_APPLY=true`. Before first start, grep `docker compose config` for `ondigitalocean`, `supabase.co` and `digitaloceanspaces`.
-- **Personal data on a home machine.** You have to choose: FileVault on, which means a manual unlock after every reboot, or FileVault off and rely on physical security. Encrypt the backups either way.
-- **Postgres version and roles.** The restore needs the Supabase stack on PG 17. Check the source with `select version()`.
-- **JWT secret change.** Users have to log in again. Clear `SUPABASE_JWT_ISSUER` if it is set.
-- **Neo4j APOC.** Not confirmed to be installed on DOKS.
-- **MLX contention.** It shows up as swapping and slow SSE, not clean errors.
-- **ARM64 wheels.** Unverified; the first build may take 20–40 minutes.
-- **Presigned URL host** (section 6).
-- **Unknown mini hardware**, because SSH failed.
-- **Drift.** The mirror doesn't auto-deploy; updates need a manual `git pull && build && up -d`.
-- **Login options.** Email/password only, unless SMTP and OAuth providers are configured.
-
-## 10. Verification checklist
-
-- [ ] `ssh mini` works, and RAM and disk pass the section 5 budget
-- [ ] `docker compose ... config --quiet` passes, and the rendered config has no live hosts
-- [ ] The backend image's architecture is `arm64`
-- [ ] All containers are healthy, and `/health` and `/health/readiness` return 200
-- [ ] Row counts match the source for `users`, `documents`, `chat_messages` and `auth.users`
-- [ ] `alembic current` matches the source head
-- [ ] Neo4j node and relationship counts match the source
-- [ ] `rclone check` reports 0 differences
-- [ ] An existing account can log in
-- [ ] A PDF upload lands in MinIO, gets indexed and downloads again
-- [ ] A chat reply streams over SSE, and a HITL interrupt resumes after a backend restart
-- [ ] The knowledge graph view loads
-- [ ] `nmap` from another LAN host shows none of the internal ports open
-- [ ] After a reboot, the stack and MLX both come back without anyone logging in
-- [ ] MLX latency is acceptable while an ingest job runs
-- [ ] A backup snapshot exists off-box and one restore test has been done
-- [ ] Stopping the backend triggers the uptime and dead-man alerts
-
-## 11. Rollback
-
-Nothing outside the mini changes, so rollback is local:
-
-- `docker compose ... down`
-- `supabase stop`
-- `launchctl bootout gui/$(id -u)/com.nous.stack`
-- `tailscale serve reset`, or delete the Cloudflare tunnel
-
-Adding `-v` to `docker compose down`, or running `supabase stop --no-backup`, destroys the copied data and **cannot be undone**.
-
-## 12. Later: full replacement (not recommended yet)
-
-Prerequisites:
-- 4 weeks of stable running
-- A tested restore
-- A UPS
-- A FileVault decision
-- 32G or more RAM
-
-Cutover:
-1. Lower the DNS TTL to 60 s.
-2. Freeze writes.
-3. Run a final sync of Postgres, objects and the graph.
-4. Point `dev-api.gen-text.app` and the Vercel env vars at the mini.
-5. Keep the DO and Supabase resources for 14 days.
-
-Rollback is a DNS flip plus a reverse sync. Define that procedure before cutting over.
-
-## Key files
-
-- `config/docker-compose/docker-compose.ci.yml`
-- `infrastructure/helm/knowledge-graph-analytics/values-dev.yaml`
-- `backend/docker/Dockerfile.prod`
-- `backend/src/core/config.py` (line 323 `SUPABASE_DB_URL` override; `S3_*` at lines 415–426)
-- `supabase/config.toml`
-- `backend/src/core/s3_client.py`
-- `frontend/Dockerfile.prod`
-- New: `config/docker-compose/docker-compose.nous-home.yml`
+- [`config/docker-compose/docker-compose.nous-home.yml`](../../config/docker-compose/docker-compose.nous-home.yml)
+- [`config/docker-compose/nous-home-postgres-init.sql`](../../config/docker-compose/nous-home-postgres-init.sql)
+- [`.env.nous-home.example`](../../.env.nous-home.example)
+- [`infrastructure/helm/knowledge-graph-analytics/values-aws.yaml`](../../infrastructure/helm/knowledge-graph-analytics/values-aws.yaml)
+- [`backend/docker/Dockerfile.prod`](../../backend/docker/Dockerfile.prod)
+- [`backend/src/core/config.py`](../../backend/src/core/config.py)
+- [`backend/src/core/s3_client.py`](../../backend/src/core/s3_client.py)
+- [`docs/engineering/README.md`](../engineering/README.md)
+- [`docs/engineering/gotchas.md`](../engineering/gotchas.md)
