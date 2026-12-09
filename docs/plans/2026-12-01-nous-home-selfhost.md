@@ -1,6 +1,6 @@
 # Plan: nous-home — migrate NOUS from AWS us-east-1 to Mac mini
 
-Originally drafted 2026-12-01 as a DigitalOcean staging-mirror sketch; **rewritten 2026-12-08 on PR #2436** for the live AWS `us-east-1` source and a controlled production cutover to the Mac mini (`nous-home`).
+Originally drafted 2026-12-01 as a DigitalOcean staging-mirror sketch; updated 2026-12-08 on PR #2436 for self-hosting NOUS on the Mac mini (`nous-home`). **2026-12-08 update:** The AWS account is no longer active, so the RDS/EKS/S3 rehearsal copy, EKS write-freeze, and 14-day AWS rollback window are superseded by a **fresh Alembic-initialized PostgreSQL 17 database** on the Mac mini, non-AWS secrets sourced read-only from Infisical, Supabase cloud Auth preserved for user accounts, Vercel frontend pointed at the mini via Cloudflare Tunnel, and encrypted off-box `restic` backups.
 
 ## 0. Approved Goal & Architectural Decisions
 
@@ -118,21 +118,19 @@ AWS_SESSION_TOKEN: ""
 3. Start data services (`postgres`, `redis`, `neo4j`, `minio`, `minio-init`), verify healthy, then start `backend`, `celery-worker`, `celery-beat`.
 4. Verify `--context colima-nous-home`, container health, `127.0.0.1` port bindings only, and HTTP 200 on `http://127.0.0.1:8000/health` and `http://127.0.0.1:8000/health/readiness`.
 
-### Phase 4 — Rehearsal Copy, Verification & Backups (requires batch approval for read-only AWS/source reads)
-1. **PostgreSQL:** Read-only dump from RDS using `/opt/homebrew/opt/postgresql@17/bin/pg_dump` and restore into local PG 17 using `/opt/homebrew/opt/postgresql@17/bin/psql`. Compare row counts for `users`, `documents`, `chat_messages`, and other large tables. Compare `alembic_version` before running `alembic upgrade heads` locally and prove it is a no-op (stop on schema drift).
-2. **Neo4j:** Check `RETURN apoc.version()` in the EKS Neo4j pod. If available, stream `apoc.export.cypher.all`, import locally, and compare node and relationship counts. Otherwise rebuild from local PostgreSQL via `repair_kg` and report reconstruction counts.
-3. **Object storage:** Copy `s3://nous-development-storage-3ilp9pj2` into local SeaweedFS bucket `nous-development-storage-3ilp9pj2` with `rclone` (dry-run before any destructive sync) and require `rclone check` to report **0 differences**.
-4. **Functional verification:** Test login with an existing Supabase cloud Auth account, PDF upload → indexed → download, chat SSE streaming, HITL interrupt/resume across a local backend restart, and knowledge graph view. Confirm all test writes land locally on the Mac mini.
-5. **Backups & monitoring:** Configure a nightly LaunchAgent performing PostgreSQL dumps (`pg_dump` 17), consistent Neo4j dump, object sync, and encrypted `restic` backup to an approved off-box target. Complete and record one tested restore. Configure an external readiness uptime check against `/health/readiness`.
-6. **Rollback runbook:** Before cutover, write a dedicated rollback runbook covering write preservation for mini-accepted writes, reverse-sync to AWS RDS/Neo4j/S3 + verification, DNS restore to the AWS ALB, restoring recorded EKS replica counts, Vercel/Auth revert if applicable, and preventing dual writable production stacks.
+### Phase 4 — Fresh Local Schema, Secrets, Verification & Backups
+1. **Fresh PostgreSQL 17 schema (AWS retired):** Initialize the local database with `alembic upgrade heads` inside `nous-home-backend-1` (`185` public tables, `fk01_purge_path_fk_indexes (head)`, `document_embeddings` HNSW index on `pgvector 1.0.0`). Local Redis, Neo4j (`5.26-community` + APOC), and SeaweedFS bucket `nous-development-storage-3ilp9pj2` start clean.
+2. **Non-AWS secrets (Infisical read-only):** Export only allowlisted non-AWS keys from Infisical `dev` folders `/app`, `/supabase` (Auth only—excluding `SUPABASE_DB_URL`), `/azure-openai`, and `/langsmith` into `~/nous/.env.nous-home` (`chmod 600`), keeping freshly generated local service credentials and `LANGSMITH_PROJECT=rag-agent-nous-home`.
+3. **Functional verification (requires provider gate for cloud Auth / LLM calls):** Verify local S3 round-trip, PG FTS/pgvector/LangGraph, Neo4j APOC, and Celery ping; then test login with an existing Supabase cloud Auth account, PDF upload → indexed → download, chat SSE streaming, HITL interrupt/resume across a local backend restart, and knowledge graph view.
+4. **Backups & monitoring:** Configure a nightly LaunchAgent performing PostgreSQL dumps (`/opt/homebrew/opt/postgresql@17/bin/pg_dump`), consistent Neo4j dump, SeaweedFS object backup, and encrypted `restic` backup to an approved off-box target (never `/Volumes/DevDrive`). Complete and record one tested restore. Configure an external readiness uptime check against `/health/readiness`.
+5. **Recovery runbook:** Because AWS is retired, recovery relies on encrypted off-box `restic` snapshots + local PostgreSQL/Neo4j/object restore procedures and Cloudflare Tunnel DNS control rather than an AWS reverse-sync.
 
-### Phase 5 — Production Cutover (one explicit approval per numbered step)
-1. Lower `dev-api.goodwiinz.tech` DNS TTL to 60 seconds at least 24 hours ahead and verify effective TTL.
-2. Record current EKS replica counts and freeze AWS writes by scaling EKS `backend`, `celery-worker`, and `celery-beat` to `0`; confirm no other writers remain (including synthetic-traffic CronJob).
-3. Run final PostgreSQL, Neo4j, and S3 delta sync and repeat integrity checks (separate approval required for any destructive local overwrite).
-4. Configure Cloudflare Tunnel for the approved API hostname(s), point `dev-api.goodwiinz.tech` at the tunnel, update Vercel `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_WS_URL`, and redeploy.
-5. Update Supabase cloud Auth site URL and redirect URLs as needed for the approved public URLs.
-6. Smoke-test public URLs and critical flows. Keep AWS resources intact (scaled to 0 writers) for a **14-day rollback window**.
+### Phase 5 — Public Cutover (one explicit approval per numbered step)
+1. Authenticate `cloudflared` and create a named Cloudflare Tunnel routing `dev-api.goodwiinz.tech` (or approved API hostname) strictly to `http://127.0.0.1:8000` (installed as a user LaunchAgent alongside `com.nous-home.colima`). Never open router ports.
+2. Point DNS for `dev-api.goodwiinz.tech` to the Cloudflare Tunnel CNAME and verify HTTPS reachability of `/health` and `/health/readiness`.
+3. Update Vercel `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_WS_URL` (if needed) and redeploy the frontend.
+4. Update Supabase cloud Auth site URL and redirect URLs as required for the approved public URLs.
+5. Smoke-test the public URLs and critical flows end-to-end. Flip `RECONCILER_APPLY=true` and `RETENTION_APPLY=true` once stable.
 
 ## 7. Operational Risks & Mitigations
 
