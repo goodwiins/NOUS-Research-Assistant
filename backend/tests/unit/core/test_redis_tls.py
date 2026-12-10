@@ -84,21 +84,26 @@ def test_lightweight_probe_execs_celery_with_verified_url(
 ) -> None:
     monkeypatch.setenv(
         "REDIS_URL",
-        "rediss://redis.example:6379/0?ssl_cert_reqs=none&ssl_check_hostname=false",
+        "rediss://user:secret@redis.example:6379/0?ssl_cert_reqs=none&ssl_check_hostname=false",
     )
     monkeypatch.setattr(sys, "argv", ["redis_tls", "inspect", "ping"])
     captured: list[str] = []
+    captured_env: dict[str, str] = {}
 
-    def fake_execvp(command: str, argv: list[str]) -> None:
+    def fake_execvpe(command: str, argv: list[str], env: dict[str, str]) -> None:
         assert command == "celery"
         captured.extend(argv)
+        captured_env.update(env)
 
-    monkeypatch.setattr(os, "execvp", fake_execvp)
+    monkeypatch.setattr(os, "execvpe", fake_execvpe)
     main()
 
-    assert captured[:2] == ["celery", "-b"]
-    assert captured[3:] == ["inspect", "ping"]
-    assert parse_qs(urlsplit(captured[2]).query) == {
+    assert captured == ["celery", "inspect", "ping"]
+    assert "secret" not in " ".join(captured)
+    assert captured_env["BROKER_URL"].startswith(
+        "rediss://user:secret@redis.example:6379/0?"
+    )
+    assert parse_qs(urlsplit(captured_env["BROKER_URL"]).query) == {
         "ssl_cert_reqs": ["required"],
         "ssl_check_hostname": ["true"],
     }

@@ -41,7 +41,13 @@ def main() -> None:
     redis_url = os.environ.get("REDIS_URL")
     if not redis_url:
         raise SystemExit("REDIS_URL is required for the Celery readiness probe")
-    os.execvp("celery", ["celery", "-b", verified_redis_url(redis_url), *sys.argv[1:]])
+    # Celery's --broker option also accepts BROKER_URL from the environment.
+    # Keep credentials out of the child process command line.
+    os.execvpe(
+        "celery",
+        ["celery", *sys.argv[1:]],
+        {**os.environ, "BROKER_URL": verified_redis_url(redis_url)},
+    )
 
 
 if __name__ == "__main__":  # pragma: no cover - exercised by the Helm probe
