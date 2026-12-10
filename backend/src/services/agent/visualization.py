@@ -9,6 +9,12 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
+_MAX_TRACE_CHECKPOINTS = 50
+_MAX_TRACE_EVENT_LINES = 200
+_MAX_TRACE_OUTPUT_CHARS = 30_000
+_TRACE_TRUNCATED_NOTE = "    Note over G: Trace truncated to fit the response budget."
+_TRACE_CHECKPOINT_NOTE = "    Note over G: Showing at most the latest 50 checkpoints."
+
 # Mermaid label escaping: ``"`` and ``:`` break the parser inside
 # ``A->>B: <label>`` style sequence-diagram lines, ``[`` and ``]`` confuse
 # node-shape parsing in ``graph TD``, and Unicode arrows render
@@ -86,11 +92,36 @@ async def get_execution_trace_mermaid(
         lines.append("    participant T as Tools")
 
         states = []
-        async for state in graph.aget_state_history(config):
+        # LangGraph passes this limit to the checkpointer's list query, so old
+        # checkpoints are never fetched or deserialized for a trace request.
+        async for state in graph.aget_state_history(
+            config, limit=_MAX_TRACE_CHECKPOINTS
+        ):
             states.append(state)
 
         # Reverse to get chronological order
         states.reverse()
+
+        event_lines = 0
+        output_chars = sum(len(line) + 1 for line in lines)
+        truncated = False
+
+        def append_event(*new_lines: str) -> bool:
+            nonlocal event_lines, output_chars
+            added_chars = sum(len(line) + 1 for line in new_lines)
+            if (
+                event_lines + len(new_lines) > _MAX_TRACE_EVENT_LINES
+                or output_chars
+                + added_chars
+                + max(len(_TRACE_TRUNCATED_NOTE), len(_TRACE_CHECKPOINT_NOTE))
+                + 1
+                > _MAX_TRACE_OUTPUT_CHARS
+            ):
+                return False
+            lines.extend(new_lines)
+            event_lines += len(new_lines)
+            output_chars += added_chars
+            return True
 
         for state_snapshot in states:
             values = state_snapshot.values or {}
@@ -101,14 +132,28 @@ async def get_execution_trace_mermaid(
             for te in tool_execs:
                 tool_name = _escape_mermaid_label(te.get("tool_name", "unknown"))
                 status = _escape_mermaid_label(te.get("status", "unknown"))
-                lines.append(f"    G->>T: {tool_name}")
-                lines.append(f"    T-->>G: {status}")
+                if not append_event(f"    G->>T: {tool_name}", f"    T-->>G: {status}"):
+                    truncated = True
+                    break
+
+            if truncated:
+                break
 
             # Show next routing — use ASCII arrow so renderers without
             # Unicode-arrow support don't drop the label.
             for node in next_nodes:
                 if node != "__end__":
-                    lines.append(f"    G->>G: -> {_escape_mermaid_label(node)}")
+                    if not append_event(f"    G->>G: -> {_escape_mermaid_label(node)}"):
+                        truncated = True
+                        break
+
+            if truncated:
+                break
+
+        if truncated:
+            lines.append(_TRACE_TRUNCATED_NOTE)
+        elif len(states) == _MAX_TRACE_CHECKPOINTS and event_lines > 0:
+            lines.append(_TRACE_CHECKPOINT_NOTE)
 
         if len(lines) <= 4:
             checkpointer_kind = type(checkpointer).__name__
