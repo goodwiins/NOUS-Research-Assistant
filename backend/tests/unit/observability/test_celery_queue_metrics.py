@@ -157,10 +157,18 @@ def test_build_redis_client_uses_tls_for_rediss(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "redis", _FakeRedisModule)
 
-    cqm._build_redis_client("rediss://user:pw@host:6379/0")
+    cqm._build_redis_client(
+        "rediss://user:pw@host:6379/0?ssl_cert_reqs=none&ssl_check_hostname=false"
+    )
     import ssl
+    from urllib.parse import parse_qs, urlsplit
 
-    assert captured["kwargs"].get("ssl_cert_reqs") == ssl.CERT_NONE
+    assert captured["kwargs"].get("ssl_cert_reqs") == ssl.CERT_REQUIRED
+    assert captured["kwargs"].get("ssl_check_hostname") is True
+    assert parse_qs(urlsplit(captured["url"]).query) == {
+        "ssl_cert_reqs": ["required"],
+        "ssl_check_hostname": ["true"],
+    }
 
     captured.clear()
     cqm._build_redis_client("redis://localhost:6379/0")

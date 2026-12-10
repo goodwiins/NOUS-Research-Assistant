@@ -260,15 +260,15 @@ class DeploymentConsistency(unittest.TestCase):
         # A hung ping ends before the 45 s probe timeout.
         self.assertTrue(
             worker["readinessProbe"]["exec"]["command"][-1].startswith(
-                "timeout 40 celery"
+                "timeout 40 python -m src.core.redis_tls"
             ),
             readiness,
         )
         self.assertIn("inspect ping -d celery@$HOSTNAME", readiness)
         # Readiness must not import the app (src.tasks loads the whole task
-        # graph); it reaches the broker through the container's REDIS_URL.
+        # graph); the small wrapper reads and secures REDIS_URL.
         self.assertNotIn("src.tasks", readiness)
-        self.assertIn('-b "$REDIS_URL"', readiness)
+        self.assertIn("src.core.redis_tls inspect ping", readiness)
         self.assertIn("--timeout=30", readiness)
         self.assertEqual(
             {

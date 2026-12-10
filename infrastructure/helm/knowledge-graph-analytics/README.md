@@ -124,13 +124,16 @@ broker:
   and the DB engine. Measured locally, one probe process took about 13 s and
   about 750 MB of resident memory.
 - Readiness (`celeryWorker.readinessProbe.*`, default 30 s ping timeout, 45 s
-  probe timeout, every 60 s, 3 failures) uses `-b "$REDIS_URL"` and imports no
+  probe timeout, every 60 s, 3 failures) uses the lightweight
+  `src.core.redis_tls` wrapper and imports no
   application code: about 0.7 s and 70 MB for the same ping. The command runs
   under `timeout 40`, so a hung ping ends after 40 s, before the 45 s probe
   timeout. It gates rollout availability. `REDIS_URL` is the variable the worker
   itself reads its broker from (`backend.env`, or an `envFrom` secret on AWS).
-  For a `rediss://` URL Kombu applies the same no-verify TLS that `celery_app`
-  sets.
+  For a `rediss://` URL the wrapper forces certificate and hostname
+  verification, matching `celery_app`. The system CA store is used by default;
+  a managed service's private CA can be supplied through the URL's
+  `ssl_ca_certs` query option (URL-encoded path).
 
 Both probes go through the broker. During a broker outage every worker pod
 turns not ready at once (after 3 failed probes). Argo CD then shows the worker
