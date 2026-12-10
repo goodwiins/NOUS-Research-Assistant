@@ -541,25 +541,6 @@ class QualityMetricsService:
         try:
             db = next(get_db_sync())
 
-            # Create search event
-            event = SearchEvent(
-                session_id=session_id,
-                search_query_id=search_query_id,
-                query=query,
-                search_type=search_type,
-                results_count=results_count,
-                response_time=response_time,
-                user_id=user_id if user_id != "anonymous" else None,
-                organization_id=organization_id,
-                page_number=page_number,
-                filters_applied=filters_applied,
-                sort_order=sort_order,
-            )
-
-            db.add(event)
-
-            # Update session statistics — scoped to the caller's org so a known
-            # foreign session_id cannot bump another tenant's counters.
             session = (
                 db.query(SearchSession)
                 .filter(
@@ -568,14 +549,36 @@ class QualityMetricsService:
                 )
                 .first()
             )
+            if session is None:
+                raise ValueError("search session not found")
+            event_user_id = None if user_id in (None, "anonymous") else str(user_id)
+            owner_id = str(session.user_id) if session.user_id is not None else None
+            if owner_id != event_user_id:
+                raise ValueError("search session belongs to another user")
 
-            if session:
-                session.search_count += 1
-                session.total_response_time += response_time
-                session.avg_response_time = (
-                    session.total_response_time / session.search_count
-                )
-                session.updated_at = datetime.utcnow()
+            # Create search event
+            event = SearchEvent(
+                session_id=session.id,
+                search_query_id=search_query_id,
+                query=query,
+                search_type=search_type,
+                results_count=results_count,
+                response_time=response_time,
+                user_id=event_user_id,
+                organization_id=organization_id,
+                page_number=page_number,
+                filters_applied=filters_applied,
+                sort_order=sort_order,
+            )
+
+            db.add(event)
+
+            session.search_count += 1
+            session.total_response_time += response_time
+            session.avg_response_time = (
+                session.total_response_time / session.search_count
+            )
+            session.updated_at = datetime.utcnow()
 
             db.commit()
             db.refresh(event)

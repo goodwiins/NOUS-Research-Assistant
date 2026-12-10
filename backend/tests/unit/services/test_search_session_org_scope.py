@@ -108,20 +108,58 @@ async def test_track_rejects_session_owned_by_another_user_in_same_org(monkeypat
     db.rollback.assert_called_once()
 
 
-async def test_record_event_skips_foreign_session_counters(monkeypatch):
-    # event insert always happens; the counter-update lookup is org-scoped ->
-    # a foreign session_id yields None -> no counter mutation.
+async def test_record_event_rejects_foreign_session_before_insert(monkeypatch):
+    # The public session token must resolve inside the caller's organization.
     db = _db([None])  # org-scoped session lookup returns None
     monkeypatch.setattr(qms_mod, "get_db_sync", lambda: iter([db]))
+    with pytest.raises(ValueError, match="not found"):
+        await svc.record_search_event(
+            session_id="foreign",
+            query="q",
+            search_type="hybrid",
+            results_count=1,
+            response_time=1.0,
+            user_id="u",
+            organization_id="org-A",
+        )
+    db.add.assert_not_called()
+    db.commit.assert_not_called()
+
+
+async def test_record_event_links_owner_and_database_session_id(monkeypatch):
+    session = MagicMock(id="row-uuid", user_id="u", search_count=0)
+    session.total_response_time = 0.0
+    db = _db([session])
+    monkeypatch.setattr(qms_mod, "get_db_sync", lambda: iter([db]))
     await svc.record_search_event(
-        session_id="foreign",
+        session_id="public-session-token",
         query="q",
         search_type="hybrid",
         results_count=1,
-        response_time=1.0,
+        response_time=12.5,
         user_id="u",
         organization_id="org-A",
     )
-    # exactly one add (the SearchEvent); no session counter object mutated
+    event = db.add.call_args.args[0]
+    assert event.session_id == "row-uuid"
+    assert session.search_count == 1
+    assert session.avg_response_time == 12.5
     db.add.assert_called_once()
     db.commit.assert_called_once()
+
+
+async def test_record_event_rejects_another_user_on_existing_session(monkeypatch):
+    db = _db([MagicMock(user_id="peer")])
+    monkeypatch.setattr(qms_mod, "get_db_sync", lambda: iter([db]))
+    with pytest.raises(ValueError, match="another user"):
+        await svc.record_search_event(
+            session_id="peer-session",
+            query="q",
+            search_type="hybrid",
+            results_count=1,
+            response_time=1.0,
+            user_id="caller",
+            organization_id="org-A",
+        )
+    db.add.assert_not_called()
+    db.commit.assert_not_called()
