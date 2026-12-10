@@ -365,19 +365,27 @@ def _collection_to_response(collection: Collection) -> CollectionResponse:
     )
 
 
-def _collection_to_detail_response(collection: Collection) -> CollectionDetailResponse:
-    """Convert Collection model to detail response schema"""
+def _collection_to_detail_response(
+    collection: Collection, viewer_organization_id: Optional[UUID]
+) -> CollectionDetailResponse:
+    """Render only live documents in the viewer's organization."""
     documents = []
-    if collection.documents:
+    if viewer_organization_id is not None and collection.documents:
         for cd in collection.documents:
-            if not cd.is_deleted and cd.document:
+            document = cd.document
+            if (
+                not cd.is_deleted
+                and document is not None
+                and not document.is_deleted
+                and document.organization_id == viewer_organization_id
+            ):
                 documents.append(
                     {
-                        "id": str(cd.document.id),
-                        "title": cd.document.title,
+                        "id": str(document.id),
+                        "title": document.title,
                         "document_type": (
-                            cd.document.document_type.value
-                            if cd.document.document_type
+                            document.document_type.value
+                            if document.document_type
                             else None
                         ),
                         "sort_order": cd.sort_order,
@@ -391,7 +399,7 @@ def _collection_to_detail_response(collection: Collection) -> CollectionDetailRe
         description=collection.description,
         color=collection.color,
         icon=collection.icon,
-        document_count=collection.document_count,
+        document_count=len(documents),
         created_at=collection.created_at,
         updated_at=collection.updated_at,
         documents=documents,

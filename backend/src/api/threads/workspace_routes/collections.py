@@ -111,7 +111,7 @@ async def get_collection(
         db, workspace_id, collection_id, current_user
     )
 
-    return _collection_to_detail_response(collection)
+    return _collection_to_detail_response(collection, current_user.organization_id)
 
 
 @router.patch(
@@ -190,7 +190,7 @@ async def add_documents_to_collection(
         raise HTTPException(status_code=404, detail="Collection not found")
 
     await db.commit()
-    return _collection_to_detail_response(collection)
+    return _collection_to_detail_response(collection, current_user.organization_id)
 
 
 @router.delete(
@@ -220,7 +220,7 @@ async def remove_documents_from_collection(
         raise HTTPException(status_code=404, detail="Collection not found")
 
     await db.commit()
-    return _collection_to_detail_response(collection)
+    return _collection_to_detail_response(collection, current_user.organization_id)
 
 
 # ============================================================================
@@ -269,7 +269,7 @@ async def get_collection_standalone(
     if not collection:
         raise HTTPException(status_code=404, detail="Collection not found")
 
-    return _collection_to_detail_response(collection)
+    return _collection_to_detail_response(collection, current_user.organization_id)
 
 
 @standalone_router.patch(
@@ -339,7 +339,7 @@ async def add_documents_to_collection_standalone(
         raise HTTPException(status_code=404, detail="Collection not found")
 
     await db.commit()
-    return _collection_to_detail_response(collection)
+    return _collection_to_detail_response(collection, current_user.organization_id)
 
 
 @standalone_router.delete(
@@ -363,4 +363,4 @@ async def remove_documents_from_collection_standalone(
         raise HTTPException(status_code=404, detail="Collection not found")
 
     await db.commit()
-    return _collection_to_detail_response(collection)
+    return _collection_to_detail_response(collection, current_user.organization_id)

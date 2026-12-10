@@ -186,6 +186,7 @@ document of the caller's own organization.
 | PD2 | B, C → `b-doc` after soft delete | same route on `b-project` | 404, no link row | pass (GOO-410) |
 | PD3 | B → `b-project` holding `b-doc` and A's org-a `a-doc` (linked by A as an editor of `b`) | `GET /api/v1/projects/{id}/bibliography`, citation rows | `b-cit` only, `citation_count == 1`, no `a-cit`/`a-doc` text; A gets 404 | pass (GOO-410) |
 | PD4 | B → same project with `b-cit` soft-deleted, then with `b-doc` soft-deleted | same route, document-metadata fallback | `b-doc` metadata only, then nothing; never `a-doc` | pass (GOO-410) |
+| PD5 | A (cross-org editor) and B (owner) → `b-project` holding each org's document plus a soft-deleted document | nested and flat v2 collection detail GET, add-document response, remove-document response | Each sees only their own live document and `document_count == 1`; no foreign or deleted title/id | pending CI (GOO-792) |
 
 ### Chat and exports (`test_chat_isolation.py`)
 

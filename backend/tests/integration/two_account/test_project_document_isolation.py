@@ -158,6 +158,47 @@ async def mixed_project(
     assert await _links(test_db, B_PROJECT) == {sid("a-doc"), sid("b-doc")}
 
 
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/api/v2/workspaces/{workspace}/collections/{collection}"),
+        ("GET", "/api/v2/collections/{collection}"),
+        ("POST", "/api/v2/workspaces/{workspace}/collections/{collection}/documents"),
+        ("DELETE", "/api/v2/workspaces/{workspace}/collections/{collection}/documents"),
+        ("POST", "/api/v2/collections/{collection}/documents"),
+        ("DELETE", "/api/v2/collections/{collection}/documents"),
+    ],
+)
+@pytest.mark.parametrize(("who", "own_doc"), [("A", "a-doc"), ("B", "b-doc")])
+async def test_v2_collection_detail_hides_foreign_and_deleted_documents(
+    clients: Clients,
+    mixed_project: None,
+    test_db: AsyncSession,
+    method: str,
+    path: str,
+    who: str,
+    own_doc: str,
+) -> None:
+    """Every detail response exposes only live documents in the viewer's org."""
+    test_db.add(
+        CollectionDocument(collection_id=sid(B_PROJECT), document_id=sid("b-pub-doc"))
+    )
+    await test_db.commit()
+    await soft_delete(test_db, Document, "b-pub-doc")
+
+    url = path.format(workspace=sid("b-ws"), collection=sid(B_PROJECT))
+    kwargs = {} if method == "GET" else {"json": {"document_ids": []}}
+    response = await clients(who).request(method, url, **kwargs)
+
+    assert response.status_code == 200
+    assert [doc["id"] for doc in response.json()["documents"]] == [str(sid(own_doc))]
+    assert [doc["title"] for doc in response.json()["documents"]] == [
+        canary(f"{own_doc}-title")
+    ]
+    assert response.json()["document_count"] == 1
+    assert_no_canary(response.content, "b-pub-doc-title")
+
+
 async def test_project_bibliography_skips_foreign_org_citation(
     clients: Clients, mixed_project: None
 ) -> None:
