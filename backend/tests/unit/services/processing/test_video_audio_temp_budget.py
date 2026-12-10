@@ -115,6 +115,31 @@ def test_optional_ffprobe_fields_do_not_invalidate_verified_duration(
     assert metadata["audio_streams"][0]["sample_rate"] == 0
 
 
+def test_malformed_optional_chapter_does_not_invalidate_verified_duration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    video = tmp_path / "upload.mp4"
+    video.write_bytes(b"video")
+    probe = {
+        "format": {"duration": "3.5"},
+        "chapters": [{"start": "0.0", "end": "3.5"}],
+    }
+    monkeypatch.setattr(
+        mod.subprocess,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            returncode=0, stdout=json.dumps(probe), stderr=""
+        ),
+    )
+
+    service = mod.VideoProcessingService()
+    metadata = service._extract_video_metadata(str(video))
+
+    service._validate_duration(metadata)
+    assert metadata["duration_verified"] is True
+    assert metadata["duration"] == 3.5
+
+
 def test_ffprobe_failure_does_not_trust_size_based_duration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

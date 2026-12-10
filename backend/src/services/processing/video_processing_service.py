@@ -187,8 +187,10 @@ class VideoProcessingService:
             metadata["duration"] = self._estimate_video_duration(video_path)
         except Exception as e:
             logger.error(f"Metadata extraction failed: {str(e)}")
-            metadata["duration_verified"] = False
-            metadata["duration"] = self._estimate_video_duration(video_path)
+            # An optional stream or chapter field may be malformed even when
+            # ffprobe supplied a valid duration. Keep that verified limit.
+            if not metadata["duration_verified"]:
+                metadata["duration"] = self._estimate_video_duration(video_path)
 
         return metadata
 
