@@ -44,6 +44,20 @@ test('rejects when status is expired', async () => {
   expect(mockFetch).toHaveBeenCalledTimes(1);
 });
 
+test.each([
+  [{ status: 'consumed' }, /already retrieved/i],
+  [{ status: 'approved' }, /credential unavailable/i],
+])('rejects an unavailable one-time credential', async (body, message) => {
+  const mockFetch = vi.fn().mockResolvedValue({
+    ok: true,
+    json: () => Promise.resolve(body),
+  });
+  await expect(
+    pollForApproval('sess_1', 'pt_1', { fetchFn: mockFetch, intervalMs: 0 })
+  ).rejects.toThrow(message);
+  expect(mockFetch).toHaveBeenCalledTimes(1);
+});
+
 // Mutation-verified guard: frontend/cli/auth/deviceFlow.ts:55-63.
 // Removing the non-pending terminal checks makes all three cases consume a token.
 // pnpm --dir frontend exec vitest run cli/__tests__/auth/deviceFlow.test.ts

@@ -123,7 +123,9 @@ async def get_cli_auth_status(
 ) -> dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     session = (
-        store.get_session(session_id, header_poll_token) if header_poll_token else None
+        store.consume_session(session_id, header_poll_token)
+        if header_poll_token
+        else None
     )
     if session is None:
         raise HTTPException(
@@ -138,8 +140,11 @@ async def get_cli_auth_status(
         "status": "expired" if expired else session.status,
         "expires_at": _serialize_datetime(session.expires_at),
     }
-    if session.status == "approved" and not expired and session.credential_payload:
-        body.update(session.credential_payload)
+    if session.status == "approved" and not expired:
+        if session.credential_payload:
+            body.update(session.credential_payload)
+        else:
+            body["status"] = "consumed"
     return body
 
 
