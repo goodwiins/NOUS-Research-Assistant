@@ -266,8 +266,8 @@ class FileService:
         if content:
             try:
                 mime_type = magic.from_buffer(content, mime=True)
-            except (OSError, ValueError) as e:
-                logger.debug(f"Magic MIME detection failed: {e}")
+            except (OSError, ValueError):
+                logger.debug("Magic MIME detection failed")
 
         # Map MIME types to document types
         if mime_type:
