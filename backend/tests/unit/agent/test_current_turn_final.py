@@ -594,6 +594,7 @@ async def _invoke_runner_with_fake_graph(
 
     with (
         patch.object(service, "AsyncSessionLocal", session),
+        patch.object(service, "is_live_agent_actor", AsyncMock(return_value=True)),
         patch.object(service, "_resolve_thread", AsyncMock(return_value=(None, None))),
         patch.object(
             service, "_resolve_and_bind_project", AsyncMock(return_value=None)

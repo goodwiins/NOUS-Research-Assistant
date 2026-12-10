@@ -30,6 +30,7 @@ from src.core.database import AsyncSessionLocal
 from src.models.user import User
 
 from ._errors import client_safe_error
+from .actor_access import is_live_agent_actor
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +39,10 @@ _CANCELLATION_POLL_SECONDS = 0.5
 # connection blip must not cancel a turn mid-tool. Only this many consecutive
 # failed polls (~5 s at the default interval) escalate to a failed turn.
 _CANCELLATION_POLL_MAX_CONSECUTIVE_FAILURES = 10
+
+
+class AgentActorStateUnavailable(RuntimeError):
+    """The worker cannot establish whether its detached actor remains active."""
 
 
 # ---------------------------------------------------------------------------
@@ -1967,6 +1972,7 @@ async def _persist_user_message_guarded(
     request: Any,  # AgentExecuteRequest
     *,
     tombstoned_out: Optional["TombstoneReport"] = None,
+    require_live_actor: bool = False,
 ) -> bool:
     """Persist the user turn, retrying once, then loudly marking a failure.
 
@@ -1989,6 +1995,8 @@ async def _persist_user_message_guarded(
     history. Other persistence failures retain the legacy fallback. Returns the
     underlying insert result on success (``True`` inserted / ``False`` duplicate
     or nothing to insert), or ``False`` when both attempts failed.
+    Background jobs set ``require_live_actor`` so every attempt holds the
+    account row until its message transaction commits.
     """
     from src.services.threads.message_branches import BranchAccessError
 
@@ -2003,6 +2011,13 @@ async def _persist_user_message_guarded(
     # the turn the user edited away.
     sticky_any = False
     for attempt in (1, 2):
+        # Authorization failure is not a retryable persistence error. Keep it
+        # outside the handler below, which deliberately falls back after two
+        # failed inserts.
+        if require_live_actor and not await is_live_agent_actor(
+            db, current_user.id, lock_for_write=True
+        ):
+            raise asyncio.CancelledError("Agent run owner unavailable")
         try:
             if tombstoned_out is None:
                 return await _persist_user_message(db, current_user, request)
@@ -2353,6 +2368,7 @@ async def _persist_assistant_message_safe(
     progress_steps: Optional[list] = None,
     required: bool = False,
     parent_message_id: Optional[str] = None,
+    user_id: Optional[_uuid.UUID] = None,
 ) -> Optional[str]:
     """Background-task-safe wrapper around ``_persist_assistant_message``.
 
@@ -2364,9 +2380,14 @@ async def _persist_assistant_message_safe(
     the failure after the metric is recorded. Bumps
     ``agent_assistant_persist_failures_total`` on failure so dashboards
     surface silently-lost assistant rows.
+    Job callers pass ``user_id`` to fence the write against account cleanup.
     """
     try:
         async with AsyncSessionLocal() as db:
+            if user_id is not None and not await is_live_agent_actor(
+                db, user_id, lock_for_write=True
+            ):
+                raise asyncio.CancelledError("Agent run owner unavailable")
             persisted_id = await _persist_assistant_message(
                 db,
                 thread_id=thread_id,
@@ -2561,6 +2582,14 @@ async def _invoke_graph_with_cancellation_monitor(
     async def cancellation_requested() -> bool:
         try:
             async with AsyncSessionLocal() as cancellation_db:
+                try:
+                    actor_live = await is_live_agent_actor(
+                        cancellation_db, current_user.id
+                    )
+                except Exception as exc:
+                    raise AgentActorStateUnavailable from exc
+                if not actor_live:
+                    return True
                 return await is_run_cancellation_requested(
                     cancellation_db,
                     job_id,
@@ -2590,6 +2619,10 @@ async def _invoke_graph_with_cancellation_monitor(
             try:
                 requested = await cancellation_requested()
             except asyncio.CancelledError:
+                raise
+            except AgentActorStateUnavailable:
+                # A missing account check cannot authorize further graph
+                # steps, even while the Stop-marker reader may retry.
                 raise
             except Exception:
                 # Already logged by cancellation_requested(). The strict
@@ -2654,12 +2687,14 @@ async def _run_agent_graph(
     client_message_id = getattr(latest_user_message, "client_message_id", None)
 
     async with AsyncSessionLocal() as db:
+        resolved_thread_id: Optional[str] = None
         try:
+            if not await is_live_agent_actor(db, current_user.id):
+                raise asyncio.CancelledError("Agent run owner unavailable")
             # Persist the user turn BEFORE the LLM call so a graph failure or
             # client cancellation still leaves the user row durable. The
             # assistant row continues to be written after the graph
             # finishes — Task 4 of docs/plans/2026-05-13-agent-persist-perf.md.
-            resolved_thread_id: Optional[str] = None
             thread_obj = None
             tombstones = TombstoneReport()
             # Any resolution failure (access loss or a DB error during the
@@ -2676,7 +2711,11 @@ async def _run_agent_graph(
                 # Retry-once + observable-on-failure so a swallowed persist
                 # can't silently diverge the two stores (audit D3 / P2.6).
                 await _persist_user_message_guarded(
-                    db, current_user, request, tombstoned_out=tombstones
+                    db,
+                    current_user,
+                    request,
+                    tombstoned_out=tombstones,
+                    require_live_actor=True,
                 )
 
             # Configure LangSmith tracing if available
@@ -2942,6 +2981,7 @@ async def _run_agent_graph(
                     )
                     persisted_assistant_id = await _persist_assistant_message_safe(
                         thread_id=thread_id,
+                        user_id=current_user.id,
                         content=assistant_content,
                         model_name=request.model,
                         tool_executions_out=tool_executions_out,
@@ -3115,6 +3155,8 @@ async def _resume_agent_graph(
             if not owns_approval or run_status != JobStatus.RUNNING.value:
                 return
             confirmation_claim_owned = True
+            if not await is_live_agent_actor(db, current_user.id):
+                raise asyncio.CancelledError("Agent run owner unavailable")
             # L1 first, then Redis: in Celery dispatch mode (or behind a
             # multi-replica API) the pod resuming the confirm may not be the
             # pod that dispatched, so the request payload only exists in
@@ -3438,6 +3480,7 @@ async def _resume_agent_graph(
                         )
                         persisted_assistant_id = await _persist_assistant_message_safe(
                             thread_id=thread_id,
+                            user_id=current_user.id,
                             content=assistant_content,
                             model_name=original_request.model,
                             tool_executions_out=tool_executions_out,

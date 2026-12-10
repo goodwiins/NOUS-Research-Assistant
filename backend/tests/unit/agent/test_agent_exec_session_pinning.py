@@ -44,6 +44,10 @@ def _allow_durable_thread_access(monkeypatch: pytest.MonkeyPatch) -> None:
         editable_thread_getter(),
     )
     stub_durable_status_projection(monkeypatch)
+    monkeypatch.setattr(
+        "src.services.agent.agent_execution_service.is_live_agent_actor",
+        AsyncMock(return_value=True),
+    )
 
 
 def _make_mock_user(user_id: str = "user-pinning-test") -> Mock:
