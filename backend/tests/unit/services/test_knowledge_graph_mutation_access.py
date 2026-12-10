@@ -181,6 +181,21 @@ def test_empty_update_cannot_return_an_unauthorized_entity(
     assert "SET " not in query
 
 
+def test_merge_preflight_keeps_existing_org_stamp_requirement(
+    graph_session: tuple[KnowledgeGraphService, MagicMock],
+) -> None:
+    service, session = graph_session
+    session.run.return_value.single.side_effect = [{"permitted": 0}, {"permitted": 1}]
+
+    assert not service.can_mutate_entity("legacy-null-org", "org", ["owned"])
+    assert service.can_mutate_entity("curated-org-node", "org", None)
+
+    first_query, first_params = session.run.call_args_list[0].args
+    assert "e.organization_id = $organization_id" in first_query
+    assert "e.organization_id IS NULL" not in first_query
+    assert first_params["editable_document_ids"] == ["owned"]
+
+
 def test_single_entity_upsert_rejects_existing_coworker_node(
     graph_session: tuple[KnowledgeGraphService, MagicMock],
 ) -> None:
