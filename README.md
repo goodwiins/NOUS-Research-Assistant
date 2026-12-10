@@ -80,11 +80,11 @@ flowchart TD
 | --- | --- |
 | Web | Next.js, React, TypeScript, Tailwind, Zustand, TanStack Query; chat, documents, projects, and citations. |
 | API and agents | FastAPI, Pydantic, LangGraph; request validation, tool routing, approvals, streaming, and checkpoints. |
-| Retrieval | PostgreSQL full-text search, an optional DigitalOcean Knowledge Base integration (off in the current dev deployment), graph services, and configurable reranking. |
+| Retrieval | Knowledge-base reads through the shared AWS Bedrock knowledge base with PostgreSQL search as the fallback, a dormant DigitalOcean Knowledge Base backend (off in the current dev deployment), graph services, and configurable reranking. |
 | Data and processing | PostgreSQL, Neo4j, Redis, Celery, and configurable object storage. |
 | Operations | Docker Compose, Kubernetes / Helm, Terraform, GitHub Actions, structured logs, and tracing integrations. |
 
-**Retrieval configuration matters.** The [operational notes](docs/engineering/gotchas.md) document the migration away from Qdrant and the dev deployment using PostgreSQL full-text retrieval with DigitalOcean KB disabled (`DO_KB_ENABLED=false` in `infrastructure/helm/knowledge-graph-analytics/values-aws.yaml`). Vector retrieval and reranking should be described according to the enabled configuration, rather than assumed to run on every query.
+**Retrieval configuration matters.** The [operational notes](docs/engineering/gotchas.md) document the migration away from Qdrant and the dev deployment, where knowledge-base reads go to the shared Bedrock knowledge base (`BEDROCK_KB_ID`) with PostgreSQL search as the fallback, and the DigitalOcean KB backend is off and kept dormant (`DO_KB_ENABLED=false` in `infrastructure/helm/knowledge-graph-analytics/values-aws.yaml`). Vector retrieval and reranking should be described according to the enabled configuration, rather than assumed to run on every query.
 
 ### Engineering decisions
 
