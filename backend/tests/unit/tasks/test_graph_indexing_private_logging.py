@@ -35,3 +35,26 @@ def test_graph_indexing_failure_omits_private_entity_text(
     assert private_name not in str(exc.value)
     assert exc.value.__suppress_context__ is True
     job.fail_job.assert_called_once_with("Graph indexing failed")
+
+
+def test_processing_task_failure_logs_omit_private_exception_text(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    private_name = "private-entity-marker"
+    db = MagicMock()
+    monkeypatch.setattr(pt, "SessionLocal", lambda: db)
+    monkeypatch.setattr(
+        pt,
+        "end_processing_job",
+        MagicMock(side_effect=RuntimeError(private_name)),
+    )
+
+    with caplog.at_level(logging.ERROR, logger=pt.logger.name):
+        pt.ProcessingTask().on_failure(
+            RuntimeError(private_name), "task-1", ("job-1",), {}, None
+        )
+
+    assert private_name not in caplog.text
+    assert "Task task-1 failed (RuntimeError)" in caplog.text
+    assert "Failed to update job status (RuntimeError)" in caplog.text
+    db.close.assert_called_once()

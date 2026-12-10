@@ -382,7 +382,7 @@ class ProcessingTask(Task):
 
     def on_failure(self, exc, task_id, args, kwargs, einfo):
         """Handle task failure"""
-        logger.error(f"Task {task_id} failed: {str(exc)}")
+        logger.error("Task %s failed (%s)", task_id, type(exc).__name__)
 
         # Update job status if this is a processing job
         if args and len(args) > 0:
@@ -410,7 +410,7 @@ class ProcessingTask(Task):
                         task_id,
                     )
             except Exception as e:
-                logger.error(f"Failed to update job status: {str(e)}")
+                logger.error("Failed to update job status (%s)", type(e).__name__)
             finally:
                 db.close()
 
