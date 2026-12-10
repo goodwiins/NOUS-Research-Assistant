@@ -92,6 +92,7 @@ def _isolated_import_stubs():
 def _mock_user():
     user = Mock()
     user.id = uuid4()
+    user.organization_id = None
     return user
 
 
@@ -1337,6 +1338,17 @@ def _import_tools_impl():
 
 
 class TestToolExecuteCode:
+    @pytest.fixture(autouse=True)
+    def _authorized_thread(self, monkeypatch):
+        # These presentation/budget tests use synthetic thread IDs. The
+        # canonical database grant is exercised in test_code_sandbox_access.
+        _import_tools_impl()
+        from src.services.agent import code_sandbox_access
+
+        monkeypatch.setattr(
+            code_sandbox_access, "_has_live_access", AsyncMock(return_value=True)
+        )
+
     async def test_requires_authenticated_user(self):
         tools_impl = _import_tools_impl()
         result = await tools_impl._tool_execute_code(
@@ -1450,8 +1462,10 @@ class TestToolExecuteCode:
                 current_user=_mock_user(),
             )
 
+        key = mock_mgr.execute.await_args.kwargs["thread_id"]
+        assert key.endswith(":thread:t-pkg")
         mock_mgr.install_packages.assert_awaited_once_with(
-            "t-pkg", ["rdkit"], timeout=AGENT_CELL_TIMEOUT_SECONDS
+            key, ["rdkit"], timeout=AGENT_CELL_TIMEOUT_SECONDS
         )
         # IN-2: package install and the cell share one budget per tool call.
         cell_timeout = mock_mgr.execute.await_args.kwargs["timeout"]
@@ -1746,10 +1760,7 @@ class TestToolExecuteCode:
             )
 
         call_kwargs = mock_mgr.execute.call_args
-        assert (
-            call_kwargs[1].get("thread_id") == "my-thread-id"
-            or call_kwargs[0][0] == "my-thread-id"
-        )
+        assert call_kwargs[1]["thread_id"].endswith(":thread:my-thread-id")
 
     async def test_nonzero_exit_without_structured_error_sets_stderr_as_error(self):
         """Regression: non-zero exit with error=None used to return NO "error"
