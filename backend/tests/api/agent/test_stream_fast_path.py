@@ -15,7 +15,10 @@ pytestmark = pytest.mark.integration
 
 def _fake_session() -> SimpleNamespace:
     return SimpleNamespace(
-        close=AsyncMock(), rollback=AsyncMock(), scalar=AsyncMock(return_value=0)
+        close=AsyncMock(),
+        commit=AsyncMock(),
+        rollback=AsyncMock(),
+        scalar=AsyncMock(return_value=0),
     )
 
 
