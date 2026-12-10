@@ -798,9 +798,9 @@ class FileService:
                     )
                 except Exception as cleanup_error:
                     logger.warning(
-                        "upload rollback: orphaned storage object %s (recoverable "
-                        "by a later sweep)",
-                        storage_path or obj_file_path,
+                        "upload rollback: orphaned storage object for document %s "
+                        "(recoverable by a later sweep)",
+                        document_id,
                         extra={"error_type": type(cleanup_error).__name__},
                     )
             if isinstance(
