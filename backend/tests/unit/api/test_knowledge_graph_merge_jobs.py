@@ -28,7 +28,11 @@ def _override_dependencies(test_app, mock_user, mock_sync_db):
     test_app.dependency_overrides[get_current_user] = override_get_current_user
     test_app.dependency_overrides[get_db_sync] = override_get_db_sync
     try:
-        yield
+        with patch(
+            "src.api.search.knowledge_graph.knowledge_graph_service.can_mutate_entity",
+            return_value=True,
+        ):
+            yield
     finally:
         test_app.dependency_overrides.pop(get_current_user, None)
         test_app.dependency_overrides.pop(get_db_sync, None)
@@ -200,4 +204,34 @@ def test_create_merge_job_rejects_orgless_caller(
     response = test_client.post("/api/v1/knowledge-graph/merge-jobs", json=payload)
 
     assert response.status_code == 403
+    mock_apply_async.assert_not_called()
+
+
+@patch("src.api.search.knowledge_graph.kg_merge_entities_job.apply_async")
+@patch("src.api.search.knowledge_graph.knowledge_graph_service.can_mutate_entity")
+@patch("src.api.search.knowledge_graph.knowledge_graph_service.get_entity")
+def test_merge_job_rejects_uneditable_shared_participant_before_publish(
+    mock_get_entity, mock_can_mutate, mock_apply_async, test_client, mock_sync_db
+):
+    mock_get_entity.return_value = MagicMock(source_document_id="owned")
+    mock_can_mutate.return_value = False
+    _set_doc_query_results(mock_sync_db, ["owned"])
+
+    response = test_client.post(
+        "/api/v1/knowledge-graph/merge-jobs",
+        json={
+            "groups": [
+                {
+                    "suggested_primary": "primary",
+                    "entities": [
+                        {"id": "primary", "name": "P"},
+                        {"id": "duplicate", "name": "D"},
+                    ],
+                }
+            ]
+        },
+    )
+
+    assert response.status_code == 403
+    mock_can_mutate.assert_called()
     mock_apply_async.assert_not_called()

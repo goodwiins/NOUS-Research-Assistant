@@ -23,6 +23,7 @@ from src.models.graph import (
     CreateEntityRequest,
     CreateRelationshipRequest,
 )
+from src.models.user import UserRole
 
 pytestmark = pytest.mark.unit
 
@@ -31,7 +32,13 @@ FOREIGN_DOC = "22222222-2222-2222-2222-222222222222"
 
 
 def _caller(org: Optional[str] = "org-A") -> SimpleNamespace:
-    return SimpleNamespace(id="u1", organization_id=org)
+    return SimpleNamespace(
+        id="u1",
+        organization_id=org,
+        is_active=True,
+        is_deleted=False,
+        role=UserRole.ADMIN,
+    )
 
 
 def _entity(source_document_id: Optional[str]) -> CreateEntityRequest:
@@ -56,11 +63,11 @@ def service_calls(monkeypatch: pytest.MonkeyPatch) -> Dict[str, List[Any]]:
     calls: Dict[str, List[Any]] = {"batch": [], "relationship": []}
     monkeypatch.setattr(kg, "_get_org_document_ids", lambda db, org: [OWN_DOC])
 
-    def fake_batch(req: Any, source_document_ids: Any = None) -> SimpleNamespace:
+    def fake_batch(req: Any, **kwargs: Any) -> SimpleNamespace:
         calls["batch"].append(req)
         return SimpleNamespace()
 
-    def fake_relationship(req: Any, source_document_ids: Any = None) -> Any:
+    def fake_relationship(req: Any, **kwargs: Any) -> Any:
         calls["relationship"].append(req)
         return SimpleNamespace()
 
@@ -97,7 +104,7 @@ def test_batch_rejects_relationship_with_foreign_document(
     assert service_calls["batch"] == []
 
 
-def test_batch_accepts_own_and_missing_documents(
+def test_admin_batch_accepts_own_and_missing_documents(
     service_calls: Dict[str, List[Any]],
 ) -> None:
     request = BatchEntityRequest(

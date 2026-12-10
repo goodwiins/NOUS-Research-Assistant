@@ -13,6 +13,16 @@ from src.tasks import processing_tasks as pt
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def _authorized_graph_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep fanout tests focused on jobs submitted for editable documents."""
+    monkeypatch.setattr(
+        pt,
+        "_job_editable_graph_document_ids",
+        lambda _db, job: list(job.parameters.get("document_ids", [])),
+    )
+
+
 def test_multi_document_job_dispatches_one_task_per_document(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -294,7 +304,7 @@ def _document_job(
         job_query.filter.return_value.first.return_value = job
         doc_query = MagicMock()
 
-        def document_filter(condition: Any) -> MagicMock:
+        def document_filter(condition: Any, *_scope: Any) -> MagicMock:
             doc_query.filter.return_value.first.return_value = documents.get(
                 condition.right.value
             )
