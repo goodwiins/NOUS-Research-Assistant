@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator
@@ -174,3 +175,116 @@ async def test_dry_run_caps_deletion_confirmation_without_changing_state(
     assert result["budget_exhausted"] is True
     assert fetch.await_count == MAX_APPLIED_CHANGES_PER_SCAN
     assert tracker._org_state(ORG) == before
+
+
+@pytest.mark.asyncio
+async def test_failed_new_ingests_do_not_starve_later_updates(
+    tracker: ArXivChangeTracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tracker.detect_changes([_paper("u0"), _paper("u1")], ORG)
+    papers = [_paper(f"n{i}") for i in range(10)] + [
+        _paper("u0", title="Revised u0"),
+        _paper("u1", title="Revised u1"),
+    ]
+    by_id = {paper["id"]: paper for paper in papers}
+
+    class FakeArxiv:
+        async def __aenter__(self) -> "FakeArxiv":
+            return self
+
+        async def __aexit__(self, *_args: Any) -> None:
+            return None
+
+        async def search_papers(self, **_kwargs: Any) -> list[dict[str, Any]]:
+            return papers
+
+    @asynccontextmanager
+    async def fake_session() -> AsyncIterator[MagicMock]:
+        yield MagicMock()
+
+    update = AsyncMock()
+    monkeypatch.setattr(tracker_module, "ArXivIngestionService", FakeArxiv)
+    monkeypatch.setattr(tracker_module, "get_async_session", fake_session)
+    monkeypatch.setattr(
+        tracker, "_fetch_paper_details", AsyncMock(side_effect=by_id.get)
+    )
+    monkeypatch.setattr(
+        tracker,
+        "_ingest_new_paper",
+        AsyncMock(side_effect=RuntimeError("ingest failed")),
+    )
+    monkeypatch.setattr(tracker, "_update_existing_paper", update)
+    monkeypatch.setattr(tracker, "_update_knowledge_graph", AsyncMock())
+
+    first = await tracker.track_category_changes(
+        ["cs.AI"], organization_id=ORG, update_db=True
+    )
+    assert json.loads(tracker.state_file.read_text())["__scan_cursors__"][ORG] == 10
+    second = await tracker.track_category_changes(
+        ["cs.AI"], organization_id=ORG, update_db=True
+    )
+
+    assert first["summary"]["updated"] == 0
+    assert second["summary"]["updated"] == 2
+    assert update.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_failed_apply_preserves_another_workers_scan_cursor(
+    tracker: ArXivChangeTracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shared: dict[str, Any] = {}
+
+    def get_shared(_tracker: ArXivChangeTracker) -> dict[str, Any] | None:
+        return copy.deepcopy(shared) if shared else None
+
+    def set_shared(active: ArXivChangeTracker) -> None:
+        shared.clear()
+        shared.update(copy.deepcopy(active.state))
+
+    monkeypatch.setattr(ArXivChangeTracker, "_redis_get_state", get_shared)
+    monkeypatch.setattr(ArXivChangeTracker, "_redis_set_state", set_shared)
+    other_worker = ArXivChangeTracker()
+
+    first = tracker.detect_changes(
+        [_paper(f"a{i}") for i in range(12)],
+        ORG,
+        max_changes=MAX_APPLIED_CHANGES_PER_SCAN,
+        scan_truncated=True,
+    )
+    assert shared["__scan_cursors__"][ORG] == 10
+    other_worker.detect_changes(
+        [_paper(f"b{i}") for i in range(12)],
+        ORG,
+        max_changes=MAX_APPLIED_CHANGES_PER_SCAN,
+        scan_truncated=True,
+    )
+    assert shared["__scan_cursors__"][ORG] == 8
+
+    @asynccontextmanager
+    async def fake_session() -> AsyncIterator[MagicMock]:
+        yield MagicMock()
+
+    monkeypatch.setattr(tracker_module, "get_async_session", fake_session)
+    monkeypatch.setattr(tracker, "_fetch_paper_details", AsyncMock(return_value=None))
+    summary = await tracker.apply_changes(first, ORG, update_kg=False)
+
+    assert summary["errors"] == MAX_APPLIED_CHANGES_PER_SCAN
+    assert shared["__scan_cursors__"][ORG] == 8
+    assert "b10" in shared["__orgs__"][ORG]
+    assert "a0" not in shared["__orgs__"][ORG]
+
+    # Manual paper tracking and cleanup must also merge against the latest
+    # shared state instead of restoring this worker's older cursor snapshot.
+    tracker.state = {}
+    tracker.record_paper_state(_paper("manual"), ORG)
+    assert shared["__scan_cursors__"][ORG] == 8
+    assert "b10" in shared["__orgs__"][ORG]
+    shared["__orgs__"][ORG]["manual"]["last_seen"] = (
+        datetime.now(timezone.utc) - timedelta(days=100)
+    ).isoformat()
+    tracker.state = {}
+    assert await tracker.cleanup_old_state(ORG, days=90) == 1
+    assert shared["__scan_cursors__"][ORG] == 8
+    assert "b10" in shared["__orgs__"][ORG]
+    assert "manual" not in shared["__orgs__"][ORG]

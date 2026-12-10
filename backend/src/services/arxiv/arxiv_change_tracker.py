@@ -245,6 +245,23 @@ class ArXivChangeTracker:
         with self._state_update_lock():
             self._save_state_unlocked()
 
+    def record_paper_state(self, paper: Dict[str, Any], organization_id: Any) -> None:
+        """Record a manually ingested paper without overwriting another scan."""
+        with self._state_update_lock():
+            shared = self._redis_get_state()
+            if isinstance(shared, dict):
+                self.state = shared
+            self._org_state(organization_id)[paper["id"]] = {
+                "hash": self.compute_paper_hash(paper),
+                "last_seen": datetime.utcnow().isoformat(),
+                "paper_metadata": {
+                    "title": paper.get("title", ""),
+                    "authors": paper.get("authors", [])[:5],
+                    "primary_category": paper.get("primary_category"),
+                },
+            }
+            self._save_state_unlocked()
+
     def compute_paper_hash(self, paper: Dict[str, Any]) -> str:
         """Compute hash of paper metadata to detect changes"""
         # Fields to include in hash (exclude dynamic fields like last_updated)
@@ -310,18 +327,29 @@ class ArXivChangeTracker:
                 window_start=window_start,
             )
             if max_changes is not None and len(changes) > max_changes:
+                # Rotate the candidate window across scans. A persistently
+                # failing new-paper ingest must not keep later updates and
+                # deletions behind the cap forever.
+                cursors = self.state.get("__scan_cursors__")
+                if not isinstance(cursors, dict):
+                    cursors = {}
+                    self.state["__scan_cursors__"] = cursors
+                cursor = cursors.get(str(organization_id), 0)
+                start = cursor % len(changes) if isinstance(cursor, int) else 0
+                ordered = changes[start:] + changes[:start]
                 # Detection stamps the new hashes before apply_changes runs.
                 # Restore deferred records while the same state lock is held;
                 # otherwise the next scan would mistake unprocessed papers for
                 # successfully ingested ones.
-                for change in changes[max_changes:]:
+                for change in ordered[max_changes:]:
                     self._revert_change_state(organization_id, change)
                 logger.info(
                     "Deferred %s arXiv changes beyond per-scan budget of %s",
                     len(changes) - max_changes,
                     max_changes,
                 )
-                changes = changes[:max_changes]
+                cursors[str(organization_id)] = (start + max_changes) % len(changes)
+                changes = ordered[:max_changes]
             # Persist the read/modify/write as one locked operation. apply_changes
             # may later revert failed records and save the corrected state.
             self._save_state_unlocked()
@@ -511,7 +539,7 @@ class ArXivChangeTracker:
 
         for paper_id in sorted(stored_ids & current_ids):
             org_state[paper_id].pop("miss_count", None)
-        for paper_id in stored_ids - current_ids:
+        for paper_id in sorted(stored_ids - current_ids):
             data = org_state[paper_id]
             if "deleted" in data:
                 # Already deleted, skip
@@ -583,6 +611,7 @@ class ArXivChangeTracker:
             Summary of applied changes
         """
         summary = {"new": 0, "updated": 0, "deleted": 0, "errors": 0}
+        failed_changes: List[ChangeRecord] = []
 
         async with get_async_session() as db:
             for change in changes:
@@ -598,7 +627,7 @@ class ArXivChangeTracker:
                             logger.info(f"Added new paper: {change.paper_id}")
                         else:
                             summary["errors"] += 1
-                            self._revert_change_state(organization_id, change)
+                            failed_changes.append(change)
 
                     elif change.change_type == "updated":
                         # Handle updated paper
@@ -617,7 +646,7 @@ class ArXivChangeTracker:
                             )
                         else:
                             summary["errors"] += 1
-                            self._revert_change_state(organization_id, change)
+                            failed_changes.append(change)
 
                     elif change.change_type == "deleted":
                         # Handle deleted paper
@@ -629,11 +658,34 @@ class ArXivChangeTracker:
 
                 except Exception as e:
                     summary["errors"] += 1
-                    self._revert_change_state(organization_id, change)
+                    failed_changes.append(change)
                     logger.error(f"Error applying change for {change.paper_id}: {e}")
 
-        # Save updated state
-        self.save_state()
+        # Detection already saved successful changes. Merge only failed-paper
+        # corrections into the latest shared state so another worker's scan
+        # cursor and paper updates are not overwritten by this older snapshot.
+        if failed_changes:
+            with self._state_update_lock():
+                shared = self._redis_get_state()
+                if isinstance(shared, dict):
+                    self.state = shared
+                org_state = self.state.get("__orgs__", {}).get(str(organization_id), {})
+                corrected = False
+                for change in failed_changes:
+                    current = org_state.get(change.paper_id)
+                    if not isinstance(current, dict):
+                        continue
+                    expected_hash = (
+                        change.old_hash
+                        if change.change_type == "deleted"
+                        else change.new_hash
+                    )
+                    if current.get("hash") != expected_hash:
+                        continue
+                    self._revert_change_state(organization_id, change)
+                    corrected = True
+                if corrected:
+                    self._save_state_unlocked()
 
         return summary
 
@@ -1075,22 +1127,26 @@ class ArXivChangeTracker:
         scoped to a single organization."""
         cutoff = datetime.now(timezone.utc) - timedelta(days=days)
 
-        org_state = self._org_state(organization_id)
-        to_remove = []
-        for paper_id, data in org_state.items():
-            last_seen = datetime.fromisoformat(data["last_seen"])
-            # Convert last_seen to timezone-aware if it's naive
-            if last_seen.tzinfo is None:
-                last_seen = last_seen.replace(tzinfo=timezone.utc)
-            if last_seen < cutoff and not data.get("deleted"):
-                to_remove.append(paper_id)
+        with self._state_update_lock():
+            shared = self._redis_get_state()
+            if isinstance(shared, dict):
+                self.state = shared
+            org_state = self._org_state(organization_id)
+            to_remove = []
+            for paper_id, data in org_state.items():
+                last_seen = datetime.fromisoformat(data["last_seen"])
+                # Convert last_seen to timezone-aware if it's naive
+                if last_seen.tzinfo is None:
+                    last_seen = last_seen.replace(tzinfo=timezone.utc)
+                if last_seen < cutoff and not data.get("deleted"):
+                    to_remove.append(paper_id)
 
-        for paper_id in to_remove:
-            del org_state[paper_id]
-            logger.info(f"Removed stale state for {paper_id}")
+            for paper_id in to_remove:
+                del org_state[paper_id]
+                logger.info(f"Removed stale state for {paper_id}")
 
-        if to_remove:
-            self.save_state()
+            if to_remove:
+                self._save_state_unlocked()
 
         return len(to_remove)
 

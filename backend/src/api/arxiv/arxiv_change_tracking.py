@@ -355,18 +355,8 @@ async def force_sync_paper(
                 paper, organization_id, user_id, update_kg=True
             )
 
-        # Update org-partitioned tracking state
-        org_state = change_tracker._org_state(organization_id)
-        org_state[paper_id] = {
-            "hash": change_tracker.compute_paper_hash(paper),
-            "last_seen": datetime.utcnow().isoformat(),
-            "paper_metadata": {
-                "title": paper.get("title", ""),
-                "authors": paper.get("authors", [])[:5],
-                "primary_category": paper.get("primary_category"),
-            },
-        }
-        change_tracker.save_state()
+        # Merge this paper into the latest shared state after durable ingest.
+        change_tracker.record_paper_state(paper, organization_id)
 
         return {
             "status": "success",
