@@ -357,9 +357,8 @@ async def get_session_analysis(
 
         # Within the caller's org, a non-admin may only read their own session.
         if (
-            analysis.user_id
+            current_user.role.value != "admin"
             and str(current_user.id) != analysis.user_id
-            and current_user.role.value not in ["admin"]
         ):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
 

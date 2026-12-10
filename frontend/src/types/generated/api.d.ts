@@ -765,7 +765,7 @@ export interface paths {
         };
         /**
          * Get Search Performance Metrics
-         * @description Get search performance metrics
+         * @description Get search aggregates; include raw top queries only for analytics roles.
          */
         get: operations["get_search_performance_metrics_api_v1_analytics_performance_search_performance_get"];
         put?: never;
@@ -27236,6 +27236,13 @@ export interface operations {
                 content: {
                     "application/json": unknown;
                 };
+            };
+            /** @description Analytics role required for top query widgets */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
