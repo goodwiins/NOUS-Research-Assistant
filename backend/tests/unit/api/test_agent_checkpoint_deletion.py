@@ -25,7 +25,7 @@ class _RealState(TypedDict):
 
 class _Graph:
     def __init__(self, messages: list[Any]) -> None:
-        self.state = {
+        self.state: dict[str, Any] = {
             "messages": list(messages),
             "tool_executions": [{"id": "completed-tool", "result": "kept"}],
             "pending_confirmation": {"operation": "unrelated"},
@@ -64,7 +64,7 @@ class _DB:
 
 def _setup(monkeypatch: pytest.MonkeyPatch, db: _DB, live_rows: list[Any]) -> None:
     class _Session:
-        async def __aenter__(self) -> _DB:
+        async def __aenter__(self) -> Any:
             return db
 
         async def __aexit__(self, *_args: Any) -> bool:
@@ -81,7 +81,7 @@ def _setup(monkeypatch: pytest.MonkeyPatch, db: _DB, live_rows: list[Any]) -> No
 async def test_populated_checkpoint_removes_deleted_content_before_next_turn(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db = _DB()
+    db: Any = _DB()
     thread_id = str(uuid4())
     user = SimpleNamespace(id=uuid4(), organization_id=uuid4())
     live_rows = [HumanMessage(content=f"live-{i}", id=f"live-{i}") for i in range(41)]
@@ -169,11 +169,11 @@ async def test_real_graph_keeps_reconciliation_marker_through_later_turn(
     builder.add_node("memory_save_node", lambda _state: {})
     builder.add_edge(START, "memory_save_node")
     builder.add_edge("memory_save_node", END)
-    graph = builder.compile(checkpointer=MemorySaver())
+    graph: Any = builder.compile(checkpointer=MemorySaver())
     thread_id = str(uuid4())
-    config = {"configurable": {"thread_id": thread_id}}
+    config: Any = {"configurable": {"thread_id": thread_id}}
     user = SimpleNamespace(id=uuid4(), organization_id=uuid4())
-    db = _DB()
+    db: Any = _DB()
     _setup(monkeypatch, db, [HumanMessage(content="surviving", id="live")])
 
     await graph.ainvoke(
@@ -215,7 +215,7 @@ async def test_real_graph_keeps_reconciliation_marker_through_later_turn(
 async def test_failed_reconciliation_stops_turn_and_retries_later(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db = _DB()
+    db: Any = _DB()
     db.deleted = True
     live_rows = [HumanMessage(content="kept", id="kept")]
     _setup(monkeypatch, db, live_rows)
@@ -248,7 +248,7 @@ async def test_failed_reconciliation_stops_turn_and_retries_later(
 async def test_deleted_last_message_with_empty_checkpoint_is_safe(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db = _DB()
+    db: Any = _DB()
     db.deleted = True
     _setup(monkeypatch, db, [])
     graph = _Graph([])
@@ -265,7 +265,7 @@ async def test_deleted_last_message_with_empty_checkpoint_is_safe(
 async def test_confirmation_requires_current_deletion_count_after_reconciliation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db = _DB()
+    db: Any = _DB()
     db.deleted = True
     _setup(monkeypatch, db, [HumanMessage(content="live", id="live")])
     graph = _Graph([HumanMessage(content="old", id="old")])
@@ -299,7 +299,7 @@ async def test_confirmation_requires_current_deletion_count_after_reconciliation
 async def test_deletion_during_seed_read_retries_before_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db = _DB()
+    db: Any = _DB()
     counts = iter([1, 2, 2])
 
     async def _count(_query: Any) -> int:
@@ -310,7 +310,7 @@ async def test_deletion_during_seed_read_retries_before_model(
     seed_reads = 0
 
     class _Session:
-        async def __aenter__(self) -> _DB:
+        async def __aenter__(self) -> Any:
             return db
 
         async def __aexit__(self, *_args: Any) -> bool:
@@ -339,7 +339,7 @@ async def test_deletion_during_seed_read_retries_before_model(
 async def test_continuous_deletions_fail_closed_after_bounded_retries(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db = _DB()
+    db: Any = _DB()
     counts = iter([1, 2, 3, 4])
 
     async def _count(_query: Any) -> int:
@@ -383,10 +383,10 @@ async def test_committed_message_delete_repairs_populated_checkpoint(
     await db.commit()
     graph = _Graph(
         [
-            HumanMessage(content=history.message.content, id="old-client-id"),
+            HumanMessage(content=str(history.message.content), id="old-client-id"),
             AIMessage(content="model generated reply", id="model-generated-id"),
             HumanMessage(
-                content=surviving.content, id=str(surviving.client_message_id)
+                content=str(surviving.content), id=str(surviving.client_message_id)
             ),
         ]
     )

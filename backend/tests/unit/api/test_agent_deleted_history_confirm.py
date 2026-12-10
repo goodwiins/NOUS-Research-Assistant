@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -16,6 +17,7 @@ from src.api.agent.execute import (
     ConfirmationRequest,
     confirm_agent_action,
 )
+from src.models.user import User
 from src.services.agent import agent_execution_service as aes
 from src.shared.enums import JobStatus
 
@@ -26,7 +28,7 @@ pytestmark = pytest.mark.asyncio
 async def test_job_confirm_checks_history_before_claim(
     history_current: bool,
 ) -> None:
-    user = SimpleNamespace(id=uuid4(), organization_id=uuid4())
+    user = cast(User, SimpleNamespace(id=uuid4(), organization_id=uuid4()))
     thread_id = str(uuid4())
     job_id = str(uuid4())
     job = {
@@ -89,7 +91,7 @@ async def test_job_confirm_checks_history_before_claim(
 
 async def test_background_resume_stops_if_deletion_commits_after_route_check() -> None:
     """The route may pass, then deletion wins before the claimed task runs."""
-    user = SimpleNamespace(id=uuid4(), organization_id=uuid4())
+    user = cast(User, SimpleNamespace(id=uuid4(), organization_id=uuid4()))
     thread_id = str(uuid4())
     job_id = str(uuid4())
     request = AgentExecuteRequest(
@@ -150,6 +152,7 @@ async def test_background_resume_stops_if_deletion_commits_after_route_check() -
 
     history_check.assert_awaited_once_with(db, thread_id, snapshot)
     publish.assert_awaited_once()
+    assert publish.await_args is not None
     assert publish.await_args.args[1] == {
         "status": JobStatus.FAILED,
         "error": aes.CONFIRM_HISTORY_CHANGED_MESSAGE,
@@ -161,7 +164,7 @@ async def test_background_resume_stops_if_deletion_commits_after_route_check() -
 
 async def test_stream_confirm_refuses_deleted_history_before_claim() -> None:
     thread_id = str(uuid4())
-    user = SimpleNamespace(id=uuid4(), organization_id=uuid4())
+    user = cast(User, SimpleNamespace(id=uuid4(), organization_id=uuid4()))
     snapshot = SimpleNamespace(
         values={
             "user_id": str(user.id),
@@ -221,7 +224,7 @@ async def test_stream_confirm_releases_claim_if_deletion_wins_after_first_check(
     None
 ):
     thread_id = str(uuid4())
-    user = SimpleNamespace(id=uuid4(), organization_id=uuid4())
+    user = cast(User, SimpleNamespace(id=uuid4(), organization_id=uuid4()))
     snapshot = SimpleNamespace(
         values={
             "user_id": str(user.id),
