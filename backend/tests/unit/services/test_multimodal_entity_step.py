@@ -283,9 +283,9 @@ async def test_entity_failure_completes_the_document_with_a_warning(
     assert doc.get_metadata()["processing_partial"] is True
     assert doc.get_metadata()["processing_warnings"] == results["warnings"]
     assert job.status == JobStatus.COMPLETED
-    # Logged once, with the stack.
+    # Logged once without exception text or traceback.
     logged = [r for r in caplog.records if "Entity Extraction" in r.getMessage()]
-    assert len(logged) == 1 and logged[0].exc_info is not None
+    assert len(logged) == 1 and logged[0].exc_info is None
 
 
 @pytest.mark.asyncio
@@ -357,6 +357,81 @@ SECRET = "/opt/venv/bin/tesseract: libleptonica.so.5 missing at 10.0.3.7"
 
 async def _leaky(document: Any, job: Any) -> dict:
     raise RuntimeError(SECRET)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure_path", ["optional", "required", "finalize"])
+async def test_private_exception_text_stays_out_of_processing_logs(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    failure_path: str,
+) -> None:
+    private_name = "private-entity-marker"
+
+    async def _private_error(document: Any, job: Any) -> dict:
+        raise RuntimeError(private_name)
+
+    svc = _svc()
+    svc.processed_dir = tmp_path
+    broken = {
+        "Entity Extraction" if failure_path == "optional" else "Text Extraction": (
+            _private_error
+        )
+    }
+    _pipeline_with(
+        svc, monkeypatch, broken=broken if failure_path != "finalize" else {}
+    )
+    if failure_path == "finalize":
+        monkeypatch.setattr(svc, "update_document_with_results", _private_error)
+    doc, job = _real_doc(), ProcessingJob()
+
+    with caplog.at_level(logging.WARNING, logger=mps.logger.name):
+        await svc.process_document(doc, job)
+
+    assert private_name not in caplog.text
+    assert all(
+        record.exc_info is None
+        for record in caplog.records
+        if record.name == mps.logger.name
+    )
+
+
+def test_fail_job_exception_log_omits_private_content(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    private_name = "private-entity-marker"
+    job = MagicMock()
+    job.fail_job.side_effect = RuntimeError(private_name)
+
+    with caplog.at_level(logging.ERROR, logger=mps.logger.name):
+        assert mps._try_fail_job(job, "Document processing failed", "doc-1") is False
+
+    assert private_name not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_unrecorded_processing_failure_raises_safe_text(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    private_name = "private-entity-marker"
+
+    async def _private_error(document: Any, result: Any) -> None:
+        raise RuntimeError(private_name)
+
+    svc = _svc()
+    svc.processed_dir = tmp_path
+    _pipeline_with(svc, monkeypatch)
+    monkeypatch.setattr(svc, "update_document_with_results", _private_error)
+    monkeypatch.setattr(mps, "_try_fail_job", lambda *_args: False)
+
+    with pytest.raises(RuntimeError, match="^Document processing failed$") as exc:
+        await svc.process_document(_real_doc(), ProcessingJob())
+
+    assert private_name not in str(exc.value)
+    assert exc.value.__suppress_context__ is True
 
 
 @pytest.mark.asyncio

@@ -158,18 +158,18 @@ def _failed_run(errors: List[str], warnings: List[str]) -> Dict[str, Any]:
 
 
 def _try_fail_job(job: Any, error_msg: str, document_id: Any) -> bool:
-    """Mark ``job`` FAILED; on error, log it and return False (GOO-776).
+    """Mark ``job`` FAILED; on error, log a safe class and return False (GOO-776).
 
     The caller is already handling a failure: a ``fail_job`` exception must not
-    replace that original error, so the caller re-raises the original instead.
+    replace that original error. The caller raises a stable failure message.
     """
     try:
         job.fail_job(error_msg)
-    except Exception:
+    except Exception as fail_exc:
         logger.error(
-            "fail_job raised while recording the failure of document %s",
+            "fail_job raised while recording the failure of document %s (%s)",
             document_id,
-            exc_info=True,
+            type(fail_exc).__name__,
         )
         return False
     return True
@@ -296,12 +296,11 @@ class MultimodalProcessingService:
 
                 except Exception as e:
                     step.success = False
-                    step.error_message = str(e)
+                    step.error_message = f"{step.name} failed"
                     step.end_time = time.time()
 
-                    # Stable text only: these strings reach processing_error,
-                    # processing_warnings and the document API. The exception
-                    # detail goes to the log (exc_info), never to the client.
+                    # Exception messages and tracebacks can contain private
+                    # document text; keep both stored state and logs stable.
                     error_msg = f"Processing step '{step.name}' failed"
 
                     if not step.required:
@@ -312,7 +311,6 @@ class MultimodalProcessingService:
                             "Optional processing step '%s' failed for document %s",
                             step.name,
                             getattr(document, "id", "?"),
-                            exc_info=True,
                         )
                         processing_results["warnings"].append(f"{step.name} failed")
                         continue
@@ -321,7 +319,6 @@ class MultimodalProcessingService:
                         "Required processing step '%s' failed for document %s",
                         step.name,
                         getattr(document, "id", "?"),
-                        exc_info=True,
                     )
                     processing_results["errors"].append(error_msg)
 
@@ -347,7 +344,6 @@ class MultimodalProcessingService:
                                 "after required step '%s'; setting status directly",
                                 getattr(document, "id", "?"),
                                 step.name,
-                                exc_info=True,
                             )
                             document.processing_status = ProcessingStatus.FAILED
                             document.processing_error = error_msg
@@ -395,9 +391,16 @@ class MultimodalProcessingService:
             # so the FAILED state below can be written (GOO-743).
             try:
                 self.db.rollback()
-            except Exception:
-                logger.warning("rollback after a failed run failed", exc_info=True)
-            logger.exception("Document processing failed for document %s", document_id)
+            except Exception as rollback_exc:
+                logger.warning(
+                    "rollback after a failed run failed (%s)",
+                    type(rollback_exc).__name__,
+                )
+            logger.error(
+                "Document processing failed for document %s (%s)",
+                document_id,
+                type(exc).__name__,
+            )
 
             job_failed = _try_fail_job(job, error_msg, document_id)
             # End terminal: a document left in PROCESSING is never retried.
@@ -414,23 +417,25 @@ class MultimodalProcessingService:
                         processing_results["errors"], processing_results["warnings"]
                     ),
                 )
-            except Exception:
-                logger.warning("could not reset processing flags", exc_info=True)
+            except Exception as reset_exc:
+                logger.warning(
+                    "could not reset processing flags (%s)", type(reset_exc).__name__
+                )
             try:
                 self.db.commit()
-            except Exception:
+            except Exception as commit_exc:
                 logger.error(
-                    "could not record the failure of document %s",
+                    "could not record the failure of document %s (%s)",
                     document_id,
-                    exc_info=True,
+                    type(commit_exc).__name__,
                 )
                 self.db.rollback()
 
             if not job_failed:
                 # The job could not be marked FAILED, so the returned dict
-                # would be the only record of the failure: surface the real
+                # would be the only record of the failure: surface a stable
                 # error to the caller instead (GOO-776).
-                raise exc
+                raise RuntimeError(error_msg) from None
             return processing_results
 
     def get_processing_pipeline(

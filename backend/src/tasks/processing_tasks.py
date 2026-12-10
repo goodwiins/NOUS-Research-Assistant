@@ -985,9 +985,8 @@ def extract_entities(self, job_id: str):
         # Surface it instead of reporting unqualified success.
         if extraction_result.error:
             logger.warning(
-                "Entity extraction for document %s was partial: %s",
+                "Entity extraction for document %s was partial",
                 document.id,
-                extraction_result.error,
             )
 
         # Save entities
@@ -1050,13 +1049,15 @@ def extract_entities(self, job_id: str):
         }
 
     except Exception as e:
-        logger.error(f"Entity extraction failed for job {job_id}: {str(e)}")
+        logger.error(
+            "Entity extraction failed for job %s (%s)", job_id, type(e).__name__
+        )
         # Roll back a possibly-poisoned session before writing fail state.
         db.rollback()
         if job:
-            job.fail_job(str(e))
+            job.fail_job("Entity extraction failed")
             db.commit()
-        raise
+        raise RuntimeError("Entity extraction failed") from None
 
     finally:
         db.close()

@@ -254,7 +254,8 @@ async def test_an_unexpected_crash_fails_the_document_with_a_fixed_message(
     assert "from" not in doc.get_metadata()["processing_results"]
     assert job.status == JobStatus.FAILED
     svc.db.rollback.assert_called()  # the session may be the thing that broke
-    assert any(r.exc_info for r in caplog.records)
+    assert not any(r.exc_info for r in caplog.records)
+    assert SECRET not in caplog.text
     _assert_no_secret(doc.get_metadata(), job.error_message, doc.processing_error)
 
 
