@@ -124,8 +124,9 @@ once it has); **not covered** = no automated check yet.
 
 Document search, its suggestions and reindex are organization-scoped. Search
 analytics counts are organization-scoped; raw query text additionally requires
-the analyst, content-manager or admin role. Thread and message search follow workspace membership
-(owner, member or `is_public`), so A and C both see `b-pub` by design. Each
+the analyst, content-manager or admin role, or an allowlisted platform operator.
+Thread and message search follow workspace membership (owner, member or
+`is_public`), so A and C both see `b-pub` by design. Each
 leak check looks for the canary, its 8-hex tag (which survives suggestion
 normalization and `ts_headline` highlighting) and the row id. Only external
 services are stubbed, never an access predicate: the Neo4j entity search
