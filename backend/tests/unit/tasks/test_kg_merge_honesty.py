@@ -47,6 +47,12 @@ from src.services.knowledge_graph.knowledge_graph_service import KnowledgeGraphS
 from src.tasks import processing_tasks as pt
 
 
+@pytest.fixture(autouse=True)
+def _trusted_worker_actor(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Existing merge behavior tests use synthetic jobs without users."""
+    monkeypatch.setattr(pt, "_job_editable_graph_document_ids", lambda _db, _job: None)
+
+
 def test_merge_short_circuits_completed_job(monkeypatch: pytest.MonkeyPatch) -> None:
     job = MagicMock()
     job.status = JobStatus.COMPLETED
@@ -95,7 +101,9 @@ def test_failed_delete_counts_group_as_failed(monkeypatch: pytest.MonkeyPatch) -
     assert result["result"]["merged_groups"] == 0
     assert result["result"]["failed_groups"] == 1
     job.complete_job.assert_not_called()
-    kg.delete_entity.assert_called_once_with("dup-1", organization_id="org-1")
+    kg.delete_entity.assert_called_once_with(
+        "dup-1", organization_id="org-1", editable_document_ids=None
+    )
 
 
 def test_successful_delete_counts_group_as_merged(
@@ -400,7 +408,60 @@ def test_repeated_duplicate_id_in_group_merges_once(
 
     result = pt.kg_merge_entities_job.apply(args=("job-dupdup",)).result
 
-    kg.delete_entity.assert_called_once_with("dup-1", organization_id="org-1")
+    kg.delete_entity.assert_called_once_with(
+        "dup-1", organization_id="org-1", editable_document_ids=None
+    )
     job.fail_job.assert_not_called()
     assert result == {"status": "completed", "job_id": "job-dupdup"}
     assert captured == {"total_groups": 1, "merged_groups": 1, "failed_groups": 0}
+
+
+def test_merge_rechecks_all_participants_before_repointing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job = _job_with_groups(_two_groups()[:1])
+    db = MagicMock()
+    db.query.return_value.filter.return_value.first.side_effect = [job]
+    monkeypatch.setattr(pt, "SessionLocal", lambda: db)
+    monkeypatch.setattr(
+        pt, "_job_editable_graph_document_ids", lambda _db, _job: ["own-doc"]
+    )
+    kg = MagicMock()
+    kg.can_mutate_entity.side_effect = [True, False]
+    monkeypatch.setattr(pt, "knowledge_graph_service", kg)
+
+    result = pt.kg_merge_entities_job.apply(args=("job-denied",)).result
+
+    assert result["status"] == "failed"
+    assert result["result"]["merged_groups"] == 0
+    kg.get_relationships.assert_not_called()
+    kg.create_relationship.assert_not_called()
+    kg.delete_entity.assert_not_called()
+
+
+def test_merge_rejects_coworker_edge_before_repointing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job = _job_with_groups(_two_groups()[:1])
+    db = MagicMock()
+    db.query.return_value.filter.return_value.first.side_effect = [job]
+    monkeypatch.setattr(pt, "SessionLocal", lambda: db)
+    monkeypatch.setattr(
+        pt, "_job_editable_graph_document_ids", lambda _db, _job: ["owned"]
+    )
+    kg = MagicMock()
+    kg.can_mutate_entity.return_value = True
+    kg.get_relationships.return_value = [
+        MagicMock(
+            source_entity_id="dup-1",
+            target_entity_id="primary-1",
+            source_document_id="coworker",
+        )
+    ]
+    monkeypatch.setattr(pt, "knowledge_graph_service", kg)
+
+    result = pt.kg_merge_entities_job.apply(args=("job-edge-denied",)).result
+
+    assert result["status"] == "failed"
+    kg.create_relationship.assert_not_called()
+    kg.delete_entity.assert_not_called()

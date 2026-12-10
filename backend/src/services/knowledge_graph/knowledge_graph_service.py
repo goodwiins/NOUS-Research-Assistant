@@ -45,6 +45,10 @@ from src.models.graph import (
     RelationshipType,
     UpdateEntityRequest,
 )
+from src.services.knowledge_graph.mutation_access import (
+    GraphMutationPermissionError,
+    require_editable_graph_documents,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -273,6 +277,15 @@ def _entity_document_ids_expr(alias: str) -> str:
         f"coalesce({alias}.document_ids, "
         f"CASE WHEN {alias}.source_document_id IS NULL THEN [] "
         f"ELSE [{alias}.source_document_id] END)"
+    )
+
+
+def _editable_entity_predicate(alias: str) -> str:
+    """Require every effective document on a shared node to be editable."""
+    document_ids = _entity_document_ids_expr(alias)
+    return (
+        f"(size({document_ids}) > 0 AND "
+        f"all(doc_id IN {document_ids} WHERE doc_id IN $editable_document_ids))"
     )
 
 
@@ -840,6 +853,7 @@ class KnowledgeGraphService:
         request: CreateEntityRequest,
         *,
         extractor: GraphExtractor = GraphExtractor.UNKNOWN,
+        editable_document_ids: Optional[List[str]] = None,
     ) -> EntityResponse:
         """Create a new entity in the knowledge graph.
 
@@ -848,6 +862,9 @@ class KnowledgeGraphService:
         """
         if not request.name or not request.name.strip():
             raise ValueError("Entity name cannot be blank or whitespace-only")
+        require_editable_graph_documents(
+            [request.source_document_id], editable_document_ids
+        )
         request.name = request.name.strip()
 
         start_time = time.time()
@@ -869,7 +886,15 @@ class KnowledgeGraphService:
                 # source_document_id stays the ON CREATE creator stamp (reads
                 # key on it); document_ids is the per-document reference count
                 # that every write — create or match — appends to (KN2).
+                guard = ""
+                if editable_document_ids is not None:
+                    guard = f"""
+                OPTIONAL MATCH (existing:Entity:{request.entity_type.value} {{canonical_key: $canonical_key, type: $entity_type, organization_id: $org_key}})
+                WITH collect(existing) AS matches
+                WHERE all(existing IN matches WHERE {_editable_entity_predicate('existing')})
+                    """
                 query = f"""
+                {guard}
                 MERGE (e:Entity:{request.entity_type.value} {{canonical_key: $canonical_key, type: $entity_type, organization_id: $org_key}})
                 ON CREATE SET
                     e.id = $id,
@@ -893,28 +918,32 @@ class KnowledgeGraphService:
                 RETURN e.id AS resolved_id, e.created_at AS created_at, e.updated_at AS updated_at
                 """
 
-                result = session.run(
-                    query,
-                    {
-                        "id": entity_id,
-                        "canonical_key": canonical_key,
-                        "name": request.name,
-                        "entity_type": request.entity_type.value,
-                        "confidence_score": request.confidence_score,
-                        "extraction_method": request.extraction_method.value,
-                        "position": request.position,
-                        "context": request.context,
-                        "metadata": (
-                            json.dumps(request.metadata) if request.metadata else "{}"
-                        ),
-                        "source_document_id": request.source_document_id,
-                        "org_key": getattr(request, "organization_id", None) or "",
-                        "document_extractor": extractor.value,
-                    },
-                )
+                params = {
+                    "id": entity_id,
+                    "canonical_key": canonical_key,
+                    "name": request.name,
+                    "entity_type": request.entity_type.value,
+                    "confidence_score": request.confidence_score,
+                    "extraction_method": request.extraction_method.value,
+                    "position": request.position,
+                    "context": request.context,
+                    "metadata": (
+                        json.dumps(request.metadata) if request.metadata else "{}"
+                    ),
+                    "source_document_id": request.source_document_id,
+                    "org_key": getattr(request, "organization_id", None) or "",
+                    "document_extractor": extractor.value,
+                }
+                if editable_document_ids is not None:
+                    params["editable_document_ids"] = editable_document_ids
+                result = session.run(query, params)
 
                 node = result.single()
                 if not node:
+                    if editable_document_ids is not None:
+                        raise GraphMutationPermissionError(
+                            "Graph mutation is not permitted"
+                        )
                     raise RuntimeError("Failed to create entity")
 
                 # Use the node's resolved id (existing on MATCH, new on CREATE) —
@@ -992,14 +1021,41 @@ class KnowledgeGraphService:
             logger.error(f"Error retrieving entity {entity_id}: {e}")
             raise
 
+    def can_mutate_entity(
+        self,
+        entity_id: str,
+        organization_id: str,
+        editable_document_ids: Optional[List[str]],
+    ) -> bool:
+        """Check a queued merge participant before touching its relationships.
+
+        The mutating Cypher repeats this predicate, so a membership change
+        between preflight and the write cannot make the final write succeed.
+        """
+        if not organization_id:
+            return False
+        params: Dict[str, Any] = {"entity_id": entity_id}
+        scope = _entity_scope_predicate("e", None, organization_id, params)
+        if editable_document_ids is not None:
+            params["editable_document_ids"] = editable_document_ids
+            scope += f" AND {_editable_entity_predicate('e')}"
+        with self.get_session() as session:
+            record = session.run(
+                f"MATCH (e:Entity {{id: $entity_id}}) WHERE {scope} "
+                "RETURN count(e) AS permitted",
+                params,
+            ).single()
+            return bool(record and record["permitted"])
+
     def update_entity(
         self,
         entity_id: str,
         request: UpdateEntityRequest,
         source_document_ids: Optional[List[str]] = None,
         organization_id: Optional[str] = None,
+        editable_document_ids: Optional[List[str]] = None,
     ) -> Optional[EntityResponse]:
-        """Update an existing entity, optionally scoped to organization documents"""
+        """Update a scoped entity only if all its documents are editable."""
         try:
             with self.get_session() as session:
                 # Build update parameters dynamically
@@ -1008,6 +1064,9 @@ class KnowledgeGraphService:
                 scope = _entity_scope_predicate(
                     "e", source_document_ids, organization_id, params
                 )
+                if editable_document_ids is not None:
+                    params["editable_document_ids"] = editable_document_ids
+                    scope += f" AND {_editable_entity_predicate('e')}"
 
                 if request.name is not None:
                     update_fields.append("e.name = $name")
@@ -1023,20 +1082,14 @@ class KnowledgeGraphService:
                         json.dumps(request.metadata) if request.metadata else "{}"
                     )
 
-                if not update_fields:
-                    return self.get_entity(
-                        entity_id,
-                        source_document_ids=source_document_ids,
-                        organization_id=organization_id,
-                    )
-
-                update_fields.append("e.updated_at = $updated_at")
-                set_clause = ", ".join(update_fields)
+                if update_fields:
+                    update_fields.append("e.updated_at = $updated_at")
+                set_clause = f"SET {', '.join(update_fields)}" if update_fields else ""
 
                 tenant_filter = f"\nWHERE {scope}" if scope else ""
                 query = f"""
                 MATCH (e:Entity {{id: $entity_id}}){tenant_filter}
-                SET {set_clause}
+                {set_clause}
                 RETURN e
                 """
 
@@ -1073,14 +1126,18 @@ class KnowledgeGraphService:
         entity_id: str,
         source_document_ids: Optional[List[str]] = None,
         organization_id: Optional[str] = None,
+        editable_document_ids: Optional[List[str]] = None,
     ) -> bool:
-        """Delete an entity and all its relationships, optionally scoped to organization documents"""
+        """Delete a scoped entity only if all its documents are editable."""
         try:
             with self.get_session() as session:
                 params: Dict[str, Any] = {"entity_id": entity_id}
                 scope = _entity_scope_predicate(
                     "e", source_document_ids, organization_id, params
                 )
+                if editable_document_ids is not None:
+                    params["editable_document_ids"] = editable_document_ids
+                    scope += f" AND {_editable_entity_predicate('e')}"
                 where = f"\n                    WHERE {scope}" if scope else ""
                 query = f"""
                     MATCH (e:Entity {{id: $entity_id}}){where}
@@ -1751,6 +1808,7 @@ class KnowledgeGraphService:
         source_document_ids: Optional[List[str]] = None,
         *,
         extractor: GraphExtractor = GraphExtractor.UNKNOWN,
+        editable_document_ids: Optional[List[str]] = None,
     ) -> RelationshipResponse:
         """Create a relationship between two entities in the caller's tenant.
 
@@ -1764,6 +1822,9 @@ class KnowledgeGraphService:
                 "create_relationship refused: no organization_id or "
                 "source_document_ids"
             )
+        require_editable_graph_documents(
+            [request.source_document_id], editable_document_ids
+        )
         start_time = time.time()
         relationship_id = str(uuid.uuid4())
 
@@ -1782,6 +1843,11 @@ class KnowledgeGraphService:
                     tenant_filter = (
                         "\nWHERE source.source_document_id IN $source_document_ids"
                         " AND target.source_document_id IN $source_document_ids"
+                    )
+                if editable_document_ids is not None:
+                    tenant_filter += (
+                        f" AND {_editable_entity_predicate('source')}"
+                        f" AND {_editable_entity_predicate('target')}"
                     )
                 # MERGE (not CREATE) so re-ingesting the SAME document does not
                 # pile up duplicate RELATED_TO edges. The dedupe key is
@@ -1852,6 +1918,8 @@ class KnowledgeGraphService:
                 }
                 if source_document_ids is not None:
                     params["source_document_ids"] = source_document_ids
+                if editable_document_ids is not None:
+                    params["editable_document_ids"] = editable_document_ids
 
                 result = session.run(query, params)
 
@@ -2168,6 +2236,7 @@ class KnowledgeGraphService:
         relationship_id: str,
         source_document_ids: Optional[List[str]] = None,
         organization_id: Optional[str] = None,
+        editable_document_ids: Optional[List[str]] = None,
     ) -> bool:
         """Delete a relationship by ID, scoped to the caller's tenant.
 
@@ -2183,6 +2252,13 @@ class KnowledgeGraphService:
                     "source", "target", source_document_ids, organization_id
                 )
                 params.update(scope_params)
+                if editable_document_ids is not None:
+                    params["editable_document_ids"] = editable_document_ids
+                    tenant_filter += (
+                        "\n  AND r.source_document_id IN $editable_document_ids"
+                        f"\n  AND {_editable_entity_predicate('source')}"
+                        f"\n  AND {_editable_entity_predicate('target')}"
+                    )
                 query = f"""
                 MATCH (source:Entity)-[r:RELATED_TO {{id: $relationship_id}}]-(target:Entity)
                 WHERE 1=1{tenant_filter}
@@ -2603,6 +2679,7 @@ class KnowledgeGraphService:
         source_document_ids: Optional[List[str]] = None,
         *,
         extractor: GraphExtractor = GraphExtractor.UNKNOWN,
+        editable_document_ids: Optional[List[str]] = None,
     ) -> BatchEntityResponse:
         """Create multiple entities and relationships in a batch.
 
@@ -2612,6 +2689,16 @@ class KnowledgeGraphService:
         """
         start_time = time.time()
         response = BatchEntityResponse()
+        if editable_document_ids is not None and (
+            request.entities or request.relationships
+        ):
+            require_editable_graph_documents(
+                [
+                    item.source_document_id
+                    for item in (*request.entities, *request.relationships)
+                ],
+                editable_document_ids,
+            )
 
         try:
             with self.get_session() as session:
@@ -2619,7 +2706,7 @@ class KnowledgeGraphService:
                     # Create entities in ONE UNWIND batch (single round-trip for
                     # all entities); fall back to per-entity on any error.
                     batched = self._batch_merge_entities(
-                        tx, request.entities, extractor
+                        tx, request.entities, extractor, editable_document_ids
                     )
                     if batched is not None:
                         response.created_entities.extend(batched)
@@ -2627,10 +2714,12 @@ class KnowledgeGraphService:
                         for entity_req in request.entities:
                             try:
                                 entity = self._create_entity_in_transaction(
-                                    tx, entity_req, extractor
+                                    tx, entity_req, extractor, editable_document_ids
                                 )
                                 if entity:
                                     response.created_entities.append(entity)
+                            except GraphMutationPermissionError:
+                                raise
                             except Exception as e:
                                 response.errors.append(
                                     {
@@ -2644,10 +2733,12 @@ class KnowledgeGraphService:
                     for rel_req in request.relationships:
                         try:
                             relationship = self._create_relationship_in_transaction(
-                                tx, rel_req, extractor
+                                tx, rel_req, extractor, editable_document_ids
                             )
                             if relationship:
                                 response.created_relationships.append(relationship)
+                        except GraphMutationPermissionError:
+                            raise
                         except Exception as e:
                             response.errors.append(
                                 {
@@ -2663,6 +2754,8 @@ class KnowledgeGraphService:
             )
 
             return response
+        except GraphMutationPermissionError:
+            raise
         except Exception as e:
             logger.error(f"Error in batch processing: {e}")
             response.processing_time = time.time() - start_time
@@ -2670,7 +2763,11 @@ class KnowledgeGraphService:
             return response
 
     def _batch_merge_entities(
-        self, tx, entities, extractor: GraphExtractor = GraphExtractor.UNKNOWN
+        self,
+        tx,
+        entities,
+        extractor: GraphExtractor = GraphExtractor.UNKNOWN,
+        editable_document_ids: Optional[List[str]] = None,
     ) -> Optional[List[EntityResponse]]:
         """MERGE all entities in a single UNWIND (one round-trip) via
         apoc.merge.node (dynamic :Entity:<type> label). Returns the created
@@ -2729,8 +2826,16 @@ class KnowledgeGraphService:
         # node may read the pre-batch list, so each row carries EVERY document
         # in this batch that names its node: whichever row writes last, the
         # node ends up with all of them.
+        guard = ""
+        if editable_document_ids is not None:
+            guard = f"""
+        OPTIONAL MATCH (existing:Entity {{canonical_key: row.canonical_key, type: row.etype, organization_id: row.org_key}})
+        WITH row, collect(existing) AS matches
+        WHERE all(existing IN matches WHERE {_editable_entity_predicate('existing')})
+            """
         query = f"""
         UNWIND $rows AS row
+        {guard}
         CALL apoc.merge.node(['Entity', row.etype],
             {{canonical_key: row.canonical_key, type: row.etype, organization_id: row.org_key}},
             row.props) YIELD node
@@ -2744,12 +2849,14 @@ class KnowledgeGraphService:
         RETURN row.idx AS idx, node.id AS id
         """
         try:
-            id_by_idx = {
-                rec["idx"]: rec["id"]
-                for rec in tx.run(
-                    query, {"rows": rows, "document_extractor": extractor.value}
-                )
-            }
+            params = {"rows": rows, "document_extractor": extractor.value}
+            if editable_document_ids is not None:
+                params["editable_document_ids"] = editable_document_ids
+            id_by_idx = {rec["idx"]: rec["id"] for rec in tx.run(query, params)}
+            if editable_document_ids is not None and len(id_by_idx) != len(rows):
+                raise GraphMutationPermissionError("Graph mutation is not permitted")
+        except GraphMutationPermissionError:
+            raise
         except Exception as e:
             logger.warning(
                 "Batch UNWIND entity merge failed, falling back per-entity: %s", e
@@ -2779,10 +2886,14 @@ class KnowledgeGraphService:
         tx,
         request: CreateEntityRequest,
         extractor: GraphExtractor = GraphExtractor.UNKNOWN,
+        editable_document_ids: Optional[List[str]] = None,
     ) -> Optional[EntityResponse]:
         """Helper to create entity within a transaction"""
         if not request.name or not request.name.strip():
             raise ValueError("Entity name cannot be blank or whitespace-only")
+        require_editable_graph_documents(
+            [request.source_document_id], editable_document_ids
+        )
         request.name = request.name.strip()
 
         entity_id = str(uuid.uuid4())
@@ -2794,7 +2905,15 @@ class KnowledgeGraphService:
         # same-name entities separate. org_key coalesced to "" (Cypher can't
         # MERGE on null); the stored property equals the key. document_ids is
         # the per-document reference count appended on create AND match (KN2).
+        guard = ""
+        if editable_document_ids is not None:
+            guard = f"""
+        OPTIONAL MATCH (existing:Entity:{request.entity_type.value} {{canonical_key: $canonical_key, type: $entity_type, organization_id: $org_key}})
+        WITH collect(existing) AS matches
+        WHERE all(existing IN matches WHERE {_editable_entity_predicate('existing')})
+            """
         query = f"""
+        {guard}
         MERGE (e:Entity:{request.entity_type.value} {{canonical_key: $canonical_key, type: $entity_type, organization_id: $org_key}})
         ON CREATE SET
             e.id = $id,
@@ -2818,26 +2937,28 @@ class KnowledgeGraphService:
         RETURN e.id AS resolved_id
         """
 
-        result = tx.run(
-            query,
-            {
-                "id": entity_id,
-                "canonical_key": canonical_key,
-                "name": request.name,
-                "entity_type": request.entity_type.value,
-                "confidence_score": request.confidence_score,
-                "extraction_method": request.extraction_method.value,
-                "position": request.position,
-                "context": request.context,
-                "metadata": json.dumps(request.metadata) if request.metadata else "{}",
-                "source_document_id": request.source_document_id,
-                "org_key": getattr(request, "organization_id", None) or "",
-                "document_extractor": extractor.value,
-            },
-        )
+        params = {
+            "id": entity_id,
+            "canonical_key": canonical_key,
+            "name": request.name,
+            "entity_type": request.entity_type.value,
+            "confidence_score": request.confidence_score,
+            "extraction_method": request.extraction_method.value,
+            "position": request.position,
+            "context": request.context,
+            "metadata": json.dumps(request.metadata) if request.metadata else "{}",
+            "source_document_id": request.source_document_id,
+            "org_key": getattr(request, "organization_id", None) or "",
+            "document_extractor": extractor.value,
+        }
+        if editable_document_ids is not None:
+            params["editable_document_ids"] = editable_document_ids
+        result = tx.run(query, params)
 
         node = result.single()
         if not node:
+            if editable_document_ids is not None:
+                raise GraphMutationPermissionError("Graph mutation is not permitted")
             return None
 
         return EntityResponse(
@@ -2859,8 +2980,12 @@ class KnowledgeGraphService:
         tx,
         request: CreateRelationshipRequest,
         extractor: GraphExtractor = GraphExtractor.UNKNOWN,
+        editable_document_ids: Optional[List[str]] = None,
     ) -> Optional[RelationshipResponse]:
         """Helper to create relationship within a transaction"""
+        require_editable_graph_documents(
+            [request.source_document_id], editable_document_ids
+        )
         relationship_id = str(uuid.uuid4())
         # Scope both endpoints to the caller's org when known (mirrors
         # create_relationship). Batch ingest uses this path, so fall back to the
@@ -2885,6 +3010,11 @@ class KnowledgeGraphService:
             raise RelationshipScopeError(
                 "Refusing batch relationship write without organization_id "
                 "or source_document_id"
+            )
+        if editable_document_ids is not None:
+            endpoint_filter += (
+                f" AND {_editable_entity_predicate('source')}"
+                f" AND {_editable_entity_predicate('target')}"
             )
         # MERGE on (source, target, type, source_document_id) for idempotent
         # re-ingest while preserving per-document provenance — see the note in
@@ -2925,27 +3055,29 @@ class KnowledgeGraphService:
         evidence_str = json.dumps(request.evidence) if request.evidence else "[]"
         metadata_str = json.dumps(request.metadata) if request.metadata else "{}"
 
-        result = tx.run(
-            query,
-            {
-                "id": relationship_id,
-                "source_entity_id": request.source_entity_id,
-                "target_entity_id": request.target_entity_id,
-                "relationship_type": request.relationship_type.value,
-                "strength": request.strength,
-                "confidence_score": request.confidence_score,
-                "context": request.context,
-                "evidence": evidence_str,
-                "metadata": metadata_str,
-                # Coalesced to "" so it can serve as a MERGE key.
-                "source_document_id": request.source_document_id or "",
-                "organization_id": request.organization_id,
-                "document_extractor": extractor.value,
-            },
-        )
+        params = {
+            "id": relationship_id,
+            "source_entity_id": request.source_entity_id,
+            "target_entity_id": request.target_entity_id,
+            "relationship_type": request.relationship_type.value,
+            "strength": request.strength,
+            "confidence_score": request.confidence_score,
+            "context": request.context,
+            "evidence": evidence_str,
+            "metadata": metadata_str,
+            # Coalesced to "" so it can serve as a MERGE key.
+            "source_document_id": request.source_document_id or "",
+            "organization_id": request.organization_id,
+            "document_extractor": extractor.value,
+        }
+        if editable_document_ids is not None:
+            params["editable_document_ids"] = editable_document_ids
+        result = tx.run(query, params)
 
         rel = result.single()
         if not rel:
+            if editable_document_ids is not None:
+                raise GraphMutationPermissionError("Graph mutation is not permitted")
             return None
 
         # On MATCH the existing edge keeps its original id (the new uuid is only
