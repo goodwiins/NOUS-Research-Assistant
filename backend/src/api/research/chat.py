@@ -459,21 +459,17 @@ async def chat_completions(
             f"Chat completion request with {len(messages)} messages, RAG={'enabled' if request.use_rag else 'disabled'}"
         )
 
-        # Generate cache key based on the full conversation context
-        # Include conversation history to differentiate identical queries in different contexts
-        # Use last 3 messages (excluding current query) to capture conversation context
-        context_messages = []
-        if len(request.messages) > 1:
-            # Get previous messages for context (up to 3, excluding current query)
-            prev_messages = request.messages[:-1][-3:]
-            context_messages = [f"{m.role}:{m.content[:100]}" for m in prev_messages]
-
+        # All prior messages influence the model answer. The cacheable window
+        # has at most five messages, so hash their full, structured content;
+        # truncating to 100 characters or the last three can merge contexts.
         conversation_context_hash = ""
-        if context_messages:
-            context_str = "||".join(context_messages)
-            conversation_context_hash = hashlib.sha256(
-                context_str.encode()
-            ).hexdigest()[:16]
+        if len(request.messages) > 1:
+            context_str = json.dumps(
+                [(m.role, m.content) for m in request.messages[:-1]],
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            conversation_context_hash = hashlib.sha256(context_str.encode()).hexdigest()
 
         # Tenant-scope the cache: identical queries from different orgs/users
         # must never collide, and a client-supplied system_prompt changes the
@@ -482,7 +478,7 @@ async def chat_completions(
         if request.system_prompt:
             system_prompt_hash = hashlib.sha256(
                 request.system_prompt.encode()
-            ).hexdigest()[:16]
+            ).hexdigest()
         tenant_scope = f"org:{current_user.organization_id}|user:{current_user.id}"
         # Semantic matching has a separate tenant filter from the exact-key
         # hash. Preserve organization sharing where available, but give
@@ -492,7 +488,15 @@ async def chat_completions(
             if current_user.organization_id
             else f"user:{current_user.id}"
         )
-        cache_query = f"{tenant_scope}|{last_query}"
+        # The vector match is useful only for another query by this user under
+        # the same conversation and system prompt. Query text intentionally
+        # stays out of this scope so similar questions can still share a hit.
+        semantic_scope = (
+            f"{tenant_scope}|conv:{conversation_context_hash}|sys:{system_prompt_hash}"
+        )
+        # A zero-result RAG turn still uses a different system prompt from a
+        # plain chat turn. Keep both modes apart even without context IDs.
+        cache_query = f"{tenant_scope}|rag:{int(request.use_rag)}|{last_query}"
         if conversation_context_hash:
             cache_query = f"{cache_query}||conv:{conversation_context_hash}"
         if system_prompt_hash:
@@ -511,13 +515,17 @@ async def chat_completions(
             )
             cache_query = f"{cache_query}||ctx:{context_ids}"
 
-        # Check LLM response cache (only for single-turn or last message caching)
+        # The key uses the last user query and hashes messages[:-1]. A final
+        # assistant/system message changes the prompt but would be omitted from
+        # both exact and semantic cache identities, so only cache user turns.
         # Skip cache for high-temperature (more creative) requests.
         # Reads are gated on retrieval_error too (audit B10): entries cached
         # before the write-skip exist under the context-free key shape, and a
         # degraded turn must never be answered from the RAG-shaped cache.
         use_cache = (
-            request.temperature <= 1.0
+            bool(request.messages)
+            and request.messages[-1].role == "user"
+            and request.temperature <= 1.0
             and len(request.messages) <= 5
             and rag_contexts_cacheable
         )
@@ -530,6 +538,7 @@ async def chat_completions(
                 temperature=request.temperature,
                 use_semantic=not request.use_rag,  # Disable semantic for RAG (context-dependent)
                 organization_id=cache_tenant_scope,
+                semantic_scope=semantic_scope,
             )
 
         if cached_response:
@@ -619,6 +628,7 @@ async def chat_completions(
                 },
                 retrieved_contexts=contexts_for_cache,
                 organization_id=cache_tenant_scope,
+                semantic_scope=semantic_scope,
             )
 
         # Trigger background RAG evaluation if RAG was used
