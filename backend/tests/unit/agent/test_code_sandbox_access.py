@@ -76,7 +76,12 @@ async def test_canonical_workspace_grant_and_live_actor_are_required(
 ) -> None:
     uid, tid, oid = uuid4(), uuid4(), uuid4()
     scope = access.SandboxScope(str(oid), str(uid), str(tid))
-    membership = {"live": True, "visible": True, "trusted": True}
+    membership = {
+        "live": True,
+        "visible": True,
+        "trusted": True,
+        "document_allowed": True,
+    }
     db = object()
     calls: list[tuple] = []
 
@@ -89,10 +94,28 @@ async def test_canonical_workspace_grant_and_live_actor_are_required(
         return _actor(uid, oid) if membership["live"] else None
 
     async def get(
-        actual_db: Any, thread_id: Any, user_id: Any, *, include_messages: bool
+        actual_db: Any,
+        thread_id: Any,
+        user_id: Any,
+        *,
+        include_messages: bool,
+        authorize_bound_document: bool,
     ) -> Any:
-        calls.append((actual_db, thread_id, user_id, include_messages))
-        return object() if membership["visible"] else None
+        calls.append(
+            (
+                actual_db,
+                thread_id,
+                user_id,
+                include_messages,
+                authorize_bound_document,
+            )
+        )
+        return (
+            object()
+            if membership["visible"]
+            and (not authorize_bound_document or membership["document_allowed"])
+            else None
+        )
 
     monkeypatch.setattr(access, "tool_session", session)
     monkeypatch.setattr(access, "resolve_tool_user", resolve)
@@ -102,7 +125,7 @@ async def test_canonical_workspace_grant_and_live_actor_are_required(
     )
 
     assert await access._has_live_access(scope)
-    assert calls == [(db, str(uid), str(oid)), (db, tid, uid, False)]
+    assert calls == [(db, str(uid), str(oid)), (db, tid, uid, False, True)]
     # A public workspace can be read, but public-only viewers cannot run code.
     membership["trusted"] = False
     assert not await access._has_live_access(scope)
@@ -110,6 +133,10 @@ async def test_canonical_workspace_grant_and_live_actor_are_required(
     membership["visible"] = False
     assert not await access._has_live_access(scope)
     membership["visible"] = True
+    # The workspace grant remains, but the branch's bound PDF was revoked.
+    membership["document_allowed"] = False
+    assert not await access._has_live_access(scope)
+    membership["document_allowed"] = True
     membership["live"] = False
     assert not await access._has_live_access(scope)
     assert not await access._has_live_access(

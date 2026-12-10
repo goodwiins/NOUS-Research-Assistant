@@ -48,7 +48,13 @@ async def _has_live_access(scope: SandboxScope) -> bool:
             actor = await resolve_tool_user(db, str(uid), str(org) if org else None)
             if actor is None or actor.organization_id != org:
                 return False
-            thread = await get_thread(db, tid, uid, include_messages=False)
+            thread = await get_thread(
+                db,
+                tid,
+                uid,
+                include_messages=False,
+                authorize_bound_document=True,
+            )
             return thread is not None and thread_viewer_is_trusted(thread, uid)
     except (ValueError, TypeError):
         return False
