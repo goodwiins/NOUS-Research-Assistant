@@ -520,6 +520,14 @@ const BRIEF_PROTOCOL = {
   ],
 };
 
+// After a supervisor approves the draft, the server keeps the draft pointer on
+// that same approved version.
+const APPROVED_BRIEF_PROTOCOL = {
+  ...BRIEF_PROTOCOL,
+  current_approved_version_id: 'protocol-version-1',
+  versions: [{ ...BRIEF_PROTOCOL.versions[0], status: 'approved' }],
+};
+
 function savedBriefResponse(
   id: string
 ): Awaited<ReturnType<typeof createBlueprint>> {
@@ -901,6 +909,116 @@ describe('BlueprintEditor Daily Research Brief protocol flow', () => {
       })
     );
     expect(researchProtocolService.createQuestion).not.toHaveBeenCalled();
+  });
+
+  it('amends from the approved draft when a brief is saved again after approval', async () => {
+    vi.mocked(createBlueprint).mockResolvedValue(
+      savedBriefResponse('blueprint-2')
+    );
+    vi.mocked(researchProtocolService.listProtocols).mockResolvedValue([
+      APPROVED_BRIEF_PROTOCOL as never,
+    ]);
+    vi.mocked(researchProtocolService.listQuestions).mockResolvedValue([
+      questionRecord('What changed?'),
+    ]);
+    vi.mocked(researchProtocolService.createProtocolVersion).mockResolvedValue(
+      APPROVED_BRIEF_PROTOCOL as never
+    );
+
+    renderEditor();
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+
+    await waitFor(() =>
+      expect(researchProtocolService.createProtocolVersion).toHaveBeenCalled()
+    );
+    expect(researchProtocolService.createProtocolVersion).toHaveBeenCalledWith(
+      'protocol-1',
+      expect.objectContaining({
+        parent_version_id: 'protocol-version-1',
+        blueprint_id: 'blueprint-2',
+      })
+    );
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('reports a brief protocol without a draft version and amends nothing', async () => {
+    vi.mocked(createBlueprint).mockResolvedValue(
+      savedBriefResponse('blueprint-2')
+    );
+    vi.mocked(researchProtocolService.listProtocols).mockResolvedValue([
+      { ...BRIEF_PROTOCOL, current_draft_version_id: null } as never,
+    ]);
+    vi.mocked(researchProtocolService.listQuestions).mockResolvedValue([
+      questionRecord('What changed?'),
+    ]);
+
+    renderEditor();
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'The brief protocol has no draft version.'
+    );
+    expect(
+      researchProtocolService.createProtocolVersion
+    ).not.toHaveBeenCalled();
+  });
+
+  it('reports a brief protocol whose question is missing and amends nothing', async () => {
+    vi.mocked(createBlueprint).mockResolvedValue(
+      savedBriefResponse('blueprint-2')
+    );
+    vi.mocked(researchProtocolService.listProtocols).mockResolvedValue([
+      BRIEF_PROTOCOL as never,
+    ]);
+    vi.mocked(researchProtocolService.listQuestions).mockResolvedValue([
+      {
+        ...questionRecord('What changed?', 'question-version-other'),
+        id: 'question-other',
+      },
+    ]);
+
+    renderEditor();
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'The brief protocol question was not found.'
+    );
+    expect(
+      researchProtocolService.createQuestionVersion
+    ).not.toHaveBeenCalled();
+    expect(
+      researchProtocolService.createProtocolVersion
+    ).not.toHaveBeenCalled();
+  });
+
+  it('makes no protocol calls when a brief is saved with a blank question', async () => {
+    vi.mocked(createBlueprint).mockResolvedValue(
+      savedBriefResponse('blueprint-2')
+    );
+
+    renderEditor();
+    fireEvent.change(
+      await screen.findByRole('textbox', { name: 'Research question' }),
+      { target: { value: '   ' } }
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(createBlueprint).toHaveBeenCalled());
+    await screen.findByRole('button', { name: 'Save' });
+    expect(vi.mocked(createBlueprint).mock.calls[0][1].parameters).toEqual(
+      expect.objectContaining({ research_question: '   ' })
+    );
+    for (const method of [
+      'listQuestions',
+      'createQuestion',
+      'createQuestionVersion',
+      'listProtocols',
+      'createProtocol',
+      'createProtocolVersion',
+    ] as const) {
+      expect(researchProtocolService[method]).not.toHaveBeenCalled();
+    }
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('shows the brief waiting message for a saved brief without an approved protocol', async () => {
