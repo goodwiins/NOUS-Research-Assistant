@@ -61,6 +61,9 @@ class ChangeRecord:
 # Per-category page size for the change scan. A page this full means arXiv
 # had more results, so the scan is truncated (no deletion evidence).
 _SCAN_PAGE_SIZE = 20
+# An admitted scan may search multiple categories, but must only fetch,
+# ingest, and run optional KG work for this many changed papers.
+MAX_APPLIED_CHANGES_PER_SCAN = 10
 
 
 def _parse_arxiv_datetime(value: Any) -> Optional[datetime]:
@@ -276,6 +279,7 @@ class ArXivChangeTracker:
         commit: bool = True,
         scan_truncated: bool = False,
         window_start: Optional[datetime] = None,
+        max_changes: Optional[int] = None,
     ) -> List[ChangeRecord]:
         """Detect changes under the shared tracker state lock."""
         if not commit:
@@ -302,6 +306,19 @@ class ArXivChangeTracker:
                 scan_truncated=scan_truncated,
                 window_start=window_start,
             )
+            if max_changes is not None and len(changes) > max_changes:
+                # Detection stamps the new hashes before apply_changes runs.
+                # Restore deferred records while the same state lock is held;
+                # otherwise the next scan would mistake unprocessed papers for
+                # successfully ingested ones.
+                for change in changes[max_changes:]:
+                    self._revert_change_state(organization_id, change)
+                logger.info(
+                    "Deferred %s arXiv changes beyond per-scan budget of %s",
+                    len(changes) - max_changes,
+                    max_changes,
+                )
+                changes = changes[:max_changes]
             # Persist the read/modify/write as one locked operation. apply_changes
             # may later revert failed records and save the corrected state.
             self._save_state_unlocked()
@@ -969,7 +986,9 @@ class ArXivChangeTracker:
             commit=update_db,
             scan_truncated=scan_truncated,
             window_start=window_start,
+            max_changes=MAX_APPLIED_CHANGES_PER_SCAN if update_db else None,
         )
+        budget_exhausted = update_db and len(changes) == MAX_APPLIED_CHANGES_PER_SCAN
         changes = await self._confirm_deletions(
             changes, organization_id, commit=update_db
         )
@@ -1009,6 +1028,8 @@ class ArXivChangeTracker:
             "period_days": days_back,
             "papers_found": len(unique_papers),
             "changes_detected": len(changes),
+            "change_budget": MAX_APPLIED_CHANGES_PER_SCAN if update_db else None,
+            "budget_exhausted": budget_exhausted,
             "changes_by_type": changes_by_type,
             "applied": update_db,
             "summary": summary,

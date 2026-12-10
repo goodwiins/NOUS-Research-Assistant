@@ -4,12 +4,14 @@ ArXiv Change Tracking API endpoints
 
 import logging
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from functools import wraps
+from typing import Any, Awaitable, Callable, Dict, List, Optional, TypeVar, cast
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from src.core.dependencies import get_current_user
+from src.core.rate_limit import create_rate_limiter
 from src.models.user import User
 from src.services.arxiv.arxiv_change_tracker import change_tracker, track_arxiv_changes
 from src.services.arxiv.arxiv_service import IngestionError
@@ -25,6 +27,35 @@ ARXIV_TRACKING_RETRY_MESSAGE = (
 
 # Cap categories per scan — each category is a separate, slow arXiv call.
 MAX_CATEGORIES_PER_REQUEST = 20
+_TRACKING_USER_RPM = 2
+_tracking_user_limiter = create_rate_limiter(
+    max_attempts=_TRACKING_USER_RPM, window_minutes=1
+)
+_AsyncEndpoint = TypeVar("_AsyncEndpoint", bound=Callable[..., Awaitable[Any]])
+
+
+async def _admit_user_scan(user_id: str) -> None:
+    """Limit each member's tracking scans before any upstream request."""
+    if not await _tracking_user_limiter.is_allowed(user_id, prefix="arxiv_tracking"):
+        raise HTTPException(
+            status_code=429,
+            detail="ArXiv tracking request limit exceeded. Try again in a minute.",
+            headers={"Retry-After": "60"},
+        )
+
+
+def _limit_tracking_user(endpoint: _AsyncEndpoint) -> _AsyncEndpoint:
+    """Charge the caller before the shared org budget, after HTTP validation."""
+
+    @wraps(endpoint)
+    async def wrapper(*args: Any, **kwargs: Any) -> Any:
+        user = kwargs.get("current_user")
+        if user is None or getattr(user, "id", None) is None:
+            raise HTTPException(status_code=403, detail="Tracking user unavailable")
+        await _admit_user_scan(str(user.id))
+        return await endpoint(*args, **kwargs)
+
+    return cast(_AsyncEndpoint, wrapper)
 
 
 def _resolve_org_id(current_user: User) -> str:
@@ -70,6 +101,7 @@ class ChangeHistoryResponse(BaseModel):
 
 
 @router.post("/track-categories")
+@_limit_tracking_user
 @metered_expensive_work
 async def track_category_changes(
     request: CategoryTrackingRequest,
@@ -131,6 +163,7 @@ async def track_category_changes(
 
 
 @router.get("/track-all")
+@_limit_tracking_user
 @metered_expensive_work
 async def track_all_changes(
     days_back: int = Query(default=1, ge=1, le=30, description="Days to look back"),
