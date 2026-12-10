@@ -1206,13 +1206,13 @@ def index_in_graph(self, job_id: str):
         }
 
     except Exception as e:
-        logger.error(f"Graph indexing failed for job {job_id}: {str(e)}")
+        logger.error("Graph indexing failed for job %s (%s)", job_id, type(e).__name__)
         # Roll back a possibly-poisoned session before writing fail state.
         db.rollback()
         if job:
-            job.fail_job(str(e))
+            job.fail_job("Graph indexing failed")
             db.commit()
-        raise
+        raise RuntimeError("Graph indexing failed") from None
 
     finally:
         db.close()
@@ -1654,9 +1654,11 @@ def kg_extract_entities_job(self, job_id: str, document_index: int | None = None
         if "job" in locals() and job:
             if document_index is not None:
                 job.result = None
-            job.fail_job(str(e), error_type=type(e).__name__)
+            job.fail_job(
+                "Knowledge graph extraction failed", error_type=type(e).__name__
+            )
             db.commit()
-        raise
+        raise RuntimeError("Knowledge graph extraction failed") from None
     finally:
         db.close()
 

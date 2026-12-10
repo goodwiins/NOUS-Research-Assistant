@@ -447,7 +447,10 @@ def test_one_missing_document_preserves_successful_counts(
     job.fail_job.assert_not_called()
 
 
-def test_document_exception_fails_the_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_document_exception_fails_the_batch_without_private_text(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    private_name = "private-entity-marker"
     job = _document_job(
         monkeypatch,
         documents={
@@ -459,13 +462,18 @@ def test_document_exception_fails_the_batch(monkeypatch: pytest.MonkeyPatch) -> 
     )
     monkeypatch.setattr(pt, "LLMEntityExtractionService", MagicMock())
     monkeypatch.setattr(
-        pt, "run_async", MagicMock(side_effect=RuntimeError("LLM unavailable"))
+        pt, "run_async", MagicMock(side_effect=RuntimeError(private_name))
     )
 
     pt.kg_extract_entities_job.run("job-1", 0)
-    with pytest.raises(RuntimeError, match="LLM unavailable"):
+    with pytest.raises(RuntimeError, match="Knowledge graph extraction failed") as exc:
         pt.kg_extract_entities_job.run("job-1", 1)
 
-    job.fail_job.assert_called_once_with("LLM unavailable", error_type="RuntimeError")
+    job.fail_job.assert_called_once_with(
+        "Knowledge graph extraction failed", error_type="RuntimeError"
+    )
+    assert private_name not in caplog.text
+    assert private_name not in str(exc.value)
+    assert exc.value.__suppress_context__ is True
     assert job.result is None
     job.complete_job.assert_not_called()
