@@ -843,9 +843,9 @@ def create_merge_job(
             status_code=400, detail="At least one entity ID is required"
         )
 
-    # Scope by organization_id so org-owned entities with NULL source_document_id
-    # can still be merged, while a scoped miss never falls through to an
-    # unscoped cross-tenant lookup.
+    # Scope by the exact organization stamp. Admins can merge stamped nodes
+    # without source documents; members still need editable provenance below.
+    # NULL-org legacy nodes remain unavailable until their stamp is repaired.
     org_id = str(current_user.organization_id)
     editable_document_ids = _editable_graph_documents(db, current_user, org_id)
     entity_source_docs: Dict[str, str] = {}
