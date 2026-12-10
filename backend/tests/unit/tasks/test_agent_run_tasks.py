@@ -276,7 +276,7 @@ async def test_fail_job_record_preserves_owner_and_projects(session_factory):
         assert run.error == "boom"
 
 
-@pytest.mark.parametrize("thread_id", [None, str(uuid.uuid4())])
+@pytest.mark.parametrize("thread_id", [None, "11111111-1111-4111-8111-111111111111"])
 @pytest.mark.asyncio
 async def test_mark_job_running_updates_live_store_without_reprojection(thread_id):
     user = SimpleNamespace(id=uuid.uuid4(), organization_id=uuid.uuid4())
