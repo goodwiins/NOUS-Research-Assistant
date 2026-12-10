@@ -152,7 +152,7 @@ async def get_execution_trace_mermaid(
 
         if truncated:
             lines.append(_TRACE_TRUNCATED_NOTE)
-        elif len(states) == _MAX_TRACE_CHECKPOINTS:
+        elif len(states) == _MAX_TRACE_CHECKPOINTS and event_lines > 0:
             lines.append(_TRACE_CHECKPOINT_NOTE)
 
         if len(lines) <= 4:
