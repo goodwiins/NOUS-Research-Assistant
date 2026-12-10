@@ -51,11 +51,11 @@ async def session_factory() -> AsyncGenerator[async_sessionmaker[AsyncSession], 
 
 async def _seed(
     session_factory: async_sessionmaker[AsyncSession], *, attach: bool
-) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID]:
     """Owned workspace + empty collection + one same-org document.
 
-    Returns ``(user_id, collection_id, document_id)``; ``attach`` also links
-    the document to the collection.
+    Returns ``(user_id, collection_id, document_id, organization_id)``;
+    ``attach`` also links the document to the collection.
     """
     user_id, organization_id = uuid.uuid4(), uuid.uuid4()
     collection_id, document_id = uuid.uuid4(), uuid.uuid4()
@@ -92,21 +92,23 @@ async def _seed(
                 CollectionDocument(collection_id=collection_id, document_id=document_id)
             )
             await db.commit()
-        return user_id, collection_id, document_id
+        return user_id, collection_id, document_id, organization_id
 
 
 @pytest.mark.asyncio
 async def test_get_collection_detail_response_with_attached_document(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    user_id, collection_id, _ = await _seed(session_factory, attach=True)
+    user_id, collection_id, _, organization_id = await _seed(
+        session_factory, attach=True
+    )
 
     # Fresh session: nothing pre-loaded in the identity map, so the nested
     # ``document`` is only available if get_collection eager-loads it.
     async with session_factory() as db:
         collection = await workspace_access.get_collection(db, collection_id, user_id)
         assert collection is not None
-        response = _collection_to_detail_response(collection)
+        response = _collection_to_detail_response(collection, organization_id)
 
     assert [(d["title"], d["document_type"]) for d in response.documents] == [
         ("Attached paper", DocumentType.PDF.value)
@@ -117,14 +119,35 @@ async def test_get_collection_detail_response_with_attached_document(
 async def test_add_documents_response_includes_newly_added_document(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    user_id, collection_id, document_id = await _seed(session_factory, attach=False)
+    user_id, collection_id, document_id, organization_id = await _seed(
+        session_factory, attach=False
+    )
 
     async with session_factory() as db:
         collection = await collection_service.add_documents_to_collection(
             db, collection_id, [document_id], user_id
         )
         assert collection is not None
-        response = _collection_to_detail_response(collection)
+        response = _collection_to_detail_response(collection, organization_id)
 
     assert [d["title"] for d in response.documents] == ["Attached paper"]
     assert response.document_count == 1
+
+
+@pytest.mark.asyncio
+async def test_collection_detail_fails_closed_without_viewer_organization(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    user_id, collection_id, _, _ = await _seed(session_factory, attach=True)
+
+    async with session_factory() as db:
+        collection = await workspace_access.get_collection(db, collection_id, user_id)
+        assert collection is not None
+        response = _collection_to_detail_response(collection, None)
+        summary_count = await collection_service.count_visible_collection_documents(
+            db, collection_id, None
+        )
+
+    assert response.documents == []
+    assert response.document_count == 0
+    assert summary_count == 0
