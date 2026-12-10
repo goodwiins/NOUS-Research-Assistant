@@ -38,13 +38,14 @@ class _Query:
 def _db(query_results):
     """db.query(...) returns successive _Query stubs from query_results."""
     db = MagicMock()
-    db.query.side_effect = [_Query(r) for r in query_results]
+    db.queries = [_Query(r) for r in query_results]
+    db.query.side_effect = db.queries
     return db
 
 
 async def test_track_updates_only_own_org_session(monkeypatch):
-    own = MagicMock()  # org-scoped lookup finds the caller's own session
-    db = _db([own])
+    own = MagicMock(user_id="u")  # org-scoped lookup finds the caller's own session
+    db = _db([object(), own])
     monkeypatch.setattr(qms_mod, "get_db_sync", lambda: iter([db]))
     await svc.track_search_session(
         session_id="s1", user_id="u", organization_id="org-A"
@@ -54,8 +55,8 @@ async def test_track_updates_only_own_org_session(monkeypatch):
 
 
 async def test_track_rejects_session_owned_by_other_org(monkeypatch):
-    # org-scoped lookup -> None; unscoped conflict check -> a row exists (other org)
-    db = _db([None, object()])
+    # User belongs to org, org-scoped lookup misses, unscoped lookup conflicts.
+    db = _db([object(), None, object()])
     monkeypatch.setattr(qms_mod, "get_db_sync", lambda: iter([db]))
     with pytest.raises(ValueError):
         await svc.track_search_session(
@@ -66,14 +67,45 @@ async def test_track_rejects_session_owned_by_other_org(monkeypatch):
 
 
 async def test_track_creates_when_truly_new(monkeypatch):
-    # org-scoped lookup -> None; conflict check -> None -> create
-    db = _db([None, None])
+    # User belongs to org; neither an org-owned nor foreign session exists.
+    db = _db([object(), None, None])
     monkeypatch.setattr(qms_mod, "get_db_sync", lambda: iter([db]))
     await svc.track_search_session(
         session_id="brand-new", user_id="u", organization_id="org-A"
     )
     db.add.assert_called_once()
+    assert db.add.call_args.args[0].user_id == "u"
     db.commit.assert_called_once()
+
+
+async def test_track_rejects_user_outside_session_organization(monkeypatch):
+    db = _db([None])  # User.id + User.organization_id lookup misses.
+    monkeypatch.setattr(qms_mod, "get_db_sync", lambda: iter([db]))
+    with pytest.raises(ValueError, match="outside organization"):
+        await svc.track_search_session(
+            session_id="new", user_id="foreign-user", organization_id="org-A"
+        )
+    db.add.assert_not_called()
+    db.commit.assert_not_called()
+    db.rollback.assert_called_once()
+    member_predicates = " ".join(map(str, db.queries[0].filters))
+    assert "users.id" in member_predicates
+    assert "users.organization_id" in member_predicates
+    assert "users.is_active" in member_predicates
+    assert "users.is_deleted" in member_predicates
+
+
+async def test_track_rejects_session_owned_by_another_user_in_same_org(monkeypatch):
+    peer_session = MagicMock(user_id="peer")
+    db = _db([object(), peer_session])
+    monkeypatch.setattr(qms_mod, "get_db_sync", lambda: iter([db]))
+    with pytest.raises(ValueError, match="another user"):
+        await svc.track_search_session(
+            session_id="peer-session", user_id="caller", organization_id="org-A"
+        )
+    db.add.assert_not_called()
+    db.commit.assert_not_called()
+    db.rollback.assert_called_once()
 
 
 async def test_record_event_skips_foreign_session_counters(monkeypatch):

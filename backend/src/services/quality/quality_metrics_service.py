@@ -28,6 +28,7 @@ from src.models.quality_metrics import (
     SystemMetric,
 )
 from src.models.search_schemas import SearchResponse, SearchResult
+from src.models.user import User
 
 logger = logging.getLogger(__name__)
 
@@ -135,7 +136,7 @@ class QualityMetricsService:
         calculations.append(
             MetricCalculation(
                 metric_type=MetricType.RESPONSE_TIME.value,
-                value=getattr(search_response, "query_time_ms", 0.0),
+                value=search_response.search_time_ms,
                 unit="ms",
                 metadata={
                     "search_type": search_type,
@@ -449,6 +450,23 @@ class QualityMetricsService:
         try:
             db = next(get_db_sync())
 
+            # A caller of this service must not create an org-owned session
+            # attributed to a user outside that organization.
+            session_user_id = None if user_id in (None, "anonymous") else str(user_id)
+            if session_user_id is not None:
+                member = (
+                    db.query(User.id)
+                    .filter(
+                        User.id == session_user_id,
+                        User.organization_id == organization_id,
+                        User.is_active.is_(True),
+                        User.is_deleted.is_(False),
+                    )
+                    .first()
+                )
+                if member is None:
+                    raise ValueError("search session user is outside organization")
+
             # Look for an existing session OWNED BY THE CALLER'S ORG. session_id
             # is globally unique, so scoping the lookup prevents mutating another
             # tenant's session.
@@ -462,6 +480,9 @@ class QualityMetricsService:
             )
 
             if session:
+                owner_id = str(session.user_id) if session.user_id is not None else None
+                if owner_id != session_user_id:
+                    raise ValueError("search session belongs to another user")
                 # Update existing session
                 session.updated_at = datetime.utcnow()
             else:
@@ -482,7 +503,7 @@ class QualityMetricsService:
                 # Create new session
                 session = SearchSession(
                     session_id=session_id,
-                    user_id=user_id if user_id != "anonymous" else None,
+                    user_id=session_user_id,
                     organization_id=organization_id,
                     user_agent=user_agent,
                     ip_address=ip_address,

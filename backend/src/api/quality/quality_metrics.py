@@ -58,11 +58,15 @@ async def record_search_metrics(
     """
     Record quality metrics for a search query
     """
+    authenticated_user_id = str(current_user.id)
+    if user_id is not None and user_id != authenticated_user_id:
+        raise HTTPException(status_code=403, detail="Search metrics record rejected")
+
     try:
         # Convert dict to SearchResponse object (simplified)
         import uuid
 
-        from src.models.search_schemas import SearchResponse, SearchResult
+        from src.models.search_schemas import SearchResponse
 
         # This is a simplified conversion - in practice, you'd parse the full response
         search_response = SearchResponse(
@@ -70,14 +74,20 @@ async def record_search_metrics(
             search_id=str(uuid.uuid4()),
             results=[],  # Would be populated from actual search results
             total_results=search_response_data.get("total_results", 0),
-            query_time_ms=search_response_data.get("query_time_ms", 0),
+            returned_results=0,
+            search_time_ms=search_response_data.get(
+                "query_time_ms", search_response_data.get("search_time_ms", 0)
+            ),
+            limit=0,
+            offset=0,
+            has_more=search_response_data.get("total_results", 0) > 0,
             search_type=search_type,
         )
 
         # Track search session
         await quality_metrics_service.track_search_session(
             session_id=session_id,
-            user_id=user_id or str(current_user.id),
+            user_id=authenticated_user_id,
             organization_id=str(current_user.organization_id),
         )
 
@@ -87,8 +97,8 @@ async def record_search_metrics(
             query=search_query,
             search_type=search_type,
             results_count=search_response.total_results,
-            response_time=search_response.query_time_ms,
-            user_id=user_id or str(current_user.id),
+            response_time=search_response.search_time_ms,
+            user_id=authenticated_user_id,
             organization_id=str(current_user.organization_id),
             search_query_id=query_id,
         )
@@ -98,7 +108,7 @@ async def record_search_metrics(
             search_response=search_response,
             search_query=search_query,
             search_type=search_type,
-            user_id=user_id or str(current_user.id),
+            user_id=authenticated_user_id,
             organization_id=str(current_user.organization_id),
             query_id=query_id,
         )
