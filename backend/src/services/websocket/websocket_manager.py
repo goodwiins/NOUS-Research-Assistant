@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from datetime import timezone as dt_timezone
 from enum import Enum
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 import redis.asyncio as redis
 from fastapi import HTTPException, WebSocket, WebSocketDisconnect, status
@@ -299,6 +299,68 @@ async def _resolve_current_db_role(user_id: str) -> str:
             e,
         )
     return UserRole.USER.value
+
+
+def _is_protected_admin_message(message: WebSocketMessage) -> bool:
+    """Whether *message* is addressed to an admin-only channel."""
+    return any(ch in _ADMIN_ONLY_CHANNELS for ch in message.target_channels or ())
+
+
+async def _load_admin_recipient_state(
+    user_ids: Set[str],
+) -> Optional[Dict[str, Tuple[str, str]]]:
+    """Current persisted ``(role, organization_id)`` per active user id.
+
+    GOO-918: the subscribe-time check only guards *new* admin subscriptions,
+    while the organization role update just persists the new role. A socket
+    subscribed while its user was an admin therefore kept receiving admin
+    events after a demotion. Delivery re-reads the active role for every
+    admin-channel recipient. Inactive/deleted users are absent from the
+    result (confirmed revoked). Returns ``None`` when the lookup itself fails,
+    so the caller can fail closed without treating it as a revocation.
+    """
+    if not user_ids:
+        return {}
+    stmt = select(User.id, User.role, User.organization_id).where(
+        User.id.in_(list(user_ids)),
+        User.is_active == True,  # noqa: E712
+        User.is_deleted == False,  # noqa: E712
+    )
+    try:
+        async with get_async_session() as db:
+            rows = (await db.execute(stmt)).all()
+    except Exception as e:
+        logger.error("WebSocket admin-event role check failed: %s", type(e).__name__)
+        return None
+    state: Dict[str, Tuple[str, str]] = {}
+    for user_id, role, organization_id in rows:
+        state[str(user_id)] = (
+            str(getattr(role, "value", role) or "").lower(),
+            str(organization_id) if organization_id is not None else "",
+        )
+    return state
+
+
+def _holds_admin_scope(
+    record: Optional[Tuple[str, str]],
+    conn: "ConnectionInfo",
+    message: WebSocketMessage,
+) -> bool:
+    """Whether the persisted *record* still entitles *conn* to an admin event:
+    an active admin of the connection's organization (and of the message's
+    target organization, when it has one)."""
+    if record is None:
+        return False
+    role, organization_id = record
+    if role != UserRole.ADMIN.value or not organization_id:
+        return False
+    if organization_id != str(conn.organization_id):
+        return False
+    if message.target_organization is not None and organization_id != str(
+        message.target_organization
+    ):
+        return False
+    return True
 
 
 class EnhancedConnectionManager(BaseService):
@@ -767,6 +829,10 @@ class EnhancedConnectionManager(BaseService):
             if (conn := self.active_connections.get(cid))
             and self._accepts(conn, message)
         ]
+        if targets and _is_protected_admin_message(message):
+            # GOO-918: admin events need the recipient's CURRENT role, not the
+            # one it held when it subscribed.
+            targets = await self._authorize_admin_recipients(targets, message)
         if not targets:
             return
         # send_message_to_connection swallows its own exceptions (returns False),
@@ -774,6 +840,64 @@ class EnhancedConnectionManager(BaseService):
         await asyncio.gather(
             *(self.send_message_to_connection(cid, message) for cid in targets)
         )
+
+    async def _authorize_admin_recipients(
+        self, connection_ids: List[str], message: WebSocketMessage
+    ) -> List[str]:
+        """Keep only recipients whose persisted role still allows *message*.
+
+        Runs on the common local-delivery path, so it covers broadcasts
+        produced on this worker and ones forwarded from peers over Redis.
+        Fails closed: if the role lookup cannot complete, nobody receives the
+        admin event, but subscriptions are left alone because nothing was
+        confirmed. A confirmed revocation also drops that connection's stale
+        admin-channel subscriptions.
+        """
+        conns = {
+            cid: conn
+            for cid in connection_ids
+            if (conn := self.active_connections.get(cid)) is not None
+        }
+        if not conns:
+            return []
+        state = await _load_admin_recipient_state(
+            {str(conn.user_id) for conn in conns.values()}
+        )
+        if state is None:
+            logger.warning(
+                "Withholding admin event from %d connection(s): role check unavailable",
+                len(conns),
+            )
+            return []
+        allowed: List[str] = []
+        for cid, conn in conns.items():
+            if _holds_admin_scope(state.get(str(conn.user_id)), conn, message):
+                allowed.append(cid)
+            else:
+                self._drop_admin_subscriptions(cid)
+        return allowed
+
+    def _drop_admin_subscriptions(self, connection_id: str) -> None:
+        """Remove admin-only channels from a connection whose admin access was
+        confirmed revoked. Ordinary subscriptions are untouched."""
+        conn = self.active_connections.get(connection_id)
+        if conn is None:
+            return
+        stale = conn.subscribed_channels & _ADMIN_ONLY_CHANNELS
+        for channel in stale:
+            conn.subscribed_channels.discard(channel)
+            subscribers = self.channel_subscribers.get(channel)
+            if subscribers is not None:
+                subscribers.discard(connection_id)
+                if not subscribers:
+                    del self.channel_subscribers[channel]
+        if stale:
+            logger.warning(
+                "Removed admin channel subscriptions %s from connection %s: "
+                "admin role no longer held",
+                sorted(stale),
+                connection_id,
+            )
 
     async def _publish_to_cluster(
         self,
