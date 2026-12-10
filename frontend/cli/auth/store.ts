@@ -18,6 +18,8 @@ export interface NousConfig {
   expires_at: string;
   thread_id: string | null;
   api_url?: string;
+  /** Backend that issued token. Separate from the mutable request destination. */
+  token_api_url?: string;
   model?: string;
   project_id?: string | null;
   project_name?: string | null;

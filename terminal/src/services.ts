@@ -36,10 +36,11 @@ export async function request<T>(
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
-  const base = getApiBase().replace(/\/api\/v1\/?$/, "/api/v2");
+  const apiBase = getApiBase();
+  const base = apiBase.replace(/\/api\/v1\/?$/, "/api/v2");
   const response = await fetch(`${base}${path}`, {
     method,
-    headers: getCliAuthHeaders(),
+    headers: getCliAuthHeaders(apiBase),
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     signal: signal
       ? AbortSignal.any([signal, AbortSignal.timeout(30000)])
@@ -228,9 +229,10 @@ export const attachmentAdapter: AttachmentAdapter = {
     const form = new FormData();
     form.append("file", file);
     form.append("title", file.name);
-    const headers = getCliAuthHeaders();
+    const apiBase = getApiBase();
+    const headers = getCliAuthHeaders(apiBase);
     delete headers["Content-Type"];
-    const response = await fetch(`${getApiBase()}/files/upload`, {
+    const response = await fetch(`${apiBase}/files/upload`, {
       method: "POST",
       headers,
       body: form,

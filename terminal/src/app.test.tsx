@@ -33,6 +33,7 @@ beforeEach(() => {
     organization_id: "org",
     expires_at: "2099-01-01",
     thread_id: "thread-1",
+    token_api_url: "https://nous.invalid/api/v1",
     project_id: "project-1",
     project_name: "Research",
   });
@@ -129,7 +130,10 @@ test("a failed clipboard write never displays Copied", async () => {
   const originalPath = process.env.PATH;
   try {
     const ui = render(<Probe />);
-    await until(() => ready && !!ui.lastFrame()?.includes("[Copy]"), "Copy mounts");
+    await until(
+      () => ready && !!ui.lastFrame()?.includes("[Copy]"),
+      "Copy mounts",
+    );
     // Prevent every native clipboard provider from launching in this process.
     process.env.PATH = configDir;
     ui.stdin.write("\t");
@@ -288,7 +292,10 @@ test("an approval decision typed as soon as the prompt renders is not lost", asy
             },
           ],
         ])
-      : response([["token", { content: "Note created" }], ["done", {}]]);
+      : response([
+          ["token", { content: "Note created" }],
+          ["done", {}],
+        ]);
   });
   const ui = render(<App />);
   await until(
@@ -339,7 +346,10 @@ test("a pasted single-chunk decision submits once and shows no control character
               },
             ],
           ])
-        : response([["token", { content: "Request denied" }], ["done", {}]]);
+        : response([
+            ["token", { content: "Request denied" }],
+            ["done", {}],
+          ]);
     },
   );
   const ui = render(<App />);
@@ -1203,6 +1213,17 @@ test("changing the backend clears the previous token before exiting for login", 
   assert.equal(loadConfig()?.project_id, null);
   assert.equal(fetch.mock.callCount(), 0);
   ui.unmount();
+});
+
+test("an environment backend override never sends the saved bearer", async () => {
+  const { request } = await import("./services");
+  process.env.NOUS_API_URL = "https://untrusted.invalid/api/v1";
+  const fetch = mock.method(globalThis, "fetch", async () => {
+    throw new Error("Bearer request must not be sent");
+  });
+
+  await assert.rejects(request("/workspaces"), /Run \.\/nous login again/);
+  assert.equal(fetch.mock.callCount(), 0);
 });
 
 test("typing slash opens and filters commands; arrows and Enter complete without sending", async () => {
