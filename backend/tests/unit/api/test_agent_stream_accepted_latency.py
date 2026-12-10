@@ -7,7 +7,7 @@ handler had already spent wall time on rate limiting and response setup. The
 one number the SLI exists to catch (pre-stream overhead) was the one number it
 excluded, so a rate limiter that got slow would show up as a flat graph.
 
-The test drives the real ``POST /stream`` handler with a rate-limiter check
+The test drives the real ``POST /stream`` handler with a quota reservation
 that takes a measurable amount of time, pulls the first SSE frame, and asserts
 the recorded observation covers that delay. With the clock stamped at emitter
 construction the observation is ~0 and the test fails.
@@ -73,15 +73,12 @@ async def test_accepted_latency_measured_from_request_start(
     monkeypatch.setattr(observability, "_METRICS_AVAILABLE", True)
     monkeypatch.setattr(observability, "AGENT_STREAM_ACCEPTED_DURATION", recorder)
 
-    async def slow_check_rate_limit(*_args: Any, **_kwargs: Any) -> tuple[bool, int]:
+    async def slow_reserve_turn(*_args: Any, **_kwargs: Any) -> bool:
         await asyncio.sleep(_PREFLIGHT_DELAY_SECONDS)
-        return True, 0
+        return True
 
     monkeypatch.setattr(
-        execute_mod._agent_rate_limiter, "check_rate_limit", slow_check_rate_limit
-    )
-    monkeypatch.setattr(
-        execute_mod._agent_rate_limiter, "record_attempt", AsyncMock(return_value=None)
+        execute_mod._agent_rate_limiter, "is_allowed", slow_reserve_turn
     )
 
     body = make_stream_request(thread_id="11111111-1111-1111-1111-111111111401")
