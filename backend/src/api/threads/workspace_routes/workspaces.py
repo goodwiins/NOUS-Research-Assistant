@@ -58,7 +58,7 @@ async def create_workspace(
 
     await db.commit()
     logger.info(f"Workspace '{workspace.name}' created by user {current_user.id}")
-    return _workspace_to_response(workspace)
+    return _workspace_to_response(workspace, current_user.id)
 
 
 @router.get("", response_model=List[WorkspaceResponse])
@@ -78,7 +78,7 @@ async def list_workspaces(
         offset=offset,
         filter_deleted_memberships=True,
     )
-    return [_workspace_to_response(w) for w in workspaces]
+    return [_workspace_to_response(w, current_user.id) for w in workspaces]
 
 
 @router.get("/{workspace_id}", response_model=WorkspaceDetailResponse)
@@ -112,7 +112,7 @@ async def update_workspace(
         raise HTTPException(status_code=404, detail="Workspace not found")
 
     await db.commit()
-    return _workspace_to_response(workspace)
+    return _workspace_to_response(workspace, current_user.id)
 
 
 @router.delete("/{workspace_id}", status_code=status.HTTP_204_NO_CONTENT)

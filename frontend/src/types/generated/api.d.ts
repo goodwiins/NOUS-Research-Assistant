@@ -25102,11 +25102,8 @@ export interface components {
             name: string;
             /** Organization Id */
             organization_id?: string | null;
-            /**
-             * Owner Id
-             * Format: uuid
-             */
-            owner_id: string;
+            /** Owner Id */
+            owner_id: string | null;
             /**
              * Updated At
              * Format: date-time
@@ -25214,11 +25211,8 @@ export interface components {
             name: string;
             /** Organization Id */
             organization_id?: string | null;
-            /**
-             * Owner Id
-             * Format: uuid
-             */
-            owner_id: string;
+            /** Owner Id */
+            owner_id: string | null;
             /**
              * Updated At
              * Format: date-time

@@ -56,15 +56,21 @@ __all__ = [
 ]
 
 
-def _workspace_to_response(workspace: Workspace) -> WorkspaceResponse:
+def _workspace_to_response(
+    workspace: Workspace, viewer_user_id: UUID
+) -> WorkspaceResponse:
     """Convert Workspace model to response schema"""
+    show_owner = workspace_access.workspace_trust(workspace, viewer_user_id) in (
+        "owner",
+        "member",
+    )
     return WorkspaceResponse(
         id=workspace.id,
         name=workspace.name,
         description=workspace.description,
         is_public=workspace.is_public,
         is_archived=workspace.is_archived,
-        owner_id=workspace.owner_id,
+        owner_id=workspace.owner_id if show_owner else None,
         organization_id=workspace.organization_id,
         member_count=len(workspace.members) if workspace.members else 0,
         conversation_count=(
@@ -90,7 +96,7 @@ def _workspace_to_detail_response(
         description=workspace.description,
         is_public=workspace.is_public,
         is_archived=workspace.is_archived,
-        owner_id=workspace.owner_id,
+        owner_id=workspace.owner_id if show_members else None,
         organization_id=workspace.organization_id,
         member_count=len(workspace.members) if workspace.members else 0,
         conversation_count=(
