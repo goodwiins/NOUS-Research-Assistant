@@ -212,6 +212,7 @@ async def _mark_job_running(
             {
                 "status": JobStatus.RUNNING,
                 "tool_executions": [],
+                "thread_id": request_payload.get("thread_id"),
                 "user_id": str(user.id),
                 "organization_id": (
                     str(user.organization_id)

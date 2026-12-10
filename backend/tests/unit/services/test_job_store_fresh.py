@@ -107,12 +107,16 @@ async def test_poll_endpoint_sees_worker_terminal_write_through_stale_l1():
     js._l1[job_id] = {
         "status": "running",
         "user_id": str(user.id),
+        "organization_id": str(user.organization_id),
+        "thread_id": None,
         "created_at": time.time() - 60,
     }
     # …while the worker already completed the run in Redis.
     done = {
         "status": "completed",
         "user_id": str(user.id),
+        "organization_id": str(user.organization_id),
+        "thread_id": None,
         "result": None,
         "created_at": time.time(),
     }
@@ -133,6 +137,8 @@ async def test_poll_endpoint_trusts_terminal_l1_without_redis_roundtrip():
     js._l1[job_id] = {
         "status": "completed",
         "user_id": str(user.id),
+        "organization_id": str(user.organization_id),
+        "thread_id": None,
         "created_at": time.time(),
     }
     get_redis = AsyncMock(return_value=None)

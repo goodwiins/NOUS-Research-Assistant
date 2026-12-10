@@ -282,6 +282,8 @@ async def test_job_poll_redacts_tool_args() -> None:
     job: dict[str, Any] = {
         "status": "completed",
         "user_id": str(user.id),
+        "organization_id": str(user.organization_id),
+        "thread_id": None,
         "tool_executions": [execution],
         "result": {"message": "done", "tool_executions": [execution]},
     }

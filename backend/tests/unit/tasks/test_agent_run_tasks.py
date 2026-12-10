@@ -276,10 +276,13 @@ async def test_fail_job_record_preserves_owner_and_projects(session_factory):
         assert run.error == "boom"
 
 
+@pytest.mark.parametrize("thread_id", [None, "11111111-1111-4111-8111-111111111111"])
 @pytest.mark.asyncio
-async def test_mark_job_running_updates_live_store_without_reprojection():
+async def test_mark_job_running_updates_live_store_without_reprojection(thread_id):
     user = SimpleNamespace(id=uuid.uuid4(), organization_id=uuid.uuid4())
     request_payload = _payload()
+    if thread_id is not None:
+        request_payload["thread_id"] = thread_id
     set_job = AsyncMock()
 
     with patch("src.services.agent.job_store.set_job", set_job):
@@ -290,6 +293,7 @@ async def test_mark_job_running_updates_live_store_without_reprojection():
         {
             "status": JobStatus.RUNNING,
             "tool_executions": [],
+            "thread_id": thread_id,
             "user_id": str(user.id),
             "organization_id": str(user.organization_id),
             "request": request_payload,

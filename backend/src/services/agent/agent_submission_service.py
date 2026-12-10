@@ -784,6 +784,8 @@ async def _insert_run(
         organization_id=_coerce_uuid(organization_id),
         user_id=_coerce_uuid(user_id),
         thread_id=thread_id,
+        poll_thread_id=thread_id,
+        poll_binding_known=True,
         conversation_id=_coerce_uuid(conversation_id),
         user_message_id=_coerce_uuid(user_message_id),
         status=JobStatus.QUEUED.value,

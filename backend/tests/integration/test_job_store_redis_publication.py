@@ -21,6 +21,15 @@ if TYPE_CHECKING:
 pytestmark = [pytest.mark.integration, pytest.mark.requires_redis]
 
 
+@pytest.fixture(autouse=True)
+def _stub_thread_access(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Publication tests use synthetic thread IDs; access is tested separately."""
+    monkeypatch.setattr(
+        "src.services.threads.workspace_access.get_thread_lean",
+        AsyncMock(return_value=object()),
+    )
+
+
 async def _real_redis() -> Any:
     import redis.asyncio as redis_asyncio
 
@@ -227,6 +236,7 @@ async def test_cold_l1_job_poll_preserves_nested_json_shapes(
         "messages": [],
         "page_context": {},
         "arguments": [{"items": []}, {}],
+        "thread_id": thread_id,
     }
     monkeypatch.setattr(job_store, "_get_redis", AsyncMock(return_value=redis_client))
     try:
@@ -242,6 +252,7 @@ async def test_cold_l1_job_poll_preserves_nested_json_shapes(
                 User,
                 SimpleNamespace(id=user_id, organization_id=organization_id),
             ),
+            AsyncMock(),
         )
         assert response.status == JobStatus.RUNNING
         assert response.tool_executions == []
@@ -402,6 +413,7 @@ async def test_normal_completed_publication_and_poll_adopt_redis_winner(
                 User,
                 SimpleNamespace(id=user_id, organization_id=organization_id),
             ),
+            AsyncMock(),
         )
         with job_store._l1_lock:
             local = dict(job_store._l1[job_id])
@@ -619,7 +631,9 @@ async def test_poll_during_terminal_redis_await_never_sees_losing_candidate(
             User,
             SimpleNamespace(id=user_id, organization_id=organization_id),
         )
-        cancelled_poll = asyncio.create_task(execute.get_job_status(job_id, user))
+        cancelled_poll = asyncio.create_task(
+            execute.get_job_status(job_id, user, AsyncMock())
+        )
         await asyncio.sleep(0)
         assert not cancelled_poll.done()
         cancelled_poll.cancel()
@@ -627,7 +641,7 @@ async def test_poll_during_terminal_redis_await_never_sees_losing_candidate(
             await cancelled_poll
         assert not delayed.release.is_set()
 
-        poll = asyncio.create_task(execute.get_job_status(job_id, user))
+        poll = asyncio.create_task(execute.get_job_status(job_id, user, AsyncMock()))
         await asyncio.sleep(0)
         assert not poll.done()
 
@@ -648,7 +662,7 @@ async def test_poll_during_terminal_redis_await_never_sees_losing_candidate(
         response = await asyncio.wait_for(poll, timeout=3)
 
         assert response.result == winning_result
-        subsequent = await execute.get_job_status(job_id, user)
+        subsequent = await execute.get_job_status(job_id, user, AsyncMock())
         assert subsequent.result == winning_result
         assert provider_calls == 1
     finally:
@@ -739,7 +753,7 @@ async def test_poll_started_before_publication_rechecks_after_redis_await(
             User,
             SimpleNamespace(id=user_id, organization_id=organization_id),
         )
-        poll = asyncio.create_task(execute.get_job_status(job_id, user))
+        poll = asyncio.create_task(execute.get_job_status(job_id, user, AsyncMock()))
         await asyncio.wait_for(paused_read.reached.wait(), timeout=3)
 
         publisher = asyncio.create_task(
@@ -813,6 +827,10 @@ async def test_poll_waits_for_current_superseding_terminal_generation(
 
     monkeypatch.setattr(job_store, "set_job_redis_only", _controlled_writer)
     monkeypatch.setattr(execute, "_enforce_rate_limit", AsyncMock())
+    monkeypatch.setattr(
+        "src.services.threads.workspace_access.get_thread_lean",
+        AsyncMock(return_value=object()),
+    )
     try:
         _clear_l1(job_id)
         older = asyncio.create_task(
@@ -861,7 +879,7 @@ async def test_poll_waits_for_current_superseding_terminal_generation(
             User,
             SimpleNamespace(id=user_id, organization_id=organization_id),
         )
-        poll = asyncio.create_task(execute.get_job_status(job_id, user))
+        poll = asyncio.create_task(execute.get_job_status(job_id, user, AsyncMock()))
         await asyncio.sleep(0)
         assert not poll.done()
 
@@ -932,7 +950,7 @@ async def test_poll_uses_durable_l1_fallback_when_redis_fails_during_publication
             User,
             SimpleNamespace(id=user_id, organization_id=organization_id),
         )
-        poll = asyncio.create_task(execute.get_job_status(job_id, user))
+        poll = asyncio.create_task(execute.get_job_status(job_id, user, AsyncMock()))
         await asyncio.sleep(0)
         assert not poll.done()
 
@@ -995,7 +1013,7 @@ async def test_publisher_cancellation_releases_waiting_poll_to_l1_fallback(
             User,
             SimpleNamespace(id=user_id, organization_id=organization_id),
         )
-        poll = asyncio.create_task(execute.get_job_status(job_id, user))
+        poll = asyncio.create_task(execute.get_job_status(job_id, user, AsyncMock()))
         await asyncio.sleep(0)
         assert not poll.done()
 

@@ -247,8 +247,7 @@ async def _publish_producer_status(
     this producer acknowledges the request once as CANCELLED before returning.
     """
     scoped_payload = {**payload, **_actor_fields(current_user)}
-    if thread_id is not None:
-        scoped_payload["thread_id"] = str(thread_id)
+    scoped_payload["thread_id"] = str(thread_id) if thread_id is not None else None
     decision = await _set_job_async(
         job_id,
         scoped_payload,
@@ -271,8 +270,9 @@ async def _publish_producer_status(
         "error": "execution cancelled",
         **_actor_fields(current_user),
     }
-    if thread_id is not None:
-        cancellation_payload["thread_id"] = str(thread_id)
+    cancellation_payload["thread_id"] = (
+        str(thread_id) if thread_id is not None else None
+    )
     acknowledged = await _set_job_async(
         job_id,
         cancellation_payload,
