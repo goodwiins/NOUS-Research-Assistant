@@ -68,7 +68,7 @@ def test_get_neighborhood_preserves_relationship_type_and_direction() -> None:
     assert "coalesce(rel.type, type(rel))" in query
     assert "startNode(rel).id" in query
     assert "endNode(rel).id" in query
-    assert "all(n IN nodes(path) WHERE n.organization_id = $organization_id)" in query
+    assert "all(n IN nodes(path) WHERE (n.organization_id = $organization_id))" in query
     relationships = {
         (
             relationship.source_entity_id,
@@ -125,7 +125,7 @@ def test_get_neighborhood_scopes_source_document_intermediates() -> None:
         )
 
     traversal_query, traversal_params = session.run.call_args_list[0].args
-    assert f"all(n IN nodes(path) WHERE {_doc_member('n')})" in traversal_query
+    assert f"all(n IN nodes(path) WHERE ({_doc_member('n')}))" in traversal_query
     assert traversal_params["source_document_ids"] == ["doc-1"]
 
     refetch_query, refetch_params = session.run.call_args_list[1].args
@@ -162,9 +162,12 @@ def test_get_neighborhood_combines_scopes_for_intermediate_refetch() -> None:
             organization_id="org-1",
         )
 
-    # Both scopes supplied → OR them (matching _two_endpoint_scope) so legacy
-    # NULL-org nodes reachable via source_document_ids stay traversable.
-    combined = f"(n.organization_id = $organization_id OR {_doc_member('n')})"
+    # A stamped foreign-org intermediate cannot pass via document membership.
+    # NULL-org legacy intermediates can still pass when the document matches.
+    combined = (
+        "(n.organization_id = $organization_id OR "
+        f"(n.organization_id IS NULL AND {_doc_member('n')}))"
+    )
     traversal_query, traversal_params = session.run.call_args_list[0].args
     assert f"all(n IN nodes(path) WHERE {combined})" in traversal_query
     assert traversal_params["organization_id"] == "org-1"

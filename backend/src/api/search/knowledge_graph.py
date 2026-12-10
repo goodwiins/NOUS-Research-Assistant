@@ -75,9 +75,8 @@ def _require_org_source_documents(
 ) -> None:
     """403 unless every client-supplied source_document_id is one of the org's.
 
-    Project- and document-scoped reads filter by source_document_id alone, so an
-    unchecked id lets a caller attach entities or edges to another org's
-    document and surface them in that org's project tree.
+    An unchecked ID could attach graph data to another organization's document;
+    read predicates also verify organization provenance as defense in depth.
     """
     allowed = set(org_doc_ids)
     for doc_id in source_document_ids:
@@ -278,12 +277,11 @@ def search_entities(
     # Before the try: 403 for an org-less caller, never a phantom "None" tenant.
     org_id = _require_org_id(current_user)
     try:
-        # Org-wide → indexed organization_id (no doc-id list). Project → doc-ids.
+        # Project reads require both org ownership and document membership.
+        org_scope = org_id
         if project_id is None:
-            org_scope = org_id
             scope_doc_ids = None
         else:
-            org_scope = None
             scope_doc_ids = _scope_doc_ids(db, current_user, project_id)
             if not scope_doc_ids:
                 return []
@@ -293,6 +291,7 @@ def search_entities(
             limit,
             source_document_ids=scope_doc_ids,
             organization_id=org_scope,
+            document_scope=project_id is not None,
         )
         return entities
     except Exception as e:
@@ -387,14 +386,12 @@ def get_all_entities(
     # generic handler, and no DB/service work runs.
     org_id = _require_org_id(current_user)
     try:
-        # Org-wide scope → indexed organization_id, no doc-id list (and no
-        # Postgres lookup). Project scope → keep the project doc-id list, since
-        # entities carry no project_id (org_id would broaden to the whole org).
+        # Org-wide reads use the org index. Project reads require both org
+        # ownership and membership in one of the project's documents.
+        org_scope = org_id
         if project_id is None:
-            org_scope = org_id
             scope_doc_ids = None
         else:
-            org_scope = None
             scope_doc_ids = _scope_doc_ids(db, current_user, project_id)
             if not scope_doc_ids:
                 return PaginatedEntitiesResponse(
@@ -408,12 +405,14 @@ def get_all_entities(
             source_document_ids=scope_doc_ids,
             connected_only=connected_only,
             organization_id=org_scope,
+            document_scope=project_id is not None,
         )
         total = knowledge_graph_service.count_entities(
             entity_types,
             source_document_ids=scope_doc_ids,
             connected_only=connected_only,
             organization_id=org_scope,
+            document_scope=project_id is not None,
         )
         return PaginatedEntitiesResponse(
             entities=entities,
@@ -534,8 +533,8 @@ def get_all_relationships(
             offset,
             relationship_types,
             source_document_ids=scope_doc_ids,
-            # Tenant-scope by org when not narrowing to a project's documents.
-            organization_id=org_id if project_id is None else None,
+            organization_id=org_id,
+            document_scope=project_id is not None,
         )
         return relationships
     except Exception as e:
@@ -1129,6 +1128,8 @@ def get_document_entities(
             query="",  # Empty query to find all
             limit=1000,
             source_document_ids=[document_id],
+            organization_id=org_id,
+            document_scope=True,
         )
         return document_entities
     except HTTPException:
