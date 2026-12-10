@@ -165,12 +165,18 @@ This is accepted dev risk. It is not a production setup.
   the Neo4j pod cannot start in another AZ. AWS Backup takes EBS snapshots
   of the Neo4j volume. After an AZ event, first look for a completed EBS
   recovery point for the Neo4j volume, and restore its snapshot to a new
-  volume in a healthy AZ. Follow
-  [the EKS backup recovery runbook](../../../docs/runbooks/eks-backup-recovery.md);
-  [the 2026-10-20 recovery audit](../../../docs/audits/2026-10-20-eks-backup-recovery.md)
+  volume in a healthy AZ.
+  [The EKS backup recovery runbook](../../../docs/runbooks/eks-backup-recovery.md)
+  covers only locating the recovery point and restoring and verifying it as
+  an isolated clone; its live baseline (step 1) cannot be taken while the
+  source AZ is down, and its cleanup leaves the live StatefulSet unchanged.
+  [The 2026-10-20 recovery audit](../../../docs/audits/2026-10-20-eks-backup-recovery.md)
   records completed Neo4j snapshots and a restore that passed the consistency
-  check. If no usable recovery point exists, the knowledge graph stays down
-  until that AZ recovers or the graph is rebuilt from source.
+  check. Serving traffic from the restored volume needs a separate cutover:
+  rebind the live Neo4j StatefulSet's PVC to the restored volume. The
+  runbook has no cutover step. If no usable recovery
+  point exists, the knowledge graph stays down until that AZ recovers or the
+  graph is rebuilt from source.
 
 The production render fixture (`values-production.yaml`) sets
 `minAvailable: 1`. Before any production use on AWS, add an on-demand base
