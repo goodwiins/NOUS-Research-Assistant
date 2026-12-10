@@ -81,7 +81,8 @@ _ACTIVE_CONTENT_MIME_TYPES = frozenset(
 class FileValidationError(Exception):
     """File validation related errors.
 
-    ``str(exc)`` is for logs only. ``public_detail`` is a candidate reason:
+    ``str(exc)`` is internal only and may contain private data; do not log it.
+    ``public_detail`` is a candidate reason:
     the upload endpoint permits only exact members of its authoritative
     ``_SAFE_FILE_VALIDATION_DETAILS`` allowlist (audit I8), otherwise returning
     a generic message. Supplying a string does not make it client-safe.
@@ -752,7 +753,7 @@ class FileService:
                 logger.warning(
                     "upload commit outcome unknown for document %s; preserving storage",
                     document_id,
-                    exc_info=True,
+                    extra={"error_type": type(e).__name__},
                 )
                 if isinstance(e, asyncio.CancelledError):
                     raise
@@ -780,13 +781,13 @@ class FileService:
                         )
                     await self.db.commit()
                     reversal_ok = True
-                except Exception:
+                except Exception as cleanup_error:
                     await self.db.rollback()
                     logger.warning(
                         "upload rollback: failed to reverse committed row/quota for "
                         "document %s; leaving storage object as a sweepable orphan",
                         document_id,
-                        exc_info=True,
+                        extra={"error_type": type(cleanup_error).__name__},
                     )
             # Delete by captured primitives (never the possibly-expired instance).
             if reversal_ok and stored_object is not None:
@@ -795,12 +796,12 @@ class FileService:
                     await asyncio.to_thread(
                         self._delete_stored_object, backend, storage_path, obj_file_path
                     )
-                except Exception:
+                except Exception as cleanup_error:
                     logger.warning(
                         "upload rollback: orphaned storage object %s (recoverable "
                         "by a later sweep)",
                         storage_path or obj_file_path,
-                        exc_info=True,
+                        extra={"error_type": type(cleanup_error).__name__},
                     )
             if isinstance(
                 e, (FileValidationError, HTTPException, asyncio.CancelledError)

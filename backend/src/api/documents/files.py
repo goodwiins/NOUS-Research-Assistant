@@ -259,10 +259,10 @@ async def upload_file(
         # R2-M10: intentional 4xx (validation/quota) must not be re-wrapped.
         raise
     except FileValidationError as exc:
-        # I8: raw exception text stays out of client responses (it goes to the
-        # log); validate public_detail against the authoritative allowlist here,
+        # Keep raw exception text out of responses and shared logs. Validate
+        # public_detail against the authoritative allowlist here,
         # even if a future raise site supplies an arbitrary string.
-        logger.warning("File validation failed", exc_info=True)
+        logger.warning("File validation failed")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
@@ -272,13 +272,15 @@ async def upload_file(
             ),
         )
     except FileStorageError:
-        logger.error("File upload failed", exc_info=True)
+        logger.error("File upload failed")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="File upload failed",
         )
-    except Exception:
-        logger.error("Unexpected file upload failure", exc_info=True)
+    except Exception as exc:
+        logger.error(
+            "Unexpected file upload failure", extra={"error_type": type(exc).__name__}
+        )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="File upload failed",
