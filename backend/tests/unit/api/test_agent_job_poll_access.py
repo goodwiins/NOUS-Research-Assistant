@@ -93,7 +93,14 @@ async def test_missing_or_corrupt_binding_fails_closed(
 
 async def test_durable_fallback_rechecks_thread_access() -> None:
     user = _user()
-    run = SimpleNamespace(status="completed", error=None, thread_id=uuid.uuid4())
+    thread_id = uuid.uuid4()
+    run = SimpleNamespace(
+        status="completed",
+        error=None,
+        thread_id=thread_id,
+        poll_thread_id=thread_id,
+        poll_binding_known=True,
+    )
     with (
         patch(
             "src.services.agent.job_store.get_job_for_poll",
@@ -116,3 +123,61 @@ async def test_durable_fallback_rechecks_thread_access() -> None:
         await get_job_status(str(uuid.uuid4()), current_user=user, db=AsyncMock())
     assert exc.value.status_code == 404
     access.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "live_thread_id,binding_known,accessible,expected_status",
+    [
+        (None, True, False, 404),  # FK cleared by hard purge; binding survives
+        (None, True, True, 200),  # genuinely threadless run
+        (None, False, True, 404),  # legacy NULL has unknown provenance
+    ],
+)
+async def test_durable_fallback_distinguishes_purge_from_threadless(
+    live_thread_id: uuid.UUID | None,
+    binding_known: bool,
+    accessible: bool,
+    expected_status: int,
+) -> None:
+    user = _user()
+    poll_thread_id = uuid.uuid4() if not accessible else None
+    run = SimpleNamespace(
+        status="completed",
+        error="private error" if poll_thread_id else None,
+        thread_id=live_thread_id,
+        poll_thread_id=poll_thread_id,
+        poll_binding_known=binding_known,
+    )
+    with (
+        patch(
+            "src.services.agent.job_store.get_job_for_poll",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "src.services.agent.job_store.get_job_fresh",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "src.services.agent.agent_run_service.get_run_fallback",
+            new=AsyncMock(return_value=run),
+        ),
+        patch(
+            "src.services.threads.workspace_access.get_thread_lean",
+            new=AsyncMock(return_value=None),
+        ) as access,
+    ):
+        if expected_status == 404:
+            with pytest.raises(HTTPException) as exc:
+                await get_job_status(
+                    str(uuid.uuid4()), current_user=user, db=AsyncMock()
+                )
+            assert exc.value.status_code == 404
+        else:
+            response = await get_job_status(
+                str(uuid.uuid4()), current_user=user, db=AsyncMock()
+            )
+            assert response.status.value == "completed"
+    if poll_thread_id:
+        access.assert_awaited_once()
+    else:
+        access.assert_not_awaited()

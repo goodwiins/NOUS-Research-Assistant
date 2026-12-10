@@ -101,6 +101,11 @@ async def test_threadless_execute_survives_job_store_outage(
                 current_user=user,
                 db=db,
             )
+        run = await db.get(AgentRun, started.job_id)
+        assert run is not None
+        assert run.thread_id is None
+        assert run.poll_thread_id is None
+        assert run.poll_binding_known is True
 
     with (
         patch("src.api.agent.execute._get_job", return_value=None),
@@ -426,7 +431,13 @@ async def test_confirm_claim_failure_is_503_even_if_rollback_fails() -> None:
 @pytest.mark.asyncio
 async def test_redis_miss_falls_back_to_agent_runs_projection():
     user = _user()
-    run = SimpleNamespace(status="completed", error=None)
+    run = SimpleNamespace(
+        status="completed",
+        error=None,
+        thread_id=None,
+        poll_thread_id=None,
+        poll_binding_known=True,
+    )
     p1, p2 = _patch_stores()
     with (
         p1,
@@ -580,7 +591,13 @@ async def test_poll_waits_for_publication_after_durable_fallback_read(
 @pytest.mark.asyncio
 async def test_fallback_normalizes_legacy_error_status():
     """A projection row written by a pre-collapse release reads as FAILED."""
-    run = SimpleNamespace(status="error", error="boom")
+    run = SimpleNamespace(
+        status="error",
+        error="boom",
+        thread_id=None,
+        poll_thread_id=None,
+        poll_binding_known=True,
+    )
     p1, p2 = _patch_stores()
     with (
         p1,

@@ -749,7 +749,15 @@ async def get_job_status(
         if job is None and run is None:
             raise HTTPException(status_code=404, detail="Job not found")
         if job is None:
-            run_thread_id = getattr(run, "thread_id", None)
+            # The FK thread_id becomes NULL after a hard purge. The separate
+            # binding survives it; old NULL rows have unknown provenance and
+            # must not be mistaken for explicitly threadless runs.
+            if not getattr(run, "poll_binding_known", False):
+                raise HTTPException(status_code=404, detail="Job not found")
+            run_thread_id = getattr(run, "poll_thread_id", None)
+            live_thread_id = getattr(run, "thread_id", None)
+            if live_thread_id is not None and str(live_thread_id) != str(run_thread_id):
+                raise HTTPException(status_code=404, detail="Job not found")
             await _authorize_job_poll_thread(db, run_thread_id, current_user.id)
             return JobStatusResponse(
                 status=_normalized_job_status(run.status),

@@ -180,6 +180,8 @@ async def create_handoff_run(
             organization_id=parent.organization_id,
             user_id=parent.user_id,
             thread_id=parent.thread_id,
+            poll_thread_id=parent.poll_thread_id,
+            poll_binding_known=parent.poll_binding_known,
             conversation_id=parent.conversation_id,
             # The thread's project now (the grant was minted for it), which
             # may differ from the project the parent turn started under.
