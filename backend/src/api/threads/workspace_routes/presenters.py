@@ -14,6 +14,7 @@ backward compatibility with a couple of tests that import it from this path.
 """
 
 from typing import Optional
+from uuid import UUID
 
 from src.models.chat_message import ChatMessage
 from src.models.citation import Citation
@@ -36,6 +37,7 @@ from src.schemas.chat import (
     WorkspaceResponse,
 )
 from src.services.agent._pii_redact import tool_executions_for_viewer
+from src.services.threads import workspace_access
 from src.services.threads.thread_service import THREAD_PREVIEW_MAX_CHARS
 
 __all__ = [
@@ -182,7 +184,11 @@ def _thread_to_response(
 
 
 def _thread_to_detail_response(
-    thread: Thread, include_messages: bool = True, *, trusted: bool = False
+    thread: Thread,
+    include_messages: bool = True,
+    *,
+    trusted: bool = False,
+    visible_document_ids: frozenset[UUID] = frozenset(),
 ) -> ThreadDetailResponse:
     """Convert Thread model to detail response schema.
 
@@ -194,7 +200,9 @@ def _thread_to_detail_response(
     messages = []
     if include_messages and thread.messages:
         messages = [
-            _message_to_response(m, trusted=trusted)
+            _message_to_response(
+                m, trusted=trusted, visible_document_ids=visible_document_ids
+            )
             for m in thread.messages
             # Edit-and-resend tombstone — twin of the loop in
             # ``api/threads/threads.py``; keep both in sync.
@@ -230,7 +238,10 @@ def _thread_to_detail_response(
 
 
 def _message_to_response(
-    message: ChatMessage, *, trusted: bool = False
+    message: ChatMessage,
+    *,
+    trusted: bool = False,
+    visible_document_ids: frozenset[UUID] = frozenset(),
 ) -> ChatMessageResponse:
     """Convert ChatMessage model to response schema.
 
@@ -267,12 +278,20 @@ def _message_to_response(
         token_usage=message.token_usage,
         progress_steps=message.progress_steps,
         citations=(
-            [_citation_to_response(c) for c in message.citations]
+            [
+                _citation_to_response(c)
+                for c in message.citations
+                if workspace_access.citation_visible_to_viewer(c, visible_document_ids)
+            ]
             if message.citations
             else []
         ),
         attachments=(
-            [_attachment_to_response(a) for a in message.attachments]
+            [
+                _attachment_to_response(a)
+                for a in message.attachments
+                if a.document_id in visible_document_ids
+            ]
             if message.attachments
             else []
         ),
