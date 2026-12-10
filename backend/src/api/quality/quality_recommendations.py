@@ -19,6 +19,7 @@ from src.schemas.quality_metrics import RecommendationItem
 from src.services.quality.quality_recommendations_service import (
     QualityInsight,
     QualityRecommendation,
+    RecommendationCapacityExceeded,
     RecommendationCategory,
     RecommendationPriority,
     RecommendationStatus,
@@ -141,6 +142,12 @@ async def get_quality_recommendations(
             "generated_at": datetime.utcnow().isoformat(),
         }
 
+    except RecommendationCapacityExceeded:
+        raise HTTPException(
+            status_code=503,
+            detail="Recommendation generation is busy",
+            headers={"Retry-After": "1"},
+        )
     except Exception:
         logger.exception("Failed to get quality recommendations")
         raise HTTPException(status_code=500, detail="Internal server error")
@@ -181,6 +188,12 @@ async def get_quality_insights(
             "generated_at": datetime.utcnow().isoformat(),
         }
 
+    except RecommendationCapacityExceeded:
+        raise HTTPException(
+            status_code=503,
+            detail="Recommendation generation is busy",
+            headers={"Retry-After": "1"},
+        )
     except Exception:
         logger.exception("Failed to get quality insights")
         raise HTTPException(status_code=500, detail="Internal server error")
@@ -343,6 +356,12 @@ async def get_recommendations_summary(
             "generated_at": datetime.utcnow().isoformat(),
         }
 
+    except RecommendationCapacityExceeded:
+        raise HTTPException(
+            status_code=503,
+            detail="Recommendation generation is busy",
+            headers={"Retry-After": "1"},
+        )
     except Exception:
         logger.exception("Failed to get recommendations summary")
         raise HTTPException(status_code=500, detail="Internal server error")
@@ -502,6 +521,12 @@ async def get_quality_metrics_for_recommendations(
             "generated_at": datetime.utcnow().isoformat(),
         }
 
+    except RecommendationCapacityExceeded:
+        raise HTTPException(
+            status_code=503,
+            detail="Recommendation generation is busy",
+            headers={"Retry-After": "1"},
+        )
     except Exception:
         logger.exception("Failed to get quality metrics for recommendations")
         raise HTTPException(status_code=500, detail="Internal server error")
@@ -549,6 +574,12 @@ async def generate_custom_recommendations(
             "generated_at": datetime.utcnow().isoformat(),
         }
 
+    except RecommendationCapacityExceeded:
+        raise HTTPException(
+            status_code=503,
+            detail="Recommendation generation is busy",
+            headers={"Retry-After": "1"},
+        )
     except Exception:
         logger.exception("Failed to generate custom recommendations")
         raise HTTPException(status_code=500, detail="Internal server error")

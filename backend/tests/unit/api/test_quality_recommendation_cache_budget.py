@@ -1,8 +1,11 @@
 """Request-derived recommendation criteria and retained cache data stay bounded."""
 
+import asyncio
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, Iterator, cast
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -16,6 +19,7 @@ from src.models.user import User, UserRole
 from src.services.quality.quality_recommendations_service import (
     QualityInsight,
     QualityRecommendationsService,
+    RecommendationCapacityExceeded,
     RecommendationCategory,
 )
 
@@ -136,3 +140,142 @@ def test_expired_and_oversized_values_are_not_retained() -> None:
     assert "expired" not in service.insight_cache
     service._store_bounded_cache(service.insight_cache, "small", "insights", [])
     assert list(service.insight_cache) == ["small"]
+
+
+def test_concurrent_cache_eviction_keeps_one_entry() -> None:
+    """Mutation: remove service cache-write lock at line 201.
+
+    Run ``pytest -q backend/tests/unit/api/test_quality_recommendation_cache_budget.py
+    -k concurrent_cache_eviction``. The concurrent writers then raise KeyError
+    for the already-evicted seed; the restored lock keeps one entry.
+    """
+
+    class ContendedCache(dict[str, dict[str, Any]]):
+        def __init__(self) -> None:
+            super().__init__()
+            self.barrier = threading.Barrier(2)
+
+        def __iter__(self) -> Iterator[str]:
+            keys = list(super().keys())
+            try:
+                self.barrier.wait(timeout=0.1)
+            except threading.BrokenBarrierError:
+                pass  # The guarded path serializes access, so only one arrives.
+            return iter(keys)
+
+    service = QualityRecommendationsService()
+    service._MAX_CACHE_ENTRIES = 1
+    cache = ContendedCache()
+    cache["seed"] = {"insights": [], "timestamp": datetime.utcnow()}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [
+            pool.submit(service._store_bounded_cache, cache, key, "insights", [])
+            for key in ("first", "second")
+        ]
+        for future in futures:
+            future.result()
+
+    assert len(cache) == 1
+    assert next(iter(cache)) in {"first", "second"}
+
+
+async def test_distinct_keys_and_insights_share_fail_fast_generation_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mutation: remove both service decorators at lines 211/312.
+
+    Run ``pytest -q backend/tests/unit/api/test_quality_recommendation_cache_budget.py
+    -k distinct_keys_and_insights_share_fail_fast_generation_cap``. The third
+    distinct request times out instead of failing fast; restored guard passes.
+    """
+    service = QualityRecommendationsService()
+    monkeypatch.setattr(service, "_MAX_ACTIVE_GENERATIONS", 2)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    active = 0
+    peak = 0
+
+    async def hold_insights(*_args: object) -> tuple[list[QualityInsight], bool]:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        if active == 2:
+            entered.set()
+        try:
+            await release.wait()
+        finally:
+            active -= 1
+        return [], True
+
+    monkeypatch.setattr(service, "_collect_insights", hold_insights)
+    recommendation = asyncio.create_task(
+        service.generate_recommendations("org", days_back=1)
+    )
+    insight = asyncio.create_task(service.analyze_quality_insights("org", days_back=2))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=1)
+        with pytest.raises(RecommendationCapacityExceeded):
+            await asyncio.wait_for(
+                service.generate_recommendations("org", days_back=3), timeout=0.1
+            )
+        assert peak == 2
+        assert service._active_generations == 2
+    finally:
+        release.set()
+        await asyncio.gather(recommendation, insight)
+
+    assert service._active_generations == 0
+    assert await service.generate_recommendations("org", days_back=4) == []
+
+
+async def test_cancelled_generation_releases_capacity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = QualityRecommendationsService()
+    monkeypatch.setattr(service, "_MAX_ACTIVE_GENERATIONS", 1)
+    entered = asyncio.Event()
+
+    async def hold_insights(*_args: object) -> tuple[list[QualityInsight], bool]:
+        entered.set()
+        await asyncio.Event().wait()
+        return [], True
+
+    monkeypatch.setattr(service, "_collect_insights", hold_insights)
+    task = asyncio.create_task(service.generate_recommendations("org"))
+    await asyncio.wait_for(entered.wait(), timeout=1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert service._active_generations == 0
+
+
+@pytest.mark.parametrize(
+    "method,path",
+    [
+        ("get", "/recommendations"),
+        ("get", "/insights"),
+        ("get", "/summary"),
+        ("get", "/metrics"),
+        ("post", "/generate"),
+    ],
+)
+def test_busy_generation_returns_retryable_response(
+    monkeypatch: pytest.MonkeyPatch, method: str, path: str
+) -> None:
+    generator = AsyncMock(side_effect=RecommendationCapacityExceeded())
+    monkeypatch.setattr(
+        routes.quality_recommendations_service, "generate_recommendations", generator
+    )
+    monkeypatch.setattr(
+        routes.quality_recommendations_service, "analyze_quality_insights", generator
+    )
+
+    with _client() as client:
+        response = getattr(client, method)(
+            "/api/v1/analytics/recommendations" + path,
+            **({"json": {}} if method == "post" else {}),
+        )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Recommendation generation is busy"
+    assert response.headers["Retry-After"] == "1"
