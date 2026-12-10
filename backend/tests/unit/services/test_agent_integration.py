@@ -157,6 +157,8 @@ class TestJobOwnershipEndpoints:
                 "status": "running",
                 "tool_executions": [],
                 "user_id": str(mock_user_a.id),
+                "organization_id": str(mock_user_a.organization_id),
+                "thread_id": None,
             },
         )
 

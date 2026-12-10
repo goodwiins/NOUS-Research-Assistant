@@ -581,6 +581,7 @@ async def execute_agent(
     job_payload = {
         "status": JobStatus.RUNNING,
         "tool_executions": [],
+        "thread_id": request.thread_id,
         **_actor_fields(current_user),
         "request": _stored_request_payload(request),
     }
@@ -676,10 +677,28 @@ def _normalized_job_status(raw: object) -> JobStatus:
         return JobStatus.FAILED
 
 
+async def _authorize_job_poll_thread(
+    db: AsyncSession, thread_id: object, user_id: UUID
+) -> None:
+    """Recheck the current workspace grant for a thread-bound job."""
+    if thread_id is None:
+        return
+    try:
+        parsed_thread_id = UUID(str(thread_id))
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise HTTPException(status_code=404, detail="Job not found") from exc
+
+    from src.services.threads.workspace_access import get_thread_lean
+
+    if await get_thread_lean(db, parsed_thread_id, user_id) is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+
 @router.get("/jobs/{job_id}", response_model=JobStatusResponse)
 async def get_job_status(
     job_id: str = Path(pattern=r"^[0-9a-fA-F-]{36}$"),
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     """Poll for agent job status — L1 cache, then Redis, then Postgres.
 
@@ -731,6 +750,7 @@ async def get_job_status(
             raise HTTPException(status_code=404, detail="Job not found")
         if job is None:
             run_thread_id = getattr(run, "thread_id", None)
+            await _authorize_job_poll_thread(db, run_thread_id, current_user.id)
             return JobStatusResponse(
                 status=_normalized_job_status(run.status),
                 error=run.error,
@@ -741,10 +761,19 @@ async def get_job_status(
     # not a public one.
     if job.get("user_id") != str(current_user.id):
         raise HTTPException(status_code=404, detail="Job not found")
+    expected_org = getattr(current_user, "organization_id", None)
+    expected_org = str(expected_org) if expected_org else None
+    if "organization_id" not in job or job["organization_id"] != expected_org:
+        raise HTTPException(status_code=404, detail="Job not found")
+    # Every new job explicitly records its thread binding, including None for
+    # a threadless run. Status replacements must retain that identity.
+    if "thread_id" not in job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    thread_id = job["thread_id"]
     request = job.get("request")
-    thread_id = job.get("thread_id") or (
-        request.get("thread_id") if isinstance(request, dict) else None
-    )
+    if isinstance(request, dict) and request.get("thread_id") != thread_id:
+        raise HTTPException(status_code=404, detail="Job not found")
+    await _authorize_job_poll_thread(db, thread_id, current_user.id)
     # R8-D7: the job record keeps raw tool args; redact them like every other
     # browser-visible copy (/stream done, confirm done, thread messages).
     result = job.get("result")

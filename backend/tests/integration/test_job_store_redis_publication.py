@@ -813,6 +813,10 @@ async def test_poll_waits_for_current_superseding_terminal_generation(
 
     monkeypatch.setattr(job_store, "set_job_redis_only", _controlled_writer)
     monkeypatch.setattr(execute, "_enforce_rate_limit", AsyncMock())
+    monkeypatch.setattr(
+        "src.services.threads.workspace_access.get_thread_lean",
+        AsyncMock(return_value=object()),
+    )
     try:
         _clear_l1(job_id)
         older = asyncio.create_task(
@@ -861,7 +865,7 @@ async def test_poll_waits_for_current_superseding_terminal_generation(
             User,
             SimpleNamespace(id=user_id, organization_id=organization_id),
         )
-        poll = asyncio.create_task(execute.get_job_status(job_id, user))
+        poll = asyncio.create_task(execute.get_job_status(job_id, user, AsyncMock()))
         await asyncio.sleep(0)
         assert not poll.done()
 

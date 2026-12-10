@@ -525,13 +525,19 @@ async def test_poll_waits_for_publication_after_durable_fallback_read(
     monkeypatch.setattr(job_store, "_get_redis", AsyncMock(return_value=None))
     monkeypatch.setattr(job_store, "set_job_redis_only", held_writer)
     monkeypatch.setattr(
+        "src.services.threads.workspace_access.get_thread_lean",
+        AsyncMock(return_value=object()),
+    )
+    monkeypatch.setattr(
         "src.services.agent.agent_run_service.get_run_fallback", held_fallback
     )
 
     poll: asyncio.Task[JobStatusResponse] | None = None
     publisher: asyncio.Task[RunStatusDecision | None] | None = None
     try:
-        poll = asyncio.create_task(get_job_status(job_id=job_id, current_user=user))
+        poll = asyncio.create_task(
+            get_job_status(job_id=job_id, current_user=user, db=AsyncMock())
+        )
         await asyncio.wait_for(fallback_started.wait(), timeout=1)
 
         publisher = asyncio.create_task(
@@ -595,6 +601,8 @@ async def test_redis_hit_never_touches_postgres():
     job = {
         "status": "running",
         "user_id": str(user.id),
+        "organization_id": str(user.organization_id),
+        "thread_id": None,
         "tool_executions": [],
     }
     p1, p2 = _patch_stores(l1_job=job)
@@ -618,11 +626,22 @@ async def test_redis_hit_exposes_resolved_thread_id():
     job = {
         "status": "awaiting_confirmation",
         "user_id": str(user.id),
+        "organization_id": str(user.organization_id),
+        "thread_id": str(thread_id),
         "request": {"thread_id": str(thread_id)},
     }
     p1, p2 = _patch_stores(l1_job=job)
-    with p1, p2:
-        resp = await get_job_status(job_id=str(uuid.uuid4()), current_user=user)
+    with (
+        p1,
+        p2,
+        patch(
+            "src.services.threads.workspace_access.get_thread_lean",
+            new=AsyncMock(return_value=object()),
+        ),
+    ):
+        resp = await get_job_status(
+            job_id=str(uuid.uuid4()), current_user=user, db=AsyncMock()
+        )
 
     assert resp.thread_id == str(thread_id)
 
@@ -631,7 +650,13 @@ async def test_redis_hit_exposes_resolved_thread_id():
 async def test_redis_hit_with_legacy_error_status_normalizes():
     """In-Redis records written pre-collapse still poll back as FAILED."""
     user = _user()
-    job = {"status": "error", "error": "old pod", "user_id": str(user.id)}
+    job = {
+        "status": "error",
+        "error": "old pod",
+        "user_id": str(user.id),
+        "organization_id": str(user.organization_id),
+        "thread_id": None,
+    }
     p1, p2 = _patch_stores(l1_job=job)
     with p1, p2:
         resp = await get_job_status(job_id=str(uuid.uuid4()), current_user=user)

@@ -147,6 +147,8 @@ class TestGetJobStatus:
                 },
                 "tool_executions": [],
                 "user_id": str(mock_user.id),
+                "organization_id": str(mock_user.organization_id),
+                "thread_id": None,
             },
         )
 
