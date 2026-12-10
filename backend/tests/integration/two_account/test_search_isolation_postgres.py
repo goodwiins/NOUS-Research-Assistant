@@ -76,8 +76,9 @@ from httpx import AsyncClient, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from src.models import Conversation, Document, Thread, Workspace, WorkspaceMember
+from src.models import Conversation, Document, Thread, User, Workspace, WorkspaceMember
 from src.models.search_schemas import SearchQuery, SearchType
+from src.models.user import UserRole
 from tests.integration.two_account.conftest import (
     Clients,
     PgEngines,
@@ -424,9 +425,10 @@ async def test_title_suggestions_positive_control(pg_clients: Clients) -> None:
     assert sid("b-doc-title").hex[:8] in c.text
 
 
-async def test_search_analytics_keep_queries_inside_org(pg_clients: Clients) -> None:
-    """The analytics query log is per organization: B's private query text
-    reaches B's colleague C, never A."""
+async def test_search_analytics_keep_queries_inside_org(
+    pg_clients: Clients, pg_db: AsyncSession
+) -> None:
+    """Members see counts; an analyst sees only queries from their own org."""
     b_query = canary("b-query")
     r = await _search(pg_clients("B"), "/api/v1/search/", "fulltext", b_query)
     assert r.status_code == 200, r.text
@@ -436,8 +438,18 @@ async def test_search_analytics_keep_queries_inside_org(pg_clients: Clients) -> 
     assert a.json()["total_searches"] == 0
     c = await pg_clients("C").get("/api/v1/search/analytics")
     assert c.status_code == 200, c.text
-    assert b_query in c.text
+    assert b_query not in c.text
     assert c.json()["total_searches"] == 1
+    assert c.json()["most_common_queries"] == []
+
+    analyst = await pg_db.get(User, sid("user-c"))
+    assert analyst is not None
+    analyst.role = UserRole.ANALYST
+    await pg_db.commit()
+    authorized = await pg_clients("C").get("/api/v1/search/analytics")
+    assert authorized.status_code == 200, authorized.text
+    assert b_query in authorized.text
+    assert authorized.json()["total_searches"] == 1
 
 
 def _reindex(document: str) -> str:

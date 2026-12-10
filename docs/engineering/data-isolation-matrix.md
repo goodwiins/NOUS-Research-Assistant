@@ -122,8 +122,9 @@ once it has); **not covered** = no automated check yet.
 
 ### Search on PostgreSQL (`test_search_isolation_postgres.py`)
 
-Document search, its suggestions, reindex and the search analytics log are
-organization-scoped. Thread and message search follow workspace membership
+Document search, its suggestions and reindex are organization-scoped. Search
+analytics counts are organization-scoped; raw query text additionally requires
+the analyst, content-manager or admin role. Thread and message search follow workspace membership
 (owner, member or `is_public`), so A and C both see `b-pub` by design. Each
 leak check looks for the canary, its 8-hex tag (which survives suggestion
 normalization and `ts_headline` highlighting) and the row id. Only external
@@ -139,7 +140,7 @@ records the scope it was given; Cohere reranking is off.
 | S2c | A | `POST /api/v1/search/` `knowledge_graph` | Neo4j scope is A's organization and A's document ids | pending CI |
 | S2d | A; C after `b-doc` is soft-deleted | hybrid routes of S2a, with the graph stub returning an entity whose source is `b-doc` (a stale organization stamp) | a graph hit only corroborates a document the full-text arm returned: `b-doc` and the entity name never reach a result, total or suggestion | pending CI |
 | S2e | A; C | `GET /api/v1/search/suggestions` (incl. B's exact title) | A: no org-b title; C: gets it (positive control) | pending CI |
-| S2f | A; C | `GET /api/v1/search/analytics` after B searches | A: no B query, `total_searches == 0`; C: sees it | pending CI |
+| S2f | A; C (member, then analyst) | `GET /api/v1/search/analytics` after B searches | A: no B query, `total_searches == 0`; C as member: count 1 with no raw query; C as analyst: B's query and count 1 | pending CI (GOO-970) |
 | S2g | A → org-b documents; C → `b-doc` | `POST /api/v1/search/documents/{id}/reindex` | A: 404, no title; C: 200 with the title (positive control) | pending CI |
 | S2h | C → `b-doc` after soft delete | S2a routes, suggestions, reindex | absent / 404; `total_results == 2` | pending CI |
 | S2i | A (other org), C (same org, nonmember) → workspace `b` | `POST`/`GET /api/v2/search/threads` and `/messages`, `GET /combined`; one-result pages; filters `workspace_id`, `conversation_id`, `thread_id`, author `user_id` | no `b` title, snippet or id; totals count only own rows + `b-pub` | pending CI |
