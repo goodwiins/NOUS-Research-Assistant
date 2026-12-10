@@ -456,13 +456,28 @@ def _reindex(document: str) -> str:
     return f"/api/v1/search/documents/{sid(document)}/reindex"
 
 
-async def test_reindex_document_is_org_scoped(pg_clients: Clients) -> None:
-    """The reindex route echoes the document title: A gets a bare 404 for
-    every org-b document; C (org-b) reindexes ``b-doc`` (positive control)."""
+async def test_reindex_document_requires_uploader_or_admin(
+    pg_clients: Clients, pg_db: AsyncSession
+) -> None:
+    """Foreign tenants and a same-org coworker cannot mutate B's document."""
     for doc in ORG_B_DOCS:
         r = await pg_clients("A").post(_reindex(doc))
         assert r.status_code == 404, (doc, r.text)
         assert_no_documents(r.content, *ORG_B_DOCS)
+    for doc in ("b-doc", "b-pub-doc"):
+        r = await pg_clients("C").post(_reindex(doc))
+        assert r.status_code == 404, (doc, r.text)
+        assert_no_documents(r.content, *ORG_B_DOCS)
+    r = await pg_clients("B").post(_reindex("b-doc"))
+    assert r.status_code == 200, r.text
+    assert r.json()["title"] == canary("b-doc-title")
+
+    # A fresh request sees C's DB role, rather than trusting the JWT role
+    # snapshot. An administrator may repair a coworker's index.
+    colleague = await pg_db.get(User, sid("user-c"))
+    assert colleague is not None
+    colleague.role = UserRole.ADMIN
+    await pg_db.commit()
     r = await pg_clients("C").post(_reindex("b-doc"))
     assert r.status_code == 200, r.text
     assert r.json()["title"] == canary("b-doc-title")
