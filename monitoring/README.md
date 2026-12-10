@@ -70,7 +70,7 @@ docker-compose -f docker-compose.monitoring.yml logs -f
   - Username: Value from `GRAFANA_ADMIN_USER` (default: admin)
   - Password: Value from `GRAFANA_ADMIN_PASSWORD`
 
-- **Prometheus**: http://localhost:9090
+- **Prometheus**: http://localhost:9090 (loopback-only host binding; admin API disabled)
 - **Jaeger UI**: http://localhost:16686
 - **AlertManager**: http://localhost:9093
 
