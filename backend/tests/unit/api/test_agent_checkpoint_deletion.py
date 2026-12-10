@@ -3,18 +3,24 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any
+from typing import Annotated, Any
 from uuid import uuid4
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.graph.message import add_messages
+from typing_extensions import NotRequired, TypedDict
 
 from src.models.chat_message import ChatMessage, MessageRole
 from src.services.agent import agent_execution_service as aes
 from tests.unit.api.test_agent_history_deletion import history
 
 pytestmark = pytest.mark.asyncio
+
+
+class _RealState(TypedDict):
+    messages: Annotated[list, add_messages]
+    deleted_history_reconciled_count: NotRequired[int]
 
 
 class _Graph:
@@ -151,6 +157,59 @@ async def test_populated_checkpoint_removes_deleted_content_before_next_turn(
         message.content for message in graph.state["messages"]
     ]
     assert graph.updates == 2
+
+
+async def test_real_graph_keeps_reconciliation_marker_through_later_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from langgraph.checkpoint.memory import MemorySaver
+    from langgraph.graph import END, START, StateGraph
+
+    builder = StateGraph(_RealState)
+    builder.add_node("memory_save_node", lambda _state: {})
+    builder.add_edge(START, "memory_save_node")
+    builder.add_edge("memory_save_node", END)
+    graph = builder.compile(checkpointer=MemorySaver())
+    thread_id = str(uuid4())
+    config = {"configurable": {"thread_id": thread_id}}
+    user = SimpleNamespace(id=uuid4(), organization_id=uuid4())
+    db = _DB()
+    _setup(monkeypatch, db, [HumanMessage(content="surviving", id="live")])
+
+    await graph.ainvoke(
+        {"messages": [HumanMessage(content="deleted secret", id="deleted")]},
+        config,
+    )
+    db.deleted = True
+    assert await aes.reconcile_deleted_thread_messages(
+        db, graph, thread_id=thread_id, user=user
+    )
+    repaired = await graph.aget_state(config)
+    assert repaired.values["deleted_history_reconciled_count"] == 1
+    assert [message.content for message in repaired.values["messages"]] == ["surviving"]
+
+    await graph.ainvoke(
+        {
+            "messages": [
+                AIMessage(content="later answer", id="answer"),
+                ToolMessage(
+                    content="later tool output", id="tool", tool_call_id="call-1"
+                ),
+            ]
+        },
+        config,
+    )
+    later = await graph.aget_state(config)
+    assert later.values["deleted_history_reconciled_count"] == 1
+    assert await aes.reconcile_deleted_thread_messages(
+        db, graph, thread_id=thread_id, user=user
+    )
+    retained = await graph.aget_state(config)
+    assert [message.content for message in retained.values["messages"]] == [
+        "surviving",
+        "later answer",
+        "later tool output",
+    ]
 
 
 async def test_failed_reconciliation_stops_turn_and_retries_later(
