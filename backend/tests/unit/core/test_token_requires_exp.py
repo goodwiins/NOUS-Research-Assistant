@@ -68,7 +68,7 @@ def _supabase_token(exp: Optional[int]) -> str:
     return str(jwt.encode(payload, _SUPABASE_SECRET, algorithm="HS256"))
 
 
-def _cli_token(exp: Optional[int]) -> str:
+def _cli_token(exp: Optional[int], *, include_iat: bool = True) -> str:
     payload: Dict[str, Any] = {
         "sub": "cli-user",
         "email": "cli@example.com",
@@ -78,6 +78,8 @@ def _cli_token(exp: Optional[int]) -> str:
     }
     if exp is not None:
         payload["exp"] = exp
+    if include_iat:
+        payload["iat"] = int(datetime.now(timezone.utc).timestamp())
     return str(
         jwt.encode(payload, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
     )
@@ -154,6 +156,14 @@ def test_cli_token_with_future_exp_still_accepted() -> None:
     data = get_current_user_token(_bearer(_cli_token(exp=_exp(60))))
     assert data.user_id == "cli-user"
     assert data.is_cli is True
+
+
+def test_cli_token_without_iat_cannot_bypass_current_age_cap() -> None:
+    token = _cli_token(exp=_exp(60), include_iat=False)
+    assert verify_token(token) is not None
+    with pytest.raises(HTTPException) as exc:
+        get_current_user_token(_bearer(token))
+    assert exc.value.status_code == 401
 
 
 @pytest.mark.parametrize("make", [_supabase_token, _cli_token])

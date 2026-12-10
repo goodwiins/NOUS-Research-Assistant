@@ -35,7 +35,12 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from src.core.database import AsyncSessionLocal
 from src.core.probes import PROBE_EXEMPT_PATHS
-from src.core.security import TokenData, verify_token, verify_token_async
+from src.core.security import (
+    TokenData,
+    cli_token_exceeds_max_age,
+    verify_token,
+    verify_token_async,
+)
 from src.core.user_provisioning import SupabaseEmailLookupError, ensure_user_and_org
 from src.exceptions.analytics_exceptions import PermissionDeniedException
 from src.middleware.responses import error_response
@@ -166,6 +171,13 @@ async def _verified_token_data(request: Request) -> Optional[TokenData]:
         return None
     if not token_data or not token_data.user_id:
         return None
+    if cli_token_exceeds_max_age(token_data):
+        return None
+    if getattr(token_data, "is_cli", False) is True:
+        from src.core.cli_token_revocation import is_cli_token_revoked
+
+        if await is_cli_token_revoked(token_data.user_id, token_data.issued_at):
+            return None
     return token_data
 
 
