@@ -137,6 +137,16 @@ def test_bucket_table_longest_prefix_and_method_match() -> None:
     assert resolve_bucket("/api/v1/chat", "POST").name == "chat"
     assert resolve_bucket("/api/v1/research/writer", "POST").name == "research"
     assert resolve_bucket("/api/v1/connectors", "GET").name == "connectors"
+    pubmed = resolve_bucket("/api/v1/connectors/pubmed/12345678", "GET")
+    assert (pubmed.name, pubmed.requests, pubmed.window) == (
+        "pubmed_fetch",
+        10,
+        60,
+    )
+    assert (
+        resolve_bucket("/api/v1/connectors/pubmed/12345678", "POST").name
+        == "connectors"
+    )
 
     # Codex P1: the upload bucket targets the real upload route
     # (POST /api/v1/files/upload), not unrelated /documents POSTs.

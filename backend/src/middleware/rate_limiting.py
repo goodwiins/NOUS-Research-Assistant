@@ -176,6 +176,13 @@ API_BUCKETS: Tuple[BucketConfig, ...] = (
     BucketConfig(
         name="connectors", requests=60, window=60, prefix="/api/v1/connectors"
     ),
+    BucketConfig(
+        name="pubmed_fetch",
+        requests=10,
+        window=60,
+        prefix="/api/v1/connectors/pubmed/",
+        methods=frozenset({"GET"}),
+    ),
     # The ingestion upload route (api/documents/files.py); other document
     # operations share the default budget.
     BucketConfig(
