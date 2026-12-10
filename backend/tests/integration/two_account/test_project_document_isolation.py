@@ -199,6 +199,64 @@ async def test_v2_collection_detail_hides_foreign_and_deleted_documents(
     assert_no_canary(response.content, "b-pub-doc-title")
 
 
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/api/v2/workspaces/{workspace}/collections"),
+        ("PATCH", "/api/v2/workspaces/{workspace}/collections/{collection}"),
+        ("PATCH", "/api/v2/collections/{collection}"),
+    ],
+)
+@pytest.mark.parametrize("who", ["A", "B"])
+async def test_v2_collection_summary_count_hides_foreign_and_deleted_documents(
+    clients: Clients,
+    mixed_project: None,
+    test_db: AsyncSession,
+    method: str,
+    path: str,
+    who: str,
+) -> None:
+    """List and update responses cannot reveal hidden-link cardinality."""
+    test_db.add(
+        CollectionDocument(collection_id=sid(B_PROJECT), document_id=sid("b-pub-doc"))
+    )
+    await test_db.commit()
+    await soft_delete(test_db, Document, "b-pub-doc")
+
+    url = path.format(workspace=sid("b-ws"), collection=sid(B_PROJECT))
+    kwargs = {} if method == "GET" else {"json": {"name": canary("renamed")}}
+    response = await clients(who).request(method, url, **kwargs)
+
+    assert response.status_code == 200
+    summary = response.json()["collections"][0] if method == "GET" else response.json()
+    assert summary["id"] == str(sid(B_PROJECT))
+    assert summary["document_count"] == 1
+    assert_no_canary(response.content, "b-pub-doc-title")
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/api/v2/workspaces/{workspace}/collections", "/api/v2/collections"],
+)
+async def test_v2_collection_create_count_uses_visible_documents(
+    clients: Clients, projects: None, test_db: AsyncSession, path: str
+) -> None:
+    """Both create routes count only accepted, live same-org links."""
+    await add_member(test_db, "b", "A")
+    response = await clients("A").post(
+        path.format(workspace=sid("b-ws")),
+        json={
+            "workspace_id": str(sid("b-ws")),
+            "name": canary("new-collection"),
+            "document_ids": [str(sid("a-doc")), str(sid("b-doc"))],
+        },
+    )
+
+    assert response.status_code == 201
+    assert response.json()["document_count"] == 1
+    assert_no_canary(response.content, "b-doc-title")
+
+
 async def test_project_bibliography_skips_foreign_org_citation(
     clients: Clients, mixed_project: None
 ) -> None:

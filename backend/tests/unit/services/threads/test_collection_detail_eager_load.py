@@ -144,6 +144,10 @@ async def test_collection_detail_fails_closed_without_viewer_organization(
         collection = await workspace_access.get_collection(db, collection_id, user_id)
         assert collection is not None
         response = _collection_to_detail_response(collection, None)
+        summary_count = await collection_service.count_visible_collection_documents(
+            db, collection_id, None
+        )
 
     assert response.documents == []
     assert response.document_count == 0
+    assert summary_count == 0

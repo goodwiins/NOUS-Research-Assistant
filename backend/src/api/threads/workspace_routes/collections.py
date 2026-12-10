@@ -66,8 +66,11 @@ async def create_collection(
     if not collection:
         raise HTTPException(status_code=404, detail="Workspace not found")
 
+    visible_count = await collection_service.count_visible_collection_documents(
+        db, collection.id, current_user.organization_id
+    )
     await db.commit()
-    return _collection_to_response(collection)
+    return _collection_to_response(collection, visible_count)
 
 
 @router.get("/{workspace_id}/collections", response_model=CollectionListResponse)
@@ -88,7 +91,10 @@ async def list_collections(
     collections, total = result
 
     return CollectionListResponse(
-        collections=[_collection_to_response(c) for c in collections],
+        collections=[
+            _collection_to_response(c, getattr(c, "_document_count", 0))
+            for c in collections
+        ],
         total=total,
         page=page,
         limit=limit,
@@ -135,8 +141,11 @@ async def update_collection(
     if not collection:
         raise HTTPException(status_code=404, detail="Collection not found")
 
+    visible_count = await collection_service.count_visible_collection_documents(
+        db, collection.id, current_user.organization_id
+    )
     await db.commit()
-    return _collection_to_response(collection)
+    return _collection_to_response(collection, visible_count)
 
 
 @router.delete(
@@ -250,8 +259,11 @@ async def create_collection_standalone(
     if not collection:
         raise HTTPException(status_code=404, detail="Workspace not found")
 
+    visible_count = await collection_service.count_visible_collection_documents(
+        db, collection.id, current_user.organization_id
+    )
     await db.commit()
-    return _collection_to_response(collection)
+    return _collection_to_response(collection, visible_count)
 
 
 @standalone_router.get(
@@ -292,8 +304,11 @@ async def update_collection_standalone(
     if not collection:
         raise HTTPException(status_code=404, detail="Collection not found")
 
+    visible_count = await collection_service.count_visible_collection_documents(
+        db, collection.id, current_user.organization_id
+    )
     await db.commit()
-    return _collection_to_response(collection)
+    return _collection_to_response(collection, visible_count)
 
 
 @standalone_router.delete(

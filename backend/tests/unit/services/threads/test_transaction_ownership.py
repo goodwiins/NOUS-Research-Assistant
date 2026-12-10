@@ -218,6 +218,7 @@ LEAF_TXN: Dict[str, Dict[str, FrozenSet[str]]] = {
         "get_collection": frozenset(),
         "create_collection": frozenset({"flush"}),  # re-fetches, no refresh()
         "list_collections": frozenset(),
+        "count_visible_collection_documents": frozenset(),
         "update_collection": frozenset({"flush", "refresh"}),
         "delete_collection": frozenset({"flush"}),
         "add_documents_to_collection": frozenset({"flush"}),
