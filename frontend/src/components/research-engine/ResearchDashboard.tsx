@@ -1,14 +1,14 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, FolderOpen, Loader2, Plus, Sparkles } from 'lucide-react';
 import { EmptyState } from '@/components/ui/EmptyState';
-import { listProjects, listTemplates } from '@/services/researchEngineService';
-import { captureAccountSession } from '@/lib/account-session';
+import { listTemplates } from '@/services/researchEngineService';
 import {
-  useResearchEngineStore,
-  type ResearchProject,
-} from '@/store/research-engine-store';
+  researchEngineKeys,
+  useResearchEngineProjects,
+} from '@/hooks/useResearchEngine';
 import { ProjectCard } from './ProjectCard';
 import { CreateProjectModal } from './CreateProjectModal';
 
@@ -19,35 +19,22 @@ interface Template {
 }
 
 export function ResearchDashboard() {
-  const { projects, setProjects, isLoading, setLoading, error, setError } =
-    useResearchEngineStore();
+  const queryClient = useQueryClient();
+  const {
+    data: projects = [],
+    isLoading,
+    isError: error,
+  } = useResearchEngineProjects();
   const [templates, setTemplates] = useState<Template[]>([]);
   const [showCreateModal, setShowCreateModal] = useState(false);
 
-  const fetchProjects = useCallback(async () => {
-    const isCurrentAccount = captureAccountSession();
-    setLoading(true);
-    setError(null);
-    try {
-      const res = (await listProjects()) as ResearchProject[];
-      if (!isCurrentAccount()) return;
-      setProjects(res ?? []);
-    } catch (err) {
-      if (!isCurrentAccount()) return;
-      setError(err instanceof Error ? err.message : 'Failed to load projects');
-    } finally {
-      if (isCurrentAccount()) setLoading(false);
-    }
-  }, [setProjects, setLoading, setError]);
-
   useEffect(() => {
-    void fetchProjects();
     // Templates are public, non-critical reference data.
     void listTemplates().then(
       (res) => setTemplates((res ?? []) as Template[]),
       () => {}
     );
-  }, [fetchProjects]);
+  }, []);
 
   return (
     <div>
@@ -163,7 +150,11 @@ export function ResearchDashboard() {
       <CreateProjectModal
         isOpen={showCreateModal}
         onClose={() => setShowCreateModal(false)}
-        onCreated={fetchProjects}
+        onCreated={() => {
+          void queryClient.invalidateQueries({
+            queryKey: researchEngineKeys.projects(),
+          });
+        }}
       />
     </div>
   );

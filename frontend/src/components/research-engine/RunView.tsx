@@ -9,6 +9,7 @@ import {
   type ReactElement,
 } from 'react';
 import { useRouter } from 'next/navigation';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
   Loader2,
@@ -19,17 +20,26 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import {
-  getPendingReview,
-  getRun,
-  getRunManifest,
-  listSteps,
   pauseRun,
   resumeRun,
+  type RunResponse,
 } from '@/services/researchEngineService';
 import {
   useResearchEngineStore,
   type RunStepEvent,
+  type RunStepState,
 } from '@/store/research-engine-store';
+import {
+  applyRunEvent,
+  applyStepEvent,
+  researchEngineFinalStatusQuery,
+  researchEngineKeys,
+  researchEnginePendingReviewQuery,
+  researchEngineRunQuery,
+  researchEngineStepsQuery,
+  resolveProjectedReview,
+  type RunFinalStatus,
+} from '@/hooks/useResearchEngine';
 import { StepProgress, type StepData } from './StepProgress';
 import { ReviewPanel, type ReviewSourceRecord } from './ReviewPanel';
 import { RunResults } from './RunResults';
@@ -126,21 +136,38 @@ async function getAuthToken(): Promise<string | null> {
 
 export function RunView({ runId }: RunViewProps): ReactElement {
   const router = useRouter();
-  const {
-    activeRunId,
-    activeRun,
-    runSteps,
-    pendingReview,
-    finalStatus,
-    hydrateRun,
-    mergeRunEvent,
-    setPendingReview,
-    resetRun,
-    setLoading,
-    isLoading,
-    setError,
-    error,
-  } = useResearchEngineStore();
+  const queryClient = useQueryClient();
+  const setActiveRunId = useResearchEngineStore(
+    (state) => state.setActiveRunId
+  );
+  // RunView's refresh loads these queries; they never fetch on their own.
+  const runQuery = useQuery({
+    ...researchEngineRunQuery(runId),
+    enabled: false,
+  });
+  const stepsQuery = useQuery({
+    ...researchEngineStepsQuery(queryClient, runId),
+    enabled: false,
+  });
+  const reviewQuery = useQuery({
+    ...researchEnginePendingReviewQuery(queryClient, runId),
+    enabled: false,
+  });
+  const finalStatusQuery = useQuery({
+    ...researchEngineFinalStatusQuery(queryClient, runId),
+    enabled: false,
+  });
+
+  // The run shows once this mount's run and steps fetch has succeeded.
+  const hydrated = runQuery.data !== undefined && stepsQuery.data !== undefined;
+  const activeRun = hydrated ? runQuery.data : undefined;
+  const runSteps: RunStepState[] = (hydrated && stepsQuery.data) || [];
+  const loadFailed = !hydrated && (runQuery.isError || stepsQuery.isError);
+  const isLoading = !hydrated && !loadFailed;
+  const pendingReview = reviewQuery.data
+    ? resolveProjectedReview(reviewQuery.data, runSteps)
+    : null;
+  const finalStatus = finalStatusQuery.data ?? null;
 
   const [actionError, setActionError] = useState<{
     runId: string;
@@ -160,19 +187,26 @@ export function RunView({ runId }: RunViewProps): ReactElement {
     async (preservePendingReview = false): Promise<boolean> => {
       const isCurrentAccount = captureAccountSession();
       const requestId = ++requestRef.current;
+      const isCurrentRequest = (): boolean =>
+        requestRef.current === requestId && isCurrentAccount();
       try {
-        const [run, steps] = await Promise.all([
-          getRun(runId),
-          listSteps(runId),
+        // A newer refresh cancels the older fetch, so an older response never
+        // overwrites a newer one.
+        await Promise.all([
+          queryClient.cancelQueries({
+            queryKey: researchEngineKeys.run(runId),
+            exact: true,
+          }),
+          queryClient.cancelQueries({
+            queryKey: researchEngineKeys.steps(runId),
+            exact: true,
+          }),
         ]);
-        if (
-          requestRef.current !== requestId ||
-          !isCurrentAccount() ||
-          useResearchEngineStore.getState().activeRunId !== runId
-        ) {
-          return false;
-        }
-        hydrateRun(run, steps);
+        const [run] = await Promise.all([
+          queryClient.fetchQuery(researchEngineRunQuery(runId)),
+          queryClient.fetchQuery(researchEngineStepsQuery(queryClient, runId)),
+        ]);
+        if (!isCurrentRequest()) return false;
         const waitingForAuthorizedStreamClaim =
           resumeAuthorizedRef.current &&
           run.status === 'paused' &&
@@ -184,22 +218,22 @@ export function RunView({ runId }: RunViewProps): ReactElement {
         if (run.status === 'paused' && run.pause_reason === 'review_required') {
           // Never leave a prior review visible while refreshing its server-owned
           // descriptor and output.
-          if (!preservePendingReview) setPendingReview(null);
+          if (!preservePendingReview) {
+            queryClient.setQueryData(
+              researchEngineKeys.pendingReview(runId),
+              null
+            );
+          }
           try {
-            const review = await getPendingReview(runId);
-            if (
-              requestRef.current === requestId &&
-              isCurrentAccount() &&
-              useResearchEngineStore.getState().activeRunId === runId
-            ) {
-              setPendingReview(review);
-            }
+            await queryClient.cancelQueries({
+              queryKey: researchEngineKeys.pendingReview(runId),
+              exact: true,
+            });
+            await queryClient.fetchQuery(
+              researchEnginePendingReviewQuery(queryClient, runId)
+            );
           } catch {
-            if (
-              requestRef.current === requestId &&
-              isCurrentAccount() &&
-              useResearchEngineStore.getState().activeRunId === runId
-            ) {
+            if (isCurrentRequest()) {
               setActionError({
                 runId,
                 message: 'The pending review could not be loaded. Try again.',
@@ -208,26 +242,17 @@ export function RunView({ runId }: RunViewProps): ReactElement {
             return false;
           }
         } else {
-          setPendingReview(null);
+          queryClient.setQueryData(
+            researchEngineKeys.pendingReview(runId),
+            null
+          );
         }
 
         if (run.status === 'completed') {
-          void getRunManifest(runId)
-            .then((manifest) => {
-              if (!isCurrentAccount()) return;
-              const value = asRecord(manifest)?.final_status;
-              if (
-                value === 'verified' ||
-                value === 'unverified' ||
-                value === 'no_evidence'
-              ) {
-                mergeRunEvent({
-                  event: 'run_complete',
-                  run_id: runId,
-                  final_status: value,
-                });
-              }
-            })
+          // The query function rejects after an account reset, so the
+          // manifest result never lands in another account's cache.
+          void queryClient
+            .fetchQuery(researchEngineFinalStatusQuery(queryClient, runId))
             .catch(() => {
               // Older runs may not carry the new manifest fields. Persisted step
               // output remains available and is used as the presentation fallback.
@@ -235,27 +260,12 @@ export function RunView({ runId }: RunViewProps): ReactElement {
         }
         return true;
       } catch {
-        if (
-          requestRef.current !== requestId ||
-          !isCurrentAccount() ||
-          useResearchEngineStore.getState().activeRunId !== runId
-        ) {
-          return false;
-        }
-        setError('The run could not be loaded. Try again.');
-        setLoading(false);
+        // The run and steps queries hold the failure; RunView shows a stable
+        // message for it, never the raw error.
         return false;
       }
     },
-    [
-      runId,
-      hydrateRun,
-      mergeRunEvent,
-      setError,
-      setLoading,
-      setPendingReview,
-      markResumeAuthorized,
-    ]
+    [runId, queryClient, markResumeAuthorized]
   );
 
   useEffect(() => {
@@ -266,19 +276,23 @@ export function RunView({ runId }: RunViewProps): ReactElement {
     queueMicrotask(() => {
       if (cancelled || !isCurrentAccount()) return;
       markResumeAuthorized(false);
-      resetRun(runId);
+      setActiveRunId(runId);
+      // Each mount starts from a clean run: no earlier run, step or review.
+      void queryClient.resetQueries({
+        queryKey: researchEngineKeys.run(runId),
+      });
       void refreshRun();
     });
     return () => {
       cancelled = true;
       requestRef.current += 1;
       abortRef.current?.abort();
+      queryClient.removeQueries({ queryKey: researchEngineKeys.run(runId) });
     };
-  }, [markResumeAuthorized, refreshRun, resetRun, runId]);
+  }, [markResumeAuthorized, queryClient, refreshRun, runId, setActiveRunId]);
 
   const runStatus = activeRun?.status;
   const shouldStream =
-    activeRunId === runId &&
     activeRun?.id === runId &&
     !isLoading &&
     (runStatus === 'running' || runStatus === 'pending' || resumeAuthorized);
@@ -291,10 +305,34 @@ export function RunView({ runId }: RunViewProps): ReactElement {
     if (!shouldStream) return;
 
     const controller = new AbortController();
+    const isCurrentAccount = captureAccountSession();
     const accountSignal = getAccountSignal();
     const abortForAccount = (): void => controller.abort();
     accountSignal.addEventListener('abort', abortForAccount, { once: true });
     abortRef.current = controller;
+
+    // Notifications patch the run's cached values. Events for another run, or
+    // after an account reset, change nothing.
+    const applyEvent = (event: RunStepEvent): void => {
+      if (!isCurrentAccount() || event.run_id !== runId) return;
+      const runKey = researchEngineKeys.run(runId);
+      const finalStatusKey = researchEngineKeys.finalStatus(runId);
+      const currentRun = queryClient.getQueryData<RunResponse>(runKey);
+      const currentFinalStatus =
+        queryClient.getQueryData<RunFinalStatus | null>(finalStatusKey) ?? null;
+      const next = applyRunEvent(currentRun, currentFinalStatus, event);
+      if (next.run !== currentRun) queryClient.setQueryData(runKey, next.run);
+      if (next.finalStatus !== currentFinalStatus) {
+        queryClient.setQueryData(finalStatusKey, next.finalStatus);
+      }
+      const stepsKey = researchEngineKeys.steps(runId);
+      const currentSteps =
+        queryClient.getQueryData<RunStepState[]>(stepsKey) ?? [];
+      const nextSteps = applyStepEvent(currentSteps, event, runId);
+      if (nextSteps !== currentSteps) {
+        queryClient.setQueryData(stepsKey, nextSteps);
+      }
+    };
 
     const connectSSE = async (): Promise<void> => {
       for (let attempt = 1; attempt <= SSE_MAX_ATTEMPTS; attempt += 1) {
@@ -343,7 +381,7 @@ export function RunView({ runId }: RunViewProps): ReactElement {
                       const parsed = JSON.parse(
                         trimmed.slice(6)
                       ) as RunStepEvent;
-                      mergeRunEvent({
+                      applyEvent({
                         ...parsed,
                         event: currentEventType,
                         run_id: parsed.run_id ?? runId,
@@ -389,11 +427,11 @@ export function RunView({ runId }: RunViewProps): ReactElement {
         // The stream is only a notification channel. Re-read durable rows
         // after every EOF or rejected response before deciding to reconnect.
         await refreshRun();
-        const latest = useResearchEngineStore.getState();
-        const latestStatus = latest.activeRun?.status;
+        const latestStatus = queryClient.getQueryData<RunResponse>(
+          researchEngineKeys.run(runId)
+        )?.status;
         if (
           controller.signal.aborted ||
-          latest.activeRunId !== runId ||
           (latestStatus !== 'running' &&
             latestStatus !== 'pending' &&
             !resumeAuthorizedRef.current)
@@ -422,7 +460,7 @@ export function RunView({ runId }: RunViewProps): ReactElement {
       controller.abort();
       abortRef.current = null;
     };
-  }, [runId, markResumeAuthorized, mergeRunEvent, refreshRun, shouldStream]);
+  }, [runId, markResumeAuthorized, queryClient, refreshRun, shouldStream]);
 
   const refreshReviewState = useCallback(
     async (options?: { resumeAuthorized?: boolean }): Promise<void> => {
@@ -542,7 +580,7 @@ export function RunView({ runId }: RunViewProps): ReactElement {
     );
   }
 
-  if (error && !activeRun) {
+  if (loadFailed) {
     return (
       <div
         role="alert"
@@ -553,7 +591,9 @@ export function RunView({ runId }: RunViewProps): ReactElement {
             aria-hidden="true"
             className="h-5 w-5 shrink-0 text-(--nous-mars)"
           />
-          <span className="text-sm text-foreground">{error}</span>
+          <span className="text-sm text-foreground">
+            The run could not be loaded. Try again.
+          </span>
         </div>
         <button
           type="button"
@@ -803,9 +843,7 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-function collectSourceRecords(
-  steps: ReturnType<typeof useResearchEngineStore.getState>['runSteps']
-): ReviewSourceRecord[] {
+function collectSourceRecords(steps: RunStepState[]): ReviewSourceRecord[] {
   const byId = new Map<string, ReviewSourceRecord>();
   for (const step of steps) {
     if (step.step_type !== 'search') continue;

@@ -121,6 +121,14 @@ Verdicts:
   (`ResearchPipeline`), no Query duplicate, and per-project supersession
   tokens; migrating it to Query would fix no live hazard.
 
+`research-engine-store` is not one of them: research-engine projects and
+runs are Query-owned (`src/hooks/useResearchEngine.ts`) under
+`['research-engine', 'projects']` and `['research-engine', 'run', runId]`,
+with the run's `'steps'`, `'pending-review'` and `'final-status'` keys
+below it. `RunView` applies each SSE event to those keys with
+`queryClient.setQueryData`, and the store holds only the selection,
+`activeProject` and `activeRunId`.
+
 Don't add a second cache for any of these entities; if one becomes
 necessary, extend the contract here first.
 
