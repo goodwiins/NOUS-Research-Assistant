@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from structlog import get_logger
@@ -106,9 +106,14 @@ async def trigger_integrity_check(
             detail=f"Rate limit exceeded. Retry after {max(1, retry_after)}s.",
         )
 
-    # Verify document exists and belongs to current user's organization
+    # Fetch at most one character beyond the analysis cap. Loading a full
+    # Document ORM row here would copy an arbitrarily large content_text into
+    # this API worker before the service's input cap or inference slots apply.
+    max_chars = _service.MAX_TEXT_CHARACTERS
     doc_result = await db.execute(
-        select(Document).where(
+        select(
+            func.substr(Document.content_text, 1, max_chars + 1), Document.title
+        ).where(
             and_(
                 Document.id == document_id,
                 Document.organization_id == organization_id,
@@ -116,15 +121,21 @@ async def trigger_integrity_check(
             )
         )
     )
-    document = doc_result.scalar_one_or_none()
-    if not document:
+    document_text = doc_result.one_or_none()
+    if document_text is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Document not found",
         )
 
     # Determine text to analyze (prefer content_text field, fall back to title)
-    text = document.content_text or document.title or ""
+    content_text, title = document_text
+    if content_text is not None and len(content_text) > max_chars:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="Document exceeds integrity analysis input limit",
+        )
+    text = content_text or title or ""
 
     if not text.strip():
         raise HTTPException(

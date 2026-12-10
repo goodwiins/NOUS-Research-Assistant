@@ -90,6 +90,97 @@ def test_upsert_set_clause_refreshes_updated_at() -> None:
     assert "UPDATED_AT = EXCLUDED.UPDATED_AT" not in sql
 
 
+def test_integrity_check_projects_bounded_text_before_inference() -> None:
+    """A large stored document must not be loaded in full before the service cap."""
+    from src.core.rate_limit import InMemoryRateLimiter
+
+    document_id = uuid4()
+    current_user = MagicMock(id=uuid4())
+    organization = MagicMock(id=uuid4())
+    initial_result = MagicMock()
+    initial_result.one_or_none.return_value = ("x" * 32_001, "title")
+    db = MagicMock()
+    db.execute = AsyncMock(return_value=initial_result)
+    db.rollback = AsyncMock()
+
+    with (
+        patch.object(
+            integrity_mod,
+            "_integrity_rate_limiter",
+            InMemoryRateLimiter(max_attempts=5, window_minutes=1),
+        ),
+        patch.object(integrity_mod._service, "analyze", AsyncMock()) as inference,
+    ):
+        with pytest.raises(HTTPException) as exc_info:
+            asyncio.run(
+                integrity_mod.trigger_integrity_check(
+                    document_id=document_id,
+                    current_user=current_user,
+                    organization=organization,
+                    db=db,
+                )
+            )
+
+    assert exc_info.value.status_code == 413
+    inference.assert_not_awaited()
+    stmt = db.execute.await_args_list[0].args[0]
+    sql = _compiled_sql(stmt)
+    assert "SUBSTR(DOCUMENTS.CONTENT_TEXT" in sql
+    assert "DOCUMENTS.TITLE" in sql
+    assert "DOCUMENTS.FILENAME" not in sql
+    assert (
+        integrity_mod._service.MAX_TEXT_CHARACTERS + 1 in stmt.compile().params.values()
+    )
+
+
+@pytest.mark.parametrize(
+    ("content_text", "expected_text"),
+    [
+        (None, "title fallback"),
+        ("", "title fallback"),
+        ("x" * 32_000, "x" * 32_000),
+    ],
+)
+def test_integrity_bounded_projection_preserves_title_and_limit_boundary(
+    content_text: str | None, expected_text: str
+) -> None:
+    from src.core.rate_limit import InMemoryRateLimiter
+
+    document_id = uuid4()
+    initial_result = MagicMock()
+    initial_result.one_or_none.return_value = (content_text, "title fallback")
+    live_result = MagicMock()
+    live_result.scalar_one_or_none.return_value = document_id
+    db = MagicMock()
+    db.execute = AsyncMock(side_effect=[initial_result, live_result, MagicMock()])
+    db.rollback = AsyncMock()
+    db.commit = AsyncMock()
+
+    with (
+        patch.object(
+            integrity_mod,
+            "_integrity_rate_limiter",
+            InMemoryRateLimiter(max_attempts=5, window_minutes=1),
+        ),
+        patch.object(
+            integrity_mod._service,
+            "analyze",
+            AsyncMock(return_value=_result(0.2)),
+        ) as inference,
+    ):
+        result = asyncio.run(
+            integrity_mod.trigger_integrity_check(
+                document_id=document_id,
+                current_user=MagicMock(id=uuid4()),
+                organization=MagicMock(id=uuid4()),
+                db=db,
+            )
+        )
+
+    assert result["status"] == "accepted"
+    inference.assert_awaited_once_with(expected_text)
+
+
 def test_repeated_upsert_for_same_document_targets_one_row() -> None:
     """Two builds for the same document_id (e.g. a re-run integrity check) must
     both resolve to an upsert keyed on that document+method, so the second
@@ -167,11 +258,9 @@ def test_sixth_integrity_check_within_a_minute_is_rate_limited() -> None:
     current_user.id = "rate-limit-test-user"
     organization = MagicMock()
 
-    document = MagicMock()
-    document.content_text = "some text to analyze"
-    document.title = "title"
     doc_result = MagicMock()
-    doc_result.scalar_one_or_none.return_value = document
+    doc_result.one_or_none.return_value = ("some text to analyze", "title")
+    doc_result.scalar_one_or_none.return_value = document_id
 
     db = MagicMock()
     db.execute = AsyncMock(return_value=doc_result)
@@ -226,9 +315,8 @@ def test_integrity_resource_limits_return_safe_http_errors(
     document_id = uuid4()
     current_user = MagicMock(id=uuid4())
     organization = MagicMock()
-    document = MagicMock(content_text="analyzable text")
     doc_result = MagicMock()
-    doc_result.scalar_one_or_none.return_value = document
+    doc_result.one_or_none.return_value = ("analyzable text", "title")
     db = MagicMock()
     db.execute = AsyncMock(return_value=doc_result)
     db.rollback = AsyncMock()
@@ -267,9 +355,8 @@ def test_deleted_document_during_inference_cannot_receive_a_score() -> None:
     document_id = uuid4()
     current_user = MagicMock(id=uuid4())
     organization = MagicMock()
-    document = MagicMock(content_text="analyzable text")
     initial_result = MagicMock()
-    initial_result.scalar_one_or_none.return_value = document
+    initial_result.one_or_none.return_value = ("analyzable text", "title")
     revoked_result = MagicMock()
     revoked_result.scalar_one_or_none.return_value = None
     db = MagicMock()
@@ -325,9 +412,8 @@ def test_recheck_uses_org_id_captured_before_rollback() -> None:
 
     document_id = uuid4()
     organization = ExpiringOrganization()
-    document = MagicMock(content_text="analyzable text")
     initial_result = MagicMock()
-    initial_result.scalar_one_or_none.return_value = document
+    initial_result.one_or_none.return_value = ("analyzable text", "title")
     live_result = MagicMock()
     live_result.scalar_one_or_none.return_value = document_id
     db = MagicMock()
