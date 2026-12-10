@@ -6,6 +6,7 @@ and fetch individual records.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Dict, List, Optional
 
 import structlog
@@ -16,8 +17,14 @@ from src.core.dependencies import get_current_user
 from src.services.connectors import connector_registry
 from src.services.connectors.base import ConnectorDomain
 from src.services.connectors.pubmed import is_valid_pubmed_id
+from src.services.expensive_work_admission import metered_expensive_work
 
 logger = structlog.get_logger(__name__)
+
+MAX_CONNECTOR_NAMES = 12
+MAX_CONCURRENT_SEARCHES = 3
+MAX_AGGREGATE_RESULTS = 100
+SEARCH_DEADLINE_SECONDS = 30
 
 # Authentication enforced at the router level: every connector endpoint drives
 # server-side external-database credentials, so all require an authenticated
@@ -47,7 +54,9 @@ class ConnectorSummary(BaseModel):
 class SearchRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=500)
     connectors: Optional[List[str]] = Field(
-        None, description="Connector names to search. None = all available."
+        None,
+        max_length=MAX_CONNECTOR_NAMES,
+        description="Connector names to search. None = all available; repeats are searched once.",
     )
     domain: Optional[str] = Field(None, description="Filter connectors by domain.")
     max_results: int = Field(10, ge=1, le=50)
@@ -115,14 +124,14 @@ async def list_connectors(
 
 
 @router.post("/search", response_model=SearchResponse)
+@metered_expensive_work
 async def search_connectors(body: SearchRequest):
     """Search across one or more external database connectors."""
-    import asyncio
 
     # Determine which connectors to search
     if body.connectors:
         targets = []
-        for name in body.connectors:
+        for name in dict.fromkeys(body.connectors):
             c = connector_registry.get(name)
             if c is None:
                 raise HTTPException(
@@ -145,6 +154,11 @@ async def search_connectors(body: SearchRequest):
     else:
         targets = connector_registry.list_available()
 
+    if len(targets) > MAX_CONNECTOR_NAMES:
+        raise HTTPException(
+            status_code=503, detail="Too many connectors available for one search"
+        )
+
     if not targets:
         return SearchResponse(
             query=body.query,
@@ -153,12 +167,25 @@ async def search_connectors(body: SearchRequest):
             connectors_searched=[],
         )
 
-    # Search all targets concurrently
-    tasks = [
-        c.search(body.query, max_results=body.max_results, filters=body.filters)
-        for c in targets
-    ]
-    all_results = await asyncio.gather(*tasks, return_exceptions=True)
+    # Bound each request's concurrent outbound work, including the implicit
+    # all-available and domain selections. A timeout cancels unfinished calls.
+    semaphore = asyncio.Semaphore(MAX_CONCURRENT_SEARCHES)
+
+    async def search_one(connector: Any) -> Any:
+        async with semaphore:
+            return await connector.search(
+                body.query, max_results=body.max_results, filters=body.filters
+            )
+
+    try:
+        async with asyncio.timeout(SEARCH_DEADLINE_SECONDS):
+            all_results = await asyncio.gather(
+                *(search_one(c) for c in targets), return_exceptions=True
+            )
+    except TimeoutError:
+        raise HTTPException(
+            status_code=503, detail="Connector search timed out"
+        ) from None
 
     merged: List[SearchResultItem] = []
     searched: List[str] = []
@@ -179,7 +206,7 @@ async def search_connectors(body: SearchRequest):
             )
             failed.append(connector.info.name)
             continue
-        for r in result:
+        for r in result[: max(0, MAX_AGGREGATE_RESULTS - len(merged))]:
             merged.append(
                 SearchResultItem(
                     id=r.id,

@@ -236,6 +236,12 @@ def isolated_api(
         effects = [projection]
         expected_effect = projection
     elif module_name == "connectors.router":
+        # This fixture checks authentication, not the shared organization
+        # outbound-work budget added to the search route.
+        monkeypatch.setattr(
+            "src.services.expensive_work_admission.require_expensive_work_admission",
+            AsyncMock(return_value=user),
+        )
         record = ConnectorResult(
             id="record-1", title="External record", source="mock_source", url=""
         )

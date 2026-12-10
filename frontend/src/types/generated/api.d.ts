@@ -22832,7 +22832,7 @@ export interface components {
         SearchRequest: {
             /**
              * Connectors
-             * @description Connector names to search. None = all available.
+             * @description Connector names to search. None = all available; repeats are searched once.
              */
             connectors?: string[] | null;
             /**
