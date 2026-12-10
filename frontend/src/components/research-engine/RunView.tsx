@@ -32,6 +32,10 @@ import {
 import {
   applyRunEvent,
   applyStepEvent,
+  fetchPendingReview,
+  fetchRunSnapshot,
+  publishPendingReview,
+  publishRunSnapshot,
   researchEngineFinalStatusQuery,
   researchEngineKeys,
   researchEnginePendingReviewQuery,
@@ -158,11 +162,13 @@ export function RunView({ runId }: RunViewProps): ReactElement {
     enabled: false,
   });
 
+  const [loadFailedRunId, setLoadFailedRunId] = useState<string | null>(null);
+
   // The run shows once this mount's run and steps fetch has succeeded.
   const hydrated = runQuery.data !== undefined && stepsQuery.data !== undefined;
   const activeRun = hydrated ? runQuery.data : undefined;
   const runSteps: RunStepState[] = (hydrated && stepsQuery.data) || [];
-  const loadFailed = !hydrated && (runQuery.isError || stepsQuery.isError);
+  const loadFailed = !hydrated && loadFailedRunId === runId;
   const isLoading = !hydrated && !loadFailed;
   const pendingReview = reviewQuery.data
     ? resolveProjectedReview(reviewQuery.data, runSteps)
@@ -190,23 +196,12 @@ export function RunView({ runId }: RunViewProps): ReactElement {
       const isCurrentRequest = (): boolean =>
         requestRef.current === requestId && isCurrentAccount();
       try {
-        // A newer refresh cancels the older fetch, so an older response never
-        // overwrites a newer one.
-        await Promise.all([
-          queryClient.cancelQueries({
-            queryKey: researchEngineKeys.run(runId),
-            exact: true,
-          }),
-          queryClient.cancelQueries({
-            queryKey: researchEngineKeys.steps(runId),
-            exact: true,
-          }),
-        ]);
-        const [run] = await Promise.all([
-          queryClient.fetchQuery(researchEngineRunQuery(runId)),
-          queryClient.fetchQuery(researchEngineStepsQuery(queryClient, runId)),
-        ]);
+        const { run, steps } = await fetchRunSnapshot(runId);
+        // Only the newest refresh writes, and run and steps land together: a
+        // superseded or partly failed refresh leaves the last durable state.
         if (!isCurrentRequest()) return false;
+        publishRunSnapshot(queryClient, runId, run, steps);
+        setLoadFailedRunId(null);
         const waitingForAuthorizedStreamClaim =
           resumeAuthorizedRef.current &&
           run.status === 'paused' &&
@@ -225,13 +220,9 @@ export function RunView({ runId }: RunViewProps): ReactElement {
             );
           }
           try {
-            await queryClient.cancelQueries({
-              queryKey: researchEngineKeys.pendingReview(runId),
-              exact: true,
-            });
-            await queryClient.fetchQuery(
-              researchEnginePendingReviewQuery(queryClient, runId)
-            );
+            const review = await fetchPendingReview(runId);
+            if (!isCurrentRequest()) return false;
+            publishPendingReview(queryClient, runId, review);
           } catch {
             if (isCurrentRequest()) {
               setActionError({
@@ -260,8 +251,8 @@ export function RunView({ runId }: RunViewProps): ReactElement {
         }
         return true;
       } catch {
-        // The run and steps queries hold the failure; RunView shows a stable
-        // message for it, never the raw error.
+        // RunView shows a stable message for the failure, never the raw error.
+        if (isCurrentRequest()) setLoadFailedRunId(runId);
         return false;
       }
     },
@@ -298,9 +289,9 @@ export function RunView({ runId }: RunViewProps): ReactElement {
     (runStatus === 'running' || runStatus === 'pending' || resumeAuthorized);
 
   // Persisted run and step state is complete before newer SSE notifications
-  // are attached. The store makes replayed notifications idempotent. A resume
-  // POST only mints a one-use claim: the durable row stays paused until this
-  // stream consumes it.
+  // are attached. The cache-merge helpers make replayed notifications
+  // idempotent. A resume POST only mints a one-use claim: the durable row
+  // stays paused until this stream consumes it.
   useEffect(() => {
     if (!shouldStream) return;
 

@@ -1136,6 +1136,136 @@ describe('RunView durable run state', () => {
     expect(cachedRun()?.status).toBe('failed');
   });
 
+  it('ignores a pending review from a superseded refresh', async () => {
+    vi.mocked(getRun).mockResolvedValue(
+      run({
+        status: 'paused',
+        pause_reason: 'review_required',
+        review_kind: 'screening',
+        step_index: 1,
+        output_hash: 'a'.repeat(64),
+      })
+    );
+    vi.mocked(listSteps).mockResolvedValue([
+      persistedStep({
+        output: {
+          source_records: [
+            {
+              source_id: 'source-a',
+              title: 'Persisted source title',
+              evidence_level: 'abstract',
+            },
+          ],
+        },
+      }),
+    ]);
+    let resolveStale!: (value: PendingReviewResponse) => void;
+    let resolveCurrent!: (value: PendingReviewResponse) => void;
+    vi.mocked(getPendingReview)
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveStale = resolve;
+        })
+      )
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveCurrent = resolve;
+        })
+      );
+
+    const first = renderView(<RunView runId={RUN_ID} />);
+    await waitFor(() => expect(getPendingReview).toHaveBeenCalledOnce());
+    first.unmount();
+    renderView(<RunView runId={RUN_ID} />);
+    await waitFor(() => expect(getPendingReview).toHaveBeenCalledTimes(2));
+
+    const stale = pendingScreeningReview();
+    stale.stage_output = {
+      screening: [
+        {
+          source_id: 'source-a',
+          part_id: 'p0001',
+          included: false,
+          reason: 'Superseded review reason',
+        },
+      ],
+    };
+    await act(async () => {
+      resolveStale(stale);
+    });
+    expect(
+      queryClient.getQueryData(researchEngineKeys.pendingReview(RUN_ID))
+    ).toBeNull();
+    expect(
+      screen.queryByText(/superseded review reason/i)
+    ).not.toBeInTheDocument();
+
+    await act(async () => {
+      resolveCurrent(pendingScreeningReview());
+    });
+    expect(await screen.findByText(/relevant population/i)).toBeInTheDocument();
+    expect(
+      screen.queryByText(/superseded review reason/i)
+    ).not.toBeInTheDocument();
+  });
+
+  it('keeps reconnecting when the steps read fails during a refresh', async () => {
+    const reviewPause = run({
+      status: 'paused',
+      pause_reason: 'review_required',
+      review_kind: 'screening',
+      step_index: 1,
+      output_hash: 'a'.repeat(64),
+    });
+    const steps = [
+      persistedStep({
+        output: {
+          source_records: [
+            {
+              source_id: 'source-a',
+              title: 'Persisted source title',
+              evidence_level: 'abstract',
+            },
+          ],
+        },
+      }),
+    ];
+    vi.mocked(getRun)
+      .mockResolvedValueOnce(run())
+      .mockResolvedValue(reviewPause);
+    vi.mocked(listSteps)
+      .mockResolvedValueOnce(steps)
+      .mockRejectedValueOnce(new Error('transient steps failure'))
+      .mockResolvedValue(steps);
+    vi.mocked(getPendingReview).mockResolvedValue(pendingScreeningReview());
+    vi.mocked(fetch).mockImplementation(
+      async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.close();
+            },
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          }
+        )
+    );
+
+    renderView(<RunView runId={RUN_ID} />);
+
+    expect(
+      await screen.findByRole(
+        'heading',
+        { name: /screening review/i },
+        { timeout: 5_000 }
+      )
+    ).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(listSteps).toHaveBeenCalledTimes(3);
+  });
+
   it('keeps ordinary resume separate from exact-hash unverified continuation', async () => {
     vi.mocked(getRun).mockResolvedValue(
       run({

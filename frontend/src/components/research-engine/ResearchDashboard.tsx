@@ -151,9 +151,12 @@ export function ResearchDashboard() {
         isOpen={showCreateModal}
         onClose={() => setShowCreateModal(false)}
         onCreated={() => {
-          void queryClient.invalidateQueries({
-            queryKey: researchEngineKeys.projects(),
-          });
+          // A list request still in flight predates the new project: cancel
+          // it so the invalidation reads the list again.
+          const queryKey = researchEngineKeys.projects();
+          void queryClient
+            .cancelQueries({ queryKey })
+            .then(() => queryClient.invalidateQueries({ queryKey }));
         }}
       />
     </div>

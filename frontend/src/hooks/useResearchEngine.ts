@@ -307,6 +307,65 @@ export function applyStepEvent(
   return next.sort((a, b) => a.step_index - b.step_index);
 }
 
+/**
+ * Read a run and its persisted steps for one refresh. Both reads reject
+ * after an account reset.
+ */
+export async function fetchRunSnapshot(
+  runId: string
+): Promise<{ run: RunResponse; steps: StepResponse[] }> {
+  const [run, steps] = await Promise.all([
+    forCurrentAccount(() => getRun(runId)),
+    forCurrentAccount(() => listSteps(runId)),
+  ]);
+  return { run, steps };
+}
+
+export function fetchPendingReview(
+  runId: string
+): Promise<PendingReviewResponse> {
+  return forCurrentAccount(() => getPendingReview(runId));
+}
+
+/**
+ * Write a run and its persisted steps together, so a refresh whose run or
+ * steps read failed leaves the last durable state in place. The steps merge
+ * into the cached view with `hydrateRunSteps`.
+ */
+export function publishRunSnapshot(
+  queryClient: QueryClient,
+  runId: string,
+  run: RunResponse,
+  steps: StepResponse[]
+): void {
+  queryClient.setQueryData(researchEngineKeys.run(runId), run);
+  queryClient.setQueryData<RunStepState[]>(
+    researchEngineKeys.steps(runId),
+    (current) => hydrateRunSteps(current ?? [], steps)
+  );
+}
+
+// A review owned by another run never replaces this run's review.
+function ownedReview(
+  current: PendingReviewResponse | null,
+  review: PendingReviewResponse,
+  runId: string
+): PendingReviewResponse | null {
+  const descriptorRunId = review.descriptor?.run_id;
+  return descriptorRunId && descriptorRunId !== runId ? current : review;
+}
+
+export function publishPendingReview(
+  queryClient: QueryClient,
+  runId: string,
+  review: PendingReviewResponse
+): void {
+  queryClient.setQueryData<PendingReviewResponse | null>(
+    researchEngineKeys.pendingReview(runId),
+    (current) => ownedReview(current ?? null, review, runId)
+  );
+}
+
 /** Errors show at once; the app default `retry: 3` would delay them. */
 export function researchEngineProjectsQuery(): ResearchEngineQueryOptions<
   ResearchProject[],
@@ -376,16 +435,13 @@ export function researchEnginePendingReviewQuery(
   return {
     queryKey,
     queryFn: async (): Promise<PendingReviewResponse | null> => {
-      const review = await forCurrentAccount(() => getPendingReview(runId));
-      const descriptorRunId = review.descriptor?.run_id;
-      // A review owned by another run never replaces this run's review.
-      if (descriptorRunId && descriptorRunId !== runId) {
-        return (
-          queryClient.getQueryData<PendingReviewResponse | null>(queryKey) ??
-          null
-        );
-      }
-      return review;
+      const review = await fetchPendingReview(runId);
+      return ownedReview(
+        queryClient.getQueryData<PendingReviewResponse | null>(queryKey) ??
+          null,
+        review,
+        runId
+      );
     },
     retry: false,
     staleTime: 0,

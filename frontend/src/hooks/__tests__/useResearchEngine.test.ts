@@ -17,6 +17,8 @@ import {
   applyRunEvent,
   applyStepEvent,
   hydrateRunSteps,
+  publishPendingReview,
+  publishRunSnapshot,
   researchEngineKeys,
   researchEnginePendingReviewQuery,
   researchEngineProjectsQuery,
@@ -402,6 +404,48 @@ describe('research engine query functions', () => {
     );
 
     expect(steps.map(({ step_index }) => step_index)).toEqual([0, 1]);
+  });
+
+  it('publishes run and steps together and keeps another run out of the review', () => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(
+      researchEngineKeys.steps(RUN_ID),
+      applyStepEvent(
+        [],
+        { event: 'step_start', run_id: RUN_ID, step_index: 1 },
+        RUN_ID
+      )
+    );
+
+    publishRunSnapshot(queryClient, RUN_ID, run(), [
+      step('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 0),
+    ]);
+    expect(
+      queryClient.getQueryData<RunResponse>(researchEngineKeys.run(RUN_ID))?.id
+    ).toBe(RUN_ID);
+    expect(
+      queryClient
+        .getQueryData<RunStepState[]>(researchEngineKeys.steps(RUN_ID))
+        ?.map(({ step_index }) => step_index)
+    ).toEqual([0, 1]);
+
+    const review: PendingReviewResponse = { pending: false };
+    publishPendingReview(queryClient, RUN_ID, review);
+    publishPendingReview(queryClient, RUN_ID, {
+      pending: true,
+      descriptor: {
+        run_id: OTHER_RUN_ID,
+        step_index: 1,
+        stage_type: 'screen',
+        review_kind: 'screening',
+        contract_version: 1,
+        output_hash: 'a'.repeat(64),
+        status: 'pending',
+      },
+    });
+    expect(
+      queryClient.getQueryData(researchEngineKeys.pendingReview(RUN_ID))
+    ).toBe(review);
   });
 
   it('rejects responses that land after an account reset', async () => {
