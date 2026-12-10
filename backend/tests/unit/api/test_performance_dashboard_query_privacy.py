@@ -134,8 +134,12 @@ def test_search_performance_scopes_raw_queries(
     ("role", "expected_status"),
     [(UserRole.USER, 403), (UserRole.ANALYST, 200)],
 )
+@pytest.mark.parametrize("metric_name", ["top_queries", " top_queries "])
 def test_top_queries_widget_requires_analytics_role(
-    monkeypatch: pytest.MonkeyPatch, role: UserRole, expected_status: int
+    monkeypatch: pytest.MonkeyPatch,
+    role: UserRole,
+    expected_status: int,
+    metric_name: str,
 ) -> None:
     create = AsyncMock(return_value=[])
     monkeypatch.setattr(
@@ -144,7 +148,7 @@ def test_top_queries_widget_requires_analytics_role(
     config = {
         "title": "Top Queries",
         "widget_type": "table",
-        "metrics": ["top_queries"],
+        "metrics": [metric_name],
         "time_range": "24h",
         "position": {"x": 0, "y": 0},
         "size": {"width": 4, "height": 4},
