@@ -1425,9 +1425,8 @@ def kg_extract_entities_job(self, job_id: str, document_index: int | None = None
             if extraction_result.error:
                 extraction_errors_total += 1
                 logger.warning(
-                    "Entity extraction partial for document %s in KG job: %s",
+                    "Entity extraction partial for document %s in KG job",
                     document.id,
-                    extraction_result.error,
                 )
 
             extracted_entities = extraction_result.entities
@@ -1569,7 +1568,7 @@ def kg_extract_entities_job(self, job_id: str, document_index: int | None = None
                     logger.warning(
                         "Graph reconcile failed for document %s in KG job: %s",
                         document.id,
-                        reconcile_error,
+                        type(reconcile_error).__name__,
                     )
 
         result = {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+from types import SimpleNamespace
 from typing import Any, Iterator
 from unittest.mock import MagicMock
 
@@ -12,6 +13,7 @@ import pytest
 from src.models.graph import BatchEntityRequest, CreateEntityRequest, EntityType
 from src.models.processing import ProcessingJob
 from src.services.knowledge_graph.knowledge_graph_service import KnowledgeGraphService
+from src.services.processing import entity_extraction_service as ees
 from src.services.processing import multimodal_processing_service as mps
 from tests.unit.services.test_multimodal_entity_step import _real_doc, _svc
 from tests.unit.services.test_multimodal_kg_failures import ADA, BABBAGE, _spacy
@@ -128,3 +130,41 @@ async def test_private_document_graph_step_never_logs_entity_names(
 
     assert ADA.name not in caplog.text
     assert BABBAGE.name not in caplog.text
+
+
+def test_spacy_entity_failure_log_omits_private_content(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    private_name = "private-entity-marker"
+    service = object.__new__(ees.EntityExtractionService)
+    spacy_entity = MagicMock(text=private_name, label_="PERSON")
+    monkeypatch.setattr(
+        service,
+        "_calculate_entity_confidence",
+        MagicMock(side_effect=RuntimeError(private_name)),
+    )
+
+    with caplog.at_level(logging.ERROR, logger=ees.logger.name):
+        assert service._create_entity_from_spacy(_real_doc(), spacy_entity) is None
+
+    assert private_name not in caplog.text
+
+
+def test_spacy_relationship_failure_log_omits_private_content(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    private_name = "private-entity-marker"
+    service = object.__new__(ees.EntityExtractionService)
+    entity = SimpleNamespace(
+        properties=MagicMock(get=MagicMock(side_effect=RuntimeError(private_name)))
+    )
+
+    with caplog.at_level(logging.ERROR, logger=ees.logger.name):
+        assert (
+            service._analyze_entity_relationship(
+                SimpleNamespace(start_char=0), entity, entity
+            )
+            is None
+        )
+
+    assert private_name not in caplog.text

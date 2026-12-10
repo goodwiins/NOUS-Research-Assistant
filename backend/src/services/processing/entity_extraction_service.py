@@ -143,7 +143,7 @@ class EntityExtractionService:
             return entity
 
         except Exception as e:
-            logger.error(f"Error creating entity from spaCy: {str(e)}")
+            logger.error("Error creating entity from spaCy (%s)", type(e).__name__)
             return None
 
     def _extract_custom_entities(self, document: Document, text: str) -> List[Entity]:
@@ -409,7 +409,7 @@ class EntityExtractionService:
             return None
 
         except Exception as e:
-            logger.error(f"Error analyzing entity relationship: {str(e)}")
+            logger.error("Error analyzing entity relationship (%s)", type(e).__name__)
             return None
 
     def _calculate_entity_confidence(self, spacy_entity) -> float:

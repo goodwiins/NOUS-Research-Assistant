@@ -726,6 +726,30 @@ def test_llm_job_counts_reconcile_failure_as_error(
     assert captured["result"]["entities_created"] == 1
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize("failure_path", ["partial_extraction", "reconcile"])
+def test_llm_job_error_logs_omit_private_content(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure_path: str,
+) -> None:
+    private_name = "private-entity-marker"
+    kg = MagicMock()
+    kg.create_entities_batch.return_value = _batch_result(
+        created=[SimpleNamespace(id="n1", name="BERT")]
+    )
+    extraction_error = None
+    if failure_path == "partial_extraction":
+        extraction_error = f"model failed on {private_name}"
+    else:
+        kg.reconcile_document_graph.side_effect = RuntimeError(private_name)
+
+    with caplog.at_level("WARNING"):
+        _run_llm_job(monkeypatch, kg, extraction_error=extraction_error)
+
+    assert private_name not in caplog.text
+
+
 def _repair(kg: MagicMock) -> Tuple[Any, Any]:
     from src.services.knowledge_graph.repair import repair_document_graph
 
