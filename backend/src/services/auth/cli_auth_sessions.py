@@ -5,6 +5,7 @@ import json
 import re
 import secrets
 import string
+import threading
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -77,6 +78,7 @@ class InMemoryCLIAuthSessionStore:
         self._ttl = timedelta(minutes=ttl_minutes)
         self._sessions: dict[str, CLIAuthSession] = {}
         self._approve_attempts: dict[str, int] = {}
+        self._consume_lock = threading.Lock()
 
     def _evict_expired(self) -> None:
         now = _utc_now()
@@ -137,6 +139,24 @@ class InMemoryCLIAuthSessionStore:
             return expired_session
 
         return session
+
+    def consume_session(
+        self, session_id: str, poll_token: str
+    ) -> CLIAuthSession | None:
+        """Return the approved credential once and clear it under one lock."""
+        with self._consume_lock:
+            session = self._sessions.get(session_id)
+            if session is None or not hmac.compare_digest(
+                session.poll_token, poll_token
+            ):
+                return None
+            if session.is_expired():
+                expired = self._mark_expired(session)
+                self._sessions[session_id] = expired
+                return expired
+            if session.status == "approved" and session.credential_payload:
+                self._sessions[session_id] = replace(session, credential_payload={})
+            return session
 
     def approve_session(
         self,
@@ -207,6 +227,20 @@ class RedisCLIAuthSessionStore:
     _KEY_PREFIX = "cli_auth:session:"
     _ATTEMPTS_PREFIX = "cli_auth:attempts:"
     _MAX_APPROVE_ATTEMPTS = 5
+    _CONSUME_SCRIPT = """
+local raw = redis.call('GET', KEYS[1])
+if not raw then return nil end
+local session = cjson.decode(raw)
+if session.poll_token ~= ARGV[1] then return nil end
+if session.status == 'approved' and session.credential_payload
+   and next(session.credential_payload) ~= nil then
+  local ttl = redis.call('PTTL', KEYS[1])
+  if ttl <= 0 then return nil end
+  session.credential_payload = {}
+  redis.call('PSETEX', KEYS[1], ttl, cjson.encode(session))
+end
+return raw
+"""
 
     def __init__(self, redis_client: redis_lib.Redis, *, ttl_minutes: int = 5) -> None:  # type: ignore[type-arg]
         self._r = redis_client
@@ -323,6 +357,20 @@ class RedisCLIAuthSessionStore:
         if session.is_expired() and (
             session.status != "expired" or session.credential_payload
         ):
+            expired = self._mark_expired(session)
+            self._save(expired)
+            return expired
+        return session
+
+    def consume_session(
+        self, session_id: str, poll_token: str
+    ) -> CLIAuthSession | None:
+        """Atomically take the credential from the shared Redis session."""
+        raw = self._r.eval(self._CONSUME_SCRIPT, 1, self._key(session_id), poll_token)
+        if raw is None:
+            return None
+        session = self._load(raw)
+        if session.is_expired():
             expired = self._mark_expired(session)
             self._save(expired)
             return expired

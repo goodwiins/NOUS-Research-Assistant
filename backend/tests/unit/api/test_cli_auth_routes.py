@@ -106,7 +106,7 @@ def test_cli_auth_status_never_returns_credential_from_expired_session(
     )
     assert approved is not None
     stale_store = MagicMock()
-    stale_store.get_session.return_value = replace(
+    stale_store.consume_session.return_value = replace(
         approved, expires_at=approved.created_at - timedelta(seconds=1)
     )
     client.app.dependency_overrides[get_cli_auth_session_store] = lambda: stale_store
@@ -145,6 +145,36 @@ def test_cli_auth_status_rejects_legacy_query_token(client: TestClient) -> None:
 
     assert response.status_code == 404
     assert response.headers["cache-control"] == "no-store"
+
+
+def test_approved_credential_is_retrieved_once(client: TestClient) -> None:
+    from src.api.auth.cli_auth import get_cli_auth_session_store
+
+    store = client.app.dependency_overrides[get_cli_auth_session_store]()
+    session = store.create_session()
+    store.approve_session(
+        session.session_id,
+        verification_code=session.verification_code,
+        user_id="user-1",
+        credential_payload={"token": "one-time-secret"},
+    )
+    url = f"/api/v1/cli-auth/status/{session.session_id}"
+    headers = {"X-CLI-Poll-Token": session.poll_token}
+
+    assert client.get(url, params={"poll_token": session.poll_token}).status_code == 404
+    first = client.get(url, headers=headers)
+    retry = client.get(url, headers=headers)
+
+    assert first.status_code == 200
+    assert first.json()["token"] == "one-time-secret"
+    assert retry.status_code == 200
+    assert retry.json()["status"] == "consumed"
+    assert "token" not in retry.json()
+    assert (
+        store.get_session(session.session_id, session.poll_token).credential_payload
+        == {}
+    )
+    assert client.get(url, params={"poll_token": session.poll_token}).status_code == 404
 
 
 @pytest.mark.asyncio
