@@ -1559,7 +1559,6 @@ async def reconcile_deleted_thread_messages(
     *,
     thread_id: str,
     user: Any,
-    deleted_count: Optional[int] = None,
 ) -> bool:
     """Rebuild a deleted thread's checkpoint before the next model turn.
 
@@ -1568,20 +1567,30 @@ async def reconcile_deleted_thread_messages(
     is retried on every later turn. A failed read or resync must not let the
     model consume the old checkpoint.
     """
-    if deleted_count is None:
-        deleted_count = await deleted_thread_message_count(db, thread_id)
-    if not deleted_count:
-        return False
+    deleted_count: Optional[int] = None
+    for _attempt in range(3):
+        if deleted_count is None:
+            deleted_count = await deleted_thread_message_count(db, thread_id)
+        if not deleted_count:
+            return False
 
-    if not await resync_thread_checkpoint(
-        graph,
-        thread_id=thread_id,
-        user=user,
-        empty_ok=True,
-        deleted_history_count=deleted_count,
-    ):
-        raise RuntimeError("Deleted thread history could not be reconciled")
-    return True
+        if not await resync_thread_checkpoint(
+            graph,
+            thread_id=thread_id,
+            user=user,
+            empty_ok=True,
+            deleted_history_count=deleted_count,
+        ):
+            raise RuntimeError("Deleted thread history could not be reconciled")
+        # The seed uses a separate committed-read session. A deletion can land
+        # between that read and the checkpoint write; never hand that stale
+        # seed to a model. Retry with the newer durable marker or fail closed.
+        current_count = await deleted_thread_message_count(db, thread_id)
+        if current_count == deleted_count:
+            return True
+        deleted_count = current_count
+
+    raise RuntimeError("Deleted thread history changed during reconciliation")
 
 
 class TombstoneReport:

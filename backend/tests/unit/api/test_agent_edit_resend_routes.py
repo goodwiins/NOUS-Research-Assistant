@@ -128,6 +128,7 @@ async def _run_luna(
     resync: Any = None,
     user_cmid: Any = None,
     accepted: bool = True,
+    late_deletion: bool = False,
 ) -> SimpleNamespace:
     from src.api.agent import streaming as streaming_mod
     from src.api.agent.execute import AgentExecuteRequest, AgentMessage
@@ -198,7 +199,11 @@ async def _run_luna(
         patch.object(
             jobs_mod,
             "deleted_thread_message_count",
-            new=AsyncMock(return_value=0),
+            new=(
+                AsyncMock(side_effect=[0, 1])
+                if late_deletion
+                else AsyncMock(return_value=0)
+            ),
         ),
         patch.object(
             jobs_mod,
@@ -339,6 +344,15 @@ async def test_luna_route_does_not_resync_a_plain_turn(
     assert run.graph.aupdate_state.await_count == 1
 
 
+async def test_luna_stops_if_deletion_commits_after_route_selection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = await _run_luna(monkeypatch, tombstoned=False, late_deletion=True)
+    assert any("event: error" in event for event in run.events)
+    assert not any('"content": "hello"' in event for event in run.events)
+    assert run.graph.aupdate_state.await_count == 0
+
+
 async def test_luna_route_under_accept_does_not_rewrite_the_user_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -399,6 +413,7 @@ async def _run_graph_route(
     accepted: bool = True,
     reconcile_error: bool = False,
     deleted_history: bool = False,
+    late_deletion: bool = False,
     missing_cmid: bool = False,
 ) -> SimpleNamespace:
     from src.api.agent import streaming as streaming_mod
@@ -414,18 +429,24 @@ async def _run_graph_route(
                 role="user",
                 content="Search my documents",
                 client_message_id=(
-                    uuid4() if deleted_history and not missing_cmid else None
+                    uuid4()
+                    if (deleted_history or late_deletion) and not missing_cmid
+                    else None
                 ),
             )
         ],
-        page_context={"type": "chat"} if deleted_history else {"type": "documents"},
-        use_rag=not deleted_history,
+        page_context=(
+            {"type": "chat"}
+            if (deleted_history or late_deletion)
+            else {"type": "documents"}
+        ),
+        use_rag=not (deleted_history or late_deletion),
         thread_id=str(thread.id),
         supersedes_client_message_id=uuid4() if tombstoned else None,
     )
     request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
     monkeypatch.setattr(get_settings(), "AGENT_FAST_PATH_ENABLED", True)
-    if deleted_history:
+    if deleted_history or late_deletion:
         monkeypatch.setattr(get_settings(), "AGENT_SERVER_SIDE_HISTORY", True)
 
     graph = _GraphRoute()
@@ -434,7 +455,7 @@ async def _run_graph_route(
         side_effect=(
             RuntimeError("checkpoint unavailable") if reconcile_error else None
         ),
-        return_value=deleted_history,
+        return_value=deleted_history or late_deletion,
     )
     reconcile_count_at_assembly: list[int] = []
 
@@ -498,7 +519,7 @@ async def _run_graph_route(
             "build_graph_input_messages",
             new=(
                 _build_after_reconcile
-                if deleted_history
+                if deleted_history or late_deletion
                 else jobs_mod.build_graph_input_messages
             ),
         ),
@@ -535,6 +556,7 @@ async def _run_graph_route(
         persist=persist,
         resync_count_at_assembly=resync_count_at_assembly,
         reconcile_count_at_assembly=reconcile_count_at_assembly,
+        reconcile=reconcile,
         events=events,
     )
 
@@ -560,6 +582,19 @@ async def test_graph_route_does_not_resync_a_plain_turn(
     run = await _run_graph_route(monkeypatch, tombstoned=False)
 
     run.resync.assert_not_awaited()
+
+
+async def test_graph_route_rechecks_after_deletion_follows_route_selection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Initial route selection saw zero deleted rows. The graph-boundary
+    # reconciliation sees the new marker and replaces stale model input.
+    run = await _run_graph_route(monkeypatch, tombstoned=False, late_deletion=True)
+
+    run.reconcile.assert_awaited_once()
+    assert "deleted_count" not in run.reconcile.await_args.kwargs
+    assert run.reconcile_count_at_assembly == [1]
+    assert run.graph.astream_called
 
 
 async def test_graph_route_degraded_path_resyncs_from_the_persist(

@@ -223,6 +223,11 @@ async def test_streaming_response_abort_finalizes_cancelled_without_completion(
     with (
         patch.object(streaming_mod, "AsyncSessionLocal", return_value=db),
         patch.object(
+            streaming_mod._jobs_mod,
+            "deleted_thread_message_count",
+            new=AsyncMock(return_value=0),
+        ),
+        patch.object(
             streaming_mod,
             "_resolve_thread",
             new=AsyncMock(return_value=(thread, "conversation-1")),
@@ -406,6 +411,11 @@ async def test_repeated_cancellation_waits_for_graph_cleanup() -> None:
 
     with (
         patch.object(streaming_mod, "AsyncSessionLocal", return_value=db),
+        patch.object(
+            streaming_mod._jobs_mod,
+            "deleted_thread_message_count",
+            new=AsyncMock(return_value=0),
+        ),
         patch.object(
             streaming_mod,
             "_resolve_thread",

@@ -212,6 +212,67 @@ async def test_confirmation_requires_current_deletion_count_after_reconciliation
     )
 
 
+async def test_deletion_during_seed_read_retries_before_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = _DB()
+    counts = iter([1, 2, 2])
+
+    async def _count(_query: Any) -> int:
+        return next(counts)
+
+    db.scalar = _count  # type: ignore[method-assign]
+    graph = _Graph([HumanMessage(content="old", id="old")])
+    seed_reads = 0
+
+    class _Session:
+        async def __aenter__(self) -> _DB:
+            return db
+
+        async def __aexit__(self, *_args: Any) -> bool:
+            return False
+
+    async def _seed(_db: Any, _thread_id: str) -> list[Any]:
+        nonlocal seed_reads
+        seed_reads += 1
+        if seed_reads == 1:
+            # A deletion committed just after this stale DB seed was read.
+            return [HumanMessage(content="deleted secret", id="stale-seed")]
+        return [HumanMessage(content="surviving", id="live-seed")]
+
+    monkeypatch.setattr(aes, "AsyncSessionLocal", lambda: _Session())
+    monkeypatch.setattr(aes, "build_thread_seed_messages", _seed)
+    user = SimpleNamespace(id=uuid4(), organization_id=uuid4())
+
+    assert await aes.reconcile_deleted_thread_messages(
+        db, graph, thread_id=str(uuid4()), user=user
+    )
+    assert seed_reads == 2
+    assert graph.state["deleted_history_reconciled_count"] == 2
+    assert [message.content for message in graph.state["messages"]] == ["surviving"]
+
+
+async def test_continuous_deletions_fail_closed_after_bounded_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = _DB()
+    counts = iter([1, 2, 3, 4])
+
+    async def _count(_query: Any) -> int:
+        return next(counts)
+
+    db.scalar = _count  # type: ignore[method-assign]
+    _setup(monkeypatch, db, [HumanMessage(content="live", id="live")])
+    graph = _Graph([HumanMessage(content="old", id="old")])
+    user = SimpleNamespace(id=uuid4(), organization_id=uuid4())
+
+    with pytest.raises(RuntimeError, match="changed during reconciliation"):
+        await aes.reconcile_deleted_thread_messages(
+            db, graph, thread_id=str(uuid4()), user=user
+        )
+    assert graph.updates == 3
+
+
 async def test_committed_message_delete_repairs_populated_checkpoint(
     history: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:

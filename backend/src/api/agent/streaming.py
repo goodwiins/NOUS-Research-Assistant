@@ -647,6 +647,11 @@ async def _stream_luna_fast_path(
                 await emitter.finish()
                 return
         async with asyncio.timeout(settings.AGENT_FAST_PATH_REQUEST_TIMEOUT):
+            # A deletion may commit after route selection but before the
+            # direct model stream. Refuse that in-flight fast path; the retry
+            # will take the graph route and reconcile from live DB rows.
+            if await _jobs_mod.deleted_thread_message_count(db, resolved_thread_id):
+                raise RuntimeError("Thread history changed before model execution")
             writing_emitted = False
             fast_path_chunks = stream_fast_path_chunks(
                 llm=llm,
@@ -2514,12 +2519,14 @@ async def stream_event_generator(
                 user=current_user,
             )
         if resolved_thread_id:
-            await _jobs_mod.reconcile_deleted_thread_messages(
-                db,
-                graph,
-                thread_id=resolved_thread_id,
-                user=current_user,
-                deleted_count=deleted_history_count,
+            has_deleted_history = (
+                await _jobs_mod.reconcile_deleted_thread_messages(
+                    db,
+                    graph,
+                    thread_id=resolved_thread_id,
+                    user=current_user,
+                )
+                or has_deleted_history
             )
 
         messages = None

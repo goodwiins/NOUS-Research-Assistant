@@ -14,6 +14,15 @@ import pytest
 from tests.utils.agent_thread_access import editable_thread_getter
 
 
+@pytest.fixture(autouse=True)
+def _unchanged_history():
+    with patch(
+        "src.services.agent.agent_execution_service.deleted_thread_message_count",
+        new=AsyncMock(return_value=0),
+    ):
+        yield
+
+
 def _frame_event(frame: str) -> str:
     for line in frame.splitlines():
         if line.startswith("event: "):
