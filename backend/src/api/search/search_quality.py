@@ -2,19 +2,36 @@
 Search Quality Evaluation API endpoints
 """
 
+import asyncio
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from threading import BoundedSemaphore
+from typing import Any, Callable, Coroutine, Dict, List, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+)
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from fastapi.routing import APIRoute
+from pydantic import BaseModel, Field, model_validator
 
 from src.api.search._tenancy import require_org_id as _require_org_id
 from src.core.database import get_db
 from src.core.dependencies import get_current_user
-from src.models.search_schemas import SearchQuery, SearchResponse, SearchType
+from src.models.search_schemas import (
+    SearchQuery,
+    SearchResponse,
+    SearchResult,
+    SearchType,
+)
 from src.models.user import User
 from src.services.search.hybrid_search_service import hybrid_search_service
 from src.services.search.search_quality_service import (
@@ -28,17 +45,73 @@ from src.services.search.search_quality_service import (
 logger = logging.getLogger(__name__)
 
 
+_MAX_EVALUATION_BODY_BYTES = 1_048_576
+_MAX_EVALUATION_RESULTS = 100
+_MAX_GROUND_TRUTH_DOCS = 100
+_MAX_EVALUATION_TEXT_CHARS = 100_000
+_evaluation_slots = BoundedSemaphore(2)
+_evaluation_executor = ThreadPoolExecutor(
+    max_workers=2, thread_name_prefix="search-quality-eval"
+)
+
+
+class _EvaluationBodyRequest(Request):
+    async def body(self) -> bytes:
+        if not hasattr(self, "_body"):
+            chunks = []
+            size = 0
+            async for chunk in self.stream():
+                size += len(chunk)
+                if size > _MAX_EVALUATION_BODY_BYTES:
+                    raise HTTPException(413, "Search evaluation request is too large")
+                chunks.append(chunk)
+            self._body = b"".join(chunks)
+        return self._body
+
+
+class _EvaluationBodyLimitRoute(APIRoute):
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handler = super().get_route_handler()
+
+        async def limited_route(request: Request) -> Response:
+            return await handler(_EvaluationBodyRequest(request.scope, request.receive))
+
+        return limited_route
+
+
 router = APIRouter(prefix="/search-quality", tags=["search-quality"])
+evaluation_router = APIRouter(route_class=_EvaluationBodyLimitRoute)
+
+
+class BoundedEvaluationResponse(SearchResponse):
+    """Limit result objects before they reach synchronous evaluation work."""
+
+    results: List[SearchResult] = Field(..., max_length=_MAX_EVALUATION_RESULTS)
 
 
 class SearchEvaluationRequest(BaseModel):
     """Request for search evaluation"""
 
     search_query: SearchQuery
-    search_response: SearchResponse
+    search_response: BoundedEvaluationResponse
     ground_truth_docs: Optional[List[str]] = Field(
-        None, description="List of relevant document IDs for recall calculation"
+        None,
+        max_length=_MAX_GROUND_TRUTH_DOCS,
+        description="List of relevant document IDs for recall calculation",
     )
+
+    @model_validator(mode="after")
+    def enforce_work_budget(self) -> "SearchEvaluationRequest":
+        if len(self.search_response.results) > self.search_query.limit:
+            raise ValueError("result count exceeds requested search limit")
+        text_chars = len(self.search_response.query)
+        for result in self.search_response.results:
+            text_chars += len(result.title) + len(result.content_preview)
+            text_chars += sum(len(snippet.text) for snippet in result.snippets)
+        text_chars += sum(len(doc_id) for doc_id in self.ground_truth_docs or [])
+        if text_chars > _MAX_EVALUATION_TEXT_CHARS:
+            raise ValueError("search evaluation text budget exceeded")
+        return self
 
 
 class UserFeedbackRequest(BaseModel):
@@ -103,12 +176,12 @@ class BenchmarkResponse(BaseModel):
     timestamp: datetime
 
 
-@router.post("/evaluate", response_model=SearchEvaluationResponse)
+@evaluation_router.post("/evaluate", response_model=SearchEvaluationResponse)
 async def evaluate_search_quality(
     request: SearchEvaluationRequest,
     current_user: User = Depends(get_current_user),
-    db=Depends(get_db),
-):
+    db: Any = Depends(get_db),
+) -> SearchEvaluationResponse:
     """
     Evaluate the quality of a search response using multiple metrics
 
@@ -117,31 +190,30 @@ async def evaluate_search_quality(
     """
     # 403 for an org-less caller (before any try), never a "None" tenant.
     org_id = _require_org_id(current_user)
-    try:
-        evaluation = search_quality_service.evaluate_search(
-            search_query=request.search_query,
-            search_response=request.search_response,
-            user_id=str(current_user.id),
-            organization_id=org_id,
-            ground_truth_docs=request.ground_truth_docs,
+    if not _evaluation_slots.acquire(blocking=False):
+        raise HTTPException(
+            status_code=429, detail="Search evaluation capacity reached"
         )
+    try:
+        try:
+            job = _evaluation_executor.submit(
+                search_quality_service.evaluate_search,
+                search_query=request.search_query,
+                search_response=request.search_response,
+                user_id=str(current_user.id),
+                organization_id=org_id,
+                ground_truth_docs=request.ground_truth_docs or [],
+            )
+        except BaseException:
+            _evaluation_slots.release()
+            raise
+        # The worker owns the slot through completion. If the HTTP request is
+        # canceled, releasing in the route would admit a third running job.
+        job.add_done_callback(lambda _done: _evaluation_slots.release())
+        evaluation = await asyncio.wrap_future(job)
 
         # Convert results to dict for JSON serialization
-        results_data = []
-        for result in evaluation.results:
-            results_data.append(
-                {
-                    "document_id": result.document_id,
-                    "title": result.title,
-                    "document_type": result.document_type.value,
-                    "content_preview": result.content_preview,
-                    "relevance_score": result.relevance_score,
-                    "score_breakdown": result.score_breakdown,
-                    "source_type": result.source_type.value,
-                    "highlights": result.highlights,
-                    "metadata": result.metadata,
-                }
-            )
+        results_data = [result.model_dump(mode="json") for result in evaluation.results]
 
         return SearchEvaluationResponse(
             query_id=evaluation.query_id,
@@ -161,6 +233,9 @@ async def evaluate_search_quality(
     except Exception as e:
         logger.error(f"Error evaluating search quality: {e}")
         raise HTTPException(status_code=500, detail="Internal server error")
+
+
+router.include_router(evaluation_router)
 
 
 @router.post("/feedback")

@@ -4158,6 +4158,214 @@
         "title": "Body_upload_file_api_v1_files_upload_post",
         "type": "object"
       },
+      "BoundedEvaluationResponse": {
+        "description": "Limit result objects before they reach synchronous evaluation work.",
+        "properties": {
+          "answer_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Deterministic answer strategy used",
+            "title": "Answer Type"
+          },
+          "claims": {
+            "description": "Deterministic extracted claims",
+            "items": {
+              "type": "string"
+            },
+            "title": "Claims",
+            "type": "array"
+          },
+          "confidence": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Deterministic answer confidence",
+            "title": "Confidence"
+          },
+          "coverage": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Deterministic evidence coverage",
+            "title": "Coverage"
+          },
+          "decision_trace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Deterministic decision trace identifier",
+            "title": "Decision Trace Id"
+          },
+          "deterministic_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Deterministic gate explanation",
+            "title": "Deterministic Message"
+          },
+          "deterministic_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Deterministic gate status (SUPPORTED, INSUFFICIENT_EVIDENCE, CONFLICTING_EVIDENCE, NO_MATCH)",
+            "title": "Deterministic Status"
+          },
+          "filters_applied": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Applied filters",
+            "title": "Filters Applied"
+          },
+          "has_more": {
+            "description": "Whether more results are available",
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "limit": {
+            "description": "Results limit used",
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "description": "Results offset used",
+            "title": "Offset",
+            "type": "integer"
+          },
+          "query": {
+            "description": "Original search query",
+            "title": "Query",
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/SearchResult"
+            },
+            "maxItems": 100,
+            "title": "Results",
+            "type": "array"
+          },
+          "returned_results": {
+            "description": "Number of results returned",
+            "minimum": 0.0,
+            "title": "Returned Results",
+            "type": "integer"
+          },
+          "search_id": {
+            "description": "Unique identifier for this search",
+            "title": "Search Id",
+            "type": "string"
+          },
+          "search_time_ms": {
+            "description": "Search time in milliseconds",
+            "title": "Search Time Ms",
+            "type": "number"
+          },
+          "search_type": {
+            "$ref": "#/components/schemas/SearchType",
+            "description": "Type of search performed"
+          },
+          "suggestions": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Search suggestions",
+            "title": "Suggestions"
+          },
+          "synthesized_answer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "LLM-synthesized answer from retrieved context",
+            "title": "Synthesized Answer"
+          },
+          "total_results": {
+            "description": "Total number of results",
+            "minimum": 0.0,
+            "title": "Total Results",
+            "type": "integer"
+          },
+          "trace": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeterministicTrace"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Deterministic trace object"
+          }
+        },
+        "required": [
+          "query",
+          "search_id",
+          "search_type",
+          "results",
+          "total_results",
+          "returned_results",
+          "search_time_ms",
+          "limit",
+          "offset",
+          "has_more"
+        ],
+        "title": "BoundedEvaluationResponse",
+        "type": "object"
+      },
       "BroadcastRequest": {
         "description": "Broadcast message request",
         "properties": {
@@ -26639,6 +26847,7 @@
                 "items": {
                   "type": "string"
                 },
+                "maxItems": 100,
                 "type": "array"
               },
               {
@@ -26652,7 +26861,7 @@
             "$ref": "#/components/schemas/SearchQuery"
           },
           "search_response": {
-            "$ref": "#/components/schemas/SearchResponse-Input"
+            "$ref": "#/components/schemas/BoundedEvaluationResponse"
           }
         },
         "required": [
@@ -27201,214 +27410,6 @@
           "query"
         ],
         "title": "SearchRequest",
-        "type": "object"
-      },
-      "SearchResponse-Input": {
-        "description": "Search response with results and metadata",
-        "properties": {
-          "answer_type": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Deterministic answer strategy used",
-            "title": "Answer Type"
-          },
-          "claims": {
-            "description": "Deterministic extracted claims",
-            "items": {
-              "type": "string"
-            },
-            "title": "Claims",
-            "type": "array"
-          },
-          "confidence": {
-            "anyOf": [
-              {
-                "maximum": 1.0,
-                "minimum": 0.0,
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Deterministic answer confidence",
-            "title": "Confidence"
-          },
-          "coverage": {
-            "anyOf": [
-              {
-                "maximum": 1.0,
-                "minimum": 0.0,
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Deterministic evidence coverage",
-            "title": "Coverage"
-          },
-          "decision_trace_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Deterministic decision trace identifier",
-            "title": "Decision Trace Id"
-          },
-          "deterministic_message": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Deterministic gate explanation",
-            "title": "Deterministic Message"
-          },
-          "deterministic_status": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Deterministic gate status (SUPPORTED, INSUFFICIENT_EVIDENCE, CONFLICTING_EVIDENCE, NO_MATCH)",
-            "title": "Deterministic Status"
-          },
-          "filters_applied": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Applied filters",
-            "title": "Filters Applied"
-          },
-          "has_more": {
-            "description": "Whether more results are available",
-            "title": "Has More",
-            "type": "boolean"
-          },
-          "limit": {
-            "description": "Results limit used",
-            "title": "Limit",
-            "type": "integer"
-          },
-          "offset": {
-            "description": "Results offset used",
-            "title": "Offset",
-            "type": "integer"
-          },
-          "query": {
-            "description": "Original search query",
-            "title": "Query",
-            "type": "string"
-          },
-          "results": {
-            "description": "Search results",
-            "items": {
-              "$ref": "#/components/schemas/SearchResult"
-            },
-            "title": "Results",
-            "type": "array"
-          },
-          "returned_results": {
-            "description": "Number of results returned",
-            "minimum": 0.0,
-            "title": "Returned Results",
-            "type": "integer"
-          },
-          "search_id": {
-            "description": "Unique identifier for this search",
-            "title": "Search Id",
-            "type": "string"
-          },
-          "search_time_ms": {
-            "description": "Search time in milliseconds",
-            "title": "Search Time Ms",
-            "type": "number"
-          },
-          "search_type": {
-            "$ref": "#/components/schemas/SearchType",
-            "description": "Type of search performed"
-          },
-          "suggestions": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Search suggestions",
-            "title": "Suggestions"
-          },
-          "synthesized_answer": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "LLM-synthesized answer from retrieved context",
-            "title": "Synthesized Answer"
-          },
-          "total_results": {
-            "description": "Total number of results",
-            "minimum": 0.0,
-            "title": "Total Results",
-            "type": "integer"
-          },
-          "trace": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/DeterministicTrace"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Deterministic trace object"
-          }
-        },
-        "required": [
-          "query",
-          "search_id",
-          "search_type",
-          "results",
-          "total_results",
-          "returned_results",
-          "search_time_ms",
-          "limit",
-          "offset",
-          "has_more"
-        ],
-        "title": "SearchResponse",
         "type": "object"
       },
       "SearchResult": {
