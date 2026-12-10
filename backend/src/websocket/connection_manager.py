@@ -16,6 +16,8 @@ from typing import Any, Callable, Dict, List, Optional, Set
 import redis.asyncio as redis
 from fastapi import WebSocket, WebSocketDisconnect, status
 
+from src.core.redis_url_policy import verified_rediss_url
+
 logger = logging.getLogger(__name__)
 
 
@@ -92,7 +94,7 @@ class RedisBackedConnectionManager:
         max_connections_per_user: int = 10,
         max_connections_total: int = 15000,
     ):
-        self.redis_url = redis_url
+        self.redis_url = verified_rediss_url(redis_url)
         self.connection_ttl = connection_ttl
         self.ping_interval = ping_interval
         self.cleanup_interval = cleanup_interval

@@ -70,6 +70,9 @@ spec:
         listName: {{ .queue | quote }}
         listLength: {{ .listLength | default "10" | quote }}
         enableTLS: {{ $.Values.keda.redis.enableTLS | default "true" | quote }}
+        # KEDA 2.9+ verifies Redis certificates unless unsafeSsl is true.
+        # Keep this explicit so the chart never requests an unverified peer.
+        unsafeSsl: "false"
         databaseIndex: {{ $.Values.keda.redis.databaseIndex | default "0" | quote }}
       authenticationRef:
         name: {{ $.Release.Name }}-celery-worker-redis-auth

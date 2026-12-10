@@ -18,6 +18,8 @@ from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from src.core.redis_url_policy import verified_rediss_url
+
 logger = logging.getLogger(__name__)
 
 
@@ -184,7 +186,7 @@ class AsyncCache:
     """Async cache wrapper using Redis"""
 
     def __init__(self, redis_url: str, default_ttl: int = 3600):
-        self.redis_url = redis_url
+        self.redis_url = verified_rediss_url(redis_url)
         self.default_ttl = default_ttl
         self._redis = None
 
@@ -259,7 +261,7 @@ class RateLimiter:
     """Async rate limiter using Redis"""
 
     def __init__(self, redis_url: str, *, fail_open: bool = True):
-        self.redis_url = redis_url
+        self.redis_url = verified_rediss_url(redis_url)
         self.fail_open = fail_open
         self._redis = None
 
