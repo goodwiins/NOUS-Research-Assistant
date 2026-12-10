@@ -88,7 +88,7 @@ def _parse_pubmed_article(article_elem: Any) -> Optional[ConnectorResult]:
             document_type="article",
         )
     except Exception as exc:
-        logger.warning("pubmed_parse_error", error=str(exc))
+        logger.warning("pubmed_parse_error", exception_type=type(exc).__name__)
         return None
 
 
@@ -159,12 +159,12 @@ class PubMedConnector(ExternalDBConnector):
         except httpx.HTTPStatusError as exc:
             logger.warning(
                 "pubmed_search_http_error",
-                status=exc.response.status_code,
-                query=query,
+                exception_type=type(exc).__name__,
+                status_code=exc.response.status_code,
             )
             return []
         except Exception as exc:
-            logger.error("pubmed_search_error", error=str(exc), query=query)
+            logger.error("pubmed_search_error", exception_type=type(exc).__name__)
             return []
 
     async def fetch_by_id(self, record_id: str) -> Optional[ConnectorResult]:
@@ -185,5 +185,5 @@ class PubMedConnector(ExternalDBConnector):
                 return None
             return _parse_pubmed_article(article)
         except Exception as exc:
-            logger.error("pubmed_fetch_error", error=str(exc), pmid=record_id)
+            logger.error("pubmed_fetch_error", exception_type=type(exc).__name__)
             return None

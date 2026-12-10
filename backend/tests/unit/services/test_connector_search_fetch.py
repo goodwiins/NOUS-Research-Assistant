@@ -132,17 +132,63 @@ async def test_pubmed_search_empty_pmid_list():
 
 
 @pytest.mark.unit
+def test_pubmed_parse_error_logs_only_exception_type():
+    from src.services.connectors.pubmed import _parse_pubmed_article
+
+    article = MagicMock()
+    article.find.side_effect = RuntimeError("placeholder parser diagnostic")
+
+    with patch("src.services.connectors.pubmed.logger") as logger:
+        result = _parse_pubmed_article(article)
+
+    assert result is None
+    logger.warning.assert_called_once_with(
+        "pubmed_parse_error", exception_type="RuntimeError"
+    )
+
+
+@pytest.mark.unit
 @pytest.mark.asyncio
-async def test_pubmed_search_http_error_returns_empty():
+async def test_pubmed_search_http_error_returns_empty_and_logs_safe_metadata():
     from src.services.connectors.pubmed import PubMedConnector
 
     fake_client = _make_http_client([_http_error_resp(429)])
 
-    with patch("httpx.AsyncClient", return_value=fake_client):
+    with (
+        patch.dict(os.environ, {"NCBI_API_KEY": "placeholder-not-real"}),
+        patch("httpx.AsyncClient", return_value=fake_client),
+        patch("src.services.connectors.pubmed.logger") as logger,
+    ):
         connector = PubMedConnector()
-        results = await connector.search("query")
+        results = await connector.search("placeholder query")
 
     assert results == []
+    logger.warning.assert_called_once_with(
+        "pubmed_search_http_error",
+        exception_type="HTTPStatusError",
+        status_code=429,
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_pubmed_search_unexpected_error_logs_only_exception_type():
+    from src.services.connectors.pubmed import PubMedConnector
+
+    fake_client = _make_http_client([RuntimeError("placeholder diagnostic details")])
+
+    with (
+        patch.dict(os.environ, {"NCBI_API_KEY": "placeholder-not-real"}),
+        patch("httpx.AsyncClient", return_value=fake_client),
+        patch("src.services.connectors.pubmed.logger") as logger,
+    ):
+        connector = PubMedConnector()
+        results = await connector.search("placeholder query")
+
+    assert results == []
+    logger.error.assert_called_once_with(
+        "pubmed_search_error", exception_type="RuntimeError"
+    )
 
 
 @pytest.mark.unit
@@ -174,6 +220,37 @@ async def test_pubmed_fetch_by_id_missing_article_returns_none():
         result = await connector.fetch_by_id("99999999")
 
     assert result is None
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_pubmed_fetch_failure_logs_only_safe_metadata():
+    import httpx
+
+    from src.services.connectors.pubmed import PubMedConnector
+
+    request = httpx.Request(
+        "GET",
+        "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?api_key=placeholder-not-real",
+    )
+    response = httpx.Response(503, request=request)
+    failure = httpx.HTTPStatusError(
+        "placeholder diagnostic details", request=request, response=response
+    )
+    fake_client = _make_http_client([failure])
+
+    with (
+        patch.dict(os.environ, {"NCBI_API_KEY": "placeholder-not-real"}),
+        patch("httpx.AsyncClient", return_value=fake_client),
+        patch("src.services.connectors.pubmed.logger") as logger,
+    ):
+        connector = PubMedConnector()
+        result = await connector.fetch_by_id("placeholder-record-id")
+
+    assert result is None
+    logger.error.assert_called_once_with(
+        "pubmed_fetch_error", exception_type="HTTPStatusError"
+    )
 
 
 @pytest.mark.unit
