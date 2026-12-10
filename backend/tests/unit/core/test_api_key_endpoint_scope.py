@@ -52,7 +52,7 @@ def _make_key(allowed_endpoints: Optional[str] = None) -> tuple[APIKey, str]:
         is_active=True,
         rate_limit_per_hour=100,
         usage_count=0,
-        organization_id="org-1",
+        organization_id="5fead630-d21f-474b-a700-f6771daa2652",
         allowed_endpoints=allowed_endpoints,
         expires_at=None,
         created_at=datetime.utcnow(),
@@ -271,7 +271,7 @@ async def test_router_created_scoped_key_enforced_end_to_end() -> None:
     admin = MagicMock(spec=User)
     admin.email = "admin@example.com"
     admin.id = "admin-1"
-    admin.organization_id = "org-1"
+    admin.organization_id = "5fead630-d21f-474b-a700-f6771daa2652"
 
     db = AsyncMock(spec=AsyncSession)
     added: dict[str, APIKey] = {}
