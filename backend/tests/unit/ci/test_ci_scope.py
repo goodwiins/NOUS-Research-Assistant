@@ -196,7 +196,7 @@ def repository(tmp_path: Path) -> tuple[Path, str]:
 
 
 def _select(
-    repo: Path, base: str, event: str = "pull_request", branch: str = "feature/test"
+    repo: Path, base: str, event: str = "pull_request"
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
@@ -208,8 +208,6 @@ def _select(
             base,
             "--head",
             _git(repo, "rev-parse", "HEAD"),
-            "--head-branch",
-            branch,
         ],
         cwd=repo,
         capture_output=True,
@@ -287,18 +285,6 @@ def test_release_and_unrecognized_events_keep_full_verification(
 ) -> None:
     repo, base = repository
     result = _select(repo, base, event)
-    assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout)["profile"] == "full"
-
-
-def test_stale_release_proposal_cannot_skip_the_existing_source_guard(
-    repository: tuple[Path, str],
-) -> None:
-    repo, base = repository
-    (repo / "README.md").write_text("Docs change\n")
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-m", "Docs")
-    result = _select(repo, base, branch="codex/release-dev-" + "a" * 40)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["profile"] == "full"
 
