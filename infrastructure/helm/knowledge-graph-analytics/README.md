@@ -162,10 +162,15 @@ This is accepted dev risk. It is not a production setup.
   `maxUnavailable: 1` PDB would protect nothing.
 - Impact: a node drain or a SPOT reclaim takes the service down until the
   pods reschedule. Neo4j's data volume is EBS, which is bound to one AZ, so
-  the Neo4j pod cannot start in another AZ. After an AZ event the knowledge
-  graph stays down until that AZ recovers or the graph is rebuilt from
-  source. No Neo4j snapshot or backup exists to restore from; see
-  [the Neo4j DR decision](../../../docs/decisions/neo4j-dr.md).
+  the Neo4j pod cannot start in another AZ. AWS Backup takes EBS snapshots
+  of the Neo4j volume. After an AZ event, first look for a completed EBS
+  recovery point for the Neo4j volume, and restore its snapshot to a new
+  volume in a healthy AZ. Follow
+  [the EKS backup recovery runbook](../../../docs/runbooks/eks-backup-recovery.md);
+  [the 2026-10-20 recovery audit](../../../docs/audits/2026-10-20-eks-backup-recovery.md)
+  records completed Neo4j snapshots and a restore that passed the consistency
+  check. If no usable recovery point exists, the knowledge graph stays down
+  until that AZ recovers or the graph is rebuilt from source.
 
 The production render fixture (`values-production.yaml`) sets
 `minAvailable: 1`. Before any production use on AWS, add an on-demand base
