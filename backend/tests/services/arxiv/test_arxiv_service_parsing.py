@@ -14,6 +14,7 @@ Pins four behaviors ported from studying arxiv.py's handling of API quirks:
    remain, instead of silently truncating the scan.
 """
 
+import hashlib
 from typing import Any, cast
 
 import pytest
@@ -160,16 +161,25 @@ class TestGetPapersByIds:
 
 
 class TestPdfCachePath:
-    def test_old_style_id_flattens_slash(self) -> None:
+    def test_old_style_id_stays_in_cache_directory(self) -> None:
         svc = ArXivIngestionService()
         path = svc._pdf_cache_path("math/0309136v1")
-        assert path.name == "math_0309136v1.pdf"
+        expected = hashlib.sha256(b"math/0309136v1").hexdigest()
+        assert path.name == f"{expected}.pdf"
         assert path.parent == svc.download_dir
 
-    def test_new_style_id_unchanged(self) -> None:
+    def test_new_style_id_has_stable_hex_name(self) -> None:
         svc = ArXivIngestionService()
         path = svc._pdf_cache_path("1706.03762v5")
-        assert path.name == "1706.03762v5.pdf"
+        expected = hashlib.sha256(b"1706.03762v5").hexdigest()
+        assert path.name == f"{expected}.pdf"
+
+    def test_path_like_input_cannot_escape_cache_directory(self) -> None:
+        svc = ArXivIngestionService()
+        path = svc._pdf_cache_path("../../metadata")
+        assert path.parent == svc.download_dir
+        assert len(path.stem) == 64
+        assert all(char in "0123456789abcdef" for char in path.stem)
 
 
 class TestEmptyPageRetry:

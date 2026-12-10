@@ -6,10 +6,10 @@ for testing and evaluating the multimodal RAG system.
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import multiprocessing
-import os
 import re
 import threading
 import time
@@ -888,10 +888,10 @@ class ArXivIngestionService:
         }
 
     def _pdf_cache_path(self, paper_id: str) -> Path:
-        # Old-style IDs ("math/0309136v1") contain a slash; flatten so the
-        # cache stays a single directory.
-        filename = os.path.basename(f"{paper_id.replace('/', '_')}.pdf")
-        return self.download_dir / filename
+        # Use a fixed hex filename so no part of a feed-provided ID can become
+        # a path component (including pre-2007 IDs with an archive slash).
+        digest = hashlib.sha256(paper_id.encode("utf-8")).hexdigest()
+        return self.download_dir / f"{digest}.pdf"
 
     async def download_paper_pdf(
         self, paper_id: str, pdf_url: Optional[str] = None
