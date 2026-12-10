@@ -149,12 +149,13 @@ async def get_cli_auth_status(
             headers={"Cache-Control": "no-store"},
         )
 
+    expired = session.is_expired()
     body: dict[str, Any] = {
         "session_id": session.session_id,
-        "status": session.status,
+        "status": "expired" if expired else session.status,
         "expires_at": _serialize_datetime(session.expires_at),
     }
-    if session.credential_payload:
+    if session.status == "approved" and not expired and session.credential_payload:
         body.update(session.credential_payload)
     return body
 
