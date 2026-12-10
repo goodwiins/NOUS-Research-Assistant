@@ -1068,8 +1068,8 @@ class MultimodalProcessingService:
 
             return results
 
-        except Exception as e:
-            logger.error(f"Text extraction failed: {str(e)}")
+        except Exception:
+            logger.error("Text extraction failed")
             raise
 
     async def extract_entities(
