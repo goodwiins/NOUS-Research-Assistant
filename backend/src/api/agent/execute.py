@@ -154,6 +154,14 @@ _agent_rate_limiter = create_rate_limiter(
     max_attempts=_AGENT_RATE_LIMIT_RPM,
     window_minutes=_AGENT_RATE_WINDOW_MINUTES,
 )
+# Trigger runs cost scheduler/worker capacity before /execute reaches the turn
+# gate. Reserve a separate, atomic enqueue slot before the Next route triggers
+# one; this does not double-charge turns accepted by the backend.
+_agent_trigger_enqueue_limiter = create_rate_limiter(
+    max_attempts=_AGENT_RATE_LIMIT_RPM,
+    window_minutes=_AGENT_RATE_WINDOW_MINUTES,
+)
+_AGENT_TRIGGER_ENQUEUE_PREFIX = "agent_trigger_enqueue"
 
 # R7-M6: turn creation is ONE per-user budget. /execute, /stream and both
 # confirm/resume-a-turn endpoints previously had a bucket each, so a caller
@@ -487,6 +495,30 @@ class ExecutionValidationError(BaseModel):
     error: ExecutionRequestValidationError | ExecutionProviderError = Field(
         discriminator="type"
     )
+
+
+@router.post("/trigger-admission", status_code=204)
+async def admit_trigger_agent_run(
+    request: AgentExecuteRequest,
+    current_user: User = Depends(get_current_user),
+) -> Response:
+    """Validate the agent request and reserve one external enqueue slot."""
+    # A caller may have exhausted the shared turn budget through /stream or
+    # /execute without using Trigger. Do not enqueue a run already known to be
+    # rejected by that backend gate.
+    allowed, retry_after = await _agent_rate_limiter.check_rate_limit(
+        str(current_user.id), prefix=_AGENT_TURN_PREFIX
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Rate limit exceeded. Retry after {retry_after}s.",
+        )
+    if not await _agent_trigger_enqueue_limiter.is_allowed(
+        str(current_user.id), prefix=_AGENT_TRIGGER_ENQUEUE_PREFIX
+    ):
+        raise HTTPException(status_code=429, detail="Agent run rate limit exceeded")
+    return Response(status_code=204)
 
 
 @router.post(

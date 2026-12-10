@@ -35258,6 +35258,46 @@
         ]
       }
     },
+    "/api/v1/agent/trigger-admission": {
+      "post": {
+        "description": "Validate the agent request and reserve one external enqueue slot.",
+        "operationId": "admit_trigger_agent_run_api_v1_agent_trigger_admission_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentExecuteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Admit Trigger Agent Run",
+        "tags": [
+          "agent"
+        ]
+      }
+    },
     "/api/v1/analytics/behavior/content-usage": {
       "get": {
         "description": "Get content usage analytics for the organization",
