@@ -11,7 +11,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -130,14 +129,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--event-name", required=True)
     parser.add_argument("--base")
     parser.add_argument("--head", default="HEAD")
-    parser.add_argument("--head-branch", default="")
     parser.add_argument("--output-file", type=Path)
     args = parser.parse_args(argv)
 
     profile = "full"
     paths: list[str] = []
-    release_proposal = re.fullmatch(r"codex/release-dev-[0-9a-f]{40}", args.head_branch)
-    if args.event_name == "pull_request" and not release_proposal:
+    if args.event_name == "pull_request":
         if not args.base:
             print(
                 "CI selection blocked: pull requests require a base ref.",

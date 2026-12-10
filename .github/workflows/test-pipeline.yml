@@ -37,8 +37,7 @@ permissions:
   contents: read
 
 jobs:
-  # Selection is PR-only. Protected-branch pushes and manual runs retain full CI
-  # because release-dev.yml uses a successful develop push as release evidence.
+  # Selection is PR-only. Protected-branch pushes and manual runs retain full CI.
   ci-plan:
     name: CI Plan
     runs-on: ubuntu-latest
@@ -62,13 +61,11 @@ jobs:
           CI_EVENT_NAME: ${{ github.event_name }}
           PR_BASE_REF: ${{ github.base_ref }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          PR_HEAD_BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
           python3 scripts/ci/select_ci_jobs.py \
             --event-name "$CI_EVENT_NAME" \
             --base "origin/$PR_BASE_REF" \
             --head "$PR_HEAD_SHA" \
-            --head-branch "$PR_HEAD_BRANCH" \
             --output-file "$GITHUB_OUTPUT"
 
   lightweight-checks:
@@ -161,7 +158,6 @@ jobs:
         run: |
           python3 -m pytest backend/tests/unit/ci/test_ci_scope.py \
             backend/tests/unit/ci/test_release_gate.py \
-            backend/tests/unit/ci/test_release_workflow.py \
             backend/tests/unit/ci/test_check_feature_map.py \
             --noconftest -c /dev/null -q -p no:cacheprovider --no-cov
 
@@ -180,18 +176,6 @@ jobs:
           # Full history: the changed-file ratchet diffs against the PR base
           # (or push `before`) via merge-base, which a shallow clone breaks.
           fetch-depth: 0
-      - name: Reject stale release proposals
-        env:
-          RELEASE_BRANCH: ${{ github.head_ref || github.ref_name }}
-        run: |
-          if [[ "$RELEASE_BRANCH" =~ ^codex/release-dev-([0-9a-f]{40})$ ]]; then
-            SOURCE_SHA="${BASH_REMATCH[1]}"
-            git fetch origin develop
-            if [ "$(git rev-parse origin/develop)" != "$SOURCE_SHA" ]; then
-              echo "::error::Release proposal is stale; use the newer source release"
-              exit 1
-            fi
-          fi
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6
         with:
