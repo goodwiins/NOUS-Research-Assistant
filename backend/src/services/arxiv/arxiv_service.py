@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import multiprocessing
+import os
 import re
 import threading
 import time
@@ -44,10 +45,37 @@ except ImportError:
 
 
 logger = logging.getLogger(__name__)
-_ARXIV_PAPER_ID = re.compile(
-    r"(?:\d{4}\.\d{4,5}|[a-z][a-z0-9-]*(?:\.[a-z]{2})?/\d{7})(?:v[1-9]\d*)?",
-    re.IGNORECASE,
-)
+
+
+def _valid_arxiv_paper_id(paper_id: str) -> bool:
+    """Check the two arXiv ID formats without applying a regex to feed data."""
+    if not paper_id or len(paper_id) > 64 or not paper_id.isascii():
+        return False
+    base, marker, version = paper_id.lower().rpartition("v")
+    if marker and version.isdigit():
+        if version[0] == "0":
+            return False
+        paper_id = base
+    if "/" not in paper_id:
+        month, dot, serial = paper_id.partition(".")
+        return bool(
+            dot
+            and len(month) == 4
+            and month.isdigit()
+            and len(serial) in (4, 5)
+            and serial.isdigit()
+        )
+    archive, slash, serial = paper_id.partition("/")
+    if not slash or len(serial) != 7 or not serial.isdigit():
+        return False
+    name, dot, category = archive.partition(".")
+    return bool(
+        name
+        and name[0].isalpha()
+        and all(char.isalnum() or char == "-" for char in name)
+        and (not dot or (len(category) == 2 and category.isalpha()))
+    )
+
 
 # --- Query fielding ----------------------------------------------------------
 # Marks a query as already using arXiv search syntax: a field prefix (all:,
@@ -862,7 +890,8 @@ class ArXivIngestionService:
     def _pdf_cache_path(self, paper_id: str) -> Path:
         # Old-style IDs ("math/0309136v1") contain a slash; flatten so the
         # cache stays a single directory.
-        return self.download_dir / f"{paper_id.replace('/', '_')}.pdf"
+        filename = os.path.basename(f"{paper_id.replace('/', '_')}.pdf")
+        return self.download_dir / filename
 
     async def download_paper_pdf(
         self, paper_id: str, pdf_url: Optional[str] = None
@@ -880,7 +909,7 @@ class ArXivIngestionService:
         if not self.session:
             raise IngestionError("Session not initialized. Use async context manager.")
 
-        if not _ARXIV_PAPER_ID.fullmatch(paper_id):
+        if not _valid_arxiv_paper_id(paper_id):
             raise IngestionError("Invalid arXiv paper ID")
         # Build the destination from the validated identifier, never from the
         # Atom href. A feed-controlled href could target an internal service.
