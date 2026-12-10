@@ -129,6 +129,35 @@ class QualityRecommendationsService:
         self.insight_cache = {}
         self.cache_ttl = 3600  # 1 hour
 
+    _MAX_CACHE_ENTRIES = 64
+    _MAX_CACHE_ENTRY_BYTES = 128 * 1024
+
+    def _store_bounded_cache(
+        self, cache: Dict[str, Dict[str, Any]], key: str, field: str, items: list
+    ) -> None:
+        # Limit retained request-derived keys and database-derived values.
+        now = datetime.utcnow()
+        for old_key, entry in list(cache.items()):
+            if (now - entry["timestamp"]).total_seconds() >= self.cache_ttl:
+                cache.pop(old_key, None)
+
+        try:
+            payload_bytes = len(
+                json.dumps([asdict(item) for item in items], default=str).encode(
+                    "utf-8"
+                )
+            ) + len(key.encode("utf-8"))
+        except (TypeError, ValueError, OverflowError, RecursionError):
+            # A cache-size estimate must never make a valid response fail.
+            return
+        if payload_bytes > self._MAX_CACHE_ENTRY_BYTES:
+            return
+
+        cache.pop(key, None)
+        while len(cache) >= self._MAX_CACHE_ENTRIES:
+            cache.pop(next(iter(cache)))
+        cache[key] = {field: items, "timestamp": now, "bytes": payload_bytes}
+
     async def generate_recommendations(
         self,
         organization_id: str,
@@ -145,14 +174,21 @@ class QualityRecommendationsService:
         pass it only for platform operators (GOO-672, same gate as #2197).
         """
 
+        focus_areas = tuple(sorted(set(focus_areas or ()), key=lambda area: area.value))
         cache_key = (
-            f"{organization_id}_{focus_areas}_{priority_filter}_{days_back}"
+            f"{organization_id}_{','.join(area.value for area in focus_areas)}_"
+            f"{priority_filter.value if priority_filter else ''}_{days_back}"
             f"_host={include_host_metrics}"
         )
         if cache_key in self.recommendation_cache:
             cached_data = self.recommendation_cache[cache_key]
-            if (datetime.utcnow() - cached_data["timestamp"]).seconds < self.cache_ttl:
+            if (
+                datetime.utcnow() - cached_data["timestamp"]
+            ).total_seconds() < self.cache_ttl:
+                self.recommendation_cache.pop(cache_key)
+                self.recommendation_cache[cache_key] = cached_data
                 return cached_data["recommendations"]
+            self.recommendation_cache.pop(cache_key)
 
         recommendations = []
 
@@ -220,10 +256,9 @@ class QualityRecommendationsService:
 
         # Cache the results, unless they rest on incomplete insights
         if complete:
-            self.recommendation_cache[cache_key] = {
-                "recommendations": recommendations,
-                "timestamp": datetime.utcnow(),
-            }
+            self._store_bounded_cache(
+                self.recommendation_cache, cache_key, "recommendations", recommendations
+            )
 
         return recommendations
 
@@ -246,8 +281,13 @@ class QualityRecommendationsService:
         cache_key = f"insights_{organization_id}_{days_back}"
         if cache_key in self.insight_cache:
             cached_data = self.insight_cache[cache_key]
-            if (datetime.utcnow() - cached_data["timestamp"]).seconds < self.cache_ttl:
+            if (
+                datetime.utcnow() - cached_data["timestamp"]
+            ).total_seconds() < self.cache_ttl:
+                self.insight_cache.pop(cache_key)
+                self.insight_cache[cache_key] = cached_data
                 return cached_data["insights"], True
+            self.insight_cache.pop(cache_key)
 
         insights: List[QualityInsight] = []
         complete = True
@@ -265,10 +305,9 @@ class QualityRecommendationsService:
                 complete = False
 
         if complete:
-            self.insight_cache[cache_key] = {
-                "insights": insights,
-                "timestamp": datetime.utcnow(),
-            }
+            self._store_bounded_cache(
+                self.insight_cache, cache_key, "insights", insights
+            )
         return insights, complete
 
     async def track_recommendation_progress(

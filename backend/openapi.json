@@ -14633,6 +14633,37 @@
         "title": "FundingIn",
         "type": "object"
       },
+      "GenerateRecommendationsRequest": {
+        "properties": {
+          "days_back": {
+            "default": 30,
+            "maximum": 365.0,
+            "minimum": 1.0,
+            "title": "Days Back",
+            "type": "integer"
+          },
+          "focus_areas": {
+            "items": {
+              "$ref": "#/components/schemas/RecommendationCategory"
+            },
+            "maxItems": 6,
+            "title": "Focus Areas",
+            "type": "array"
+          },
+          "priority_filter": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecommendationPriority"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "GenerateRecommendationsRequest",
+        "type": "object"
+      },
       "GrantDecision": {
         "additionalProperties": false,
         "properties": {
@@ -21415,6 +21446,30 @@
         ],
         "title": "RecentImportResponse",
         "type": "object"
+      },
+      "RecommendationCategory": {
+        "description": "Categories of quality improvement recommendations",
+        "enum": [
+          "content",
+          "search_algorithm",
+          "indexing",
+          "user_experience",
+          "infrastructure",
+          "monitoring"
+        ],
+        "title": "RecommendationCategory",
+        "type": "string"
+      },
+      "RecommendationPriority": {
+        "description": "Priority levels for recommendations",
+        "enum": [
+          "critical",
+          "high",
+          "medium",
+          "low"
+        ],
+        "title": "RecommendationPriority",
+        "type": "string"
       },
       "ReferenceMapping": {
         "properties": {
@@ -37297,9 +37352,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "additionalProperties": true,
-                "title": "Request Data",
-                "type": "object"
+                "$ref": "#/components/schemas/GenerateRecommendationsRequest"
               }
             }
           },
