@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from typing import Any, Dict, List, Optional
 
@@ -22,6 +23,13 @@ logger = structlog.get_logger(__name__)
 _BASE_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 _ESEARCH = f"{_BASE_URL}/esearch.fcgi"
 _EFETCH = f"{_BASE_URL}/efetch.fcgi"
+_MAX_SINGLE_RECORD_BYTES = 2 * 1024 * 1024
+_SINGLE_RECORD_TIMEOUT_SECONDS = 30
+
+
+def is_valid_pubmed_id(record_id: str) -> bool:
+    """A single PMID, never an efetch ID list or provider query expression."""
+    return 1 <= len(record_id) <= 20 and record_id.isascii() and record_id.isdigit()
 
 
 def _build_content(article: Dict[str, Any]) -> str:
@@ -168,6 +176,8 @@ class PubMedConnector(ExternalDBConnector):
             return []
 
     async def fetch_by_id(self, record_id: str) -> Optional[ConnectorResult]:
+        if not is_valid_pubmed_id(record_id):
+            return None
         params = {
             "db": "pubmed",
             "id": record_id,
@@ -176,10 +186,30 @@ class PubMedConnector(ExternalDBConnector):
             **self._api_key_params(),
         }
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                resp = await client.get(_EFETCH, params=params)
-                resp.raise_for_status()
-            root = ET.fromstring(resp.text)
+            # Stream raw bytes so a compressed or oversized provider response
+            # cannot be expanded and buffered before the size check.
+            async with asyncio.timeout(_SINGLE_RECORD_TIMEOUT_SECONDS):
+                async with httpx.AsyncClient(timeout=30.0) as client:
+                    async with client.stream(
+                        "GET",
+                        _EFETCH,
+                        params=params,
+                        headers={"Accept-Encoding": "identity"},
+                    ) as resp:
+                        resp.raise_for_status()
+                        if (
+                            resp.headers.get("content-encoding", "identity").lower()
+                            != "identity"
+                        ):
+                            logger.warning("pubmed_fetch_compressed_response")
+                            return None
+                        body = bytearray()
+                        async for chunk in resp.aiter_raw(chunk_size=64 * 1024):
+                            if len(body) + len(chunk) > _MAX_SINGLE_RECORD_BYTES:
+                                logger.warning("pubmed_fetch_response_too_large")
+                                return None
+                            body.extend(chunk)
+            root = ET.fromstring(bytes(body))
             article = root.find(".//PubmedArticle")
             if article is None:
                 return None

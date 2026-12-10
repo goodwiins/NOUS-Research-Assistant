@@ -26,6 +26,30 @@ def _make_http_client(responses: list) -> MagicMock:
     return client
 
 
+def _make_http_stream_client(
+    chunks: list[bytes], headers: dict | None = None
+) -> MagicMock:
+    """Return a mocked streamed HTTP response without buffering its body."""
+    client = MagicMock()
+    client.__aenter__ = AsyncMock(return_value=client)
+    client.__aexit__ = AsyncMock(return_value=False)
+    response = MagicMock()
+    response.headers = headers or {}
+    response.raise_for_status = MagicMock()
+
+    async def aiter_raw(*, chunk_size: int):
+        assert chunk_size == 64 * 1024
+        for chunk in chunks:
+            yield chunk
+
+    response.aiter_raw = aiter_raw
+    stream = MagicMock()
+    stream.__aenter__ = AsyncMock(return_value=response)
+    stream.__aexit__ = AsyncMock(return_value=False)
+    client.stream.return_value = stream
+    return client
+
+
 def _json_resp(payload: Any) -> MagicMock:
     resp = MagicMock()
     resp.json.return_value = payload
@@ -196,7 +220,7 @@ async def test_pubmed_search_unexpected_error_logs_only_exception_type():
 async def test_pubmed_fetch_by_id_parses_article():
     from src.services.connectors.pubmed import PubMedConnector
 
-    fake_client = _make_http_client([_text_resp(_PUBMED_XML)])
+    fake_client = _make_http_stream_client([_PUBMED_XML.encode()])
 
     with patch("httpx.AsyncClient", return_value=fake_client):
         connector = PubMedConnector()
@@ -205,6 +229,11 @@ async def test_pubmed_fetch_by_id_parses_article():
     assert result is not None
     assert result.id == "12345678"
     assert "CRISPR" in result.title
+    assert fake_client.stream.call_args.args[:2] == (
+        "GET",
+        "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi",
+    )
+    assert fake_client.stream.call_args.kwargs["params"]["id"] == "12345678"
 
 
 @pytest.mark.unit
@@ -213,7 +242,7 @@ async def test_pubmed_fetch_by_id_missing_article_returns_none():
     from src.services.connectors.pubmed import PubMedConnector
 
     empty_xml = "<PubmedArticleSet></PubmedArticleSet>"
-    fake_client = _make_http_client([_text_resp(empty_xml)])
+    fake_client = _make_http_stream_client([empty_xml.encode()])
 
     with patch("httpx.AsyncClient", return_value=fake_client):
         connector = PubMedConnector()
@@ -237,7 +266,10 @@ async def test_pubmed_fetch_failure_logs_only_safe_metadata():
     failure = httpx.HTTPStatusError(
         "placeholder diagnostic details", request=request, response=response
     )
-    fake_client = _make_http_client([failure])
+    fake_client = _make_http_stream_client([])
+    fake_client.stream.return_value.__aenter__.return_value.raise_for_status.side_effect = (
+        failure
+    )
 
     with (
         patch.dict(os.environ, {"NCBI_API_KEY": "placeholder-not-real"}),
@@ -245,12 +277,62 @@ async def test_pubmed_fetch_failure_logs_only_safe_metadata():
         patch("src.services.connectors.pubmed.logger") as logger,
     ):
         connector = PubMedConnector()
-        result = await connector.fetch_by_id("placeholder-record-id")
+        result = await connector.fetch_by_id("12345678")
 
     assert result is None
+    fake_client.stream.assert_called_once()
     logger.error.assert_called_once_with(
         "pubmed_fetch_error", exception_type="HTTPStatusError"
     )
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("record_id", ["1,2", "1%2C2", "abc", "1" * 21, "１２３"])
+async def test_pubmed_fetch_rejects_non_single_id_without_network(record_id: str):
+    from src.services.connectors.pubmed import PubMedConnector
+
+    with patch("httpx.AsyncClient") as client:
+        result = await PubMedConnector().fetch_by_id(record_id)
+
+    assert result is None
+    client.assert_not_called()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_pubmed_fetch_aborts_oversize_stream_before_xml_parse():
+    from src.services.connectors.pubmed import _MAX_SINGLE_RECORD_BYTES, PubMedConnector
+
+    fake_client = _make_http_stream_client(
+        [b"<PubmedArticleSet>", b"x" * _MAX_SINGLE_RECORD_BYTES]
+    )
+    with (
+        patch("httpx.AsyncClient", return_value=fake_client),
+        patch("src.services.connectors.pubmed.ET.fromstring") as parse,
+    ):
+        result = await PubMedConnector().fetch_by_id("12345678")
+
+    assert result is None
+    parse.assert_not_called()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_pubmed_fetch_rejects_compressed_response_before_xml_parse():
+    from src.services.connectors.pubmed import PubMedConnector
+
+    fake_client = _make_http_stream_client(
+        [b"compressed"], {"content-encoding": "gzip"}
+    )
+    with (
+        patch("httpx.AsyncClient", return_value=fake_client),
+        patch("src.services.connectors.pubmed.ET.fromstring") as parse,
+    ):
+        result = await PubMedConnector().fetch_by_id("12345678")
+
+    assert result is None
+    parse.assert_not_called()
 
 
 @pytest.mark.unit
