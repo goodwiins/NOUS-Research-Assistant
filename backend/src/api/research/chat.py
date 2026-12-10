@@ -494,7 +494,9 @@ async def chat_completions(
         semantic_scope = (
             f"{tenant_scope}|conv:{conversation_context_hash}|sys:{system_prompt_hash}"
         )
-        cache_query = f"{tenant_scope}|{last_query}"
+        # A zero-result RAG turn still uses a different system prompt from a
+        # plain chat turn. Keep both modes apart even without context IDs.
+        cache_query = f"{tenant_scope}|rag:{int(request.use_rag)}|{last_query}"
         if conversation_context_hash:
             cache_query = f"{cache_query}||conv:{conversation_context_hash}"
         if system_prompt_hash:
@@ -513,13 +515,17 @@ async def chat_completions(
             )
             cache_query = f"{cache_query}||ctx:{context_ids}"
 
-        # Check LLM response cache (only for single-turn or last message caching)
+        # The key uses the last user query and hashes messages[:-1]. A final
+        # assistant/system message changes the prompt but would be omitted from
+        # both exact and semantic cache identities, so only cache user turns.
         # Skip cache for high-temperature (more creative) requests.
         # Reads are gated on retrieval_error too (audit B10): entries cached
         # before the write-skip exist under the context-free key shape, and a
         # degraded turn must never be answered from the RAG-shaped cache.
         use_cache = (
-            request.temperature <= 1.0
+            bool(request.messages)
+            and request.messages[-1].role == "user"
+            and request.temperature <= 1.0
             and len(request.messages) <= 5
             and rag_contexts_cacheable
         )
