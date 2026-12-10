@@ -129,14 +129,17 @@ class VideoProcessingService:
                 # Format information
                 if "format" in probe_data:
                     format_info = probe_data["format"]
-                    metadata.update(
-                        {
-                            "duration": float(format_info.get("duration", 0)),
-                            "format_name": format_info.get("format_name", "unknown"),
-                            "bit_rate": int(format_info.get("bit_rate", 0)),
-                            "size": int(format_info.get("size", 0)),
-                        }
-                    )
+                    metadata["format_name"] = format_info.get("format_name", "unknown")
+                    try:
+                        metadata["duration"] = float(format_info["duration"])
+                        metadata["duration_verified"] = True
+                    except (KeyError, TypeError, ValueError):
+                        metadata["duration_verified"] = False
+                    for field in ("bit_rate", "size"):
+                        try:
+                            metadata[field] = int(format_info.get(field) or 0)
+                        except (TypeError, ValueError):
+                            metadata[field] = 0
 
                 # Stream information
                 if "streams" in probe_data:
@@ -172,10 +175,6 @@ class VideoProcessingService:
                     metadata["chapters"] = self._process_chapters(
                         probe_data["chapters"]
                     )
-
-                metadata["duration_verified"] = (
-                    "format" in probe_data and "duration" in probe_data["format"]
-                )
 
             else:
                 logger.warning(f"ffprobe failed for {video_path}: {result.stderr}")

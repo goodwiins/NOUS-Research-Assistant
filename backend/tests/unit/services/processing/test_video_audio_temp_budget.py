@@ -88,6 +88,33 @@ def test_ffprobe_duration_is_verified_with_string_sample_rate(
     assert metadata["audio_streams"][0]["sample_rate"] == 44100
 
 
+def test_optional_ffprobe_fields_do_not_invalidate_verified_duration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    video = tmp_path / "upload.mp4"
+    video.write_bytes(b"video")
+    probe = {
+        "format": {"duration": "3.5", "bit_rate": "N/A", "size": "N/A"},
+        "streams": [{"codec_type": "audio", "sample_rate": "N/A"}],
+    }
+    monkeypatch.setattr(
+        mod.subprocess,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            returncode=0, stdout=json.dumps(probe), stderr=""
+        ),
+    )
+
+    service = mod.VideoProcessingService()
+    metadata = service._extract_video_metadata(str(video))
+
+    service._validate_duration(metadata)
+    assert metadata["duration_verified"] is True
+    assert metadata["bit_rate"] == 0
+    assert metadata["size"] == 0
+    assert metadata["audio_streams"][0]["sample_rate"] == 0
+
+
 def test_ffprobe_failure_does_not_trust_size_based_duration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
