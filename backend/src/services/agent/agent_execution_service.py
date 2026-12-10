@@ -542,6 +542,9 @@ async def build_thread_seed_messages(db: AsyncSession, thread_id: str) -> List[A
         select(ChatMessage.id)
         .where(
             ChatMessage.thread_id == tid,
+            # Apply the deletion boundary before LIMIT: newer tombstones must
+            # not displace live turns or re-enter a rebuilt model checkpoint.
+            ChatMessage.is_deleted.is_(False),
             ChatMessage.superseded_by_message_id.is_(None),
         )
         .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
@@ -706,9 +709,9 @@ async def _chat_user_row_count(
         .where(
             ChatMessage.thread_id == tid,
             ChatMessage.role == MessageRole.USER,
-            # MUST match ``build_thread_seed_messages``: counting superseded
-            # rows the seed excludes makes every edited thread trip the
-            # dual-store divergence WARN.
+            # MUST match ``build_thread_seed_messages``: tombstoned or
+            # superseded rows are absent from the rebuilt model context.
+            ChatMessage.is_deleted.is_(False),
             ChatMessage.superseded_by_message_id.is_(None),
         )
     )
