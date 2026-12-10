@@ -213,7 +213,8 @@ export async function* streamAgent(
   if (!config) throw new Error('Not logged in');
 
   const { fetchFn = fetch, signal } = options;
-  const headers = getCliAuthHeaders();
+  const apiBase = getApiBase();
+  const headers = getCliAuthHeaders(apiBase);
   const cmid = options.clientMessageId ?? randomUUID();
   // Both terminal clients select papers as document IDs. PageContext's schema
   // has no paper_id field, so send the selection through the supported attachment contract.
@@ -230,7 +231,7 @@ export async function* streamAgent(
       'Attach at most 10 documents, including the selected paper.'
     );
 
-  const res = await fetchFn(`${getApiBase()}/agent/stream`, {
+  const res = await fetchFn(`${apiBase}/agent/stream`, {
     method: 'POST',
     headers,
     body: JSON.stringify({
@@ -294,9 +295,10 @@ export async function* streamConfirm(
   if (!config) throw new Error('Not logged in');
 
   const { fetchFn = fetch, signal } = options;
-  const headers = getCliAuthHeaders();
+  const apiBase = getApiBase();
+  const headers = getCliAuthHeaders(apiBase);
 
-  const res = await fetchFn(`${getApiBase()}/agent/stream/confirm`, {
+  const res = await fetchFn(`${apiBase}/agent/stream/confirm`, {
     method: 'POST',
     headers,
     body: JSON.stringify({

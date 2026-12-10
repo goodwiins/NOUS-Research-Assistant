@@ -207,7 +207,7 @@ describe('login backend fallback', () => {
     expect(urls[1]).toBe(`${DEV}/cli-auth/start`);
     expect(urls[2].startsWith(`${DEV}/cli-auth/status/`)).toBe(true);
     expect(saveConfig).toHaveBeenCalledWith(
-      expect.objectContaining({ api_url: DEV })
+      expect.objectContaining({ api_url: DEV, token_api_url: DEV })
     );
     const printed = log.mock.calls.flat().join('\n');
     expect(printed).toContain(DEAD);

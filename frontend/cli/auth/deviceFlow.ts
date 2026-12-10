@@ -123,6 +123,7 @@ export async function login(): Promise<void> {
     expires_at: result.expires_at,
     thread_id: null,
     api_url: apiBase,
+    token_api_url: apiBase,
   });
 
   console.log(`\n✓ Logged in as ${result.user_email}`);
