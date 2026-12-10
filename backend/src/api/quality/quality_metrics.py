@@ -10,6 +10,11 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
+from src.core.analytics_privacy import (
+    REDACTED_QUALITY_ALERT_MESSAGE,
+    can_read_raw_search_queries,
+    scope_quality_alerts,
+)
 from src.core.database import get_db
 from src.core.dependencies import get_current_user
 from src.models.quality import QualityMetric
@@ -29,6 +34,13 @@ from src.services.quality.quality_metrics_service import quality_metrics_service
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+def _scope_search_analytics(user: User, analytics: Dict[str, Any]) -> Dict[str, Any]:
+    """Keep aggregate search metrics while hiding other members' query strings."""
+    if can_read_raw_search_queries(user):
+        return analytics
+    return {**analytics, "top_queries": []}
 
 
 @router.post("/metrics/search", response_model=List[QualityMetricResponse])
@@ -153,7 +165,9 @@ async def get_quality_metrics(
                 metric_type=metric.metric_type,
                 metric_value=metric.metric_value,
                 metric_unit=metric.metric_unit,
-                query=metric.query,
+                query=(
+                    metric.query if can_read_raw_search_queries(current_user) else None
+                ),
                 search_type=metric.search_type,
                 measured_at=(
                     metric.measured_at.isoformat() if metric.measured_at else None
@@ -250,7 +264,11 @@ async def get_quality_alerts(
                 metric_type=alert.metric.metric_type if alert.metric else None,
                 severity=alert.severity,
                 title=alert.title,
-                message=alert.message,
+                message=(
+                    alert.message
+                    if can_read_raw_search_queries(current_user)
+                    else REDACTED_QUALITY_ALERT_MESSAGE
+                ),
                 status=alert.status,
                 created_at=alert.created_at.isoformat(),
                 acknowledged_at=(
@@ -320,7 +338,9 @@ async def get_search_analytics(
             end_time=end_time,
         )
 
-        return SearchAnalyticsResponse(**analytics)
+        return SearchAnalyticsResponse(
+            **_scope_search_analytics(current_user, analytics)
+        )
 
     except Exception as e:
         logger.error(f"Error getting search analytics: {e}")
@@ -424,18 +444,21 @@ async def get_dashboard_data(
                     for agg in hourly_aggregations
                 ],
             },
-            "alerts": [
-                {
-                    "id": str(alert.id),
-                    "severity": alert.severity,
-                    "title": alert.title,
-                    "message": alert.message,
-                    "created_at": alert.created_at.isoformat(),
-                    "status": alert.status,
-                }
-                for alert in active_alerts[:10]  # Limit to recent alerts
-            ],
-            "search_analytics": search_analytics,
+            "alerts": scope_quality_alerts(
+                current_user,
+                [
+                    {
+                        "id": str(alert.id),
+                        "severity": alert.severity,
+                        "title": alert.title,
+                        "message": alert.message,
+                        "created_at": alert.created_at.isoformat(),
+                        "status": alert.status,
+                    }
+                    for alert in active_alerts[:10]  # Limit to recent alerts
+                ],
+            ),
+            "search_analytics": _scope_search_analytics(current_user, search_analytics),
             "time_ranges": {
                 "last_24h": {"start": last_24h.isoformat(), "end": now.isoformat()},
                 "last_7d": {"start": last_7d.isoformat(), "end": now.isoformat()},

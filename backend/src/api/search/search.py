@@ -26,6 +26,7 @@ from src.api.research.chat import (
     build_context_prompt,
 )
 from src.api.search._tenancy import require_org_id as _require_org_id
+from src.core.analytics_privacy import can_read_raw_search_queries
 from src.core.api_key_auth import APIKeyData, APIKeyUsageLog, get_api_key_data
 from src.core.database import get_db_sync
 from src.core.dependencies import get_current_user
@@ -495,6 +496,12 @@ async def get_search_analytics(
             org_id,
             days,
         )
+        if not can_read_raw_search_queries(current_user):
+            analytics_data = {
+                **analytics_data,
+                "most_common_queries": [],
+                "zero_result_queries": [],
+            }
         return SearchAnalytics(**analytics_data)
 
     except Exception as e:

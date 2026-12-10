@@ -43,6 +43,7 @@ def test_overview_and_exports_scope_raw_queries(
             "total_searches": 1,
             "top_queries": [{"query": PRIVATE_QUERY, "count": 1}],
         },
+        "alerts": [{"severity": "high", "message": f'Query: "{PRIVATE_QUERY}"'}],
     }
     monkeypatch.setattr(
         dashboard.performance_dashboard_service,
@@ -51,19 +52,51 @@ def test_overview_and_exports_scope_raw_queries(
     )
 
     with _client(role) as client:
+        dashboard_response = client.get("/api/v1/analytics/performance/dashboard")
         overview = client.get("/api/v1/analytics/performance/overview")
         json_export = client.get("/api/v1/analytics/performance/export?format=json")
+        alert_export = client.get("/api/v1/analytics/performance/export?metrics=alerts")
         csv_export = client.get("/api/v1/analytics/performance/export?format=csv")
 
+    assert dashboard_response.status_code == 200
     assert overview.status_code == 200
     assert json_export.status_code == 200
+    assert alert_export.status_code == 200
     assert csv_export.status_code == 200
-    for response in (overview, json_export):
+    for response in (dashboard_response, overview, json_export, alert_export):
         assert (PRIVATE_QUERY in response.text) is may_read_queries
+        assert response.json()["alerts"][0]["message"] == (
+            f'Query: "{PRIVATE_QUERY}"'
+            if may_read_queries
+            else "Quality threshold violation"
+        )
     # The current CSV formatter writes a list length rather than its rows.
     assert ("search_performance_top_queries" in csv_export.text) is may_read_queries
     # A shared cached overview must retain its complete data for authorized users.
     assert cached["search_performance"]["top_queries"][0]["query"] == PRIVATE_QUERY
+    assert PRIVATE_QUERY in cached["alerts"][0]["message"]
+
+
+@pytest.mark.parametrize(
+    ("role", "may_read_queries"),
+    [(UserRole.USER, False), (UserRole.ANALYST, True)],
+)
+def test_alerts_scope_embedded_query_text(
+    monkeypatch: pytest.MonkeyPatch, role: UserRole, may_read_queries: bool
+) -> None:
+    alerts = [{"severity": "high", "message": f'Query: "{PRIVATE_QUERY}"'}]
+    monkeypatch.setattr(
+        dashboard.performance_dashboard_service,
+        "get_active_alerts",
+        AsyncMock(return_value=alerts),
+    )
+
+    with _client(role) as client:
+        response = client.get("/api/v1/analytics/performance/alerts")
+
+    assert response.status_code == 200
+    assert (PRIVATE_QUERY in response.text) is may_read_queries
+    assert PRIVATE_QUERY in alerts[0]["message"]
 
 
 @pytest.mark.parametrize(

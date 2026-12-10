@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
+from src.core.analytics_privacy import can_read_raw_search_queries, scope_quality_alerts
 from src.core.database import get_db
 from src.core.dependencies import (
     get_current_user,
@@ -43,15 +44,6 @@ def _is_org_admin(user: User) -> bool:
     return user.role == UserRole.ADMIN
 
 
-def _can_read_raw_search_queries(user: User) -> bool:
-    """The analytics role, higher tenant roles, and platform operators may see query text."""
-    return user.role in {
-        UserRole.ANALYST,
-        UserRole.CONTENT_MANAGER,
-        UserRole.ADMIN,
-    } or is_platform_operator(user)
-
-
 def _scope_overview_for(user: User, overview: Dict[str, Any]) -> Dict[str, Any]:
     """Drop overview sections the caller may not see (GOO-633).
 
@@ -68,7 +60,7 @@ def _scope_overview_for(user: User, overview: Dict[str, Any]) -> Dict[str, Any]:
         scoped.pop("system_health", None)
     if not _is_org_admin(user):
         scoped.pop("user_engagement", None)
-    if not _can_read_raw_search_queries(user):
+    if not can_read_raw_search_queries(user):
         search = scoped.get("search_performance")
         if isinstance(search, dict):
             search = dict(search)
@@ -76,6 +68,9 @@ def _scope_overview_for(user: User, overview: Dict[str, Any]) -> Dict[str, Any]:
             scoped["search_performance"] = search
         else:
             scoped.pop("search_performance", None)
+    alerts = scoped.get("alerts")
+    if isinstance(alerts, list):
+        scoped["alerts"] = scope_quality_alerts(user, alerts)
     return scoped
 
 
@@ -217,7 +212,7 @@ async def get_search_performance_metrics(
             "no_results_rate": performance.no_results_rate,
             "top_queries": (
                 performance.top_queries
-                if _can_read_raw_search_queries(current_user)
+                if can_read_raw_search_queries(current_user)
                 else []
             ),
             "search_types": performance.search_types,
@@ -313,7 +308,7 @@ async def get_active_alerts(
         alerts = alerts[:limit]
 
         return {
-            "alerts": alerts,
+            "alerts": scope_quality_alerts(current_user, alerts),
             "total_count": len(alerts),
             "severity_filter": severity,
         }
@@ -412,7 +407,7 @@ async def create_dashboard_widgets(
             if (
                 isinstance(config["metrics"], list)
                 and "top_queries" in config["metrics"]
-                and not _can_read_raw_search_queries(current_user)
+                and not can_read_raw_search_queries(current_user)
             ):
                 raise HTTPException(
                     status_code=403, detail="Analytics role required for top queries"
@@ -545,7 +540,7 @@ async def get_default_widget_configurations(
             },
         ]
 
-        if not _can_read_raw_search_queries(current_user):
+        if not can_read_raw_search_queries(current_user):
             default_widgets = [
                 widget
                 for widget in default_widgets
