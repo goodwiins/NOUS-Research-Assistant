@@ -43,7 +43,7 @@ pytestmark = pytest.mark.unit
 _SRC = Path(__file__).resolve().parents[3] / "src"
 
 _ANY_OFFLOAD = frozenset(
-    {"to_thread", "run_in_threadpool", "to_thread_finish_on_cancel"}
+    {"to_thread", "run_in_threadpool", "to_thread_finish_on_cancel", "submit"}
 )
 _FINISH = frozenset({"to_thread_finish_on_cancel"})
 
@@ -82,8 +82,9 @@ SITES: List[Site] = [
     # PDF parsing (GOO-642)
     Site(
         "api/arxiv/arxiv_local.py",
-        "_extract_features_from_local_pdfs",
+        "_read_pdf_with_admission",
         "_read_pdf_text_and_metadata",
+        frozenset({"submit"}),
     ),
     Site(
         "api/arxiv/arxiv_local.py",
