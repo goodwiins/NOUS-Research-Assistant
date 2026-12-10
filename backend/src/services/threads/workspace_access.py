@@ -282,7 +282,18 @@ async def get_thread(
         .selectinload(Workspace.members)
     ]
     if include_messages:
-        options.append(selectinload(Thread.messages))
+        options.extend(
+            [
+                selectinload(Thread.messages)
+                .selectinload(ChatMessage.citations)
+                .selectinload(Citation.document)
+                .load_only(Document.title, Document.document_type, Document.mime_type),
+                selectinload(Thread.messages)
+                .selectinload(ChatMessage.attachments)
+                .selectinload(MessageAttachment.document)
+                .load_only(Document.title, Document.document_type, Document.mime_type),
+            ]
+        )
 
     stmt = (
         select(Thread)
@@ -507,7 +518,11 @@ async def get_accessible_document_or_none(
 
 
 async def filter_owned_document_ids(
-    db: AsyncSession, document_ids: Sequence[UUID], user_id: UUID
+    db: AsyncSession,
+    document_ids: Sequence[UUID],
+    user_id: UUID,
+    *,
+    log_dropped: bool = True,
 ) -> List[UUID]:
     """Return only the document ids the caller's organization owns.
 
@@ -530,11 +545,12 @@ async def filter_owned_document_ids(
     )
     organization_id = org_result.scalar_one_or_none()
     if organization_id is None:
-        logger.warning(
-            "User %s has no organization; dropping %d attachment id(s)",
-            user_id,
-            len(document_ids),
-        )
+        if log_dropped:
+            logger.warning(
+                "User %s has no organization; dropping %d attachment id(s)",
+                user_id,
+                len(document_ids),
+            )
         return []
 
     owned_result = await db.execute(
@@ -547,7 +563,7 @@ async def filter_owned_document_ids(
     owned_ids = list(owned_result.scalars().all())
 
     dropped = set(document_ids) - set(owned_ids)
-    if dropped:
+    if dropped and log_dropped:
         logger.warning(
             "Dropped %d attachment id(s) not owned by org %s: %s",
             len(dropped),
@@ -555,3 +571,44 @@ async def filter_owned_document_ids(
             sorted(str(d) for d in dropped),
         )
     return owned_ids
+
+
+async def visible_message_document_ids(
+    db: AsyncSession, messages: Sequence[ChatMessage], user_id: UUID
+) -> frozenset[UUID]:
+    """Resolve live, same-org documents before rendering message sources.
+
+    Workspace access can cross organizations. The linked document must pass
+    its own read boundary even when the message is visible to the viewer.
+    """
+    document_ids = {
+        citation.document_id
+        for message in messages
+        for citation in message.citations
+        if citation.document_id is not None
+    }
+    document_ids.update(
+        attachment.document_id
+        for message in messages
+        for attachment in message.attachments
+    )
+    # Read responses can contain foreign/deleted ids on every page load; do
+    # not repeat those ids in application logs. Writes retain their audit log.
+    return frozenset(
+        await filter_owned_document_ids(
+            db, sorted(document_ids), user_id, log_dropped=False
+        )
+    )
+
+
+def citation_visible_to_viewer(
+    citation: Citation, visible_document_ids: frozenset[UUID]
+) -> bool:
+    """Keep verified document citations and identifiable external references.
+
+    An unlinked citation without an external reference may still carry a
+    persisted private-document snippet, so its provenance cannot be proven.
+    """
+    if citation.document_id is not None:
+        return citation.document_id in visible_document_ids
+    return bool(citation.external_reference_id)
