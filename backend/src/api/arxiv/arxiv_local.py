@@ -7,10 +7,13 @@ import asyncio
 import logging
 import os
 import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from threading import BoundedSemaphore
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Query
@@ -72,9 +75,66 @@ _shared_embedding_service = None
 # (GOO-693); the lock makes the build happen once.
 _shared_embedding_lock = threading.Lock()
 
+# These routes are operator-only and retain the shared per-org admission gate.
+# Bound their remaining per-process PDF work independently of that rate gate.
+MAX_PDF_PAGES = 100
+MAX_PDF_TEXT_CHARS = 500_000
+MAX_PDF_SECONDS = 10.0
+MAX_REQUEST_PAGES = 500
+MAX_REQUEST_TEXT_CHARS = 1_000_000
+MAX_REQUEST_SECONDS = 30.0
+MAX_PDF_FILE_BYTES = 50 * 1024 * 1024
+_pdf_slots = BoundedSemaphore(2)
+_pdf_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="arxiv-local-pdf")
 
-def _read_pdf_text_and_metadata(pdf_file: Path) -> Tuple[str, Dict[str, Any]]:
-    """Extract all page text and metadata with PyMuPDF (blocking).
+
+class ExtractionBudgetExceeded(Exception):
+    """A PDF or request reached its configured extraction work limit."""
+
+
+@dataclass
+class ExtractionBudget:
+    deadline: float = field(
+        default_factory=lambda: time.monotonic() + MAX_REQUEST_SECONDS
+    )
+    pages: int = 0
+    text_chars: int = 0
+    exhausted: bool = False
+
+    def check_request_time(self) -> None:
+        if time.monotonic() >= self.deadline:
+            self.exhausted = True
+            raise ExtractionBudgetExceeded("Request extraction time budget exceeded")
+
+
+async def _read_pdf_with_admission(
+    pdf_file: Path, budget: ExtractionBudget
+) -> Tuple[str, Dict[str, Any]]:
+    """Keep admission occupied until the actual worker stops, even on cancellation."""
+    if not _pdf_slots.acquire(blocking=False):
+        raise HTTPException(status_code=429, detail="Local PDF extraction is busy")
+    try:
+        job = _pdf_executor.submit(_read_pdf_text_and_metadata, pdf_file, budget)
+    except BaseException:
+        _pdf_slots.release()
+        raise
+    job.add_done_callback(lambda _done: _pdf_slots.release())
+    try:
+        remaining = min(MAX_PDF_SECONDS, max(0.0, budget.deadline - time.monotonic()))
+        return await asyncio.wait_for(asyncio.wrap_future(job), timeout=remaining)
+    except asyncio.TimeoutError as exc:
+        # The HTTP waiter is bounded, and the worker keeps its admission slot
+        # until completion. An in-flight page can finish before it sees the
+        # expired budget, so do not start another PDF in this request.
+        budget.exhausted = True
+        budget.deadline = time.monotonic()
+        raise ExtractionBudgetExceeded("PDF extraction time budget exceeded") from exc
+
+
+def _read_pdf_text_and_metadata(
+    pdf_file: Path, budget: Optional[ExtractionBudget] = None
+) -> Tuple[str, Dict[str, Any]]:
+    """Extract bounded page text and metadata with PyMuPDF (blocking).
 
     Raises ImportError when PyMuPDF is missing, as the inline code did.
     """
@@ -82,13 +142,45 @@ def _read_pdf_text_and_metadata(pdf_file: Path) -> Tuple[str, Dict[str, Any]]:
 
     from src.services.processing import pdf_lock
 
+    budget = budget or ExtractionBudget()
+    budget.check_request_time()
+    if pdf_file.stat().st_size > MAX_PDF_FILE_BYTES:
+        raise ExtractionBudgetExceeded("PDF file size budget exceeded")
+    pdf_deadline = min(budget.deadline, time.monotonic() + MAX_PDF_SECONDS)
     with pdf_lock.PYMUPDF_LOCK:  # PyMuPDF is not thread-safe
+        budget.check_request_time()
         pdf_document = fitz.open(str(pdf_file))
         try:
+            page_count = len(pdf_document)
+            if page_count > MAX_PDF_PAGES:
+                raise ExtractionBudgetExceeded("PDF page budget exceeded")
+            if budget.pages + page_count > MAX_REQUEST_PAGES:
+                budget.exhausted = True
+                raise ExtractionBudgetExceeded("Request page budget exceeded")
             text_content = []
-            for page_num in range(len(pdf_document)):
+            pdf_text_chars = 0
+            for page_num in range(page_count):
+                budget.check_request_time()
+                if time.monotonic() >= pdf_deadline:
+                    raise ExtractionBudgetExceeded(
+                        "PDF extraction time budget exceeded"
+                    )
                 page = pdf_document.load_page(page_num)
-                text_content.append(page.get_text())
+                page_text = page.get_text()
+                budget.pages += 1
+                pdf_text_chars += len(page_text)
+                budget.text_chars += len(page_text)
+                budget.check_request_time()
+                if time.monotonic() >= pdf_deadline:
+                    raise ExtractionBudgetExceeded(
+                        "PDF extraction time budget exceeded"
+                    )
+                if pdf_text_chars > MAX_PDF_TEXT_CHARS:
+                    raise ExtractionBudgetExceeded("PDF text budget exceeded")
+                if budget.text_chars > MAX_REQUEST_TEXT_CHARS:
+                    budget.exhausted = True
+                    raise ExtractionBudgetExceeded("Request text budget exceeded")
+                text_content.append(page_text)
 
             metadata = pdf_document.metadata or {}
             pdf_metadata = {
@@ -99,7 +191,7 @@ def _read_pdf_text_and_metadata(pdf_file: Path) -> Tuple[str, Dict[str, Any]]:
                 "producer": metadata.get("producer") or "",
                 "creation_date": metadata.get("creationDate") or "",
                 "modification_date": metadata.get("modDate") or "",
-                "page_count": len(pdf_document),
+                "page_count": page_count,
             }
         finally:
             pdf_document.close()
@@ -181,7 +273,7 @@ async def extract_features_from_local_pdfs(
     and extracts text, entities, topics, and other features.
     """
     return await _extract_features_from_local_pdfs(
-        request, background_tasks, current_user
+        request, background_tasks, current_user, budget=ExtractionBudget()
     )
 
 
@@ -189,8 +281,10 @@ async def _extract_features_from_local_pdfs(
     request: LocalExtractionRequest,
     background_tasks: BackgroundTasks,
     current_user: dict,
+    budget: Optional[ExtractionBudget] = None,
 ):
     """Extract local PDFs for an already-admitted HTTP request."""
+    budget = budget or ExtractionBudget()
     try:
         logger.info(f"Starting local PDF feature extraction")
 
@@ -220,6 +314,7 @@ async def _extract_features_from_local_pdfs(
 
         for idx, pdf_file in enumerate(pdf_files[:50]):  # Limit to 50 files at once
             try:
+                budget.check_request_time()
                 paper_id = pdf_file.stem
                 logger.info(f"Processing PDF {idx+1}/{len(pdf_files)}: {paper_id}")
                 logger.info(f"File size: {pdf_file.stat().st_size} bytes")
@@ -237,8 +332,8 @@ async def _extract_features_from_local_pdfs(
                     logger.info(f"Processing full content for {pdf_file.name}...")
                     try:
                         # CPU-bound PyMuPDF parse: worker thread (GOO-643 API-5).
-                        extracted_text, pdf_metadata = await asyncio.to_thread(
-                            _read_pdf_text_and_metadata, pdf_file
+                        extracted_text, pdf_metadata = await _read_pdf_with_admission(
+                            pdf_file, budget
                         )
 
                         extraction_result["features"]["extracted_text"] = extracted_text
@@ -264,6 +359,8 @@ async def _extract_features_from_local_pdfs(
                         )
                         extraction_result["features"]["extracted_text"] = ""
                         extraction_result["features"]["metadata"] = {}
+                    except (ExtractionBudgetExceeded, HTTPException):
+                        raise
                     except Exception as e:
                         logger.error(f"Failed to extract PDF content: {e}")
                         import traceback
@@ -314,6 +411,19 @@ async def _extract_features_from_local_pdfs(
                 extraction_results.append(extraction_result)
                 processed_count += 1
 
+            except HTTPException:
+                raise
+            except ExtractionBudgetExceeded as exc:
+                extraction_results.append(
+                    {
+                        "paper_id": pdf_file.stem,
+                        "filename": pdf_file.name,
+                        "extraction_status": "skipped",
+                        "error": str(exc),
+                    }
+                )
+                if budget.exhausted:
+                    break
             except Exception:
                 logger.error("Failed to process %s", pdf_file, exc_info=True)
                 extraction_results.append(
@@ -364,13 +474,22 @@ async def _extract_features_from_local_pdfs(
                 "organization"
             )
         return LocalExtractionResponse(
-            status="success",
+            status=(
+                "partial"
+                if any(
+                    result["extraction_status"] == "skipped"
+                    for result in extraction_results
+                )
+                else "success"
+            ),
             message=message,
             total_files_found=len(pdf_files),
             processed_count=processed_count,
             results=extraction_results,
         )
 
+    except HTTPException:
+        raise
     except Exception:
         logger.error("Error in local PDF extraction", exc_info=True)
         raise HTTPException(
@@ -630,6 +749,7 @@ async def process_batch_local_papers(
     Process a batch of local papers for feature extraction
     Useful for processing papers in chunks to avoid timeouts
     """
+    budget = ExtractionBudget()
     try:
         # Get extraction options from request
         extraction_options = request.get("extraction_options", {})
@@ -663,10 +783,11 @@ async def process_batch_local_papers(
             request=extraction_request,
             background_tasks=background_tasks,
             current_user=current_user,
+            budget=budget,
         )
 
         return {
-            "status": "success",
+            "status": result.status,
             "message": f"Processed batch of {result.processed_count} papers",
             "processed": result.processed_count,
             "offset": offset + batch_size,
@@ -674,6 +795,8 @@ async def process_batch_local_papers(
             "results": result.results,
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Batch processing failed: {e}")
         raise HTTPException(status_code=500, detail="Internal server error")
@@ -764,17 +887,17 @@ async def _extract_keyphrases_from_text(text: str) -> List[str]:
     # Count word frequencies
     word_freq = Counter(words)
 
-    # Extract common bigrams and trigrams
-    words_text = " ".join(words)
-    bigrams = []
-    for i in range(len(words) - 1):
-        bigram = f"{words[i]} {words[i+1]}"
-        if words_text.count(bigram) > 1:  # Appears at least twice
-            bigrams.append(bigram)
+    # Count adjacent phrases once, rather than scanning the full text for
+    # every word pair on the API event loop.
+    bigram_freq = Counter(zip(words, words[1:]))
 
     # Get top words and phrases
     top_words = [w for w, c in word_freq.most_common(10)]
-    top_phrases = list(set(bigrams))[:5]
+    top_phrases = [
+        f"{first} {second}"
+        for (first, second), count in bigram_freq.items()
+        if count > 1
+    ][:5]
 
     # Combine and return
     keyphrases = top_words + top_phrases
