@@ -15523,6 +15523,12 @@ export interface components {
             research_question: string;
         };
         /**
+         * DashboardWidgetType
+         * @description Types of dashboard widgets
+         * @enum {string}
+         */
+        DashboardWidgetType: "line_chart" | "bar_chart" | "pie_chart" | "gauge" | "table" | "stat_card" | "heatmap";
+        /**
          * DatasetEvaluationRequest
          * @description Request for dataset-based evaluation
          */
@@ -25142,6 +25148,33 @@ export interface components {
             };
         };
         /**
+         * WidgetRequest
+         * @description Bounded widget shape accepted before any analytics query is issued.
+         */
+        WidgetRequest: {
+            /** Id */
+            id?: string | null;
+            /** Metrics */
+            metrics: string[];
+            /** Position */
+            position: {
+                [key: string]: unknown;
+            };
+            /**
+             * Refresh Interval
+             * @default 300
+             */
+            refresh_interval: number;
+            /** Size */
+            size: {
+                [key: string]: unknown;
+            };
+            time_range: components["schemas"]["MetricTimeRange"];
+            /** Title */
+            title: string;
+            widget_type: components["schemas"]["DashboardWidgetType"];
+        };
+        /**
          * WorkerHealthResponse
          * @description Overall health of the Celery worker infrastructure
          */
@@ -27382,9 +27415,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                }[];
+                "application/json": components["schemas"]["WidgetRequest"][];
             };
         };
         responses: {
