@@ -42,7 +42,7 @@ def _document(path: Path, *, reported_size: int | None = None) -> Document:
 
 def _validate_text_upload(
     size: int, *, filename: str = "notes.txt", sniffed: str = "text/plain"
-) -> dict:
+) -> dict[str, Any]:
     upload = SimpleNamespace(filename=filename, size=size, file=io.BytesIO(b"text"))
     organization = SimpleNamespace(
         max_file_size_bytes=100 * 1024 * 1024,
@@ -52,11 +52,14 @@ def _validate_text_upload(
         "src.services.documents.file_service.magic.from_buffer",
         return_value=sniffed,
     ):
-        return FileService.validate_file(
-            FileService.__new__(FileService),
-            cast(Any, upload),
-            cast(Any, None),
-            cast(Any, organization),
+        return cast(
+            dict[str, Any],
+            FileService.validate_file(
+                FileService.__new__(FileService),
+                cast(Any, upload),
+                cast(Any, None),
+                cast(Any, organization),
+            ),
         )
 
 
