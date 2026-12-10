@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 from unittest.mock import MagicMock
+from uuid import UUID
 
 import pytest
 from fastapi import HTTPException
@@ -225,3 +226,93 @@ def test_kg_writes_reject_orgless_caller(call: Callable[..., Any]) -> None:
     with pytest.raises(HTTPException) as exc:
         call(kg, user)
     assert exc.value.status_code == 403
+
+
+PROJECT_ID = UUID("11111111-1111-1111-1111-111111111111")
+
+
+def _org_user() -> MagicMock:
+    user = MagicMock()
+    user.id = "user-1"
+    user.organization_id = "org-1"
+    return user
+
+
+@pytest.mark.parametrize("project_id", [None, PROJECT_ID])
+def test_entity_search_passes_org_and_project_scope(monkeypatch, project_id) -> None:
+    monkeypatch.setattr(kg, "_scope_doc_ids", lambda *_: ["doc-1"])
+    search = MagicMock(return_value=[])
+    monkeypatch.setattr(kg.knowledge_graph_service, "search_entities", search)
+
+    kg.search_entities(
+        query="alice",
+        entity_types=None,
+        limit=10,
+        project_id=project_id,
+        current_user=_org_user(),
+        db=MagicMock(),
+    )
+
+    assert search.call_args.kwargs["organization_id"] == "org-1"
+    assert search.call_args.kwargs["source_document_ids"] == (
+        ["doc-1"] if project_id else None
+    )
+    assert search.call_args.kwargs["document_scope"] is (project_id is not None)
+
+
+def test_project_entity_list_and_count_share_guarded_scope(monkeypatch) -> None:
+    monkeypatch.setattr(kg, "_scope_doc_ids", lambda *_: ["doc-1"])
+    list_entities = MagicMock(return_value=[])
+    count_entities = MagicMock(return_value=0)
+    monkeypatch.setattr(kg.knowledge_graph_service, "get_all_entities", list_entities)
+    monkeypatch.setattr(kg.knowledge_graph_service, "count_entities", count_entities)
+
+    kg.get_all_entities(
+        limit=10,
+        offset=0,
+        entity_types=None,
+        connected_only=False,
+        project_id=PROJECT_ID,
+        current_user=_org_user(),
+        db=MagicMock(),
+    )
+
+    for call in (list_entities.call_args, count_entities.call_args):
+        assert call.kwargs["organization_id"] == "org-1"
+        assert call.kwargs["source_document_ids"] == ["doc-1"]
+        assert call.kwargs["document_scope"] is True
+
+
+def test_project_relationship_list_passes_org_and_docs(monkeypatch) -> None:
+    monkeypatch.setattr(kg, "_scope_doc_ids", lambda *_: ["doc-1"])
+    relationships = MagicMock(return_value=[])
+    monkeypatch.setattr(
+        kg.knowledge_graph_service, "get_all_relationships", relationships
+    )
+
+    kg.get_all_relationships(
+        limit=10,
+        offset=0,
+        relationship_types=None,
+        project_id=PROJECT_ID,
+        current_user=_org_user(),
+        db=MagicMock(),
+    )
+
+    assert relationships.call_args.kwargs["organization_id"] == "org-1"
+    assert relationships.call_args.kwargs["source_document_ids"] == ["doc-1"]
+    assert relationships.call_args.kwargs["document_scope"] is True
+
+
+def test_document_entity_list_passes_org_and_single_document(monkeypatch) -> None:
+    monkeypatch.setattr(kg, "_get_org_document_ids", lambda *_: ["doc-1"])
+    search = MagicMock(return_value=[])
+    monkeypatch.setattr(kg.knowledge_graph_service, "search_entities", search)
+
+    kg.get_document_entities(
+        document_id="doc-1", current_user=_org_user(), db=MagicMock()
+    )
+
+    assert search.call_args.kwargs["organization_id"] == "org-1"
+    assert search.call_args.kwargs["source_document_ids"] == ["doc-1"]
+    assert search.call_args.kwargs["document_scope"] is True

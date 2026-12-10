@@ -158,36 +158,44 @@ def _entity_scope_predicate(
     source_document_ids: Optional[List[str]],
     organization_id: Optional[str],
     params: Dict[str, Any],
+    document_scope: bool = False,
 ) -> str:
-    """Build the org-scoping WHERE predicate for an Entity alias (#50 read-flip).
+    """Scope an entity by its org, with document IDs only for legacy fallback.
 
-    Prefers the indexed `organization_id` (stamped on writes + the one-time
-    backfill) — but OR's it with document-list membership
-    (``_entity_in_documents_predicate``: the creator stamp or any id in
-    ``document_ids``) so the SAME query stays correct on environments whose
-    backfill has not run yet (organization_id NULL there), and a project /
-    document scope also sees entities first extracted from another document
-    (GOO-495).
-
-    Mutates `params` with whichever bind vars it uses. Returns the predicate (no
-    leading WHERE/AND). With neither scope it returns ``"false"`` so the query
-    matches nothing (D2): every caller passes an org or a document list, so an
-    unscoped call is a dropped scope and must fail closed, not span tenants.
-    Relationships have no organization_id, so this is entity-only.
+    A stamped foreign-org node must not become visible merely because it carries
+    one of the caller's document IDs. ``document_scope`` also requires membership
+    for matching-org nodes (project/document reads); NULL-org legacy nodes remain
+    visible only when they belong to an authorized document.
     """
-    preds: List[str] = []
+    if document_scope and (organization_id is None or source_document_ids is None):
+        logger.error(
+            "document-scoped graph read missing organization or document ids",
+            extra={"error_category": UNSCOPED_ERROR_CATEGORY},
+        )
+        return UNSCOPED_MATCHES_NOTHING
     if organization_id is not None:
-        preds.append(f"{alias}.organization_id = $organization_id")
         params["organization_id"] = organization_id
+        org_pred = f"{alias}.organization_id = $organization_id"
+        if source_document_ids is not None:
+            params["source_document_ids"] = source_document_ids
+            doc_pred = _entity_in_documents_predicate(alias)
+            if document_scope:
+                return (
+                    f"(({org_pred} OR {alias}.organization_id IS NULL)"
+                    f" AND {doc_pred})"
+                )
+            return (
+                f"({org_pred} OR ({alias}.organization_id IS NULL" f" AND {doc_pred}))"
+            )
+        return f"({org_pred})"
     if source_document_ids is not None:
-        preds.append(_entity_in_documents_predicate(alias))
         params["source_document_ids"] = source_document_ids
-    if not preds:
+        return f"({_entity_in_documents_predicate(alias)})"
+    else:
         # Both scopes None → a dropped tenant scope. Fail closed: match nothing
         # rather than every organization's entities (D2).
         _log_unscoped_fail_closed(f"_entity_scope_predicate({alias})")
         return UNSCOPED_MATCHES_NOTHING
-    return "(" + " OR ".join(preds) + ")"
 
 
 def _entity_search_filters(
@@ -196,12 +204,15 @@ def _entity_search_filters(
     entity_types: Optional[List[EntityType]],
     require_source_document: bool,
     params: Dict[str, Any],
+    document_scope: bool = False,
 ) -> List[str]:
     """Scope/type filters (alias ``e``) shared by ``search_entities`` and
     ``count_search_entities``, so a page and its total always agree.
     Mutates ``params`` with the bind vars it uses."""
     filters: List[str] = []
-    scope = _entity_scope_predicate("e", source_document_ids, organization_id, params)
+    scope = _entity_scope_predicate(
+        "e", source_document_ids, organization_id, params, document_scope
+    )
     if scope:
         filters.append(scope)
     if entity_types:
@@ -219,37 +230,29 @@ def _two_endpoint_scope(
     alias_b: str,
     source_document_ids: Optional[List[str]],
     organization_id: Optional[str],
+    document_scope: bool = False,
 ) -> tuple[str, Dict[str, Any]]:
     """Scope a relationship/traversal query by BOTH endpoint Entity aliases (#50).
 
-    Same OR semantics as ``_entity_scope_predicate``: when both scopes are
-    supplied each endpoint matches `org = $org OR <document membership>`.
-    Org-exclusive precedence here used to make legacy NULL-org relationships
-    listable (via the OR'ing sibling) but undeletable and untraversable.
+    Each endpoint follows ``_entity_scope_predicate``: a document ID may admit
+    a NULL-org legacy node, never a node stamped with a different org.
 
     Returns a fragment with a LEADING "\\n  AND ..." plus the bind params to
     merge in. With neither scope the fragment is ``AND false`` (fail closed).
     """
-    preds: List[str] = []
+    if not _has_tenant_scope(source_document_ids, organization_id) or (
+        document_scope and (organization_id is None or source_document_ids is None)
+    ):
+        _log_unscoped_fail_closed(f"_two_endpoint_scope({alias_a}/{alias_b})")
+        return f"\n  AND {UNSCOPED_MATCHES_NOTHING}", {}
     params: Dict[str, Any] = {}
-    if organization_id is not None:
-        preds.append("{alias}.organization_id = $organization_id")
-        params["organization_id"] = organization_id
-    if source_document_ids is not None:
-        preds.append(_entity_in_documents_predicate("{alias}"))
-        params["source_document_ids"] = source_document_ids
-    if preds:
-        joined = "(" + " OR ".join(preds) + ")"
-        frag = (
-            f"\n  AND {joined.format(alias=alias_a)}"
-            f"\n  AND {joined.format(alias=alias_b)}"
-        )
-        return frag, params
-    # Neither scope supplied → a dropped tenant scope. Fail closed (mirrors
-    # _entity_scope_predicate): the traversal matches nothing instead of
-    # spanning every organization's entities (#50, D2).
-    _log_unscoped_fail_closed(f"_two_endpoint_scope({alias_a}/{alias_b})")
-    return f"\n  AND {UNSCOPED_MATCHES_NOTHING}", {}
+    first = _entity_scope_predicate(
+        alias_a, source_document_ids, organization_id, params, document_scope
+    )
+    second = _entity_scope_predicate(
+        alias_b, source_document_ids, organization_id, params, document_scope
+    )
+    return f"\n  AND {first}\n  AND {second}", params
 
 
 def _entity_document_ids_expr(alias: str) -> str:
@@ -1292,6 +1295,7 @@ class KnowledgeGraphService:
         organization_id: Optional[str] = None,
         require_source_document: bool = False,
         offset: int = 0,
+        document_scope: bool = False,
     ) -> List[EntityResponse]:
         """Search for entities by name or properties, optionally scoped to organization documents
 
@@ -1311,6 +1315,7 @@ class KnowledgeGraphService:
                     entity_types,
                     require_source_document,
                     params,
+                    document_scope,
                 )
 
                 result = None
@@ -1398,6 +1403,7 @@ class KnowledgeGraphService:
         source_document_ids: Optional[List[str]] = None,
         organization_id: Optional[str] = None,
         require_source_document: bool = False,
+        document_scope: bool = False,
     ) -> int:
         """Count every match ``search_entities`` would page over (GOO-497).
 
@@ -1414,6 +1420,7 @@ class KnowledgeGraphService:
                     entity_types,
                     require_source_document,
                     params,
+                    document_scope,
                 )
                 if query_str:
                     ft_where = (" WHERE " + " AND ".join(filters)) if filters else ""
@@ -1463,6 +1470,7 @@ class KnowledgeGraphService:
         source_document_ids: Optional[List[str]] = None,
         connected_only: bool = False,
         organization_id: Optional[str] = None,
+        document_scope: bool = False,
     ) -> List[EntityResponse]:
         """Get all entities with pagination and optional filtering"""
         try:
@@ -1478,7 +1486,7 @@ class KnowledgeGraphService:
                     params["entity_types"] = type_values
 
                 scope = _entity_scope_predicate(
-                    "e", source_document_ids, organization_id, params
+                    "e", source_document_ids, organization_id, params, document_scope
                 )
                 if scope:
                     conditions.append(scope)
@@ -1567,6 +1575,7 @@ class KnowledgeGraphService:
         source_document_ids: Optional[List[str]] = None,
         connected_only: bool = False,
         organization_id: Optional[str] = None,
+        document_scope: bool = False,
     ) -> int:
         """Count total entities with optional filtering"""
         try:
@@ -1580,7 +1589,7 @@ class KnowledgeGraphService:
                     params["entity_types"] = type_values
 
                 scope = _entity_scope_predicate(
-                    "e", source_document_ids, organization_id, params
+                    "e", source_document_ids, organization_id, params, document_scope
                 )
                 if scope:
                     conditions.append(scope)
@@ -1614,6 +1623,7 @@ class KnowledgeGraphService:
         relationship_types: Optional[List[RelationshipType]] = None,
         source_document_ids: Optional[List[str]] = None,
         organization_id: Optional[str] = None,
+        document_scope: bool = False,
     ) -> List[RelationshipResponse]:
         """Get all relationships with pagination, scoped to the caller's tenant.
 
@@ -1622,6 +1632,9 @@ class KnowledgeGraphService:
         """
         if not _has_tenant_scope(source_document_ids, organization_id):
             _log_unscoped_fail_closed("get_all_relationships")
+            return []
+        if document_scope and (organization_id is None or source_document_ids is None):
+            _log_unscoped_fail_closed("get_all_relationships(document_scope)")
             return []
         # Cap limit to prevent OOM on large graphs
         limit = min(limit, 200)
@@ -1635,7 +1648,36 @@ class KnowledgeGraphService:
                     conditions.append("r.type IN $relationship_types")
                     params["relationship_types"] = type_values
 
-                if organization_id is not None:
+                if document_scope:
+                    # The edge must belong to the requested project document.
+                    # Both endpoints must also be in this org; a NULL-org legacy
+                    # endpoint is allowed only if it belongs to one of its docs.
+                    conditions.append("r.source_document_id IN $source_document_ids")
+                    conditions.append(
+                        "(r.organization_id = $organization_id"
+                        " OR r.organization_id IS NULL)"
+                    )
+                    conditions.append(
+                        _entity_scope_predicate(
+                            "source",
+                            source_document_ids,
+                            organization_id,
+                            params,
+                            document_scope=True,
+                        )
+                    )
+                    conditions.append(
+                        _entity_scope_predicate(
+                            "target",
+                            source_document_ids,
+                            organization_id,
+                            params,
+                            document_scope=True,
+                        )
+                    )
+                    params["source_document_ids"] = source_document_ids
+                    params["organization_id"] = organization_id
+                elif organization_id is not None:
                     # Scope by ENDPOINT org (not edge org) so legacy edges that
                     # predate edge-org stamping but connect correctly-stamped
                     # entities still surface for the owning tenant.
@@ -2186,11 +2228,24 @@ class KnowledgeGraphService:
                 # explodes into combinatorial fanout on hub nodes. LIMIT alone
                 # (applied after expansion) does not bound the work.
                 safe_depth = max(1, min(int(max_depth), 5))
+                path_node_predicate = (
+                    _entity_scope_predicate(
+                        "n", source_document_ids, organization_id, scope_params
+                    )
+                    if _has_tenant_scope(source_document_ids, organization_id)
+                    else ""
+                )
+                node_scope = (
+                    "\n                  AND all(n IN nodes(path) "
+                    f"WHERE {path_node_predicate})"
+                    if path_node_predicate
+                    else ""
+                )
                 query = f"""
                 MATCH (start:Entity {{id: $entity_id}})
-                MATCH (start)-[r:RELATED_TO*1..{safe_depth}]-(related:Entity)
+                MATCH path = (start)-[r:RELATED_TO*1..{safe_depth}]-(related:Entity)
                 WHERE related.id <> $entity_id
-                  AND all(rel in r WHERE coalesce(rel.strength, 1.0) >= $min_strength){tenant_filter}
+                  AND all(rel in r WHERE coalesce(rel.strength, 1.0) >= $min_strength){tenant_filter}{node_scope}
                 RETURN DISTINCT related
                 ORDER BY related.id
                 LIMIT $limit
@@ -2259,18 +2314,15 @@ class KnowledgeGraphService:
                 # ANY relationship and unbounded N caused combinatorial fanout
                 # on hub nodes).
                 safe_depth = max(1, min(int(max_depth), 5))
-                # Same OR semantics as _two_endpoint_scope: legacy NULL-org
-                # nodes reachable via source_document_ids must stay traversable
-                # when both scopes are supplied.
-                node_preds: List[str] = []
-                if organization_id is not None:
-                    node_preds.append("n.organization_id = $organization_id")
-                if source_document_ids is not None:
-                    node_preds.append(_entity_in_documents_predicate("n"))
-                if len(node_preds) > 1:
-                    path_node_predicate = "(" + " OR ".join(node_preds) + ")"
-                else:
-                    path_node_predicate = "".join(node_preds)
+                # Apply the endpoint guard to every intermediate node too.
+                # A foreign-org stamp cannot be bypassed with a document ID.
+                path_node_predicate = (
+                    _entity_scope_predicate(
+                        "n", source_document_ids, organization_id, scope_params
+                    )
+                    if _has_tenant_scope(source_document_ids, organization_id)
+                    else ""
+                )
                 node_scope = (
                     "\n              AND all(n IN nodes(path) "
                     f"WHERE {path_node_predicate})"
@@ -2426,10 +2478,17 @@ class KnowledgeGraphService:
                 # explodes into combinatorial fanout on hub nodes (matches the
                 # find_related_entities / get_neighborhood hardening).
                 safe_depth = max(1, min(int(max_depth), 5))
+                path_node_predicate = (
+                    _entity_scope_predicate(
+                        "n", source_document_ids, organization_id, scope_params
+                    )
+                    if _has_tenant_scope(source_document_ids, organization_id)
+                    else ""
+                )
                 node_scope = (
                     "\n              AND all(n IN nodes(path) "
-                    "WHERE n.organization_id = $organization_id)"
-                    if organization_id is not None
+                    f"WHERE {path_node_predicate})"
+                    if path_node_predicate
                     else ""
                 )
                 query = f"""
