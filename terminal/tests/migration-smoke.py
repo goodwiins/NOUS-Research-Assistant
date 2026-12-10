@@ -141,10 +141,12 @@ def check() -> None:
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     with tempfile.TemporaryDirectory(prefix="nous-ink-smoke-") as config:
+        api_url = f"http://127.0.0.1:{server.server_port}/api/v1"
         Path(config, "config.json").write_text(
             json.dumps(
                 {
                     "token": "fake-test-token",
+                    "token_api_url": api_url,
                     "user_email": "test@example.invalid",
                     "organization_id": "test",
                     "expires_at": "2099-01-01",
@@ -155,7 +157,7 @@ def check() -> None:
         env = dict(
             os.environ,
             NOUS_CONFIG_DIR=config,
-            NOUS_API_URL=f"http://127.0.0.1:{server.server_port}/api/v1",
+            NOUS_API_URL=api_url,
             TERM="xterm-256color",
         )
         branch_dir = Path(config, "branches")
