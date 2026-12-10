@@ -133,6 +133,11 @@ class TestHitlCheckpointOwnership:
                 "src.services.agent.agent_execution_service.AsyncSessionLocal",
                 side_effect=lambda: _session_cm(db),
             ),
+            patch(
+                "src.services.agent.agent_execution_service.is_live_agent_actor",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
         ):
             await _resume_agent_graph(job_id, True, current_user, approval_id="a" * 64)
 
