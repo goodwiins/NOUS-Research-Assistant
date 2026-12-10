@@ -9,6 +9,7 @@ R7-L11 arXiv ids are validated before they reach the PDF URL builder.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List
@@ -167,6 +168,7 @@ def _streaming_service(tmp_path: Path, chunks: List[bytes]) -> Any:
 
     class _Response:
         content = _Content()
+        status = 200
 
         def raise_for_status(self) -> None:
             return None
@@ -198,7 +200,8 @@ async def test_arxiv_pdf_download_drains_every_chunk(tmp_path: Path) -> None:
     content = await service.download_paper_pdf("2401.12345")
 
     assert content == b"".join(chunks)
-    assert (tmp_path / "2401.12345.pdf").read_bytes() == b"".join(chunks)
+    digest = hashlib.sha256(b"2401.12345").hexdigest()
+    assert (tmp_path / f"{digest}.pdf").read_bytes() == b"".join(chunks)
 
 
 @pytest.mark.unit
@@ -212,7 +215,8 @@ async def test_arxiv_pdf_download_caps_read_size(tmp_path: Path) -> None:
 
     with pytest.raises(svc.IngestionError):
         await service.download_paper_pdf("2401.12345")
-    assert not (tmp_path / "2401.12345.pdf").exists()
+    digest = hashlib.sha256(b"2401.12345").hexdigest()
+    assert not (tmp_path / f"{digest}.pdf").exists()
 
 
 # ---------------------------------------------------------------------------
