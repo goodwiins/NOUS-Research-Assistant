@@ -787,6 +787,10 @@ async def _stream_luna_fast_path(
                 thread_id=stream_thread_id,
                 user=current_user,
             )
+        if resolved_thread_id:
+            await _jobs_mod.reconcile_deleted_thread_messages(
+                db, graph, thread_id=resolved_thread_id, user=current_user
+            )
         # The append ALWAYS runs, including right after a resync. It is
         # idempotent by id: ``add_messages`` (the reducer behind
         # ``aupdate_state``) replaces a same-id message in place rather than
@@ -2414,10 +2418,20 @@ async def stream_event_generator(
                 or getattr(request_body, "document_only", False)
             ),
         )
+        # Luna prompts directly from the client's resent window. A deleted
+        # thread must use the graph path, which first rebuilds from live DB
+        # rows; otherwise old client text could bypass checkpoint repair.
+        deleted_history_count = (
+            await _jobs_mod.deleted_thread_message_count(db, resolved_thread_id)
+            if resolved_thread_id is not None
+            else 0
+        )
+        has_deleted_history = deleted_history_count > 0
         if (
             settings.AGENT_FAST_PATH_ENABLED
             and fast_decision.eligible
             and resolved_thread_id is not None
+            and not has_deleted_history
         ):
             from langsmith.run_helpers import trace
 
@@ -2499,6 +2513,14 @@ async def stream_event_generator(
                 thread_id=resolved_thread_id or stream_thread_id,
                 user=current_user,
             )
+        if resolved_thread_id:
+            await _jobs_mod.reconcile_deleted_thread_messages(
+                db,
+                graph,
+                thread_id=resolved_thread_id,
+                user=current_user,
+                deleted_count=deleted_history_count,
+            )
 
         messages = None
         if getattr(request_body, "branch_document_id", None) is not None:
@@ -2535,6 +2557,10 @@ async def stream_event_generator(
                     exc_info=True,
                 )
                 messages = None
+        if has_deleted_history and messages is None:
+            raise RuntimeError(
+                "Deleted thread history requires verified server-side input"
+            )
         if messages is None:
             # Legacy path (flag off, or Option B declined/failed): B1's
             # deterministic-id rebuild of the resent history.
@@ -3846,6 +3872,18 @@ async def stream_confirm_event_generator(
                 )
                 return
 
+            if not await _jobs_mod.confirmation_history_is_current(
+                db, request_body.thread_id, current_snapshot
+            ):
+                yield await emitter.emit(
+                    AgentStreamEvent.ERROR,
+                    error_frame_payload(
+                        _jobs_mod.CONFIRM_HISTORY_CHANGED_MESSAGE,
+                        AgentErrorCategory.CONFLICT,
+                    ),
+                )
+                return
+
             if getattr(resolved_thread, "message_branching", False) is True:
                 from src.services.threads.message_branches import (
                     authorize_branch_resume,
@@ -4109,8 +4147,9 @@ async def stream_confirm_event_generator(
         # Re-read after taking ownership: dispatch must still target the
         # approved saved interrupt, including the threadless path.
         try:
+            claimed_snapshot = await graph.aget_state(snapshot_config)
             approval = require_approval(
-                await graph.aget_state(snapshot_config),
+                claimed_snapshot,
                 approval_id=request_body.approval_id,
                 thread_id=request_body.thread_id,
                 run_id=str(active_run.job_id) if active_run is not None else None,
@@ -4121,6 +4160,21 @@ async def stream_confirm_event_generator(
             yield await emitter.emit(
                 AgentStreamEvent.ERROR,
                 error_frame_payload(str(exc), AgentErrorCategory.CONFLICT),
+            )
+            return
+        if (
+            not checkpoint_is_ephemeral
+            and not await _jobs_mod.confirmation_history_is_current(
+                db, request_body.thread_id, claimed_snapshot
+            )
+        ):
+            await release_pre_execution_claim()
+            yield await emitter.emit(
+                AgentStreamEvent.ERROR,
+                error_frame_payload(
+                    _jobs_mod.CONFIRM_HISTORY_CHANGED_MESSAGE,
+                    AgentErrorCategory.CONFLICT,
+                ),
             )
             return
         resume_input = Command(

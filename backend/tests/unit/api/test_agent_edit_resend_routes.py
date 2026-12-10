@@ -191,6 +191,21 @@ async def _run_luna(
         patch.object(streaming_mod, "_persist_user_message_guarded", new=persist),
         patch.object(streaming_mod, "resync_thread_checkpoint", new=resync),
         patch.object(
+            streaming_mod,
+            "_resolve_and_bind_project",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            jobs_mod,
+            "deleted_thread_message_count",
+            new=AsyncMock(return_value=0),
+        ),
+        patch.object(
+            jobs_mod,
+            "reconcile_deleted_thread_messages",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(
             jobs_mod,
             "_persist_assistant_message_safe",
             new=AsyncMock(return_value=assistant_row_id),
@@ -378,7 +393,13 @@ class _GraphRoute:
 
 
 async def _run_graph_route(
-    monkeypatch: pytest.MonkeyPatch, *, tombstoned: bool, accepted: bool = True
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    tombstoned: bool,
+    accepted: bool = True,
+    reconcile_error: bool = False,
+    deleted_history: bool = False,
+    missing_cmid: bool = False,
 ) -> SimpleNamespace:
     from src.api.agent import streaming as streaming_mod
     from src.api.agent.execute import AgentExecuteRequest, AgentMessage
@@ -388,17 +409,39 @@ async def _run_graph_route(
     user = _user()
     thread = SimpleNamespace(id=uuid4(), conversation_id=uuid4(), source_project=None)
     body = AgentExecuteRequest(
-        messages=[AgentMessage(role="user", content="Search my documents")],
-        page_context={"type": "documents"},
-        use_rag=True,
+        messages=[
+            AgentMessage(
+                role="user",
+                content="Search my documents",
+                client_message_id=(
+                    uuid4() if deleted_history and not missing_cmid else None
+                ),
+            )
+        ],
+        page_context={"type": "chat"} if deleted_history else {"type": "documents"},
+        use_rag=not deleted_history,
         thread_id=str(thread.id),
         supersedes_client_message_id=uuid4() if tombstoned else None,
     )
     request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
     monkeypatch.setattr(get_settings(), "AGENT_FAST_PATH_ENABLED", True)
+    if deleted_history:
+        monkeypatch.setattr(get_settings(), "AGENT_SERVER_SIDE_HISTORY", True)
 
     graph = _GraphRoute()
     resync = AsyncMock(return_value=True)
+    reconcile = AsyncMock(
+        side_effect=(
+            RuntimeError("checkpoint unavailable") if reconcile_error else None
+        ),
+        return_value=deleted_history,
+    )
+    reconcile_count_at_assembly: list[int] = []
+
+    async def _build_after_reconcile(*_args: Any, **_kwargs: Any) -> Any:
+        reconcile_count_at_assembly.append(reconcile.await_count)
+        return None if missing_cmid else ["new-turn"]
+
     persist = _persist_reporting(tombstoned)
     accept = AsyncMock(return_value=_acceptance(thread.id, tombstoned=tombstoned))
 
@@ -435,6 +478,30 @@ async def _run_graph_route(
         ),
         patch.object(streaming_mod, "_persist_user_message_guarded", new=persist),
         patch.object(streaming_mod, "resync_thread_checkpoint", new=resync),
+        patch.object(
+            jobs_mod,
+            "deleted_thread_message_count",
+            new=AsyncMock(return_value=1 if deleted_history else 0),
+        ),
+        patch.object(
+            streaming_mod,
+            "_resolve_and_bind_project",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            jobs_mod,
+            "reconcile_deleted_thread_messages",
+            new=reconcile,
+        ),
+        patch.object(
+            jobs_mod,
+            "build_graph_input_messages",
+            new=(
+                _build_after_reconcile
+                if deleted_history
+                else jobs_mod.build_graph_input_messages
+            ),
+        ),
         patch.object(jobs_mod, "build_user_history_messages", new=_recording_build),
         patch.object(
             jobs_mod,
@@ -456,7 +523,9 @@ async def _run_graph_route(
         ),
         patch("src.services.agent.graph.compile_agent_graph", new=lambda **_k: graph),
     ):
-        [e async for e in streaming_mod.stream_event_generator(body, request, user)]
+        events = [
+            e async for e in streaming_mod.stream_event_generator(body, request, user)
+        ]
 
     return SimpleNamespace(
         graph=graph,
@@ -465,6 +534,8 @@ async def _run_graph_route(
         thread=thread,
         persist=persist,
         resync_count_at_assembly=resync_count_at_assembly,
+        reconcile_count_at_assembly=reconcile_count_at_assembly,
+        events=events,
     )
 
 
@@ -517,9 +588,17 @@ async def test_graph_route_degraded_path_plain_turn_does_not_resync(
 
 
 async def _run_execute_route(
-    monkeypatch: pytest.MonkeyPatch, *, tombstoned: bool
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    tombstoned: bool,
+    reconcile_error: bool = False,
+    deleted_history: bool = False,
 ) -> SimpleNamespace:
+    from src.core.config import get_settings
     from src.services.agent import agent_execution_service as aes
+
+    if deleted_history:
+        monkeypatch.setattr(get_settings(), "AGENT_SERVER_SIDE_HISTORY", True)
 
     user = _user()
     thread = SimpleNamespace(id=uuid4(), conversation_id=uuid4())
@@ -564,6 +643,25 @@ async def _run_execute_route(
         patch.object(aes, "resync_thread_checkpoint", new=resync),
         patch.object(
             aes,
+            "reconcile_deleted_thread_messages",
+            new=AsyncMock(
+                side_effect=(
+                    RuntimeError("checkpoint unavailable") if reconcile_error else None
+                ),
+                return_value=deleted_history,
+            ),
+        ),
+        patch.object(
+            aes,
+            "build_graph_input_messages",
+            new=(
+                AsyncMock(return_value=None)
+                if deleted_history
+                else aes.build_graph_input_messages
+            ),
+        ),
+        patch.object(
+            aes,
             "_resolve_and_bind_project",
             new=AsyncMock(return_value=None),
         ),
@@ -580,7 +678,47 @@ async def _run_execute_route(
     ):
         await aes._run_agent_graph("job-1", request, user)
 
-    return SimpleNamespace(resync=resync, thread=thread, user=user)
+    return SimpleNamespace(resync=resync, thread=thread, user=user, graph=graph)
+
+
+async def test_graph_stream_stops_before_model_when_delete_repair_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = await _run_graph_route(monkeypatch, tombstoned=False, reconcile_error=True)
+    assert run.graph.astream_called is False
+    assert any("event: error" in event for event in run.events)
+
+
+async def test_deleted_thread_bypasses_client_window_fast_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = await _run_graph_route(monkeypatch, tombstoned=False, deleted_history=True)
+    assert run.graph.astream_called is True
+    assert run.reconcile_count_at_assembly == [1]
+
+
+async def test_deleted_thread_never_falls_back_to_resent_client_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = await _run_graph_route(
+        monkeypatch, tombstoned=False, deleted_history=True, missing_cmid=True
+    )
+    assert run.graph.astream_called is False
+    assert any("event: error" in event for event in run.events)
+
+
+async def test_job_stops_before_model_when_delete_repair_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = await _run_execute_route(monkeypatch, tombstoned=False, reconcile_error=True)
+    assert run.graph.entered is False
+
+
+async def test_job_never_falls_back_to_resent_client_window_after_delete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = await _run_execute_route(monkeypatch, tombstoned=False, deleted_history=True)
+    assert run.graph.entered is False
 
 
 async def test_execute_route_resyncs_when_tombstones_were_written(
