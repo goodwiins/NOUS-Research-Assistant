@@ -971,7 +971,8 @@ jobs:
   # ==========================================================================
   integration-tests:
     name: Integration Tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
-    runs-on: ubuntu-latest
+    # Keep the PDF renderer packages on a runner with stable Ubuntu apt sources.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     # Gate on Lint Backend only. Waiting for Unit Tests (12-15 min) and
     # Frontend Tests queued the shards behind ~15 min of serial wait although
