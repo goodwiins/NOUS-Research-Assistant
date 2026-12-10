@@ -24,6 +24,10 @@ def assert_workspace_access(
     workspace: Workspace, user_id: UUID, capability: str
 ) -> None:
     """Enforce the project workspace's roles without substituting org membership."""
+    # A soft-deleted parent revokes child access even while membership rows
+    # and the project remain. All catalog reads and mutations use this funnel.
+    if workspace.is_deleted:
+        raise ProjectSkillAccessDenied("workspace is unavailable")
     workspace_user_id = str(user_id)
     if capability == "read":
         allowed = workspace.is_member(workspace_user_id) or str(
