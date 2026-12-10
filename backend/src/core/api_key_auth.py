@@ -10,6 +10,7 @@ import logging
 import secrets
 from datetime import datetime, timedelta
 from typing import Any, Dict, Optional
+from uuid import UUID
 
 import redis.asyncio as redis
 from fastapi import Depends, HTTPException, Request, status
@@ -23,6 +24,7 @@ from src.core.config import settings
 from src.core.database import Base, get_db
 from src.core.security import RateLimiter
 from src.models.api_key import APIKey, APIKeyUsageLog  # noqa: F401 — re-export (R6-L12)
+from src.models.organization import Organization
 
 logger = logging.getLogger(__name__)
 
@@ -354,6 +356,33 @@ async def get_api_key_data(
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="API key not permitted for this endpoint",
+            )
+
+        # API-key routes bypass the JWT tenant middleware. Check the current
+        # organization state here so suspension or deletion revokes existing
+        # keys before rate-limit and usage side effects or protected work.
+        try:
+            organization_id = UUID(str(api_key_record.organization_id))
+        except (TypeError, ValueError):
+            organization_id = None
+
+        active_organization_id = None
+        if organization_id is not None:
+            active_organization_id = await db.scalar(
+                select(Organization.id).where(
+                    Organization.id == organization_id,
+                    Organization.is_active.is_(True),
+                    Organization.is_deleted.is_(False),
+                )
+            )
+        if active_organization_id is None:
+            logger.warning(
+                "API key %s*** belongs to an unavailable organization",
+                api_key_record.key_prefix,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="API key organization is unavailable",
             )
 
         # Check rate limit
