@@ -1275,15 +1275,42 @@ class EnhancedConnectionManager(BaseService):
         except Exception as e:
             logger.error(f"Failed to record message metrics: {e}")
 
-    def get_connection_stats(self) -> Dict[str, Any]:
-        """Get connection statistics"""
+    def get_connection_stats(
+        self, organization_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Get global or organization-scoped connection statistics."""
+        if organization_id is None:
+            return {
+                "total_connections": len(self.active_connections),
+                "unique_users": len(self.user_connections),
+                "unique_organizations": len(self.organization_connections),
+                "channel_subscriptions": {
+                    channel: len(subscribers)
+                    for channel, subscribers in self.channel_subscribers.items()
+                },
+                "max_connections": self.max_connections,
+                "max_connections_per_user": self.max_connections_per_user,
+                "redis_enabled": self.redis_client is not None,
+            }
+
+        scoped_connections = [
+            connection
+            for connection in self.active_connections.values()
+            if str(connection.organization_id) == organization_id
+        ]
+        scoped_ids = {connection.connection_id for connection in scoped_connections}
         return {
-            "total_connections": len(self.active_connections),
-            "unique_users": len(self.user_connections),
-            "unique_organizations": len(self.organization_connections),
+            "total_connections": len(scoped_connections),
+            "unique_users": len(
+                {connection.user_id for connection in scoped_connections}
+            ),
+            "unique_organizations": len(
+                {connection.organization_id for connection in scoped_connections}
+            ),
             "channel_subscriptions": {
-                channel: len(subscribers)
+                channel: len(subscribers & scoped_ids)
                 for channel, subscribers in self.channel_subscribers.items()
+                if subscribers & scoped_ids
             },
             "max_connections": self.max_connections,
             "max_connections_per_user": self.max_connections_per_user,
