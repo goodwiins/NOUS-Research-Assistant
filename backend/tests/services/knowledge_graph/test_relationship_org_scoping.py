@@ -219,10 +219,13 @@ def test_project_relationship_listing_checks_edge_and_both_endpoint_orgs() -> No
         "(r.organization_id = $organization_id OR r.organization_id IS NULL)" in query
     )
     for alias in ("source", "target"):
-        assert f"{alias}.organization_id = $organization_id" in query
-        assert f"{alias}.organization_id IS NULL AND (" in query
-        assert f"{alias}.source_document_id IN $source_document_ids" in query
-        assert f"coalesce({alias}.document_ids, [])" in query
+        assert (
+            f"(({alias}.organization_id = $organization_id OR "
+            f"{alias}.organization_id IS NULL) AND "
+            f"({alias}.source_document_id IN $source_document_ids OR "
+            f"any(doc_id IN coalesce({alias}.document_ids, []) "
+            "WHERE doc_id IN $source_document_ids)))"
+        ) in query
     assert params["organization_id"] == "org-A"
     assert params["source_document_ids"] == ["doc-1"]
 

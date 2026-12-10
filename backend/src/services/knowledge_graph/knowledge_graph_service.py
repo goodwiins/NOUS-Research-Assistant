@@ -1659,12 +1659,20 @@ class KnowledgeGraphService:
                     )
                     conditions.append(
                         _entity_scope_predicate(
-                            "source", source_document_ids, organization_id, params
+                            "source",
+                            source_document_ids,
+                            organization_id,
+                            params,
+                            document_scope=True,
                         )
                     )
                     conditions.append(
                         _entity_scope_predicate(
-                            "target", source_document_ids, organization_id, params
+                            "target",
+                            source_document_ids,
+                            organization_id,
+                            params,
+                            document_scope=True,
                         )
                     )
                     params["source_document_ids"] = source_document_ids
@@ -2220,11 +2228,24 @@ class KnowledgeGraphService:
                 # explodes into combinatorial fanout on hub nodes. LIMIT alone
                 # (applied after expansion) does not bound the work.
                 safe_depth = max(1, min(int(max_depth), 5))
+                path_node_predicate = (
+                    _entity_scope_predicate(
+                        "n", source_document_ids, organization_id, scope_params
+                    )
+                    if _has_tenant_scope(source_document_ids, organization_id)
+                    else ""
+                )
+                node_scope = (
+                    "\n                  AND all(n IN nodes(path) "
+                    f"WHERE {path_node_predicate})"
+                    if path_node_predicate
+                    else ""
+                )
                 query = f"""
                 MATCH (start:Entity {{id: $entity_id}})
-                MATCH (start)-[r:RELATED_TO*1..{safe_depth}]-(related:Entity)
+                MATCH path = (start)-[r:RELATED_TO*1..{safe_depth}]-(related:Entity)
                 WHERE related.id <> $entity_id
-                  AND all(rel in r WHERE coalesce(rel.strength, 1.0) >= $min_strength){tenant_filter}
+                  AND all(rel in r WHERE coalesce(rel.strength, 1.0) >= $min_strength){tenant_filter}{node_scope}
                 RETURN DISTINCT related
                 ORDER BY related.id
                 LIMIT $limit

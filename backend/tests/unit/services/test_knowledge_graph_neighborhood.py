@@ -180,3 +180,30 @@ def test_get_neighborhood_combines_scopes_for_intermediate_refetch() -> None:
         "organization_id": "org-1",
         "source_document_ids": ["doc-legacy"],
     }
+
+
+def test_find_related_entities_guards_intermediate_path_nodes() -> None:
+    from src.services.knowledge_graph.knowledge_graph_service import (
+        KnowledgeGraphService,
+    )
+
+    session = MagicMock()
+    session.__enter__.return_value = session
+    session.run.return_value = []
+    with patch.object(KnowledgeGraphService, "get_session", return_value=session):
+        assert (
+            KnowledgeGraphService().find_related_entities(
+                "start", source_document_ids=["doc-1"], organization_id="org-1"
+            )
+            == []
+        )
+
+    query, params = session.run.call_args.args
+    assert "MATCH path = (start)-[r:RELATED_TO*1..2]-(related:Entity)" in query
+    guarded_node = (
+        "(n.organization_id = $organization_id OR "
+        f"(n.organization_id IS NULL AND {_doc_member('n')}))"
+    )
+    assert f"all(n IN nodes(path) WHERE {guarded_node})" in query
+    assert params["organization_id"] == "org-1"
+    assert params["source_document_ids"] == ["doc-1"]
