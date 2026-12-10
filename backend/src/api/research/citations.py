@@ -923,6 +923,41 @@ async def list_citation_relationships(
         result = await db.execute(query)
         relationships = result.scalars().all()
 
+        # A relationship can outlive one endpoint's access (for example, a
+        # linked document is moved or soft-deleted). Re-check both citations
+        # before returning their IDs or citation_context to the anchor viewer.
+        endpoint_ids = {
+            citation_id
+            for relationship in relationships
+            for citation_id in (
+                relationship.source_citation_id,
+                relationship.target_citation_id,
+            )
+        }
+        if endpoint_ids:
+            citation_result = await db.execute(
+                select(Citation)
+                .options(
+                    selectinload(Citation.document),
+                    selectinload(Citation.message)
+                    .selectinload(ChatMessage.thread)
+                    .selectinload(Thread.conversation)
+                    .selectinload(Conversation.workspace),
+                )
+                .where(Citation.id.in_(endpoint_ids), Citation.is_deleted.is_(False))
+            )
+            visible_ids = {
+                citation.id
+                for citation in citation_result.scalars().all()
+                if _citation_is_accessible(citation, current_user)
+            }
+            relationships = [
+                relationship
+                for relationship in relationships
+                if relationship.source_citation_id in visible_ids
+                and relationship.target_citation_id in visible_ids
+            ]
+
         return {
             "relationships": [
                 {
