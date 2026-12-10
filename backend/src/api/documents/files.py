@@ -56,6 +56,7 @@ _SAFE_FILE_VALIDATION_DETAILS = frozenset(
         "Insufficient storage quota",
         "Archive uploads are not supported; extract and upload the files",
         "File type is not allowed",
+        "Document exceeds the text processing size limit",
     }
 )
 

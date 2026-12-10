@@ -236,6 +236,10 @@ async def test_upload_preserves_safe_http_error() -> None:
         ),
         ("Insufficient storage quota", "Insufficient storage quota"),
         (
+            "Document exceeds the text processing size limit",
+            "Document exceeds the text processing size limit",
+        ),
+        (
             "Archive uploads are not supported; extract and upload the files",
             "Archive uploads are not supported; extract and upload the files",
         ),
