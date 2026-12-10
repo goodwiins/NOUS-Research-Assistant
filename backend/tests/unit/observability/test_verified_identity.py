@@ -18,6 +18,13 @@ from src.observability.logging import tenant_id_var, user_id_var
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def _isolate_metrics(monkeypatch: pytest.MonkeyPatch) -> None:
+    """This suite verifies logging identity, independent of global OTel state."""
+    monkeypatch.setattr(instrumentation, "record_histogram", MagicMock())
+    monkeypatch.setattr(instrumentation, "increment_counter", MagicMock())
+
+
 def test_public_request_does_not_accept_forged_telemetry_identity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
