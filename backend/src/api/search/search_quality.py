@@ -104,7 +104,7 @@ class SearchEvaluationRequest(BaseModel):
     def enforce_work_budget(self) -> "SearchEvaluationRequest":
         if len(self.search_response.results) > self.search_query.limit:
             raise ValueError("result count exceeds requested search limit")
-        text_chars = len(self.search_response.query)
+        text_chars = len(self.search_query.query) + len(self.search_response.query)
         for result in self.search_response.results:
             text_chars += len(result.title) + len(result.content_preview)
             text_chars += sum(len(snippet.text) for snippet in result.snippets)
