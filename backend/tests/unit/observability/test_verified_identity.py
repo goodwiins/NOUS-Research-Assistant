@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
+from starlette.responses import Response
 
 from src.observability import instrumentation
 from src.observability.instrumentation import ObservabilityMiddleware
@@ -53,7 +55,10 @@ def test_telemetry_uses_verified_state_despite_conflicting_headers(
     # The outer tenancy middleware verifies credentials and sets these fields
     # before the inner observability middleware runs in the production app.
     @app.middleware("http")
-    async def verified_state(request: Request, call_next):
+    async def verified_state(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
         request.state.user_id = verified_user
         request.state.tenant_id = verified_tenant
         return await call_next(request)
