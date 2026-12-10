@@ -40798,7 +40798,7 @@
     },
     "/api/v1/chat/cache/clear": {
       "post": {
-        "description": "Clears all cached LLM responses. **Requires ADMIN role.** This is a destructive operation.",
+        "description": "Clears all cached LLM responses. Requires platform operator access. This is a destructive operation.",
         "operationId": "clear_cache_api_v1_chat_cache_clear_post",
         "responses": {
           "200": {
@@ -40813,7 +40813,7 @@
             "description": "Not authenticated"
           },
           "403": {
-            "description": "Insufficient permissions (requires ADMIN role)"
+            "description": "Platform operator access required"
           }
         },
         "security": [

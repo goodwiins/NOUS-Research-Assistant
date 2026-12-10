@@ -2592,7 +2592,7 @@ export interface paths {
         put?: never;
         /**
          * Clear LLM cache
-         * @description Clears all cached LLM responses. **Requires ADMIN role.** This is a destructive operation.
+         * @description Clears all cached LLM responses. Requires platform operator access. This is a destructive operation.
          */
         post: operations["clear_cache_api_v1_chat_cache_clear_post"];
         delete?: never;
@@ -29936,7 +29936,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Insufficient permissions (requires ADMIN role) */
+            /** @description Platform operator access required */
             403: {
                 headers: {
                     [name: string]: unknown;
