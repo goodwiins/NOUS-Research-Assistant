@@ -4,6 +4,8 @@ User Behavior Analytics API endpoints
 
 import asyncio
 import csv
+import hashlib
+import hmac
 import io
 import logging
 import uuid
@@ -15,6 +17,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from src.core.config import settings
 from src.core.database import get_db, get_db_sync
 from src.core.dependencies import get_current_user
 from src.core.thread_offload import to_thread_finish_on_cancel
@@ -108,38 +111,71 @@ def _export_as_csv(data_type: str, export_data: Dict[str, Any]) -> Dict[str, str
     return tables
 
 
+def _caller_session_id(user: User, token: str) -> str:
+    """Derive a stable, caller-bound ID without exposing global token conflicts."""
+    material = "\0".join(
+        (
+            "behavior-session:v1",
+            str(user.organization_id),
+            str(user.id),
+            token,
+        )
+    ).encode("utf-8")
+    return hmac.new(
+        settings.SECRET_KEY.encode("utf-8"), material, hashlib.sha256
+    ).hexdigest()
+
+
 @router.post("/sessions", response_model=dict)
 def create_search_session(
     session_data: Dict[str, Any],
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db_sync),
-):
-    """Create a new search session for tracking"""
+) -> Dict[str, Any]:
+    """Create a search session; use the returned ID for later events."""
     try:
         from src.models.quality_metrics import SearchSession
 
         token = session_data.get("session_id")
         if not token or not isinstance(token, str):
             raise HTTPException(status_code=422, detail="session_id is required")
+        if len(token) > 100:
+            raise HTTPException(status_code=422, detail="session_id is too long")
 
-        # ``session_id`` is globally unique, so look it up by token, then only
-        # hand it back if it is the caller's own (same user and organization).
-        existing_session = (
-            db.query(SearchSession).filter(SearchSession.session_id == token).first()
-        )
-
-        if existing_session:
-            if str(existing_session.user_id) != str(current_user.id) or str(
-                existing_session.organization_id
-            ) != str(current_user.organization_id):
-                raise HTTPException(
-                    status_code=409, detail="session_id is already in use"
+        # Preserve retries of pre-existing raw IDs owned by this caller.
+        # Every other candidate maps to a caller-bound ID, so foreign and
+        # unused raw IDs follow the same query and response path.
+        def owned_session(session_id: str) -> Optional[SearchSession]:
+            row = (
+                db.query(SearchSession)
+                .filter(
+                    SearchSession.session_id == session_id,
+                    SearchSession.user_id == current_user.id,
+                    SearchSession.organization_id == current_user.organization_id,
                 )
+                .first()
+            )
+            if (
+                row
+                and str(row.user_id) == str(current_user.id)
+                and str(row.organization_id) == str(current_user.organization_id)
+            ):
+                return row
+            return None
+
+        existing_session = owned_session(token)
+        if existing_session:
             return {"session_id": existing_session.session_id, "status": "existing"}
 
-        # Create new session
+        server_session_id = _caller_session_id(current_user, token)
+        existing_session = owned_session(server_session_id)
+        if existing_session:
+            return {"session_id": existing_session.session_id, "status": "existing"}
+
+        # Clients must use this returned ID for later events. The global
+        # uniqueness constraint now sees a stable token in our own namespace.
         session = SearchSession(
-            session_id=token,
+            session_id=server_session_id,
             user_id=current_user.id,
             organization_id=current_user.organization_id,
             user_agent=session_data.get("user_agent"),

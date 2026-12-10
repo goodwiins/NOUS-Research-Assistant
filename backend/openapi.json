@@ -35938,7 +35938,7 @@
     },
     "/api/v1/analytics/behavior/sessions": {
       "post": {
-        "description": "Create a new search session for tracking",
+        "description": "Create a search session; use the returned ID for later events.",
         "operationId": "create_search_session_api_v1_analytics_behavior_sessions_post",
         "requestBody": {
           "content": {

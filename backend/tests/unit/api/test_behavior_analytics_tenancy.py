@@ -14,7 +14,7 @@ The write-side service tests run against real tables (GOO-677): a mock that
 returns a row for any filter can't catch a dropped org predicate.
 
 ``POST /sessions`` also returned another user's session for a reused token;
-it now answers 409 instead.
+it now derives a caller-bound server ID for every candidate the caller does not own.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ import io
 import uuid
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from typing import Any, Iterator
+from typing import Any, Iterator, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -36,7 +36,7 @@ from sqlalchemy.pool import StaticPool
 from src.api.quality import user_behavior as ub
 from src.models.quality_metrics import SearchEvent, SearchSession
 from src.models.search import SearchQuery, SearchType
-from src.models.user import UserRole
+from src.models.user import User, UserRole
 from src.schemas.quality_metrics import AnalyticsExportRequest
 from src.services.quality import user_behavior_service as svc_mod
 from src.services.quality.user_behavior_service import UserBehaviorService
@@ -315,22 +315,49 @@ def _sessions_db(existing: Any) -> MagicMock:
     return db
 
 
-def test_create_session_reused_token_of_another_user_is_409() -> None:
+@pytest.mark.parametrize("other_org", [ORG_A, ORG_B])
+def test_foreign_and_unused_session_candidates_have_same_response(
+    other_org: str,
+) -> None:
     other = SimpleNamespace(
         session_id="tok",
         user_id=uuid.UUID(USER_B),
-        organization_id=uuid.UUID(ORG_B),
+        organization_id=uuid.UUID(other_org),
     )
-    db = _sessions_db(other)
+    generated_id = ub._caller_session_id(_caller(USER_A, ORG_A), "tok")
+    created_at = datetime(2026, 12, 10)
 
-    with pytest.raises(HTTPException) as ei:
-        ub.create_search_session(
+    def create_with(existing: Any) -> tuple[dict[str, str], MagicMock]:
+        db = _sessions_db(existing)
+        db.refresh.side_effect = lambda session: setattr(
+            session, "created_at", created_at
+        )
+        response = ub.create_search_session(
             session_data={"session_id": "tok"},
             current_user=_caller(USER_A, ORG_A),
             db=db,
         )
-    assert ei.value.status_code == 409
-    db.add.assert_not_called()
+        return response, db
+
+    foreign_response, foreign_db = create_with(other)
+    unused_response, unused_db = create_with(None)
+
+    assert (
+        foreign_response
+        == unused_response
+        == {
+            "session_id": generated_id,
+            "status": "created",
+            "created_at": created_at.isoformat(),
+        }
+    )
+    assert generated_id != "tok"
+    assert len(generated_id) == 64
+    assert generated_id != ub._caller_session_id(_caller(USER_B, other_org), "tok")
+    assert foreign_db.add.call_args.args[0].session_id == generated_id
+    assert unused_db.add.call_args.args[0].session_id == generated_id
+    foreign_db.commit.assert_called_once()
+    unused_db.commit.assert_called_once()
 
 
 def test_create_session_returns_callers_own_existing_session() -> None:
@@ -347,6 +374,64 @@ def test_create_session_returns_callers_own_existing_session() -> None:
     assert resp == {"session_id": "tok", "status": "existing"}
 
 
+def test_create_session_retry_uses_the_same_caller_bound_id() -> None:
+    generated_id = ub._caller_session_id(_caller(USER_A, ORG_A), "tok")
+    mine = SimpleNamespace(
+        session_id=generated_id,
+        user_id=uuid.UUID(USER_A),
+        organization_id=uuid.UUID(ORG_A),
+    )
+    db = _sessions_db(None)
+    db.query.return_value.filter.return_value.first.side_effect = [None, mine]
+
+    response = ub.create_search_session(
+        session_data={"session_id": "tok"},
+        current_user=_caller(USER_A, ORG_A),
+        db=db,
+    )
+
+    assert response == {"session_id": generated_id, "status": "existing"}
+    assert db.query.call_count == 2
+    db.add.assert_not_called()
+
+
+def test_create_session_foreign_candidate_survives_global_unique_constraint() -> None:
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    SearchSession.__table__.create(engine)
+    caller = cast(
+        User, SimpleNamespace(id=uuid.UUID(USER_A), organization_id=uuid.UUID(ORG_A))
+    )
+    with Session(engine) as db:
+        db.add(
+            SearchSession(
+                session_id="tok",
+                user_id=uuid.UUID(USER_B),
+                organization_id=uuid.UUID(ORG_B),
+            )
+        )
+        db.commit()
+
+        created = ub.create_search_session(
+            session_data={"session_id": "tok"}, current_user=caller, db=db
+        )
+        retried = ub.create_search_session(
+            session_data={"session_id": "tok"}, current_user=caller, db=db
+        )
+
+        assert created["status"] == "created"
+        assert created["session_id"] != "tok"
+        assert retried == {"session_id": created["session_id"], "status": "existing"}
+        assert db.query(SearchSession).count() == 2
+        assert db.query(SearchSession).filter_by(session_id="tok").one().user_id == (
+            uuid.UUID(USER_B)
+        )
+    engine.dispose()
+
+
 def test_create_session_missing_token_is_422() -> None:
     with pytest.raises(HTTPException) as ei:
         ub.create_search_session(
@@ -355,6 +440,18 @@ def test_create_session_missing_token_is_422() -> None:
             db=_sessions_db(None),
         )
     assert ei.value.status_code == 422
+
+
+def test_create_session_rejects_overlong_candidate_before_query() -> None:
+    db = _sessions_db(None)
+    with pytest.raises(HTTPException) as ei:
+        ub.create_search_session(
+            session_data={"session_id": "x" * 101},
+            current_user=_caller(USER_A, ORG_A),
+            db=db,
+        )
+    assert ei.value.status_code == 422
+    db.query.assert_not_called()
 
 
 def test_cutoff_uses_days_back() -> None:
