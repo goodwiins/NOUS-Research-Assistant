@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import pathlib
 import re
+import subprocess
+import sys
 
 import pytest
 from starlette.datastructures import Address
@@ -66,3 +68,32 @@ def test_proxy_aware_patch_prefers_forwarded_ip_when_installed() -> None:
     client = conn.client
     assert isinstance(client, Address)
     assert client.host == "10.0.0.2"  # rightmost — see api_security.py comment
+
+
+def test_direct_compose_ignores_forged_forwarded_ip() -> None:
+    """A direct-port Compose request keeps its transport peer as the rate key."""
+    root = pathlib.Path(__file__).resolve().parents[3]
+    compose = (root / "docker-compose.development.yml").read_text()
+    assert "- TRUSTED_PROXY_ENABLED=false" in compose
+
+    probe = """
+import src.core.security
+from starlette.requests import HTTPConnection
+
+for forged_ip in (b"203.0.113.1", b"203.0.113.2"):
+    connection = HTTPConnection({
+        "type": "http",
+        "client": ("198.51.100.9", 32100),
+        "headers": [(b"x-forwarded-for", forged_ip)],
+    })
+    assert connection.client.host == "198.51.100.9"
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=root / "backend",
+        env={"ENVIRONMENT": "development", "TRUSTED_PROXY_ENABLED": "false"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
