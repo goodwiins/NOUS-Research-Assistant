@@ -1,8 +1,9 @@
 """Persisted citations require uploader or admin access to linked documents."""
 
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import HTTPException
@@ -15,13 +16,13 @@ from src.shared.research_schemas import CitationCreate
 pytestmark = pytest.mark.unit
 
 
-def _user(*, admin=False):
+def _user(*, admin: bool = False) -> Any:
     return SimpleNamespace(
         id=uuid4(), organization_id=uuid4(), has_permission=Mock(return_value=admin)
     )
 
 
-def _db(*documents):
+def _db(*documents: Any) -> AsyncMock:
     db = AsyncMock()
     db.add = Mock()
     db.execute.side_effect = [
@@ -31,11 +32,27 @@ def _db(*documents):
     return db
 
 
-def _document(uploader_id):
+def _document(uploader_id: UUID) -> SimpleNamespace:
     return SimpleNamespace(uploaded_by_user_id=uploader_id)
 
 
-def _assert_scoped_document_check(db, user, document_id):
+def _citation(
+    *, document_id: UUID | None = None, document_title: str | None = None
+) -> CitationCreate:
+    return CitationCreate(
+        message_id=None,
+        document_id=document_id,
+        external_reference_id=None,
+        document_title=document_title,
+        year=None,
+        venue=None,
+        doi=None,
+        arxiv_id=None,
+        abstract=None,
+    )
+
+
+def _assert_scoped_document_check(db: AsyncMock, user: Any, document_id: UUID) -> None:
     sql = str(
         db.execute.await_args_list[0]
         .args[0]
@@ -46,9 +63,16 @@ def _assert_scoped_document_check(db, user, document_id):
     assert "documents.is_deleted IS false" in sql
 
 
-async def _extract(user, db, *, document_id=None, monkeypatch=None, returned_id=None):
+async def _extract(
+    user: Any,
+    db: AsyncMock,
+    *,
+    monkeypatch: pytest.MonkeyPatch,
+    document_id: UUID | None = None,
+    returned_id: UUID | None = None,
+) -> tuple[Any, MagicMock]:
     service = MagicMock()
-    data = CitationCreate(document_title="Extracted", document_id=returned_id)
+    data = _citation(document_title="Extracted", document_id=returned_id)
     service.extract_for_document = AsyncMock(return_value=(data, "test"))
     service.extract_hybrid = AsyncMock(return_value=(data, "test"))
     monkeypatch.setattr(cit, "CitationExtractionService", Mock(return_value=service))
@@ -70,8 +94,8 @@ async def _extract(user, db, *, document_id=None, monkeypatch=None, returned_id=
 @pytest.mark.asyncio
 @pytest.mark.parametrize("endpoint", ["create", "extract"])
 async def test_coworker_cannot_persist_citation_on_another_uploaders_document(
-    endpoint, monkeypatch
-):
+    endpoint: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     user = _user()
     document_id = uuid4()
     db = _db(_document(uuid4()))
@@ -79,7 +103,7 @@ async def test_coworker_cannot_persist_citation_on_another_uploaders_document(
     with pytest.raises(HTTPException) as error:
         if endpoint == "create":
             await cit.create_citation(
-                CitationCreate(document_id=document_id, document_title="Forged"),
+                _citation(document_id=document_id, document_title="Forged"),
                 current_user=user,
                 db=db,
             )
@@ -96,7 +120,9 @@ async def test_coworker_cannot_persist_citation_on_another_uploaders_document(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("endpoint", ["create", "extract"])
 @pytest.mark.parametrize("admin", [False, True])
-async def test_uploader_or_admin_can_persist_citation(endpoint, admin, monkeypatch):
+async def test_uploader_or_admin_can_persist_citation(
+    endpoint: str, admin: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     user = _user(admin=admin)
     document_id = uuid4()
     db = _db(_document(uuid4() if admin else user.id))
@@ -104,7 +130,7 @@ async def test_uploader_or_admin_can_persist_citation(endpoint, admin, monkeypat
 
     if endpoint == "create":
         result = await cit.create_citation(
-            CitationCreate(document_id=document_id, document_title="Allowed"),
+            _citation(document_id=document_id, document_title="Allowed"),
             current_user=user,
             db=db,
         )
@@ -120,7 +146,9 @@ async def test_uploader_or_admin_can_persist_citation(endpoint, admin, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_hybrid_extraction_rechecks_service_supplied_document_id(monkeypatch):
+async def test_hybrid_extraction_rechecks_service_supplied_document_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     user = _user()
     returned_id = uuid4()
     db = _db(_document(uuid4()))
@@ -135,13 +163,15 @@ async def test_hybrid_extraction_rechecks_service_supplied_document_id(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_same_org_coworker_can_still_look_up_without_persistence(monkeypatch):
+async def test_same_org_coworker_can_still_look_up_without_persistence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     user = _user()
     document_id = uuid4()
     db = _db(document_id)
     service = MagicMock()
     service.extract_for_document = AsyncMock(
-        return_value=(CitationCreate(document_title="Shared"), "test")
+        return_value=(_citation(document_title="Shared"), "test")
     )
     monkeypatch.setattr(cit, "CitationExtractionService", Mock(return_value=service))
     monkeypatch.setattr(cit.CitationResponse, "model_validate", Mock(return_value="ok"))
