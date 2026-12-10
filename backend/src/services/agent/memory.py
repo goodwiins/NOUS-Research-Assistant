@@ -355,8 +355,7 @@ async def delete_memory_by_query(
     if unranked:
         logger.warning(
             "forget_memory: store has no semantic index; used text "
-            "fallback for query=%r (deleted=%d of %d candidates)",
-            query,
+            "fallback (deleted=%d of %d candidates)",
             deleted,
             len(matches),
         )

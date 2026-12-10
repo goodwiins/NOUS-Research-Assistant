@@ -76,7 +76,9 @@ async def test_delete_memory_unindexed_uses_specific_substring_fallback():
         "the recovery contact email for my arXiv research",
     ],
 )
-async def test_delete_memory_unindexed_matches_redacted_paraphrase(query):
+async def test_delete_memory_unindexed_matches_redacted_paraphrase(
+    query, caplog: pytest.LogCaptureFixture
+):
     store = MagicMock()
     hit = MagicMock(key="k-hit", score=None)
     hit.value = {
@@ -90,10 +92,13 @@ async def test_delete_memory_unindexed_matches_redacted_paraphrase(query):
     store.asearch = AsyncMock(return_value=[hit, miss])
     store.adelete = AsyncMock(return_value=None)
 
-    out = await delete_memory_by_query(store, user_id="u1", query=query, limit=5)
+    with caplog.at_level("WARNING", logger="src.services.agent.memory"):
+        out = await delete_memory_by_query(store, user_id="u1", query=query, limit=5)
 
     assert out["deleted"] == 1
     store.adelete.assert_awaited_once_with(("user", "u1"), "k-hit")
+    assert query not in caplog.text
+    assert "deleted=1 of 2 candidates" in caplog.text
 
 
 @pytest.mark.unit
