@@ -15,7 +15,7 @@ import logging
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
@@ -658,7 +658,7 @@ async def test_internally_caught_step_errors_leak_nothing(
     monkeypatch.setattr(
         kgs.knowledge_graph_service,
         "create_entity",
-        AsyncMock(side_effect=RuntimeError(SECRET)),
+        MagicMock(side_effect=RuntimeError(SECRET)),
     )
     monkeypatch.setattr(dqs, "DocumentQualityService", _Quality)
     svc = _svc()
