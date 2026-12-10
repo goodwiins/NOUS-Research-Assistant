@@ -84,6 +84,7 @@ def _pending_document() -> MagicMock:
     doc.document_type.value = "text"
     doc.file_path = "/tmp/x.txt"
     doc.organization_id = uuid.uuid4()
+    doc.uploaded_by_user_id = "user-1"
     return doc
 
 
@@ -108,6 +109,60 @@ def test_process_document_not_found_raises() -> None:
 
     with pytest.raises(ValueError, match="not found"):
         asyncio.run(pipeline.process_document("doc-1", "user-1", "org-1"))
+
+
+@pytest.mark.parametrize("uploader", ["coworker", None])
+@pytest.mark.parametrize(
+    "processing_status", [ProcessingStatus.PENDING, ProcessingStatus.FAILED]
+)
+def test_process_document_rejects_non_uploader_before_job(
+    processing_status: ProcessingStatus, uploader: str | None
+) -> None:
+    db = _async_db()
+    document = _pending_document()
+    document.processing_status = processing_status
+    document.uploaded_by_user_id = uploader
+    db.execute.return_value = _result(scalar=document)
+    pipeline = _pipeline(db)
+    pipeline.queue_processing_job = AsyncMock()  # type: ignore[method-assign]
+
+    with pytest.raises(ValueError, match="not found"):
+        asyncio.run(pipeline.process_document("doc-1", "user-1", "org-1"))
+
+    db.add.assert_not_called()
+    db.commit.assert_not_awaited()
+    pipeline.queue_processing_job.assert_not_awaited()
+
+
+def test_process_document_admin_can_queue_coworker_document() -> None:
+    db = _async_db()
+    document = _pending_document()
+    document.uploaded_by_user_id = "coworker"
+    db.execute.return_value = _result(scalar=document)
+    pipeline = _pipeline(db)
+    pipeline.queue_processing_job = AsyncMock()  # type: ignore[method-assign]
+
+    job = asyncio.run(
+        pipeline.process_document("doc-1", "user-1", "org-1", is_admin=True)
+    )
+
+    db.add.assert_called_once_with(job)
+    pipeline.queue_processing_job.assert_awaited_once_with(job.id)
+
+
+def test_process_document_completed_owner_cannot_queue() -> None:
+    db = _async_db()
+    document = _pending_document()
+    document.processing_status = ProcessingStatus.COMPLETED
+    db.execute.return_value = _result(scalar=document)
+    pipeline = _pipeline(db)
+    pipeline.queue_processing_job = AsyncMock()  # type: ignore[method-assign]
+
+    with pytest.raises(ValueError, match="not in a processable state"):
+        asyncio.run(pipeline.process_document("doc-1", "user-1", "org-1"))
+
+    db.add.assert_not_called()
+    pipeline.queue_processing_job.assert_not_awaited()
 
 
 # --- queue_processing_job ---------------------------------------------------

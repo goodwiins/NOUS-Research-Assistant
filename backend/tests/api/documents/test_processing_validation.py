@@ -41,6 +41,7 @@ pytestmark = pytest.mark.unit
 def _user() -> MagicMock:
     u = MagicMock()
     u.id = "user-1"
+    u.has_permission.return_value = False
     return u
 
 
@@ -161,6 +162,60 @@ def test_batch_processing_100_ids_not_rejected_for_length(client: TestClient) ->
     assert resp.status_code == 200
 
 
+def test_batch_processing_filters_out_coworker_documents() -> None:
+    document_id = str(uuid.uuid4())
+    user = _user()
+    db = MagicMock()
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = []
+    db.execute = AsyncMock(return_value=result)
+    service = MagicMock()
+    service.process_document = AsyncMock()
+
+    response = asyncio.run(
+        processing_mod.start_batch_processing(
+            processing_mod.BatchProcessingRequest(document_ids=[document_id]),
+            current_user=user,
+            organization=_org(),
+            processing_service=service,
+            db=db,
+        )
+    )
+
+    assert "uploaded_by_user_id =" in str(db.execute.call_args.args[0])
+    assert response["errors"] == [
+        {"document_id": document_id, "error": "Document not found"}
+    ]
+    service.process_document.assert_not_awaited()
+
+
+def test_batch_processing_admin_can_select_coworker_document() -> None:
+    document_id = uuid.uuid4()
+    user = _user()
+    user.has_permission.return_value = True
+    document = MagicMock(id=document_id)
+    db = MagicMock()
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = [document]
+    db.execute = AsyncMock(return_value=result)
+    service = MagicMock()
+    service.process_document = AsyncMock(return_value=MagicMock(id=uuid.uuid4()))
+
+    response = asyncio.run(
+        processing_mod.start_batch_processing(
+            processing_mod.BatchProcessingRequest(document_ids=[str(document_id)]),
+            current_user=user,
+            organization=_org(),
+            processing_service=service,
+            db=db,
+        )
+    )
+
+    assert "uploaded_by_user_id =" not in str(db.execute.call_args.args[0])
+    assert response["successful_count"] == 1
+    assert service.process_document.await_args.kwargs["is_admin"] is True
+
+
 # --- R4-L1: HTTPException(400) inside try must not become 500 -------------
 
 
@@ -270,3 +325,4 @@ def test_start_processing_uses_dependency_organization_not_raw_user_field() -> N
     _, kwargs = processing_service.process_document.call_args
     assert kwargs["organization_id"] == str(org.id)
     assert kwargs["organization_id"] != "None"
+    assert kwargs["is_admin"] is False
