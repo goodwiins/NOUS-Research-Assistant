@@ -2431,6 +2431,9 @@ async def stream_event_generator(
             if resolved_thread_id is not None
             else 0
         )
+        # The count SELECT starts a transaction. Release its connection before
+        # a long Luna stream; graph routing may perform more reads below.
+        await db.rollback()
         has_deleted_history = deleted_history_count > 0
         if (
             settings.AGENT_FAST_PATH_ENABLED
@@ -2755,6 +2758,11 @@ async def stream_event_generator(
         # and emitted as a single `usage` SSE event right before `done`.
         turn_input_tokens = 0
         turn_output_tokens = 0
+
+        # Reconciliation, message assembly, and project recall may have opened
+        # read transactions. The execution claim above commits its own writes;
+        # end any remaining read snapshot before the long graph stream.
+        await db.rollback()
 
         # Drop any stale HITL interrupt left over from a previous turn the
         # user abandoned (e.g. /new in the CLI). A fresh HumanMessage cannot
