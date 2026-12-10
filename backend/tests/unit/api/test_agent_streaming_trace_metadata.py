@@ -25,6 +25,10 @@ def _allow_durable_thread_access(monkeypatch: pytest.MonkeyPatch) -> None:
         editable_thread_getter(),
     )
     stub_durable_status_projection(monkeypatch)
+    monkeypatch.setattr(
+        "src.services.agent.agent_execution_service.deleted_thread_message_count",
+        AsyncMock(return_value=0),
+    )
 
 
 from src.services.agent.agent_submission_service import AcceptedSubmission
