@@ -194,30 +194,36 @@ defaults are exempt. Endpoint and caller regression tests live in
 
 - The app loads framer-motion through `<LazyMotion strict>` in
   `frontend/app/providers.tsx`, which wraps every route. Its features load
-  asynchronously from `frontend/src/lib/motion-features.ts` (`domAnimation`),
-  so they stay out of each route's first-load chunk.
-- Without those features an `m.*` element keeps the `initial` style it
-  mounted with, such as `opacity: 0`. `MotionProvider` in `app/providers.tsx`
-  tries the import 3 times. If every attempt fails, it remounts the app once
-  under `MotionUnavailable` (`src/lib/motion-fallback.tsx`), so every `m.*`
-  element renders at its `animate` state. That remount resets client state,
-  so it happens only on this failure path.
+  asynchronously from `frontend/src/lib/motion-features.ts` (`domAnimation`)
+  through `loadMotionFeatures` in `src/lib/motion-loader.ts`, so they stay out
+  of each route's first-load chunk. `providers.tsx` preloads them when the
+  module evaluates, so the chunk downloads alongside the route's JavaScript.
+- Without features an `m.*` element keeps the `initial` style it mounted
+  with, such as `opacity: 0`. `createFeatureLoader` retries a failed import
+  twice (after 250 ms and 1 s). If every attempt fails, it logs the error and
+  resolves with `staticFeatures` (`src/lib/motion-fallback.ts`). That renderer
+  writes each element's `animate` target to the DOM in place, on mount and on
+  every update, so content shows and follows its props without animating.
+  Nothing remounts, and client state survives. Gestures do nothing, exits
+  finish at once, and an element driven by `useAnimation()` controls keeps
+  its current style.
 - Components render `m.*` (`import { m } from 'framer-motion'`), never
-  `motion.*`. They import `AnimatePresence` from `@/lib/motion-fallback`: under
-  `MotionUnavailable` it renders its children at their `animate` state, where
-  framer-motion's own would start them at `initial`. Only a file that renders
-  its own static `<LazyMotion features={domMax}>` may import framer-motion's
-  `AnimatePresence`. `useAnimation`, `useReducedMotion` and types import from
-  `framer-motion` as before.
+  `motion.*`. `AnimatePresence`, `useAnimation`, `useReducedMotion` and types
+  import from `framer-motion` as before.
 - `strict` throws in dev and tests when a `motion.*` component renders inside
   `LazyMotion`. `src/test/motion/__tests__/lazyMotion.test.tsx` also fails on
-  any production import of `motion`, and on an `AnimatePresence` import that
-  breaks the rule above.
+  any production import of `motion`, and on a static import of a feature
+  bundle (`domAnimation`, `domMax`, `domMin`) outside the two lazy
+  `motion-features*.ts` modules.
 - A feature beyond `domAnimation` (`layout`, `layoutId`, drag) needs `domMax`.
-  Either update `src/lib/motion-features.ts` to export `domMax` for the whole
-  app, or wrap only that subtree in its own `<LazyMotion features={domMax}
-  strict>`, as `src/components/ui/agent-plan.tsx`, `new-chat-dialog.tsx` and
-  `enhanced-new-chat-dialog.tsx` do for their `layout` animations.
+  Wrap that subtree in `<LazyMotion features={loadMaxMotionFeatures} strict>`
+  and call `preloadFeatures(loadMaxMotionFeatures)` in its module, as
+  `src/components/ui/agent-plan.tsx`, `new-chat-dialog.tsx` and
+  `enhanced-new-chat-dialog.tsx` do for their `layout` animations. That loads
+  `src/lib/motion-features-max.ts` asynchronously, after the app-wide
+  features. If the app-wide load fell back to `staticFeatures`, the subtree
+  uses it too; if only the `domMax` chunk fails, the subtree keeps
+  `domAnimation` and loses only its layout animations.
 
 ## Toolchain
 

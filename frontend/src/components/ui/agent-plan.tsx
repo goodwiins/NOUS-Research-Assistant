@@ -11,11 +11,14 @@ import {
 import {
   m,
   AnimatePresence,
-  domMax,
   LayoutGroup,
   LazyMotion,
   type Variants,
 } from 'framer-motion';
+import { loadMaxMotionFeatures, preloadFeatures } from '@/lib/motion-loader';
+
+// Start the domMax download with this module, not when the component mounts.
+preloadFeatures(loadMaxMotionFeatures);
 
 // Type definitions
 export interface Subtask {
@@ -478,7 +481,7 @@ export default function Plan({
   return (
     // `layout` animations need domMax; the app-wide LazyMotion loads only
     // domAnimation, so this subtree loads the larger feature set itself.
-    <LazyMotion features={domMax} strict>
+    <LazyMotion features={loadMaxMotionFeatures} strict>
       <div className="bg-background text-foreground h-full overflow-auto p-2">
         <m.div
           className="bg-card border-border rounded-lg border shadow-sm overflow-hidden"

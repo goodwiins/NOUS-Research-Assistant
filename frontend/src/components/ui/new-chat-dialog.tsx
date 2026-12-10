@@ -2,7 +2,8 @@
 
 import * as React from 'react';
 import { useState, useMemo, useCallback } from 'react';
-import { m, AnimatePresence, domMax, LazyMotion } from 'framer-motion';
+import { m, AnimatePresence, LazyMotion } from 'framer-motion';
+import { loadMaxMotionFeatures, preloadFeatures } from '@/lib/motion-loader';
 import {
   Search,
   Sparkles,
@@ -24,6 +25,9 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
+
+// Start the domMax download with this module, not when the component mounts.
+preloadFeatures(loadMaxMotionFeatures);
 
 export interface Assistant {
   id: string;
@@ -264,7 +268,7 @@ export function NewChatDialog({
   return (
     // `layout` animations need domMax; the app-wide LazyMotion loads only
     // domAnimation, so this subtree loads the larger feature set itself.
-    <LazyMotion features={domMax} strict>
+    <LazyMotion features={loadMaxMotionFeatures} strict>
       <Dialog open={open} onOpenChange={handleDialogChange}>
         <DialogContent className="max-w-2xl max-h-[80vh] overflow-hidden">
           <m.div

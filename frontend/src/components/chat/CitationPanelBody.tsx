@@ -1,8 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { m, useReducedMotion } from 'framer-motion';
-import { AnimatePresence } from '@/lib/motion-fallback';
+import { AnimatePresence, m, useReducedMotion } from 'framer-motion';
 import {
   Activity,
   ArrowUpRight,

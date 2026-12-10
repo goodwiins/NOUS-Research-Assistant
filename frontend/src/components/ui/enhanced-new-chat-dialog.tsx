@@ -5,11 +5,11 @@ import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import {
   m,
   AnimatePresence,
-  domMax,
   LazyMotion,
   useAnimation,
   type Variants,
 } from 'framer-motion';
+import { loadMaxMotionFeatures, preloadFeatures } from '@/lib/motion-loader';
 import {
   Search,
   Sparkles,
@@ -40,6 +40,9 @@ import { Input } from '@/components/ui/input';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Assistant, AssistantCategory } from '@/types/chat';
+
+// Start the domMax download with this module, not when the component mounts.
+preloadFeatures(loadMaxMotionFeatures);
 
 interface EnhancedNewChatDialogProps {
   open: boolean;
@@ -396,7 +399,7 @@ export function EnhancedNewChatDialog({
   return (
     // `layout` animations need domMax; the app-wide LazyMotion loads only
     // domAnimation, so this subtree loads the larger feature set itself.
-    <LazyMotion features={domMax} strict>
+    <LazyMotion features={loadMaxMotionFeatures} strict>
       <Dialog open={open} onOpenChange={onOpenChange}>
         <m.div variants={glassVariants} animate={controls} initial="hidden">
           <DialogContent className="max-w-3xl max-h-[90vh] overflow-hidden bg-linear-to-br from-background/95 via-background/90 to-background/95 backdrop-blur-2xl border-border/20">

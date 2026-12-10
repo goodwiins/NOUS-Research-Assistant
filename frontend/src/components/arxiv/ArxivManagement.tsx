@@ -3,8 +3,7 @@
 import { cn } from '@/lib/utils';
 import { api } from '@/services/api-client';
 import { useAuthStore } from '@/stores/authStore';
-import { m, useReducedMotion } from 'framer-motion';
-import { AnimatePresence } from '@/lib/motion-fallback';
+import { AnimatePresence, m, useReducedMotion } from 'framer-motion';
 import {
   AlertCircle,
   ArrowRight,

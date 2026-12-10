@@ -1,8 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { m } from 'framer-motion';
-import { AnimatePresence } from '@/lib/motion-fallback';
+import { m, AnimatePresence } from 'framer-motion';
 import { ChevronDown, ChevronUp, AlertTriangle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Skeleton } from '@/components/ui/skeleton';

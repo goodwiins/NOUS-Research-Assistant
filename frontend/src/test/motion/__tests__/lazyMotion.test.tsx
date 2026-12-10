@@ -4,31 +4,46 @@
  * animation feature into its route's chunk, and `strict` makes it throw.
  *
  * This scans every production source file under `src/` and `app/` for an
- * import of the `motion` named export, renders a real (unmocked) `m`
- * component inside `LazyMotion strict`, and checks that content stays
- * visible when the feature chunk fails to load.
+ * import of the `motion` named export or of a feature bundle, renders a real
+ * (unmocked) `m` component inside `LazyMotion strict`, and checks the feature
+ * loader: it loads once, retries, and when the chunk never loads it shows
+ * content in place, without remounting, and keeps it following its props.
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import {
+  AnimatePresence,
   domAnimation,
   LazyMotion,
   m,
   MotionGlobalConfig,
+  domMax,
   type FeatureBundle,
+  type Variants,
 } from 'framer-motion';
 import { Inbox } from 'lucide-react';
-import React, { useState } from 'react';
+import React, { memo, useEffect, useState } from 'react';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { ProgressBar } from '@/components/arxiv/ArxivControls';
 import { EmptyState } from '@/components/ui/EmptyState';
-import { AnimatePresence } from '@/lib/motion-fallback';
-
-import { MotionProvider } from '../../../../app/providers';
+import { staticFeatures } from '@/lib/motion-fallback';
+import {
+  createFeatureLoader,
+  loadMaxMotionFeatures,
+  loadMotionFeatures,
+  preloadFeatures,
+} from '@/lib/motion-loader';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // frontend/src/test/motion/__tests__ -> frontend (4 levels up)
@@ -104,17 +119,20 @@ describe('framer-motion loads through LazyMotion', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('takes AnimatePresence from @/lib/motion-fallback unless the file loads domMax itself', () => {
-    // framer-motion's own AnimatePresence would start its children at
-    // `initial` when the app-wide features never load. Files that render
-    // their own static `<LazyMotion features={domMax}>` always have features.
-    const offenders = productionFiles().filter((path) => {
-      if (path === 'src/lib/motion-fallback.tsx') return false;
-      const names = framerImports(
-        readFileSync(resolve(FRONTEND_ROOT, path), 'utf8')
-      );
-      return names.includes('AnimatePresence') && !names.includes('domMax');
-    });
+  it('loads feature bundles only through the lazy feature modules', () => {
+    // A static `domAnimation`/`domMax`/`domMin` import puts the features back
+    // into the importing route's chunk.
+    const lazyModules = [
+      'src/lib/motion-features.ts',
+      'src/lib/motion-features-max.ts',
+    ];
+    const offenders = productionFiles().filter(
+      (path) =>
+        !lazyModules.includes(path) &&
+        framerImports(readFileSync(resolve(FRONTEND_ROOT, path), 'utf8')).some(
+          (name) => ['domAnimation', 'domMax', 'domMin'].includes(name)
+        )
+    );
     expect(offenders).toEqual([]);
   });
 
@@ -161,105 +179,82 @@ describe('framer-motion loads through LazyMotion', () => {
   });
 });
 
-describe('MotionProvider', () => {
-  const failingLoad = (): (() => Promise<FeatureBundle>) =>
-    vi
+describe('app feature loaders', () => {
+  it('load domAnimation for the app and domMax for layout subtrees', async () => {
+    await expect(loadMotionFeatures()).resolves.toBe(domAnimation);
+    await expect(loadMaxMotionFeatures()).resolves.toBe(domMax);
+  });
+});
+
+describe('createFeatureLoader', () => {
+  const chunkError = (): Error => new Error('ChunkLoadError');
+  const failingLoader = (): {
+    load: ReturnType<typeof vi.fn<() => Promise<FeatureBundle>>>;
+    loader: () => Promise<FeatureBundle>;
+  } => {
+    const load = vi.fn<() => Promise<FeatureBundle>>().mockImplementation(
+      () => Promise.reject(chunkError())
+    );
+    return { load, loader: createFeatureLoader(load, { retryDelaysMs: [0, 0] }) };
+  };
+
+  /** Waits until LazyMotion has rendered with the static fallback. */
+  const settled = async (loader: () => Promise<FeatureBundle>): Promise<void> => {
+    await act(async () => {
+      expect(await loader()).toBe(staticFeatures);
+    });
+  };
+
+  it('starts the load once and shares it between calls', async () => {
+    const load = vi
       .fn<() => Promise<FeatureBundle>>()
-      .mockRejectedValue(new Error('ChunkLoadError'));
+      .mockResolvedValue(domAnimation);
+    const loader = createFeatureLoader(load);
 
-  const opacities = (): string[] =>
-    Array.from(document.body.querySelectorAll<HTMLElement>('[style]')).map(
-      (element) => element.style.opacity
-    );
+    preloadFeatures(loader);
+    expect(load).toHaveBeenCalledTimes(1);
+    await expect(loader()).resolves.toBe(domAnimation);
+    await expect(loader()).resolves.toBe(domAnimation);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
 
-  /** Mirrors the app's overlays: an `m.*` element that mounts on demand. */
-  function Drawer(): React.JSX.Element {
-    const [open, setOpen] = useState(false);
-    return (
-      <>
-        <button type="button" onClick={() => setOpen(true)}>
-          Open
-        </button>
-        <AnimatePresence>
-          {open && (
-            <m.aside
-              key="drawer"
-              initial={{ opacity: 0, x: '-100%' }}
-              animate={{ opacity: 1, x: 0 }}
-            >
-              Drawer
-            </m.aside>
-          )}
-        </AnimatePresence>
-      </>
-    );
-  }
-
-  it('shows content at its final state when the feature chunk never loads', async () => {
+  it('retries after each delay, then resolves with the fallback', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const loadFeatures = failingLoad();
-    render(
-      <MotionProvider loadFeatures={loadFeatures}>
-        <EmptyState icon={Inbox} title="Nothing here" description="Fixture" />
-        <AnimatePresence>
-          <m.p
-            key="nested"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-          >
-            Nested
-          </m.p>
-        </AnimatePresence>
-      </MotionProvider>
-    );
+    const load = vi
+      .fn<() => Promise<FeatureBundle>>()
+      .mockRejectedValue(chunkError());
+    const fallback = vi
+      .fn<() => Promise<FeatureBundle>>()
+      .mockResolvedValue(domAnimation);
+    const loader = createFeatureLoader(load, {
+      fallback,
+      retryDelaysMs: [0, 0],
+    });
 
-    // Before the load settles, the entry animations' `initial` styles apply.
-    expect(screen.getByText('Nested').style.opacity).toBe('0');
-
-    // Then every animated element, nested presence included, is visible.
-    await waitFor(() =>
-      expect(screen.getByText('Nested').style.opacity).toBe('1')
-    );
-    expect(opacities()).toEqual(opacities().map(() => '1'));
-    expect(loadFeatures).toHaveBeenCalledTimes(3);
+    await expect(loader()).resolves.toBe(domAnimation);
+    expect(load).toHaveBeenCalledTimes(3);
+    expect(fallback).toHaveBeenCalledTimes(1);
     expect(error).toHaveBeenCalledWith(
       expect.stringContaining('Animation features failed to load'),
       expect.any(Error)
     );
   });
 
-  it('shows an overlay that opens after the load failed', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    const loadFeatures = failingLoad();
-    render(
-      <MotionProvider loadFeatures={loadFeatures}>
-        <Drawer />
-      </MotionProvider>
-    );
-    await waitFor(() => expect(loadFeatures).toHaveBeenCalledTimes(3));
-    await waitFor(() => expect(console.error).toHaveBeenCalled());
-
-    fireEvent.click(screen.getByRole('button', { name: 'Open' }));
-
-    const drawer = screen.getByText('Drawer');
-    expect(drawer.style.opacity).toBe('1');
-    expect(drawer.style.transform).toBe('none');
-  });
-
   it('retries a failed load and runs the entry animation', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const loadFeatures = vi
+    const load = vi
       .fn<() => Promise<FeatureBundle>>()
-      .mockRejectedValueOnce(new Error('ChunkLoadError'))
+      .mockRejectedValueOnce(chunkError())
       .mockResolvedValue(domAnimation);
+    const loader = createFeatureLoader(load, { retryDelaysMs: [0] });
     MotionGlobalConfig.instantAnimations = true;
     try {
       render(
-        <MotionProvider loadFeatures={loadFeatures}>
+        <LazyMotion features={loader} strict>
           <m.p initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
             Animated
           </m.p>
-        </MotionProvider>
+        </LazyMotion>
       );
       expect(screen.getByText('Animated').style.opacity).toBe('0');
 
@@ -270,7 +265,162 @@ describe('MotionProvider', () => {
     } finally {
       MotionGlobalConfig.instantAnimations = false;
     }
-    expect(loadFeatures).toHaveBeenCalledTimes(2);
+    expect(load).toHaveBeenCalledTimes(2);
     expect(error).not.toHaveBeenCalled();
+  });
+
+  describe('when the feature chunk never loads', () => {
+    let mounts = 0;
+
+    /** A form with an entry animation, and a nested presence. */
+    function Page(): React.JSX.Element {
+      const [draft, setDraft] = useState('');
+      useEffect(() => {
+        mounts += 1;
+      }, []);
+      return (
+        <m.section initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}>
+          <label>
+            Draft
+            <input value={draft} onChange={(e) => setDraft(e.target.value)} />
+          </label>
+          <AnimatePresence>
+            <m.p key="nested" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
+              Nested
+            </m.p>
+          </AnimatePresence>
+        </m.section>
+      );
+    }
+
+    /** Mirrors the app's overlays: an `m.*` element that mounts on demand. */
+    function Drawer(): React.JSX.Element {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen((value) => !value)}>
+            Toggle
+          </button>
+          <AnimatePresence>
+            {open && (
+              <m.aside
+                key="drawer"
+                initial={{ opacity: 0, x: '-100%' }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: '-100%' }}
+              >
+                Drawer
+              </m.aside>
+            )}
+          </AnimatePresence>
+        </>
+      );
+    }
+
+    afterEach(() => {
+      mounts = 0;
+    });
+
+    it('shows mounted content in place and keeps its state', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { load, loader } = failingLoader();
+      render(
+        <LazyMotion features={loader} strict>
+          <Page />
+        </LazyMotion>
+      );
+      const section = screen.getByText('Nested').closest('section');
+      expect(section?.style.opacity).toBe('0');
+      fireEvent.change(screen.getByLabelText('Draft'), {
+        target: { value: 'unsent draft' },
+      });
+
+      await settled(loader);
+      expect(section?.style.opacity).toBe('1');
+      expect(section?.style.transform).toBe('none');
+      expect(screen.getByText('Nested').style.opacity).toBe('1');
+      // Same element, same state, mounted once: nothing was remounted.
+      expect(screen.getByText('Nested').closest('section')).toBe(section);
+      expect(screen.getByLabelText('Draft')).toHaveValue('unsent draft');
+      expect(mounts).toBe(1);
+      expect(load).toHaveBeenCalledTimes(3);
+    });
+
+    it('shows an overlay that opens after the load failed, and removes it on exit', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { loader } = failingLoader();
+      render(
+        <LazyMotion features={loader} strict>
+          <Drawer />
+        </LazyMotion>
+      );
+      await settled(loader);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Toggle' }));
+      const drawer = screen.getByText('Drawer');
+      expect(drawer.style.opacity).toBe('1');
+      expect(drawer.style.transform).toBe('none');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Toggle' }));
+      await waitFor(() => expect(screen.queryByText('Drawer')).toBeNull());
+    });
+
+    it('keeps a progress bar following its value', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { loader } = failingLoader();
+      const { rerender } = render(
+        <LazyMotion features={loader} strict>
+          <ProgressBar value={0} label="Harvest" />
+        </LazyMotion>
+      );
+      await settled(loader);
+      const bar = (): HTMLElement =>
+        screen.getByRole('progressbar').firstElementChild as HTMLElement;
+      expect(bar().style.transform).toBe('scaleX(0)');
+
+      rerender(
+        <LazyMotion features={loader} strict>
+          <ProgressBar value={65} label="Harvest" />
+        </LazyMotion>
+      );
+      expect(screen.getByRole('progressbar')).toHaveAttribute(
+        'aria-valuenow',
+        '65'
+      );
+      expect(bar().style.transform).toBe('scaleX(0.65)');
+    });
+
+    it('moves variant children that do not re-render with their parent', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { loader } = failingLoader();
+      const variants: Variants = {
+        closed: { opacity: 0 },
+        open: { opacity: 1 },
+      };
+      const Item = memo(function Item() {
+        return <m.li variants={variants}>Item</m.li>;
+      });
+      function List({ open }: { open: boolean }): React.JSX.Element {
+        return (
+          <m.ul initial="closed" animate={open ? 'open' : 'closed'}>
+            <Item />
+          </m.ul>
+        );
+      }
+      const { rerender } = render(
+        <LazyMotion features={loader} strict>
+          <List open={false} />
+        </LazyMotion>
+      );
+      await settled(loader);
+      expect(screen.getByText('Item').style.opacity).toBe('0');
+
+      rerender(
+        <LazyMotion features={loader} strict>
+          <List open />
+        </LazyMotion>
+      );
+      expect(screen.getByText('Item').style.opacity).toBe('1');
+    });
   });
 });
