@@ -1574,6 +1574,27 @@ async def reconcile_deleted_thread_messages(
         if not deleted_count:
             return False
 
+        config = {
+            "configurable": {
+                "thread_id": thread_id,
+                "user_id": str(getattr(user, "id", "") or ""),
+                "organization_id": str(getattr(user, "organization_id", "") or ""),
+            }
+        }
+        snapshot = await graph.aget_state(config)
+        values = getattr(snapshot, "values", None) or {}
+        if values.get("deleted_history_reconciled_count") == deleted_count:
+            # A completed repair already seeded live history. Later graph
+            # turns may contain valid checkpoint-only tool/assistant messages
+            # that another full DB reseed would erase. An in-flight writer
+            # started before the repair carries its older marker, so a stale
+            # checkpoint that wins HEAD is repaired on the next turn.
+            current_count = await deleted_thread_message_count(db, thread_id)
+            if current_count == deleted_count:
+                return True
+            deleted_count = current_count
+            continue
+
         if not await resync_thread_checkpoint(
             graph,
             thread_id=thread_id,

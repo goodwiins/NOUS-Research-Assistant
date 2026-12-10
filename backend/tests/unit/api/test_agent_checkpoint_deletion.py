@@ -7,7 +7,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.graph.message import add_messages
 
 from src.models.chat_message import ChatMessage, MessageRole
@@ -113,12 +113,37 @@ async def test_populated_checkpoint_removes_deleted_content_before_next_turn(
     assert graph.state["pending_confirmation"] == {"operation": "unrelated"}
     assert graph.state["deleted_history_reconciled_count"] == 1
 
-    # A concurrent stale writer can append the old text after repair. The
-    # durable row forces another repair for a later editor's turn.
+    # A later completed turn can have checkpoint-only assistant/tool context.
+    # The matching marker keeps that valid content rather than reseeding the
+    # checkpoint from DB on every subsequent turn.
+    graph.state["messages"].append(
+        AIMessage(content="checkpoint-only live answer", id="live-answer")
+    )
+    graph.state["messages"].append(
+        ToolMessage(content="live tool result", id="live-tool", tool_call_id="call-1")
+    )
+    graph.state["messages"].append(
+        HumanMessage(content="another live question", id="next-question")
+    )
+    later_editor = SimpleNamespace(id=uuid4(), organization_id=user.organization_id)
+    await aes.reconcile_deleted_thread_messages(
+        db, graph, thread_id=thread_id, user=later_editor
+    )
+    assert "checkpoint-only live answer" in [
+        message.content for message in graph.state["messages"]
+    ]
+    assert "live tool result" in [
+        message.content for message in graph.state["messages"]
+    ]
+    assert graph.updates == 1
+
+    # A graph run that started before the deletion writes its old snapshot
+    # after the repair. It restores the old marker together with old content;
+    # the next fresh turn detects that marker and repairs HEAD again.
+    graph.state["deleted_history_reconciled_count"] = 0
     graph.state["messages"].append(
         HumanMessage(content="deleted secret", id="stale-writer")
     )
-    later_editor = SimpleNamespace(id=uuid4(), organization_id=user.organization_id)
     await aes.reconcile_deleted_thread_messages(
         db, graph, thread_id=thread_id, user=later_editor
     )

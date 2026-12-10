@@ -23,7 +23,8 @@ class AgentState(TypedDict):
     messages: Annotated[list, add_messages]
     # Monotonic count of committed soft-deleted chat rows whose absence was
     # reconciled into this checkpoint. HITL resume checks this before using a
-    # saved interrupt; fresh turns still resync on every deleted thread.
+    # saved interrupt; fresh turns repair again if a stale checkpoint replaces
+    # the reconciled revision.
     deleted_history_reconciled_count: NotRequired[int]
     page_context: dict
     retrieved_contexts: list
