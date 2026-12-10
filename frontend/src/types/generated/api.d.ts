@@ -10201,7 +10201,7 @@ export interface paths {
         };
         /**
          * Get Realtime System Metrics
-         * @description Get real-time system-wide processing metrics
+         * @description Get real-time processing metrics for the current organization.
          *
          *     Returns comprehensive system status including WebSocket connections,
          *     processing statistics, and performance metrics.

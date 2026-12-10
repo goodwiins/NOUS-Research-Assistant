@@ -65238,7 +65238,7 @@
     },
     "/api/v2/realtime/system/metrics": {
       "get": {
-        "description": "Get real-time system-wide processing metrics\n\nReturns comprehensive system status including WebSocket connections,\nprocessing statistics, and performance metrics.",
+        "description": "Get real-time processing metrics for the current organization.\n\nReturns comprehensive system status including WebSocket connections,\nprocessing statistics, and performance metrics.",
         "operationId": "get_realtime_system_metrics_api_v2_realtime_system_metrics_get",
         "responses": {
           "200": {
