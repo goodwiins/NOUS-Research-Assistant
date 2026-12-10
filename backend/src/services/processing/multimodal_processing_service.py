@@ -1270,14 +1270,16 @@ class MultimodalProcessingService:
                     results["entities_stored"] += 1
 
                     logger.info(
-                        f"Stored entity in knowledge graph: {entity.name} ({entity_type_str})"
+                        "Stored graph entity (%s) for document %s",
+                        entity_type_str,
+                        document.id,
                     )
 
-                except Exception:
+                except Exception as exc:
                     logger.warning(
-                        "Failed to store entity %r in the knowledge graph",
-                        entity.name,
-                        exc_info=True,
+                        "Failed to store graph entity for document %s (%s)",
+                        document.id,
+                        type(exc).__name__,
                     )
                     results["errors"].append(_KG_ENTITY_ERROR)
 
@@ -1350,18 +1352,25 @@ class MultimodalProcessingService:
                         results["relationships_stored"] += 1
 
                         logger.info(
-                            f"Stored relationship: {source_entity.name} --[{graph_rel_type.value}]--> {target_entity.name}"
+                            "Stored graph relationship (%s) for document %s",
+                            graph_rel_type.value,
+                            document.id,
                         )
 
-                    except Exception:
+                    except Exception as exc:
                         logger.warning(
-                            "Failed to store a relationship in the knowledge graph",
-                            exc_info=True,
+                            "Failed to store a graph relationship for document %s (%s)",
+                            document.id,
+                            type(exc).__name__,
                         )
                         results["errors"].append(_KG_RELATIONSHIP_ERROR)
 
-            except Exception:
-                logger.warning("Failed to extract relationships", exc_info=True)
+            except Exception as exc:
+                logger.warning(
+                    "Failed to extract graph relationships for document %s (%s)",
+                    document.id,
+                    type(exc).__name__,
+                )
                 results["errors"].append(_KG_EXTRACTION_ERROR)
 
             results["processing_time"] = time.time() - start_time
@@ -1372,9 +1381,11 @@ class MultimodalProcessingService:
 
             return results
 
-        except Exception:
+        except Exception as exc:
             logger.error(
-                "Failed to store entities in the knowledge graph", exc_info=True
+                "Failed to store graph entities for document %s (%s)",
+                document.id,
+                type(exc).__name__,
             )
             return {
                 "entities_stored": 0,
