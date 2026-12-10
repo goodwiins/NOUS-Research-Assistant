@@ -43,7 +43,7 @@ from src.models.search_schemas import (
     SearchSuggestion,
     SearchType,
 )
-from src.models.user import User
+from src.models.user import User, UserRole
 from src.services.infrastructure.azure_openai_service import azure_openai_service
 from src.services.search.fulltext_search_service import fulltext_search_service
 from src.services.search.hybrid_search_service import (
@@ -632,18 +632,20 @@ def reindex_document(
     # 403 for an org-less caller (before any try), never a "None" tenant.
     org_id = _require_org_id(current_user)
     try:
-        # Verify user has access to the document
+        # Reindexing mutates the document's derived search state. Document
+        # reads are organization-shared, but mutations belong to the uploader
+        # or an administrator. Filter before loading the row so denial cannot
+        # reveal its title or trigger a search-vector write.
         from src.models.document import Document
 
-        document = (
-            db.query(Document)
-            .filter(
-                Document.id == document_id,
-                Document.organization_id == org_id,
-                Document.is_deleted == False,
-            )
-            .first()
-        )
+        conditions = [
+            Document.id == document_id,
+            Document.organization_id == org_id,
+            Document.is_deleted == False,
+        ]
+        if not current_user.has_permission(UserRole.ADMIN):
+            conditions.append(Document.uploaded_by_user_id == current_user.id)
+        document = db.query(Document).filter(*conditions).first()
 
         if not document:
             raise HTTPException(status_code=404, detail="Document not found")
