@@ -51,8 +51,10 @@ async def test_cached_result_requires_current_thread_access() -> None:
     user = _user()
     thread_id = str(uuid.uuid4())
     response, access = await _poll(user, _job(user, thread_id))
+    assert response.result is not None
     assert response.result["message"]["content"] == "private workspace answer"
     access.assert_awaited_once()
+    assert access.await_args is not None
     assert access.await_args.args[1:] == (uuid.UUID(thread_id), user.id)
 
     with pytest.raises(HTTPException) as exc:
