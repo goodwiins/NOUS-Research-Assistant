@@ -9472,20 +9472,6 @@
         "title": "DailyBriefScopeConfirmation",
         "type": "object"
       },
-      "DashboardWidgetType": {
-        "description": "Types of dashboard widgets",
-        "enum": [
-          "line_chart",
-          "bar_chart",
-          "pie_chart",
-          "gauge",
-          "table",
-          "stat_card",
-          "heatmap"
-        ],
-        "title": "DashboardWidgetType",
-        "type": "string"
-      },
       "DatasetEvaluationRequest": {
         "description": "Request for dataset-based evaluation",
         "properties": {
@@ -32220,68 +32206,6 @@
         "title": "WeightExperimentResult",
         "type": "object"
       },
-      "WidgetRequest": {
-        "description": "Bounded widget shape accepted before any analytics query is issued.",
-        "properties": {
-          "id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Id"
-          },
-          "metrics": {
-            "items": {
-              "maxLength": 128,
-              "minLength": 1,
-              "type": "string"
-            },
-            "maxItems": 8,
-            "minItems": 1,
-            "title": "Metrics",
-            "type": "array"
-          },
-          "position": {
-            "additionalProperties": true,
-            "title": "Position",
-            "type": "object"
-          },
-          "refresh_interval": {
-            "default": 300,
-            "title": "Refresh Interval",
-            "type": "integer"
-          },
-          "size": {
-            "additionalProperties": true,
-            "title": "Size",
-            "type": "object"
-          },
-          "time_range": {
-            "$ref": "#/components/schemas/MetricTimeRange"
-          },
-          "title": {
-            "title": "Title",
-            "type": "string"
-          },
-          "widget_type": {
-            "$ref": "#/components/schemas/DashboardWidgetType"
-          }
-        },
-        "required": [
-          "title",
-          "widget_type",
-          "metrics",
-          "time_range",
-          "position",
-          "size"
-        ],
-        "title": "WidgetRequest",
-        "type": "object"
-      },
       "WorkerHealthResponse": {
         "description": "Overall health of the Celery worker infrastructure",
         "properties": {
@@ -36589,7 +36513,8 @@
             "application/json": {
               "schema": {
                 "items": {
-                  "$ref": "#/components/schemas/WidgetRequest"
+                  "additionalProperties": true,
+                  "type": "object"
                 },
                 "maxItems": 12,
                 "title": "Widget Configs",

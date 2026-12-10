@@ -53,6 +53,7 @@ def _client() -> TestClient:
         [{**_config(), "metrics": "search_volume"}],
         [_config(metrics=[])],
         [_config(metrics=[" "])],
+        [{"metrics": ["search_volume"]}],
     ],
 )
 def test_widget_request_rejects_unbounded_or_invalid_metrics(
