@@ -10,7 +10,8 @@ of ``page_context`` so nothing downstream can scope on it either.
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import UUID
 
 import pytest
 
@@ -52,10 +53,15 @@ async def test_owned_project_id_is_returned() -> None:
     user = MagicMock(id="user-a", organization_id="org-a")
     db = _DB(first=(_FOREIGN_PROJECT, "My Project"))
 
-    verified = await _resolve_and_bind_project(db, user, None, page_context)  # type: ignore[arg-type]
+    with patch(
+        "src.services.research_engine.project_access.resolve_project",
+        new=AsyncMock(),
+    ) as authorize_project:
+        verified = await _resolve_and_bind_project(db, user, None, page_context)  # type: ignore[arg-type]
 
     assert verified == _FOREIGN_PROJECT
     assert page_context["project_id"] == _FOREIGN_PROJECT
+    authorize_project.assert_awaited_once_with(db, UUID(_FOREIGN_PROJECT), user.id)
 
 
 @pytest.mark.unit
