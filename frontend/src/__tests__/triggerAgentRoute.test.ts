@@ -17,7 +17,7 @@ const validBody = {
   page_context: { type: 'chat' },
 };
 
-async function post(body: unknown) {
+async function post(body: unknown): Promise<Response> {
   const { POST } = await import('../../app/api/trigger/agent/execute/route');
   return POST(new Request('http://localhost/api/trigger/agent/execute', {
     method: 'POST',
