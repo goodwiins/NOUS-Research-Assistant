@@ -10,12 +10,16 @@ fakes; nothing here touches a database, Redis or a network socket.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Dict, Optional, Tuple
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
 
 import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from src.models.user import UserRole
 from src.services.websocket import websocket_manager as wm
@@ -205,6 +209,41 @@ async def test_ordinary_channel_delivery_skips_role_lookup(path: str) -> None:
     lookup.assert_not_awaited()
 
 
+@PATHS
+async def test_mixed_admin_and_public_channels_withhold_the_entire_event_from_nonadmins(
+    path: str,
+) -> None:
+    """One payload addressed to an admin channel cannot leak via a public one."""
+    mgr = EnhancedConnectionManager()
+    _, admin_ws = _register(mgr, "u-admin", channels=("admin_alerts",))
+    public_conn, public_ws = _register(
+        mgr, "u-public", channels=("document_processing",)
+    )
+    message = _msg(target_org="org-A")
+    message.target_channels.append("document_processing")
+    lookup = _roles({"u-admin": ("admin", "org-A"), "u-public": ("user", "org-A")})
+
+    with patch.object(wm, "_load_admin_recipient_state", lookup):
+        if path == "local":
+            await mgr.broadcast_to_channels(
+                ["admin_alerts", "document_processing"], message
+            )
+        else:
+            payload = {
+                "kind": "channels",
+                "targets": ["admin_alerts", "document_processing"],
+                "target": "admin_alerts",
+                "message": mgr._serialize_for_cluster(message),
+                "source_instance": "peer-worker",
+            }
+            await mgr._dispatch_cluster_message(payload)
+
+    assert len(admin_ws.sent) == 1
+    assert public_ws.sent == []
+    assert "document_processing" in public_conn.subscribed_channels
+    lookup.assert_awaited_once()
+
+
 # --- persisted role lookup --------------------------------------------------
 
 
@@ -240,6 +279,62 @@ async def test_role_lookup_error_returns_none() -> None:
     db.execute = AsyncMock(side_effect=RuntimeError("db down"))
     with patch.object(wm, "get_async_session", new=_session_factory(db)):
         assert await wm._load_admin_recipient_state({"u-1"}) is None
+
+
+async def test_role_lookup_queries_live_active_rows() -> None:
+    """Exercise SQL filtering and enum/UUID decoding with an actual session."""
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    admin_id, demoted_id, inactive_id, deleted_id = (uuid4() for _ in range(4))
+    org_id = uuid4()
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(
+                text(
+                    "CREATE TABLE users (id CHAR(36) PRIMARY KEY, role VARCHAR(32), "
+                    "organization_id CHAR(36), is_active BOOLEAN, is_deleted BOOLEAN)"
+                )
+            )
+            for user_id, role, active, deleted in (
+                (admin_id, "ADMIN", True, False),
+                (demoted_id, "USER", True, False),
+                (inactive_id, "ADMIN", False, False),
+                (deleted_id, "ADMIN", True, True),
+            ):
+                await connection.execute(
+                    text(
+                        "INSERT INTO users (id, role, organization_id, is_active, "
+                        "is_deleted) VALUES (:id, :role, :org, :active, :deleted)"
+                    ),
+                    {
+                        "id": str(user_id),
+                        "role": role,
+                        "org": str(org_id),
+                        "active": active,
+                        "deleted": deleted,
+                    },
+                )
+
+        maker = async_sessionmaker(engine)
+
+        @asynccontextmanager
+        async def session() -> AsyncIterator[AsyncSession]:
+            async with maker() as db:
+                yield db
+
+        with patch.object(wm, "get_async_session", session):
+            state = await wm._load_admin_recipient_state(
+                {
+                    str(user_id)
+                    for user_id in (admin_id, demoted_id, inactive_id, deleted_id)
+                }
+            )
+
+        assert state == {
+            str(admin_id): ("admin", str(org_id)),
+            str(demoted_id): ("user", str(org_id)),
+        }
+    finally:
+        await engine.dispose()
 
 
 def test_target_organization_must_match_persisted_org() -> None:
