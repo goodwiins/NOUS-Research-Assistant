@@ -8,7 +8,13 @@ from typing import Annotated, Any, Dict, List, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, StringConstraints, field_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    StringConstraints,
+    ValidationError,
+    field_validator,
+)
 from sqlalchemy.orm import Session
 
 from src.core.analytics_privacy import can_read_raw_search_queries, scope_quality_alerts
@@ -415,14 +421,14 @@ async def get_metric_chart_data(
 )
 async def create_dashboard_widgets(
     widget_configs: Annotated[
-        List[WidgetRequest], Body(max_length=_MAX_WIDGETS_PER_REQUEST)
+        List[Dict[str, Any]], Body(max_length=_MAX_WIDGETS_PER_REQUEST)
     ],
     current_user: User = Depends(get_current_user),
 ):
     """Create dashboard widgets with data"""
     try:
-        # FastAPI validates HTTP bodies; materialize the same schema for the
-        # direct-call seam used by internal callers and route tests.
+        # FastAPI bounds the HTTP list length. Validate each object here so
+        # the published request shape stays compatible with existing clients.
         configs = [
             (
                 config
@@ -476,6 +482,8 @@ async def create_dashboard_widgets(
 
     except HTTPException:
         raise
+    except ValidationError:
+        raise HTTPException(status_code=422, detail="Invalid widget configuration")
     except MetricsUnavailable:
         raise HTTPException(status_code=503, detail=_METRICS_UNAVAILABLE)
     except Exception:
