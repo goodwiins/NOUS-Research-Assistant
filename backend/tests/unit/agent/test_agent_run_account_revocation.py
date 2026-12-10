@@ -52,11 +52,14 @@ async def _delete_user(sessions: async_sessionmaker, user_id: UUID) -> None:
 
 
 def _request() -> AgentExecuteRequest:
-    return AgentExecuteRequest.model_validate(
-        {
-            "messages": [{"role": "user", "content": "run the model"}],
-            "page_context": {"type": "unknown"},
-        }
+    return cast(
+        AgentExecuteRequest,
+        AgentExecuteRequest.model_validate(
+            {
+                "messages": [{"role": "user", "content": "run the model"}],
+                "page_context": {"type": "unknown"},
+            }
+        ),
     )
 
 
