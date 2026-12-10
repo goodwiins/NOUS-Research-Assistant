@@ -343,6 +343,10 @@ class TestResumePersistence:
             "src.services.threads.workspace_access.get_thread",
             editable_thread_getter(),
         )
+        monkeypatch.setattr(
+            "src.services.agent.agent_execution_service.is_live_agent_actor",
+            AsyncMock(return_value=True),
+        )
 
     async def test_resume_persists_assistant_only(self):
         """After graph.ainvoke, the assistant row is persisted and the user
