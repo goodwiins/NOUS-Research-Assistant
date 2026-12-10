@@ -249,6 +249,24 @@ async def test_cancelled_generation_releases_capacity(
     assert service._active_generations == 0
 
 
+async def test_failed_generation_releases_capacity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = QualityRecommendationsService()
+    monkeypatch.setattr(service, "_MAX_ACTIVE_GENERATIONS", 1)
+    collect = AsyncMock(side_effect=RuntimeError("metrics unavailable"))
+    monkeypatch.setattr(service, "_collect_insights", collect)
+
+    with pytest.raises(RuntimeError, match="metrics unavailable"):
+        await service.generate_recommendations("org")
+    assert service._active_generations == 0
+
+    collect.side_effect = None
+    collect.return_value = ([], True)
+    assert await service.generate_recommendations("org") == []
+    assert service._active_generations == 0
+
+
 @pytest.mark.parametrize(
     "method,path",
     [
