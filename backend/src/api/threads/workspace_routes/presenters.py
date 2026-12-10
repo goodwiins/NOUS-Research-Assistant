@@ -76,8 +76,14 @@ def _workspace_to_response(workspace: Workspace) -> WorkspaceResponse:
     )
 
 
-def _workspace_to_detail_response(workspace: Workspace) -> WorkspaceDetailResponse:
-    """Convert Workspace model to detail response schema"""
+def _workspace_to_detail_response(
+    workspace: Workspace, viewer_user_id: UUID
+) -> WorkspaceDetailResponse:
+    """Show the member roster only to the owner or an active member."""
+    show_members = workspace_access.workspace_trust(workspace, viewer_user_id) in (
+        "owner",
+        "member",
+    )
     return WorkspaceDetailResponse(
         id=workspace.id,
         name=workspace.name,
@@ -93,7 +99,11 @@ def _workspace_to_detail_response(workspace: Workspace) -> WorkspaceDetailRespon
         collection_count=len(workspace.collections) if workspace.collections else 0,
         created_at=workspace.created_at,
         updated_at=workspace.updated_at,
-        members=[_member_to_response(m) for m in workspace.members if not m.is_deleted],
+        members=(
+            [_member_to_response(m) for m in workspace.members if not m.is_deleted]
+            if show_members
+            else []
+        ),
     )
 
 
