@@ -3,22 +3,23 @@
 import uuid
 from collections.abc import Callable
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import HTTPException
 
 from src.api.agent.execute import JobStatusResponse, get_job_status
+from src.models.user import User
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 
-def _user() -> SimpleNamespace:
-    return SimpleNamespace(id=uuid.uuid4(), organization_id=uuid.uuid4())
+def _user() -> User:
+    return cast(User, SimpleNamespace(id=uuid.uuid4(), organization_id=uuid.uuid4()))
 
 
-def _job(user: SimpleNamespace, thread_id: str | None) -> dict[str, Any]:
+def _job(user: User, thread_id: str | None) -> dict[str, Any]:
     return {
         "status": "completed",
         "user_id": str(user.id),
@@ -30,7 +31,7 @@ def _job(user: SimpleNamespace, thread_id: str | None) -> dict[str, Any]:
 
 
 async def _poll(
-    user: SimpleNamespace, job: dict[str, Any], *, accessible: bool = True
+    user: User, job: dict[str, Any], *, accessible: bool = True
 ) -> tuple[JobStatusResponse, AsyncMock]:
     db = AsyncMock()
     with (
