@@ -283,7 +283,7 @@ class ArXivChangeTracker:
     ) -> List[ChangeRecord]:
         """Detect changes under the shared tracker state lock."""
         if not commit:
-            return self._detect_changes_unlocked(
+            changes = self._detect_changes_unlocked(
                 papers,
                 organization_id,
                 tracked_categories=tracked_categories,
@@ -291,6 +291,9 @@ class ArXivChangeTracker:
                 scan_truncated=scan_truncated,
                 window_start=window_start,
             )
+            # Dry runs still confirm deletion candidates against arXiv. Limit
+            # those outbound lookups even though no state will be persisted.
+            return changes[:max_changes] if max_changes is not None else changes
 
         with self._state_update_lock():
             # Redis is the cross-pod source of truth. Reload it while holding
@@ -986,9 +989,9 @@ class ArXivChangeTracker:
             commit=update_db,
             scan_truncated=scan_truncated,
             window_start=window_start,
-            max_changes=MAX_APPLIED_CHANGES_PER_SCAN if update_db else None,
+            max_changes=MAX_APPLIED_CHANGES_PER_SCAN,
         )
-        budget_exhausted = update_db and len(changes) == MAX_APPLIED_CHANGES_PER_SCAN
+        budget_exhausted = len(changes) == MAX_APPLIED_CHANGES_PER_SCAN
         changes = await self._confirm_deletions(
             changes, organization_id, commit=update_db
         )
@@ -1028,7 +1031,7 @@ class ArXivChangeTracker:
             "period_days": days_back,
             "papers_found": len(unique_papers),
             "changes_detected": len(changes),
-            "change_budget": MAX_APPLIED_CHANGES_PER_SCAN if update_db else None,
+            "change_budget": MAX_APPLIED_CHANGES_PER_SCAN,
             "budget_exhausted": budget_exhausted,
             "changes_by_type": changes_by_type,
             "applied": update_db,

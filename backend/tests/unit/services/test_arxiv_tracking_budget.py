@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator
@@ -139,3 +140,37 @@ async def test_scan_applies_only_budgeted_papers_then_drains_deferred_work(
     assert fetch.await_count == 12
     assert ingest.await_count == 12
     assert len(tracker._org_state(ORG)) == 12
+
+
+@pytest.mark.asyncio
+async def test_dry_run_caps_deletion_confirmation_without_changing_state(
+    tracker: ArXivChangeTracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    papers = [_paper(f"p{i}") for i in range(12)]
+    tracker.detect_changes(papers, ORG)
+    for data in tracker._org_state(ORG).values():
+        data["miss_count"] = tracker.DELETION_MISS_THRESHOLD - 1
+    before = copy.deepcopy(tracker._org_state(ORG))
+
+    class EmptyArxiv:
+        async def __aenter__(self) -> "EmptyArxiv":
+            return self
+
+        async def __aexit__(self, *_args: Any) -> None:
+            return None
+
+        async def search_papers(self, **_kwargs: Any) -> list[dict[str, Any]]:
+            return []
+
+    fetch = AsyncMock(return_value=None)
+    monkeypatch.setattr(tracker_module, "ArXivIngestionService", EmptyArxiv)
+    monkeypatch.setattr(tracker, "_fetch_paper_details", fetch)
+
+    result = await tracker.track_category_changes(
+        ["cs.AI"], organization_id=ORG, update_db=False
+    )
+
+    assert result["change_budget"] == MAX_APPLIED_CHANGES_PER_SCAN
+    assert result["budget_exhausted"] is True
+    assert fetch.await_count == MAX_APPLIED_CHANGES_PER_SCAN
+    assert tracker._org_state(ORG) == before
