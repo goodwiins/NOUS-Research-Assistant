@@ -2610,7 +2610,7 @@ export interface paths {
         };
         /**
          * Get LLM cache statistics
-         * @description Returns cache hit/miss rates and entry counts. Requires authentication.
+         * @description Returns global cache hit/miss rates and entry counts. Requires platform operator access.
          */
         get: operations["get_cache_stats_api_v1_chat_cache_stats_get"];
         put?: never;
@@ -29965,6 +29965,13 @@ export interface operations {
             };
             /** @description Not authenticated */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Platform operator access required */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

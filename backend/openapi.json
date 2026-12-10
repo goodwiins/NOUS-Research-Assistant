@@ -40829,7 +40829,7 @@
     },
     "/api/v1/chat/cache/stats": {
       "get": {
-        "description": "Returns cache hit/miss rates and entry counts. Requires authentication.",
+        "description": "Returns global cache hit/miss rates and entry counts. Requires platform operator access.",
         "operationId": "get_cache_stats_api_v1_chat_cache_stats_get",
         "responses": {
           "200": {
@@ -40842,6 +40842,9 @@
           },
           "401": {
             "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Platform operator access required"
           }
         },
         "security": [
