@@ -115,7 +115,9 @@ class InMemoryCLIAuthSessionStore:
         session = self._sessions.get(session_id)
         if session is None:
             return None
-        if session.status == "pending" and session.is_expired():
+        if session.is_expired() and (
+            session.status != "expired" or session.credential_payload
+        ):
             session = self._mark_expired(session)
             self._sessions[session_id] = session
         return session
@@ -127,7 +129,9 @@ class InMemoryCLIAuthSessionStore:
         if session.poll_token != poll_token:
             return None
 
-        if session.is_expired():
+        if session.is_expired() and (
+            session.status != "expired" or session.credential_payload
+        ):
             expired_session = self._mark_expired(session)
             self._sessions[session_id] = expired_session
             return expired_session
@@ -192,7 +196,8 @@ class InMemoryCLIAuthSessionStore:
         return replace(
             session,
             status="expired",
-            expired_at=_utc_now(),
+            credential_payload={},
+            expired_at=session.expired_at or _utc_now(),
         )
 
 
@@ -301,7 +306,9 @@ class RedisCLIAuthSessionStore:
         if raw is None:
             return None
         session = self._load(raw)
-        if session.status == "pending" and session.is_expired():
+        if session.is_expired() and (
+            session.status != "expired" or session.credential_payload
+        ):
             session = self._mark_expired(session)
             self._save(session)
         return session
@@ -313,7 +320,9 @@ class RedisCLIAuthSessionStore:
         session = self._load(raw)
         if session.poll_token != poll_token:
             return None
-        if session.is_expired() and session.status == "pending":
+        if session.is_expired() and (
+            session.status != "expired" or session.credential_payload
+        ):
             expired = self._mark_expired(session)
             self._save(expired)
             return expired
@@ -379,4 +388,9 @@ class RedisCLIAuthSessionStore:
         return expired
 
     def _mark_expired(self, session: CLIAuthSession) -> CLIAuthSession:
-        return replace(session, status="expired", expired_at=_utc_now())
+        return replace(
+            session,
+            status="expired",
+            credential_payload={},
+            expired_at=session.expired_at or _utc_now(),
+        )

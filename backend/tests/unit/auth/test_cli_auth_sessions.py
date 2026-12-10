@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from datetime import timedelta
+
+import pytest
+
 
 def test_inmemory_store_round_trips_pending_and_approved_sessions() -> None:
     from src.services.auth.cli_auth_sessions import InMemoryCLIAuthSessionStore
@@ -129,6 +133,47 @@ class _FakeRedis:
 
     def delete(self, key: str) -> None:
         self.data.pop(key, None)
+
+
+@pytest.mark.parametrize("store_kind", ["memory", "redis"])
+def test_approved_session_credential_expires_at_session_deadline(
+    store_kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.services.auth import cli_auth_sessions
+
+    store = (
+        cli_auth_sessions.InMemoryCLIAuthSessionStore()
+        if store_kind == "memory"
+        else cli_auth_sessions.RedisCLIAuthSessionStore(_FakeRedis())  # type: ignore[arg-type]
+    )
+    session = store.create_session()
+    approved = store.approve_session(
+        session.session_id,
+        verification_code=session.verification_code,
+        user_id="user-1",
+        credential_payload={"token": "sensitive-token"},
+    )
+    assert approved is not None
+    assert store.get_session(
+        session.session_id, session.poll_token
+    ).credential_payload == {"token": "sensitive-token"}
+
+    monkeypatch.setattr(
+        cli_auth_sessions, "_utc_now", lambda: session.expires_at + timedelta(seconds=1)
+    )
+    expired = store.get_session(session.session_id, session.poll_token)
+    assert expired is not None
+    assert expired.status == "expired"
+    assert expired.credential_payload == {}
+    assert (
+        store.get_session(session.session_id, session.poll_token).credential_payload
+        == {}
+    )
+    assert store.get_session_for_approver(session.session_id).credential_payload == {}
+    if store_kind == "redis":
+        assert (
+            store._r.get(store._key(session.session_id)).find("sensitive-token") == -1
+        )
 
 
 def test_verification_code_normalization_ignores_case_and_separators() -> None:
