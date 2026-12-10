@@ -3,21 +3,20 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { TestCase, Vitest } from 'vitest/node';
 
-import RetryReporter from '../retry-reporter';
+import RetryReporter, { type RetryTestCase } from '../retry-reporter';
 
 function fakeTestCase(
   fullName: string,
   state: 'passed' | 'failed',
   retryCount: number
-): TestCase {
+): RetryTestCase {
   return {
     fullName,
     module: { moduleId: join(process.cwd(), 'src/example.test.ts') },
     result: () => ({ state }),
     diagnostic: () => ({ retryCount }),
-  } as unknown as TestCase;
+  };
 }
 
 function startReporter(): { reporter: RetryReporter; close: () => void } {
@@ -27,7 +26,7 @@ function startReporter(): { reporter: RetryReporter; close: () => void } {
     onClose: (fn: () => void) => {
       close = fn;
     },
-  } as unknown as Vitest);
+  });
   return { reporter, close: () => close() };
 }
 

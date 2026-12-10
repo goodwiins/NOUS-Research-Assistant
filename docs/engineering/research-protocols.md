@@ -55,9 +55,10 @@ only when the trimmed question text changed, plus an amendment to the current
 draft bound to the newly saved blueprint. A brief save creates no protocol
 records when it has no research question, or when a newer save owns the brief
 (the stale case); in the stale case, a question or question version made before
-the stale check may remain. The approval rules above are unchanged: an
-independent, explicitly assigned supervisor who is not the author still
-approves the exact draft before a run can start.
+the stale check may remain. The sync hook itself refuses a blank question. The
+approval rules above are unchanged: an independent, explicitly assigned
+supervisor who is not the author still approves the exact draft before a run
+can start.
 
 ## Canonical content hashes
 

@@ -3,6 +3,15 @@ import { appendFileSync } from 'node:fs';
 import { relative } from 'node:path';
 import type { Reporter, TestCase, Vitest } from 'vitest/node';
 
+/** The parts of a Vitest test case this reporter reads. */
+export type RetryTestCase = Pick<TestCase, 'fullName'> & {
+  module: Pick<TestCase['module'], 'moduleId'>;
+  result(): { state: string };
+  diagnostic():
+    | Pick<NonNullable<ReturnType<TestCase['diagnostic']>>, 'retryCount'>
+    | undefined;
+};
+
 /**
  * CI-only reporter that flags tests which passed only after a retry
  * (`retry` in vitest.config.mts). Neither the default nor the junit reporter
@@ -14,14 +23,14 @@ import type { Reporter, TestCase, Vitest } from 'vitest/node';
 export default class RetryReporter implements Reporter {
   private readonly retried: string[] = [];
 
-  onInit(vitest: Vitest): void {
+  onInit(vitest: Pick<Vitest, 'onClose'>): void {
     // Vitest runs every reporter's end-of-run hooks in parallel, and the
     // default summary and the junit note print after an `onTestRunEnd`
     // write. Reporting on close keeps the count line last in the output.
     vitest.onClose(() => this.reportRetries());
   }
 
-  onTestCaseResult(testCase: TestCase): void {
+  onTestCaseResult(testCase: RetryTestCase): void {
     // A test that still failed after its retries is already reported as a
     // failure by Vitest; only retried passes are listed here.
     if (testCase.result().state !== 'passed') return;

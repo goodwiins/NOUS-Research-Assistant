@@ -231,6 +231,10 @@ export function useDailyBriefProtocolSync(
         typeof parameters.research_question === 'string'
           ? parameters.research_question.trim()
           : '';
+      // A brief needs a research question; never create a blank question.
+      if (!questionText) {
+        throw new Error('A brief needs a research question.');
+      }
       const snapshot = dailyBriefProtocolSnapshot(parameters);
       // A newer save (for example in another tab) owns the brief once the
       // project points at another blueprint. Each write below is preceded by

@@ -98,8 +98,12 @@ Verdicts:
   **Reconciliation contract:** the Query side is read-only (queries only,
   no Query mutations); every writer invalidates the Query keys — store
   mutations (`addDocument`/`removeDocument`/note CRUD) via
-  `src/lib/query-client.ts`'s registered client, agent tools via
-  `useChatStreaming` (/chat) and `agentChatStore` (global widget). The
+  `src/lib/query-client.ts`'s registered client, the project page's
+  upload-wizard linking (`handleUploadComplete` in
+  `app/(dashboard)/projects/[id]/page.tsx`, invalidates
+  `['project', id, 'documents']` once when at least one link succeeds) via
+  the same client, agent tools via `useChatStreaming` (/chat) and
+  `agentChatStore` (global widget). The
   store side refetches through its own actions (page effects +
   `projectDataVersion`). `currentProject`/`projects`/`bibliography` have no
   Query duplicate. New consumers of project documents/notes/drafts should
@@ -140,7 +144,11 @@ necessary, extend the contract here first.
 - **Blocking**: `pnpm --dir frontend lint:changed` (ESLint JSON +
   `scripts/ci/check_frontend_quality.mjs` against
   `frontend/quality-baseline.json` — no new errors in changed files, no
-  growth of the global error/warning totals) and
+  growth of the global error/warning totals, and no growth of the global
+  `@typescript-eslint/no-explicit-any`, `as unknown as` and
+  `eslint-disable` counts capped in its `rules` object; casts count only in
+  code, and `eslint-disable` or inline `/* eslint <rule>: ... */` config
+  comments count, never strings) and
   `pnpm --dir frontend quality:exclusions`
   (`scripts/ci/check_tsconfig_exclusions.py` — no new `tsconfig.json`
   production exclusion without an explicit, reviewed baseline update).

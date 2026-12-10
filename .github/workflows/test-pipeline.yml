@@ -535,7 +535,7 @@ jobs:
           mkdir -p test-results
           pytest backend/tests/ \
             -c backend/pytest.ini \
-            -m "unit or not (integration or e2e or slow)" \
+            -m "(unit or not (integration or e2e or slow)) and not requires_postgres" \
             --cov=backend/src \
             --cov-report=xml \
             --cov-report=json \
@@ -1117,8 +1117,9 @@ jobs:
       - name: Run ingestion recovery PostgreSQL tests
         if: matrix.shard == 1
         # Every PostgreSQL test outside backend/tests/integration runs here,
-        # once, on a real database: the Unit Tests job has none, so they skip
-        # there (or, marked integration, are deselected). The lane started with
+        # once, on a real database. This lane is the only job that runs them:
+        # the Unit Tests job has no database and deselects requires_postgres
+        # (GOO-808), and integration as well. The lane started with
         # ingestion recovery and the PDF-chat branch suites (GOO-436); GOO-702
         # made it pick up every *_postgres.py file under backend/tests/unit.
         # GOO-731 added the directories whose tests use the local-database

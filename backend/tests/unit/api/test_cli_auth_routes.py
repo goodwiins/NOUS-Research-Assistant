@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import replace
+from datetime import timedelta
 from unittest.mock import MagicMock
 from urllib.parse import parse_qs, urlsplit
 
@@ -87,6 +89,36 @@ def test_cli_auth_status_returns_pending_session(client: TestClient) -> None:
     body = response.json()
     assert body["status"] == "pending"
     assert body["session_id"] == started["session_id"]
+
+
+def test_cli_auth_status_never_returns_credential_from_expired_session(
+    client: TestClient,
+) -> None:
+    from src.api.auth.cli_auth import get_cli_auth_session_store
+
+    store = client.app.dependency_overrides[get_cli_auth_session_store]()
+    session = store.create_session()
+    approved = store.approve_session(
+        session.session_id,
+        verification_code=session.verification_code,
+        user_id="user-1",
+        credential_payload={"token": "sensitive-token"},
+    )
+    assert approved is not None
+    stale_store = MagicMock()
+    stale_store.get_session.return_value = replace(
+        approved, expires_at=approved.created_at - timedelta(seconds=1)
+    )
+    client.app.dependency_overrides[get_cli_auth_session_store] = lambda: stale_store
+
+    response = client.get(
+        f"/api/v1/cli-auth/status/{session.session_id}",
+        headers={"X-CLI-Poll-Token": session.poll_token},
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "expired"
+    assert "token" not in response.json()
+    assert "sensitive-token" not in response.text
 
 
 def test_cli_auth_status_rejects_missing_or_wrong_poll_token(

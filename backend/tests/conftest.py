@@ -755,8 +755,8 @@ except ImportError:
 # every selected test skips, so a CI lane that lost its database used to pass
 # with nothing run. Where a CI step provides PostgreSQL it sets
 # REQUIRE_POSTGRES_TESTS=1; there a skipped PostgreSQL test is reported as a
-# failure. The Unit Tests job has no database, does not set it, and keeps
-# skipping.
+# failure. The Unit Tests job has no database and does not set it; it
+# deselects requires_postgres tests (GOO-808), so they no longer skip there.
 #
 # A PostgreSQL test is one marked requires_postgres. Besides explicit marks,
 # _mark_postgres_tests (called from pytest_collection_modifyitems) adds the
