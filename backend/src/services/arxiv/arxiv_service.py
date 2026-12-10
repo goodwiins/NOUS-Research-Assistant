@@ -25,6 +25,7 @@ import httpx
 from defusedxml import ElementTree as ET
 from pypdf import PdfReader
 from pypdf.generic import NullObject
+from yarl import URL
 
 from src.models.document import DocumentType, ProcessingStatus
 from src.services.infrastructure.azure_openai_service import azure_openai_service
@@ -43,6 +44,10 @@ except ImportError:
 
 
 logger = logging.getLogger(__name__)
+_ARXIV_PAPER_ID = re.compile(
+    r"(?:\d{4}\.\d{4,5}|[a-z][a-z0-9-]*(?:\.[a-z]{2})?/\d{7})(?:v[1-9]\d*)?",
+    re.IGNORECASE,
+)
 
 # --- Query fielding ----------------------------------------------------------
 # Marks a query as already using arXiv search syntax: a field prefix (all:,
@@ -867,7 +872,7 @@ class ArXivIngestionService:
 
         Args:
             paper_id: arXiv paper ID
-            pdf_url: Direct PDF URL (if known)
+            pdf_url: Feed PDF URL (ignored; feed links are untrusted)
 
         Returns:
             PDF content as bytes
@@ -875,8 +880,11 @@ class ArXivIngestionService:
         if not self.session:
             raise IngestionError("Session not initialized. Use async context manager.")
 
-        if not pdf_url:
-            pdf_url = f"{self.ARXIV_PDF_BASE}/{paper_id}.pdf"
+        if not _ARXIV_PAPER_ID.fullmatch(paper_id):
+            raise IngestionError("Invalid arXiv paper ID")
+        # Build the destination from the validated identifier, never from the
+        # Atom href. A feed-controlled href could target an internal service.
+        pdf_url = f"{self.ARXIV_PDF_BASE}/{paper_id}"
 
         pdf_path = self._pdf_cache_path(paper_id)
 
@@ -891,33 +899,49 @@ class ArXivIngestionService:
         # cache hit above and the disk write below hold no slot.
         for attempt in range(self.MAX_RETRIES):
             try:
-                async with (
-                    _pdf_download_semaphore(),
-                    self.session.get(pdf_url) as response,
-                ):
-                    response.raise_for_status()
+                async with _pdf_download_semaphore():
+                    url = URL(pdf_url)
+                    for redirect_count in range(6):
+                        async with self.session.get(
+                            str(url), allow_redirects=False
+                        ) as response:
+                            if response.status in (301, 302, 303, 307, 308):
+                                location = response.headers.get("Location")
+                                if not location or redirect_count == 5:
+                                    raise IngestionError("Unsafe arXiv PDF redirect")
+                                url = url.join(URL(location))
+                                if (
+                                    url.scheme != "https"
+                                    or url.host != "arxiv.org"
+                                    or url.port != 443
+                                    or url.user is not None
+                                    or url.password is not None
+                                ):
+                                    raise IngestionError("Unsafe arXiv PDF redirect")
+                                continue
 
-                    # Bounded streaming read. A single .read(n) on a streamed
-                    # response returns only what has arrived so far, so the
-                    # cache used to get a truncated PDF; drain the stream and
-                    # bail the moment the running total passes the cap.
-                    chunks: List[bytes] = []
-                    downloaded = 0
-                    async for chunk in response.content.iter_chunked(64 * 1024):
-                        downloaded += len(chunk)
-                        if downloaded > _MAX_PDF_BYTES:
-                            raise IngestionError(
-                                f"PDF for {paper_id} exceeds "
-                                f"{_MAX_PDF_BYTES} bytes; refusing to buffer it."
-                            )
-                        chunks.append(chunk)
-                    content = b"".join(chunks)
+                            response.raise_for_status()
 
-                    async with aiofiles.open(pdf_path, "wb") as f:
-                        await f.write(content)
+                            # A streamed .read(n) may return partial data;
+                            # drain chunks while enforcing the size cap.
+                            chunks: List[bytes] = []
+                            downloaded = 0
+                            async for chunk in response.content.iter_chunked(64 * 1024):
+                                downloaded += len(chunk)
+                                if downloaded > _MAX_PDF_BYTES:
+                                    raise IngestionError(
+                                        f"PDF for {paper_id} exceeds "
+                                        f"{_MAX_PDF_BYTES} bytes; refusing to buffer it."
+                                    )
+                                chunks.append(chunk)
+                            content = b"".join(chunks)
+                            break
 
-                    logger.info(f"Downloaded PDF: {paper_id}")
-                    return content
+                async with aiofiles.open(pdf_path, "wb") as f:
+                    await f.write(content)
+
+                logger.info(f"Downloaded PDF: {paper_id}")
+                return content
 
             except IngestionError:
                 # Oversized/malformed is not transient — don't burn retries.

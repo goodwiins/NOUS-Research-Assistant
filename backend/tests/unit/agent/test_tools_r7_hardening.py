@@ -167,6 +167,7 @@ def _streaming_service(tmp_path: Path, chunks: List[bytes]) -> Any:
 
     class _Response:
         content = _Content()
+        status = 200
 
         def raise_for_status(self) -> None:
             return None
