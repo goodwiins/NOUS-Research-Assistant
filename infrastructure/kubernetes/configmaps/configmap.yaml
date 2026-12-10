@@ -58,6 +58,30 @@ data:
         limit_req_zone $binary_remote_addr zone=api:10m rate=10r/s;
         limit_req_zone $binary_remote_addr zone=upload:10m rate=2r/s;
 
+        # Access logs record the request path only. The default "combined"
+        # format logs $request (path plus query string), $remote_user and
+        # $http_referer, so a credential sent in a URL by an older client would
+        # be written to every log sink. Forwarding is unaffected: proxy_pass
+        # still sends the full URI and all headers upstream. Never log $request,
+        # $request_uri, $args, $query_string, $http_referer, $remote_user or
+        # credential headers (Authorization, Cookie, X-CLI-Poll-Token) here.
+        map $request_uri $log_request_path {
+            default                "-";
+            "~^(?<log_path>[^?]*)"  $log_path;
+        }
+
+        log_format path_only escape=default
+            '$remote_addr - [$time_local] "$request_method $log_request_path $server_protocol" '
+            '$status $body_bytes_sent rt=$request_time '
+            'xff="$http_x_forwarded_for" ua="$http_user_agent" '
+            'upstream=$upstream_addr ust=$upstream_status '
+            'uct=$upstream_connect_time urt=$upstream_response_time '
+            'req_id=$request_id';
+
+        # Set at http scope so every server and location inherits it;
+        # /health keeps its own access_log off.
+        access_log /var/log/nginx/access.log path_only;
+
         server {
             listen 80;
             server_name _;
