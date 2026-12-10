@@ -31284,6 +31284,13 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            /** @description Document exceeds integrity analysis input limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -31295,6 +31302,13 @@ export interface operations {
             };
             /** @description Rate limit exceeded */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Integrity analysis is at capacity or timed out */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

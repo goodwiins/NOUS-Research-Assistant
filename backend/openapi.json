@@ -43450,6 +43450,9 @@
             },
             "description": "Successful Response"
           },
+          "413": {
+            "description": "Document exceeds integrity analysis input limit"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -43462,6 +43465,9 @@
           },
           "429": {
             "description": "Rate limit exceeded"
+          },
+          "503": {
+            "description": "Integrity analysis is at capacity or timed out"
           }
         },
         "security": [

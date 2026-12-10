@@ -16,7 +16,12 @@ from src.models.document import Document
 from src.models.integrity_score import IntegrityScore
 from src.models.organization import Organization
 from src.models.user import User
-from src.services.documents.integrity_detection_service import IntegrityDetectionService
+from src.services.documents.integrity_detection_service import (
+    IntegrityCapacityError,
+    IntegrityDetectionService,
+    IntegrityInputTooLargeError,
+    IntegrityTimeBudgetError,
+)
 from src.shared.scispace_schemas import IntegrityScoreResponse, IntegritySegmentScore
 
 logger = get_logger()
@@ -72,7 +77,11 @@ def build_integrity_upsert_stmt(document_id: UUID, result: dict, analyzed_at: da
 @router.post(
     "/{document_id}/integrity-check",
     status_code=status.HTTP_202_ACCEPTED,
-    responses={429: {"description": "Rate limit exceeded"}},
+    responses={
+        413: {"description": "Document exceeds integrity analysis input limit"},
+        429: {"description": "Rate limit exceeded"},
+        503: {"description": "Integrity analysis is at capacity or timed out"},
+    },
 )
 async def trigger_integrity_check(
     document_id: UUID,
@@ -86,24 +95,23 @@ async def trigger_integrity_check(
     the resulting integrity score. Returns 202 Accepted since analysis may
     take time for large documents.
     """
-    _allowed, _retry_after = await _integrity_rate_limiter.check_rate_limit(
-        str(current_user.id), prefix="integrity_check"
-    )
-    if not _allowed:
+    rate_key = str(current_user.id)
+    organization_id = organization.id
+    if not await _integrity_rate_limiter.is_allowed(rate_key, prefix="integrity_check"):
+        _, retry_after = await _integrity_rate_limiter.check_rate_limit(
+            rate_key, prefix="integrity_check"
+        )
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=f"Rate limit exceeded. Retry after {_retry_after}s.",
+            detail=f"Rate limit exceeded. Retry after {max(1, retry_after)}s.",
         )
-    await _integrity_rate_limiter.record_attempt(
-        str(current_user.id), prefix="integrity_check"
-    )
 
     # Verify document exists and belongs to current user's organization
     doc_result = await db.execute(
         select(Document).where(
             and_(
                 Document.id == document_id,
-                Document.organization_id == organization.id,
+                Document.organization_id == organization_id,
                 Document.is_deleted == False,
             )
         )
@@ -124,8 +132,27 @@ async def trigger_integrity_check(
             detail="Document has no analyzable text content",
         )
 
+    # Release the read transaction before model loading and inference; the
+    # document's text has already been copied from the ORM object.
+    await db.rollback()
+
     try:
         result = await _service.analyze(text)
+    except IntegrityInputTooLargeError:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="Document exceeds integrity analysis input limit",
+        )
+    except IntegrityCapacityError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Integrity analysis is at capacity. Try again later.",
+        )
+    except IntegrityTimeBudgetError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Integrity analysis exceeded its time limit.",
+        )
     except Exception as exc:
         logger.error(
             "integrity_analysis_failed",
@@ -138,6 +165,26 @@ async def trigger_integrity_check(
         )
 
     analyzed_at = datetime.now(timezone.utc)
+
+    # Inference runs outside a DB transaction. Lock and recheck the document
+    # before writing so deletion or organization changes during inference
+    # revoke the pending score write as well.
+    live_document = await db.execute(
+        select(Document.id)
+        .where(
+            and_(
+                Document.id == document_id,
+                Document.organization_id == organization_id,
+                Document.is_deleted == False,
+            )
+        )
+        .with_for_update()
+    )
+    if live_document.scalar_one_or_none() is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
 
     # Upsert on the (document_id, method) unique constraint in one statement.
     # A prior select-then-update/insert raced under concurrent requests for
