@@ -158,6 +158,75 @@ async def test_orgless_user_cache_scope_falls_back_to_user_id(
     assert cache_set.await_args.kwargs["organization_id"] == "user:user-1"
 
 
+@pytest.mark.asyncio
+async def test_semantic_scope_binds_user_prompt_and_complete_history() -> None:
+    async def scope_for(
+        user_id: str,
+        first_message: str,
+        system_prompt: str,
+        last_question: str = "current question",
+    ) -> tuple[str, str]:
+        user = Mock(id=user_id, organization_id="org-1")
+        messages = [
+            ChatMessage(role="user", content=first_message),
+            ChatMessage(role="assistant", content="shared reply 1"),
+            ChatMessage(role="user", content="shared follow-up"),
+            ChatMessage(role="assistant", content="shared reply 2"),
+            ChatMessage(role="user", content=last_question),
+        ]
+        with (
+            patch.object(
+                chat_module.azure_openai_service,
+                "is_chat_available",
+                return_value=True,
+            ),
+            patch.object(
+                chat_module.azure_openai_service,
+                "chat_completion",
+                new=AsyncMock(return_value={"content": "answer"}),
+            ),
+            patch.object(
+                chat_module.llm_response_cache,
+                "get",
+                new=AsyncMock(return_value=None),
+            ) as cache_get,
+            patch.object(
+                chat_module.llm_response_cache,
+                "set",
+                new=AsyncMock(),
+            ) as cache_set,
+        ):
+            await chat_module.chat_completions(
+                ChatCompletionRequest(
+                    messages=messages, use_rag=False, system_prompt=system_prompt
+                ),
+                BackgroundTasks(),
+                current_user=user,
+            )
+        get_kwargs = cache_get.await_args.kwargs
+        set_kwargs = cache_set.await_args.kwargs
+        assert get_kwargs["semantic_scope"] == set_kwargs["semantic_scope"]
+        return get_kwargs["semantic_scope"], get_kwargs["query"]
+
+    base_scope, base_query = await scope_for(
+        "user-1", "x" * 100 + "private A", "prompt A"
+    )
+    similar_scope, similar_query = await scope_for(
+        "user-1", "x" * 100 + "private A", "prompt A", "similar question"
+    )
+    assert similar_scope == base_scope
+    assert similar_query != base_query
+    assert (await scope_for("user-2", "x" * 100 + "private A", "prompt A"))[
+        0
+    ] != base_scope
+    assert (await scope_for("user-1", "x" * 100 + "private B", "prompt A"))[
+        0
+    ] != base_scope
+    assert (await scope_for("user-1", "x" * 100 + "private A", "prompt B"))[
+        0
+    ] != base_scope
+
+
 # Old behavior (pre-B6), documented rather than unit-tested: the inline
 # expression "|".join(sorted([c.document_id for c in contexts])) over raw
 # Optional ids raised TypeError as soon as any document_id was None.
