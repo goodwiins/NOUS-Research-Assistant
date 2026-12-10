@@ -887,17 +887,17 @@ async def _extract_keyphrases_from_text(text: str) -> List[str]:
     # Count word frequencies
     word_freq = Counter(words)
 
-    # Extract common bigrams and trigrams
-    words_text = " ".join(words)
-    bigrams = []
-    for i in range(len(words) - 1):
-        bigram = f"{words[i]} {words[i+1]}"
-        if words_text.count(bigram) > 1:  # Appears at least twice
-            bigrams.append(bigram)
+    # Count adjacent phrases once, rather than scanning the full text for
+    # every word pair on the API event loop.
+    bigram_freq = Counter(zip(words, words[1:]))
 
     # Get top words and phrases
     top_words = [w for w, c in word_freq.most_common(10)]
-    top_phrases = list(set(bigrams))[:5]
+    top_phrases = [
+        f"{first} {second}"
+        for (first, second), count in bigram_freq.items()
+        if count > 1
+    ][:5]
 
     # Combine and return
     keyphrases = top_words + top_phrases

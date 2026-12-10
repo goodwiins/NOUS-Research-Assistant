@@ -250,3 +250,16 @@ async def test_pdf_timeout_returns_promptly_without_releasing_running_worker(
         release.set()
         assert await asyncio.to_thread(lambda: mod._pdf_slots.acquire(timeout=3))
         mod._pdf_slots.release()
+
+
+async def test_keyphrase_count_stays_linear_for_bounded_pdf_text() -> None:
+    # This text fits the PDF character budget. The old implementation rescanned
+    # its entire joined text once per bigram on the shared API event loop.
+    text = "alpha beta gamma delta " * 7_500
+    started = time.perf_counter()
+
+    keyphrases = await mod._extract_keyphrases_from_text(text)
+
+    assert "alpha beta" in keyphrases
+    assert "beta gamma" in keyphrases
+    assert time.perf_counter() - started < 2.0
