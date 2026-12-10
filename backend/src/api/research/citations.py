@@ -32,6 +32,7 @@ from src.models import (
     User,
     Workspace,
 )
+from src.models.user import UserRole
 from src.services.research.bibliography_service import BibliographyService
 from src.services.research.citation_extraction_service import CitationExtractionService
 from src.services.research_engine.project_access import ResearchAction, resolve_project
@@ -86,6 +87,27 @@ def _document_access_clause(current_user: User):
         Document.is_deleted.is_(False),
         Document.organization_id == current_user.organization_id,
     )
+
+
+async def _require_document_citation_write(
+    document_id: UUID, current_user: User, db: AsyncSession
+) -> None:
+    """Only the uploader or an admin may attach persisted citation data."""
+    result = await db.execute(
+        select(Document).where(
+            Document.id == document_id,
+            _document_access_clause(current_user),
+        )
+    )
+    document = result.scalar_one_or_none()
+    if document is None or (
+        document.uploaded_by_user_id != current_user.id
+        and not current_user.has_permission(UserRole.ADMIN)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found or not accessible",
+        )
 
 
 def _message_is_accessible(message: object, current_user: User) -> bool:
@@ -198,19 +220,11 @@ async def create_citation(
         Created citation
     """
     try:
-        # Verify the caller can read the referenced document (org + not deleted)
+        # Persisted citation data may only be attached by the uploader or admin.
         if citation_data.document_id:
-            doc_check = await db.execute(
-                select(Document.id).where(
-                    Document.id == citation_data.document_id,
-                    _document_access_clause(current_user),
-                )
+            await _require_document_citation_write(
+                citation_data.document_id, current_user, db
             )
-            if doc_check.scalar_one_or_none() is None:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Document not found or not accessible",
-                )
 
         # Verify the referenced message belongs to the user (same ownership
         # chain _message_is_accessible walks: thread → conversation → workspace)
@@ -510,22 +524,11 @@ async def extract_citation(
         extraction_service = CitationExtractionService(db)
 
         if resolved_document_id:
-            # Tenant scope: verify the caller can read the client-supplied
-            # document_id (the shared org + not-deleted read boundary) before
-            # the extraction service reads its metadata / PDF. Without this,
-            # another org's document title / DOI / arXiv id (and PDF contents)
-            # leak. 404 (not 403) so document ids can't be probed for existence.
-            doc_check = await db.execute(
-                select(Document.id).where(
-                    Document.id == resolved_document_id,
-                    _document_access_clause(current_user),
-                )
+            # This endpoint persists the result, so authorize the write before
+            # reading metadata / PDF through the extraction service.
+            await _require_document_citation_write(
+                resolved_document_id, current_user, db
             )
-            if doc_check.scalar_one_or_none() is None:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Document not found or not accessible",
-                )
 
             citation_data, source = await extraction_service.extract_for_document(
                 document_id=resolved_document_id,
@@ -544,6 +547,14 @@ async def extract_citation(
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Could not extract citation metadata from any source",
+            )
+
+        # A hybrid extractor can supply a document_id even when the request
+        # did not. Check every distinct associated ID before persistence.
+        extracted_document_id = citation_data.document_id
+        if extracted_document_id and extracted_document_id != resolved_document_id:
+            await _require_document_citation_write(
+                extracted_document_id, current_user, db
             )
 
         # Create citation in database
