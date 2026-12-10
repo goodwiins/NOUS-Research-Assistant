@@ -67,6 +67,7 @@ from src.models.graph import (
     EntityType,
     RelationshipType,
 )
+from src.models.user import UserRole
 from src.services.knowledge_graph.knowledge_graph_service import (
     GraphExtractor,
     KnowledgeGraphService,
@@ -558,7 +559,13 @@ def _api_extract(monkeypatch: pytest.MonkeyPatch, kg: MagicMock) -> None:
         api, "_map_processing_entity_type_to_graph", lambda t: EntityType.CONCEPT
     )
     monkeypatch.setattr(api, "knowledge_graph_service", kg)
-    caller = SimpleNamespace(id="u1", organization_id="org-A")
+    caller = SimpleNamespace(
+        id="u1",
+        organization_id="org-A",
+        is_active=True,
+        is_deleted=False,
+        role=UserRole.ADMIN,
+    )
     api.extract_entities_from_document(
         document_id="doc-A", current_user=cast(Any, caller), db=db
     )
@@ -623,6 +630,8 @@ def _run_llm_job(
     doc_id = str(uuid.uuid4())
     job = MagicMock()
     job.status = JobStatus.PENDING
+    job.organization_id = "org-A"
+    job.created_by_user_id = "u1"
     job.parameters = {"document_id": doc_id}
     captured: Dict[str, Any] = {"doc_id": doc_id}
     job.complete_job.side_effect = lambda result: captured.update(result=result)
@@ -632,6 +641,7 @@ def _run_llm_job(
     db = MagicMock()
     db.query.return_value.filter.return_value.first.side_effect = [job, document]
     monkeypatch.setattr(pt, "SessionLocal", lambda: db)
+    monkeypatch.setattr(pt, "_job_editable_graph_document_ids", lambda _db, _job: None)
 
     extraction = SimpleNamespace(
         entities=[

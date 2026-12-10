@@ -70,7 +70,11 @@ def test_document_authority_excludes_coworker_and_deleted_memberships() -> None:
     member = cast(
         User,
         SimpleNamespace(
-            id="user", organization_id="org", is_active=True, role=UserRole.USER
+            id="user",
+            organization_id="org",
+            is_active=True,
+            is_deleted=False,
+            role=UserRole.USER,
         ),
     )
 
@@ -85,11 +89,27 @@ def test_document_authority_excludes_coworker_and_deleted_memberships() -> None:
     foreign_member = cast(
         User,
         SimpleNamespace(
-            id="user", organization_id="other-org", is_active=True, role=UserRole.USER
+            id="user",
+            organization_id="other-org",
+            is_active=True,
+            is_deleted=False,
+            role=UserRole.USER,
         ),
     )
     with pytest.raises(GraphMutationPermissionError):
         editable_graph_document_ids(db, foreign_member, "org")
+    deleted_member = cast(
+        User,
+        SimpleNamespace(
+            id="user",
+            organization_id="org",
+            is_active=True,
+            is_deleted=True,
+            role=UserRole.USER,
+        ),
+    )
+    with pytest.raises(GraphMutationPermissionError):
+        editable_graph_document_ids(db, deleted_member, "org")
 
 
 def test_admin_can_edit_org_graph_without_document_membership() -> None:
@@ -97,7 +117,11 @@ def test_admin_can_edit_org_graph_without_document_membership() -> None:
     admin = cast(
         User,
         SimpleNamespace(
-            id="admin", organization_id="org", is_active=True, role=UserRole.ADMIN
+            id="admin",
+            organization_id="org",
+            is_active=True,
+            is_deleted=False,
+            role=UserRole.ADMIN,
         ),
     )
     assert editable_graph_document_ids(db, admin, "org") is None
@@ -129,7 +153,13 @@ def test_update_and_delete_require_all_shared_node_documents(
         assert "size(coalesce(e.document_ids" in query
         assert params["editable_document_ids"] == ["owned"]
     assert "SET e.name = $name" in session.run.call_args_list[0].args[0]
-    assert "DETACH DELETE e" in session.run.call_args_list[1].args[0]
+    delete_query = session.run.call_args_list[1].args[0]
+    assert "DETACH DELETE e" in delete_query
+    assert "NOT EXISTS {" in delete_query
+    assert "MATCH (e)-[incident]-(other)" in delete_query
+    assert "incident.source_document_id IN $editable_document_ids" in delete_query
+    assert "all(doc_id IN coalesce(other.document_ids" in delete_query
+    assert "other.organization_id <> $organization_id" in delete_query
 
 
 def test_empty_update_cannot_return_an_unauthorized_entity(

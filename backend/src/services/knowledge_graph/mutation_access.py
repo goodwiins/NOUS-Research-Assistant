@@ -24,6 +24,7 @@ def editable_graph_document_ids(
     if (
         user is None
         or not user.is_active
+        or user.is_deleted is True
         or user.organization_id is None
         or str(user.organization_id) != str(organization_id)
     ):

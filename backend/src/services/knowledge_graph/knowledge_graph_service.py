@@ -1129,6 +1129,8 @@ class KnowledgeGraphService:
         editable_document_ids: Optional[List[str]] = None,
     ) -> bool:
         """Delete a scoped entity only if all its documents are editable."""
+        if editable_document_ids is not None and not organization_id:
+            raise GraphMutationPermissionError("Graph mutation is not permitted")
         try:
             with self.get_session() as session:
                 params: Dict[str, Any] = {"entity_id": entity_id}
@@ -1138,6 +1140,20 @@ class KnowledgeGraphService:
                 if editable_document_ids is not None:
                     params["editable_document_ids"] = editable_document_ids
                     scope += f" AND {_editable_entity_predicate('e')}"
+                    # DETACH DELETE destroys every incident edge. A shared
+                    # node can have an edge asserted by a different document
+                    # even when all of the node's own members are editable.
+                    # Check each edge and its opposite endpoint in the same
+                    # Neo4j write query, so a concurrent link cannot bypass a
+                    # route/worker preflight.
+                    scope += f""" AND NOT EXISTS {{
+                        MATCH (e)-[incident]-(other)
+                        WHERE incident.source_document_id IS NULL
+                           OR NOT (incident.source_document_id IN $editable_document_ids)
+                           OR other.organization_id IS NULL
+                           OR other.organization_id <> $organization_id
+                           OR NOT {_editable_entity_predicate('other')}
+                    }}"""
                 where = f"\n                    WHERE {scope}" if scope else ""
                 query = f"""
                     MATCH (e:Entity {{id: $entity_id}}){where}

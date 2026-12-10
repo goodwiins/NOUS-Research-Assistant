@@ -1698,11 +1698,11 @@ def kg_merge_entities_job(self, job_id: str):
         # at enqueue, but the KG service itself is only tenant-safe when the org
         # is passed through.
         job_org_id = str(job.organization_id) if job.organization_id else None
-        _job_editable_graph_document_ids(db, job)
 
         skipped = _skip_if_terminal_under_lock(db, job, job_id)
         if skipped is not None:
             return skipped
+        _job_editable_graph_document_ids(db, job)
         job.start_job(worker_id=self.request.id, celery_task_id=self.request.id)
         db.commit()
 

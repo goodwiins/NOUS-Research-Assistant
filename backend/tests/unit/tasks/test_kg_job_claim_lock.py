@@ -25,6 +25,11 @@ pytestmark = pytest.mark.unit
 _TERMINAL = [JobStatus.FAILED, JobStatus.CANCELLED, JobStatus.COMPLETED]
 
 
+@pytest.fixture(autouse=True)
+def _authorized_synthetic_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pt, "_job_editable_graph_document_ids", lambda _db, _job: None)
+
+
 def _job(status: JobStatus) -> MagicMock:
     job = MagicMock()
     job.status = status
