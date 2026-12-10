@@ -1188,6 +1188,20 @@ async def _resolve_and_bind_project(
     if project_id is None:
         return None
 
+    # Stored links can outlive the creator's access or predate workspace
+    # validation. Recheck the acting user's project access before any caller
+    # scopes RAG or injects project memories from this resolved id.
+    from fastapi import HTTPException
+
+    from src.services.research_engine.project_access import resolve_project
+
+    try:
+        await resolve_project(db, _UUID(project_id), current_user.id)
+    except HTTPException:
+        page_context["project_id"] = None
+        page_context["project_name"] = None
+        return None
+
     page_context["project_id"] = project_id
     if project_name and not page_context.get("project_name"):
         page_context["project_name"] = project_name

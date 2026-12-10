@@ -171,7 +171,12 @@ async def create_thread(
     if data.project_id:
         from sqlalchemy import and_
 
-        from src.models import Collection, ProjectThreadLinkType, Workspace
+        from src.models import (
+            Collection,
+            Conversation,
+            ProjectThreadLinkType,
+            Workspace,
+        )
         from src.services.research.project_thread_service import (
             attach_thread_to_project,
         )
@@ -192,6 +197,18 @@ async def create_thread(
         project = project_result.scalar_one_or_none()
 
         if project:
+            conversation_workspace_id = (
+                await db.execute(
+                    select(Conversation.workspace_id).where(
+                        Conversation.id == thread.conversation_id
+                    )
+                )
+            ).scalar_one()
+            if project.workspace_id != conversation_workspace_id:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Thread and project must be in the same workspace",
+                )
             await attach_thread_to_project(
                 db,
                 thread,
