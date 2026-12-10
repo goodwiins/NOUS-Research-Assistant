@@ -170,7 +170,9 @@ async def _run_luna(
         patch.object(
             streaming_mod,
             "AsyncSessionLocal",
-            return_value=SimpleNamespace(close=AsyncMock(), rollback=AsyncMock()),
+            return_value=SimpleNamespace(
+                close=AsyncMock(), commit=AsyncMock(), rollback=AsyncMock()
+            ),
         ),
         patch.object(
             streaming_mod,
@@ -480,7 +482,9 @@ async def _run_graph_route(
         patch.object(
             streaming_mod,
             "AsyncSessionLocal",
-            return_value=SimpleNamespace(close=AsyncMock(), rollback=AsyncMock()),
+            return_value=SimpleNamespace(
+                close=AsyncMock(), commit=AsyncMock(), rollback=AsyncMock()
+            ),
         ),
         patch.object(
             streaming_mod,

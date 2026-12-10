@@ -66,6 +66,8 @@ async def _run_stream(
     request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
     body = make_stream_request(thread_id=VICTIM_THREAD_ID, use_rag=False)
     current_user = Mock(id="user-1", organization_id="org-1")
+    fake_db = AsyncMock()
+    fake_db.scalar.return_value = 0  # no deleted rows in this scope fixture
 
     async def start_stream(thread_id: str, *, run_id: str | None = None) -> str:
         started_streams.append(thread_id)
@@ -86,7 +88,7 @@ async def _run_stream(
         ),
         patch(
             "src.api.agent.streaming.AsyncSessionLocal",
-            return_value=AsyncMock(),
+            return_value=fake_db,
         ),
         patch(
             "src.api.agent.streaming._resolve_thread",

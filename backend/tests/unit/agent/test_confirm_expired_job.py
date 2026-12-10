@@ -51,6 +51,7 @@ def client(user: Mock) -> Iterator[TestClient]:
 
     db = AsyncMock()
     db.rollback = AsyncMock()
+    db.scalar.return_value = 0  # the payload tests have no deleted history
 
     app = FastAPI()
     app.include_router(execute_mod.router)
