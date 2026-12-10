@@ -105,6 +105,17 @@ def test_evaluation_rejects_excessive_result_text() -> None:
     assert response.status_code == 422
 
 
+def test_evaluation_text_budget_includes_search_query() -> None:
+    body = _body()
+    body["search_query"]["query"] = "q" * 1000
+    body["search_response"]["query"] = "r" * 99_001
+
+    with _client() as client:
+        response = client.post("/api/v1/search-quality/evaluate", json=body)
+
+    assert response.status_code == 422
+
+
 def test_evaluation_rejects_oversized_streamed_body_before_validation() -> None:
     body = _body()
     body["padding"] = "x" * search_quality._MAX_EVALUATION_BODY_BYTES
