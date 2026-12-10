@@ -3,11 +3,12 @@
 import io
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from src.models.document import DocumentType
+from src.models.document import Document, DocumentType
 from src.services.documents.file_service import FileService, FileValidationError
 from src.services.documents.text_ingestion_budget import (
     MAX_TEXT_INGESTION_BYTES,
@@ -22,15 +23,20 @@ from src.services.processing.processing_service import ProcessingPipeline
 pytestmark = pytest.mark.unit
 
 
-def _document(path: Path, *, reported_size: int | None = None) -> SimpleNamespace:
-    return SimpleNamespace(
-        id="text-document",
-        filename=path.name,
-        file_path=str(path),
-        file_size_bytes=path.stat().st_size if reported_size is None else reported_size,
-        storage_backend="local",
-        storage_path=None,
-        document_type=DocumentType.TEXT,
+def _document(path: Path, *, reported_size: int | None = None) -> Document:
+    return cast(
+        Document,
+        SimpleNamespace(
+            id="text-document",
+            filename=path.name,
+            file_path=str(path),
+            file_size_bytes=(
+                path.stat().st_size if reported_size is None else reported_size
+            ),
+            storage_backend="local",
+            storage_path=None,
+            document_type=DocumentType.TEXT,
+        ),
     )
 
 
@@ -47,7 +53,10 @@ def _validate_text_upload(
         return_value=sniffed,
     ):
         return FileService.validate_file(
-            FileService.__new__(FileService), upload, None, organization
+            FileService.__new__(FileService),
+            cast(Any, upload),
+            cast(Any, None),
+            cast(Any, organization),
         )
 
 
@@ -100,10 +109,13 @@ async def test_legacy_oversize_remote_text_is_rejected_before_download(
 
     download = Mock(side_effect=AssertionError("remote download must not start"))
     monkeypatch.setattr(storage_utils, "local_file_for_document", download)
-    document = SimpleNamespace(
-        id="old-document",
-        document_type=DocumentType.TEXT,
-        file_size_bytes=MAX_TEXT_INGESTION_BYTES + 1,
+    document = cast(
+        Document,
+        SimpleNamespace(
+            id="old-document",
+            document_type=DocumentType.TEXT,
+            file_size_bytes=MAX_TEXT_INGESTION_BYTES + 1,
+        ),
     )
 
     with pytest.raises(TextIngestionLimitExceeded, match="size limit"):
@@ -120,10 +132,13 @@ def test_file_service_rejects_legacy_remote_text_before_download(
 
     download = Mock(side_effect=AssertionError("remote download must not start"))
     monkeypatch.setattr(storage_utils, "local_file_for_document", download)
-    document = SimpleNamespace(
-        id="old-document",
-        document_type=DocumentType.TEXT,
-        file_size_bytes=MAX_TEXT_INGESTION_BYTES + 1,
+    document = cast(
+        Document,
+        SimpleNamespace(
+            id="old-document",
+            document_type=DocumentType.TEXT,
+            file_size_bytes=MAX_TEXT_INGESTION_BYTES + 1,
+        ),
     )
 
     with pytest.raises(TextIngestionLimitExceeded, match="size limit"):
@@ -186,14 +201,17 @@ async def test_dense_text_rejected_before_summary_and_quality(
     path = tmp_path / "dense.txt"
     path.write_bytes(payload)
     pipeline = ProcessingPipeline.__new__(ProcessingPipeline)
-    pipeline._generate_text_summary = AsyncMock()
-    pipeline._assess_text_quality = Mock()
+    with (
+        patch.object(
+            pipeline, "_generate_text_summary", new_callable=AsyncMock
+        ) as summary,
+        patch.object(pipeline, "_assess_text_quality", new_callable=Mock) as quality,
+    ):
+        with pytest.raises(TextIngestionLimitExceeded, match=limit_name):
+            await pipeline.process_text_extraction(_document(path))
 
-    with pytest.raises(TextIngestionLimitExceeded, match=limit_name):
-        await pipeline.process_text_extraction(_document(path))
-
-    pipeline._generate_text_summary.assert_not_awaited()
-    pipeline._assess_text_quality.assert_not_called()
+        summary.assert_not_awaited()
+        quality.assert_not_called()
 
 
 @pytest.mark.asyncio
