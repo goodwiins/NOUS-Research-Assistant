@@ -5414,12 +5414,15 @@ async def _tool_execute_code(
     if not code:
         return {"error": "No code provided"}
 
-    # Audit R7-L10: the sandbox is keyed by thread_id and is stateful, so an
-    # empty key would put every context-less call into one shared box. The
-    # wrapper's guard is unreachable — _nodes_tools calls execute_tool direct.
+    # The wrapper's guard is unreachable — _nodes_tools calls execute_tool direct.
     if not thread_id:
         return {"error": "Code execution requires a conversation thread."}
 
+    from src.services.agent.code_sandbox_access import (
+        SandboxAccessDenied,
+        SandboxScope,
+        run_sandbox_operation,
+    )
     from src.services.agent.tool_deadline import tool_call_deadline
     from src.services.sandbox.e2b_sandbox_manager import (
         AGENT_CELL_HEADROOM_SECONDS,
@@ -5431,6 +5434,16 @@ async def _tool_execute_code(
 
     if not manager.is_available:
         return {"error": "Code execution is not available. E2B_API_KEY not configured."}
+
+    scope = SandboxScope(
+        organization_id=(
+            str(current_user.organization_id)
+            if current_user.organization_id is not None
+            else None
+        ),
+        user_id=str(current_user.id),
+        thread_id=thread_id,
+    )
 
     # IN-2: package install and the cell share one budget below the agent's
     # SLOW tool limit, so the sandbox interrupts an over-long cell itself and
@@ -5477,9 +5490,16 @@ async def _tool_execute_code(
     # Install extra packages if requested
     install_warning: Optional[str] = None
     if packages:
-        install_result = await manager.install_packages(
-            thread_id, packages, timeout=budget_left()
-        )
+        try:
+            install_result = await run_sandbox_operation(
+                scope,
+                lambda: manager.install_packages(
+                    scope.key, packages, timeout=budget_left()
+                ),
+                manager=manager,
+            )
+        except SandboxAccessDenied:
+            return {"error": "Code execution access revoked"}
         if install_result.error == "timeout" or deadline - loop.time() < 1:
             # The install used the budget. Running the cell on the manager's
             # 1 s minimum would burn an execution and report the install's
@@ -5507,9 +5527,19 @@ async def _tool_execute_code(
             if install_result.stderr:
                 install_warning += f" {install_result.stderr}"
 
-    result = await manager.execute(
-        thread_id=thread_id, code=code, language=language, timeout=budget_left()
-    )
+    try:
+        result = await run_sandbox_operation(
+            scope,
+            lambda: manager.execute(
+                thread_id=scope.key,
+                code=code,
+                language=language,
+                timeout=budget_left(),
+            ),
+            manager=manager,
+        )
+    except SandboxAccessDenied:
+        return {"error": "Code execution access revoked"}
 
     response: Dict[str, Any] = {
         "status": "success" if result.exit_code == 0 else "error",
