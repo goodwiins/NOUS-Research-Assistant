@@ -66,6 +66,9 @@ docker-compose -f docker-compose.monitoring.yml logs -f
 
 ### Accessing Services
 
+Grafana and Jaeger bind to the local host only. For remote access, use an
+authenticated tunnel to the host instead of publishing their ports.
+
 - **Grafana**: http://localhost:3001
   - Username: Value from `GRAFANA_ADMIN_USER` (default: admin)
   - Password: Value from `GRAFANA_ADMIN_PASSWORD`

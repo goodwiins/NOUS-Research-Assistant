@@ -42068,24 +42068,6 @@
             }
           },
           {
-            "description": "Deprecated: send the X-CLI-Poll-Token header instead.",
-            "in": "query",
-            "name": "poll_token",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Deprecated: send the X-CLI-Poll-Token header instead.",
-              "title": "Poll Token"
-            }
-          },
-          {
             "in": "header",
             "name": "X-CLI-Poll-Token",
             "required": false,

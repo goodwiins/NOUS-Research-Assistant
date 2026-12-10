@@ -30511,10 +30511,7 @@ export interface operations {
     };
     get_cli_auth_status_api_v1_cli_auth_status__session_id__get: {
         parameters: {
-            query?: {
-                /** @description Deprecated: send the X-CLI-Poll-Token header instead. */
-                poll_token?: string | null;
-            };
+            query?: never;
             header?: {
                 "X-CLI-Poll-Token"?: string | null;
             };

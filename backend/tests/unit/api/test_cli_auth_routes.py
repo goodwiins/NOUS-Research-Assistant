@@ -135,20 +135,16 @@ def test_cli_auth_status_rejects_missing_or_wrong_poll_token(
         assert rejected.headers["cache-control"] == "no-store"
 
 
-def test_cli_auth_status_legacy_query_token_warns_without_logging_secret(
-    client: TestClient, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_cli_auth_status_rejects_legacy_query_token(client: TestClient) -> None:
     started = client.post("/api/v1/cli-auth/start").json()
 
-    with caplog.at_level(logging.WARNING, logger="src.api.auth.cli_auth"):
-        response = client.get(
-            f"/api/v1/cli-auth/status/{started['session_id']}",
-            params={"poll_token": started["poll_token"]},
-        )
+    response = client.get(
+        f"/api/v1/cli-auth/status/{started['session_id']}",
+        params={"poll_token": started["poll_token"]},
+    )
 
-    assert response.status_code == 200
-    assert "query string" in caplog.text
-    assert started["poll_token"] not in caplog.text
+    assert response.status_code == 404
+    assert response.headers["cache-control"] == "no-store"
 
 
 @pytest.mark.asyncio

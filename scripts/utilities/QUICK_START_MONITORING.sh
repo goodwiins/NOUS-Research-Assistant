@@ -202,7 +202,7 @@ services:
     image: grafana/grafana:9.3.0
     container_name: rag-grafana
     ports:
-      - "3001:3000"
+      - "127.0.0.1:3001:3000"
     volumes:
       - grafana_data:/var/lib/grafana
       - ./grafana/grafana.ini:/etc/grafana/grafana.ini
@@ -218,7 +218,7 @@ services:
     image: jaegertracing/all-in-one:1.42
     container_name: rag-jaeger
     ports:
-      - "16686:16686"
+      - "127.0.0.1:16686:16686"
       - "14268:14268"
       - "14250:14250"
     environment:
