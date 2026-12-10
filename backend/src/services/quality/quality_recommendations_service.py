@@ -6,10 +6,12 @@ Provides AI-powered recommendations for improving search quality and user experi
 import json
 import logging
 import statistics
+import threading
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from enum import Enum
+from functools import wraps
 from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import and_, asc, desc, func, or_, text
@@ -104,6 +106,29 @@ class RecommendationTrackingUnavailable(RuntimeError):
     """Raised when a write the service cannot persist is requested."""
 
 
+class RecommendationCapacityExceeded(RuntimeError):
+    """Too many recommendation or insight generations are active."""
+
+
+def _bounded_generation(method: Any) -> Any:
+    @wraps(method)
+    async def wrapper(
+        self: "QualityRecommendationsService", *args: Any, **kwargs: Any
+    ) -> Any:
+        # This short lock also protects a process shared by multiple event loops.
+        with self._generation_lock:
+            if self._active_generations >= self._MAX_ACTIVE_GENERATIONS:
+                raise RecommendationCapacityExceeded()
+            self._active_generations += 1
+        try:
+            return await method(self, *args, **kwargs)
+        finally:
+            with self._generation_lock:
+                self._active_generations -= 1
+
+    return wrapper
+
+
 @dataclass
 class QualityInsight:
     """Insight about quality metrics"""
@@ -128,18 +153,38 @@ class QualityRecommendationsService:
         self.recommendation_cache = {}
         self.insight_cache = {}
         self.cache_ttl = 3600  # 1 hour
+        self._generation_lock = threading.Lock()
+        self._cache_lock = threading.Lock()
+        self._active_generations = 0
 
     _MAX_CACHE_ENTRIES = 64
     _MAX_CACHE_ENTRY_BYTES = 128 * 1024
+    _MAX_ACTIVE_GENERATIONS = 8
+
+    def _get_cached_items(
+        self, cache: Dict[str, Dict[str, Any]], key: str, field: str
+    ) -> Optional[list]:
+        with self._cache_lock:
+            entry = cache.get(key)
+            if entry is None:
+                return None
+            cache.pop(key)
+            if (
+                datetime.utcnow() - entry["timestamp"]
+            ).total_seconds() >= self.cache_ttl:
+                return None
+            cache[key] = entry  # Refresh LRU order.
+            return entry[field]
 
     def _store_bounded_cache(
         self, cache: Dict[str, Dict[str, Any]], key: str, field: str, items: list
     ) -> None:
         # Limit retained request-derived keys and database-derived values.
-        now = datetime.utcnow()
-        for old_key, entry in list(cache.items()):
-            if (now - entry["timestamp"]).total_seconds() >= self.cache_ttl:
-                cache.pop(old_key, None)
+        with self._cache_lock:
+            now = datetime.utcnow()
+            for old_key, entry in list(cache.items()):
+                if (now - entry["timestamp"]).total_seconds() >= self.cache_ttl:
+                    cache.pop(old_key, None)
 
         try:
             payload_bytes = len(
@@ -153,11 +198,17 @@ class QualityRecommendationsService:
         if payload_bytes > self._MAX_CACHE_ENTRY_BYTES:
             return
 
-        cache.pop(key, None)
-        while len(cache) >= self._MAX_CACHE_ENTRIES:
-            cache.pop(next(iter(cache)))
-        cache[key] = {field: items, "timestamp": now, "bytes": payload_bytes}
+        with self._cache_lock:
+            now = datetime.utcnow()
+            for old_key, entry in list(cache.items()):
+                if (now - entry["timestamp"]).total_seconds() >= self.cache_ttl:
+                    cache.pop(old_key, None)
+            cache.pop(key, None)
+            while len(cache) >= self._MAX_CACHE_ENTRIES:
+                cache.pop(next(iter(cache)))
+            cache[key] = {field: items, "timestamp": now, "bytes": payload_bytes}
 
+    @_bounded_generation
     async def generate_recommendations(
         self,
         organization_id: str,
@@ -180,15 +231,11 @@ class QualityRecommendationsService:
             f"{priority_filter.value if priority_filter else ''}_{days_back}"
             f"_host={include_host_metrics}"
         )
-        if cache_key in self.recommendation_cache:
-            cached_data = self.recommendation_cache[cache_key]
-            if (
-                datetime.utcnow() - cached_data["timestamp"]
-            ).total_seconds() < self.cache_ttl:
-                self.recommendation_cache.pop(cache_key)
-                self.recommendation_cache[cache_key] = cached_data
-                return cached_data["recommendations"]
-            self.recommendation_cache.pop(cache_key)
+        cached_recommendations = self._get_cached_items(
+            self.recommendation_cache, cache_key, "recommendations"
+        )
+        if cached_recommendations is not None:
+            return cached_recommendations
 
         recommendations = []
 
@@ -262,6 +309,7 @@ class QualityRecommendationsService:
 
         return recommendations
 
+    @_bounded_generation
     async def analyze_quality_insights(
         self, organization_id: str, days_back: int = 30
     ) -> List[QualityInsight]:
@@ -279,15 +327,11 @@ class QualityRecommendationsService:
         cached, so the outage does not pin empty insights for an hour.
         """
         cache_key = f"insights_{organization_id}_{days_back}"
-        if cache_key in self.insight_cache:
-            cached_data = self.insight_cache[cache_key]
-            if (
-                datetime.utcnow() - cached_data["timestamp"]
-            ).total_seconds() < self.cache_ttl:
-                self.insight_cache.pop(cache_key)
-                self.insight_cache[cache_key] = cached_data
-                return cached_data["insights"], True
-            self.insight_cache.pop(cache_key)
+        cached_insights = self._get_cached_items(
+            self.insight_cache, cache_key, "insights"
+        )
+        if cached_insights is not None:
+            return cached_insights, True
 
         insights: List[QualityInsight] = []
         complete = True
