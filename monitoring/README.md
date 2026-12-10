@@ -66,14 +66,14 @@ docker-compose -f docker-compose.monitoring.yml logs -f
 
 ### Accessing Services
 
-Grafana and Jaeger bind to the local host only. For remote access, use an
+Grafana, Prometheus, and Jaeger bind to the local host only. For remote access, use an
 authenticated tunnel to the host instead of publishing their ports.
 
 - **Grafana**: http://localhost:3001
   - Username: Value from `GRAFANA_ADMIN_USER` (default: admin)
   - Password: Value from `GRAFANA_ADMIN_PASSWORD`
 
-- **Prometheus**: http://localhost:9090
+- **Prometheus**: http://localhost:9090 (administrative TSDB API disabled)
 - **Jaeger UI**: http://localhost:16686
 - **AlertManager**: http://localhost:9093
 
