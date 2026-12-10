@@ -550,17 +550,17 @@ async def get_realtime_system_metrics(
     session: AsyncSession = Depends(get_db),
 ):
     """
-    Get real-time system-wide processing metrics
+    Get real-time processing metrics for the current organization.
 
     Returns comprehensive system status including WebSocket connections,
     processing statistics, and performance metrics.
     """
     try:
         # Get system status from status update service
-        system_status = await status_update_service.get_system_status()
+        system_status = await status_update_service.get_system_status(organization.id)
 
         # Get WebSocket connection statistics
-        ws_stats = connection_manager.get_connection_stats()
+        ws_stats = connection_manager.get_connection_stats(str(organization.id))
 
         # Get document statistics for the organization
         current_time = datetime.utcnow()
