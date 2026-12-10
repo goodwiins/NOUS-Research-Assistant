@@ -13,6 +13,15 @@ from src.services.agent.runtime_snapshot import empty_runtime_snapshot
 pytestmark = pytest.mark.integration
 
 
+def _fake_session() -> SimpleNamespace:
+    return SimpleNamespace(
+        close=AsyncMock(),
+        commit=AsyncMock(),
+        rollback=AsyncMock(),
+        scalar=AsyncMock(return_value=0),
+    )
+
+
 class _FakeLuna:
     async def astream(self, _messages, *, config=None):
         yield AIMessageChunk(content="hel")
@@ -159,7 +168,7 @@ async def test_fast_path_root_stays_open_through_completion_without_network(
     monkeypatch.setattr(settings, "AGENT_FAST_PATH_MAX_INPUT_CHARS", 8_000)
     monkeypatch.setattr(llm_factory, "build_fast_path_llm", lambda: _TracingLuna())
     fake_graph = _NoGraphExecution()
-    fake_session = SimpleNamespace(close=AsyncMock())
+    fake_session = _fake_session()
 
     async def capture_checkpoint(*_args, **_kwargs):
         run = get_current_run_tree()
@@ -288,7 +297,7 @@ async def test_eligible_turn_streams_luna_and_reconciles_checkpoint_before_done(
     monkeypatch.setenv("AGENT_CANONICAL_PERSISTENCE", "true")
 
     fake_graph = _NoGraphExecution()
-    fake_session = SimpleNamespace(close=AsyncMock())
+    fake_session = _fake_session()
     persist_user = AsyncMock(return_value=True)
     persist_assistant = AsyncMock(return_value="assistant-row-id")
 
@@ -392,7 +401,7 @@ async def test_ineligible_turn_keeps_langgraph_path(
             return self._snapshot
 
     graph = GraphPath()
-    fake_session = SimpleNamespace(close=AsyncMock())
+    fake_session = _fake_session()
     with (
         patch.object(streaming_mod, "AsyncSessionLocal", return_value=fake_session),
         patch.object(streaming_mod, "_accept_eligible", return_value=False),
@@ -495,7 +504,7 @@ async def test_luna_failure_persists_streamed_partial_as_stopped(
     monkeypatch.setattr(settings, "AGENT_FAST_PATH_MAX_INPUT_CHARS", 8_000)
     monkeypatch.setattr(llm_factory, "build_fast_path_llm", lambda: model)
 
-    fake_session = SimpleNamespace(close=AsyncMock())
+    fake_session = _fake_session()
     persist_assistant = AsyncMock(return_value="partial-row-id")
 
     class _NoopClient:
@@ -609,7 +618,7 @@ async def test_fast_path_disconnect_terminalizes_before_resistant_pull_cleanup(
     monkeypatch.setattr(streaming_mod, "_SSE_DISCONNECT_POLL_SECONDS", 0.05)
     caplog.set_level("WARNING", logger=streaming_mod.__name__)
 
-    fake_session = SimpleNamespace(close=AsyncMock())
+    fake_session = _fake_session()
     persist_assistant = AsyncMock(return_value="partial-row-id")
     finish_stream = AsyncMock()
     finalize_calls: list[dict] = []
@@ -738,7 +747,7 @@ async def test_fast_path_durable_stop_terminalizes_without_transport_disconnect(
     persist_assistant = AsyncMock(return_value="partial-row-id")
     finalize = AsyncMock(return_value=True)
     stop_requested = AsyncMock(side_effect=[False, False, False, False, True])
-    fake_session = SimpleNamespace(close=AsyncMock())
+    fake_session = _fake_session()
 
     with (
         patch.object(streaming_mod, "AsyncSessionLocal", return_value=fake_session),
@@ -837,7 +846,7 @@ async def test_fast_path_generator_close_finalizes_each_window(monkeypatch, clos
         monkeypatch.setattr(streaming_mod, "_SSE_KEEPALIVE_SECONDS", 0.01)
 
     fake_graph = _NoGraphExecution()
-    fake_session = SimpleNamespace(close=AsyncMock())
+    fake_session = _fake_session()
     persist_assistant = AsyncMock(return_value="partial-row-id")
     finalize_calls: list[dict] = []
 
@@ -944,7 +953,7 @@ async def test_fast_path_cancel_links_partial_and_keeps_prefix(monkeypatch):
         llm_factory, "build_fast_path_llm", lambda: _CancelDuringEmitLuna()
     )
 
-    fake_session = SimpleNamespace(close=AsyncMock())
+    fake_session = _fake_session()
     persist_assistant = AsyncMock(return_value="partial-row-id")
     finalize_calls: list[dict] = []
 
@@ -1060,7 +1069,7 @@ async def test_fast_path_binds_buffer_to_durable_run_id(monkeypatch):
         idempotency_key=None,
     )
     fake_graph = _NoGraphExecution()
-    fake_session = SimpleNamespace(close=AsyncMock())
+    fake_session = _fake_session()
     start_stream = AsyncMock(return_value="sid-fast")
 
     with (

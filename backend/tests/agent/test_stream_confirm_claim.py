@@ -87,6 +87,7 @@ def stream_confirm_harness(monkeypatch):
     redis = _FakeRedisLock()
     fake_db = AsyncMock()
     fake_db.close = AsyncMock()
+    fake_db.scalar.return_value = 0  # no deleted rows in this claim-only fixture
 
     monkeypatch.setattr(
         "src.services.agent.observability.configure_langsmith", lambda: None

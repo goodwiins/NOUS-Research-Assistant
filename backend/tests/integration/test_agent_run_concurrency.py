@@ -86,7 +86,6 @@ async def _postgres_run_schema(
                     "conversations",
                     "documents",
                     "collections",
-                    "chat_messages",
                     "agent_runtime_snapshots",
                 ):
                     await conn.exec_driver_sql(
@@ -95,6 +94,12 @@ async def _postgres_run_schema(
                 await conn.exec_driver_sql(
                     "CREATE TABLE users (id UUID PRIMARY KEY, "
                     "is_active BOOLEAN NOT NULL DEFAULT TRUE, "
+                    "is_deleted BOOLEAN NOT NULL DEFAULT FALSE)"
+                )
+                await conn.exec_driver_sql(
+                    "CREATE TABLE chat_messages ("
+                    "id UUID PRIMARY KEY, "
+                    "thread_id UUID, "
                     "is_deleted BOOLEAN NOT NULL DEFAULT FALSE)"
                 )
                 await conn.run_sync(Thread.__table__.create)

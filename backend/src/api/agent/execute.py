@@ -50,6 +50,7 @@ from src.services.agent._pii_redact import (
     tool_executions_for_viewer,
 )
 from src.services.agent.agent_execution_service import (
+    CONFIRM_HISTORY_CHANGED_MESSAGE,
     MAX_JOBS,
     AgentThreadResolutionError,
     _actor_fields,
@@ -63,6 +64,7 @@ from src.services.agent.agent_execution_service import (
     _resume_agent_graph,
     _run_agent_graph,
     _set_job,
+    confirmation_checkpoint_is_current,
     recover_confirm_request_payload,
 )
 from src.services.agent.agent_execution_service import (  # noqa: F401
@@ -925,6 +927,7 @@ async def confirm_agent_action(
         logger.info("Confirm for %s: job payload rebuilt from the checkpoint", job_id)
         stored_request_payload = recovered_request_payload
 
+    verified_confirm_thread_id: Optional[str] = None
     if stored_request_payload:
         try:
             stored_request = AgentExecuteRequest(**stored_request_payload)
@@ -935,8 +938,26 @@ async def confirm_agent_action(
                     stored_request,
                     create_if_missing=False,
                 )
+                verified_confirm_thread_id = stored_request.thread_id
         except (AgentThreadResolutionError, ValueError) as exc:
             raise HTTPException(status_code=404, detail="Thread not found") from exc
+
+    # A saved interrupt must not resume a checkpoint that predates a committed
+    # message deletion. Check before either durable or Redis claim so a
+    # refused confirmation remains parked and its tool state is untouched.
+    if verified_confirm_thread_id is not None:
+        try:
+            history_current = await confirmation_checkpoint_is_current(
+                db, verified_confirm_thread_id, current_user
+            )
+        except Exception as exc:
+            await rollback_confirmation_session("history check")
+            raise HTTPException(
+                status_code=503,
+                detail="Confirmation is temporarily unavailable; please retry",
+            ) from exc
+        if not history_current:
+            raise HTTPException(status_code=409, detail=CONFIRM_HISTORY_CHANGED_MESSAGE)
 
     # PostgreSQL is the shared Stop/Confirm authority. Claim it before Redis so
     # cancellation and every resume path race on the same guarded transition.

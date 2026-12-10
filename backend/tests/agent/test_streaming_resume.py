@@ -19,6 +19,16 @@ from tests.utils.agent_stream import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_deleted_history(monkeypatch):
+    """The stream-buffer doubles model threads with no deleted messages."""
+    monkeypatch.setattr(
+        streaming._jobs_mod,
+        "deleted_thread_message_count",
+        AsyncMock(return_value=0),
+    )
+
+
 def test_format_sse_event_with_seq_prepends_id_line():
     frame = _format_sse_event("token", {"content": "hi"}, seq=7)
     assert frame.startswith("id: 7\n")

@@ -7,6 +7,7 @@ conformance tests must use the real receipt service and a saved interrupt.
 
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -15,7 +16,7 @@ from src.services.agent.confirmation_service import PendingApproval
 
 @pytest.fixture(autouse=True)
 def isolated_confirmation_identity(monkeypatch: pytest.MonkeyPatch) -> None:
-    from src.api.agent import streaming
+    from src.api.agent import execute, streaming
     from src.services.agent import agent_execution_service
 
     def approved_snapshot(
@@ -26,6 +27,21 @@ def isolated_confirmation_identity(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(streaming, "require_approval", approved_snapshot)
     monkeypatch.setattr(agent_execution_service, "require_approval", approved_snapshot)
+    # These transport tests exercise claim/persistence behavior with fake DB
+    # sessions; the deletion-history gate has its own focused coverage.
+    monkeypatch.setattr(
+        agent_execution_service,
+        "confirmation_history_is_current",
+        AsyncMock(return_value=True),
+    )
+    monkeypatch.setattr(
+        agent_execution_service,
+        "confirmation_checkpoint_is_current",
+        AsyncMock(return_value=True),
+    )
+    monkeypatch.setattr(
+        execute, "confirmation_checkpoint_is_current", AsyncMock(return_value=True)
+    )
 
 
 def claimed_run(job_id: str) -> SimpleNamespace:
