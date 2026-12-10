@@ -36356,7 +36356,7 @@
     },
     "/api/v1/analytics/performance/search-performance": {
       "get": {
-        "description": "Get search performance metrics",
+        "description": "Get search aggregates; include raw top queries only for analytics roles.",
         "operationId": "get_search_performance_metrics_api_v1_analytics_performance_search_performance_get",
         "parameters": [
           {
@@ -36493,6 +36493,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "403": {
+            "description": "Analytics role required for top query widgets"
           },
           "422": {
             "content": {

@@ -43,6 +43,15 @@ def _is_org_admin(user: User) -> bool:
     return user.role == UserRole.ADMIN
 
 
+def _can_read_raw_search_queries(user: User) -> bool:
+    """The analytics role, higher tenant roles, and platform operators may see query text."""
+    return user.role in {
+        UserRole.ANALYST,
+        UserRole.CONTENT_MANAGER,
+        UserRole.ADMIN,
+    } or is_platform_operator(user)
+
+
 def _scope_overview_for(user: User, overview: Dict[str, Any]) -> Dict[str, Any]:
     """Drop overview sections the caller may not see (GOO-633).
 
@@ -50,14 +59,23 @@ def _scope_overview_for(user: User, overview: Dict[str, Any]) -> Dict[str, Any]:
     host-wide process metrics, so only platform operators get it (same gate
     as ``/system-health``). ``user_engagement`` lists per-user names, ids and
     activity, so only org admins get it (same gate as ``/user-engagement``).
-    Without this, ``/overview`` and ``/export`` handed both to any member.
-    Returns a copy; the cached overview is never mutated.
+    ``search_performance.top_queries`` contains coworkers' raw query text and
+    requires the analytics role. Returns copies; the cached overview and its
+    nested search section are never mutated.
     """
     scoped = dict(overview)
     if not is_platform_operator(user):
         scoped.pop("system_health", None)
     if not _is_org_admin(user):
         scoped.pop("user_engagement", None)
+    if not _can_read_raw_search_queries(user):
+        search = scoped.get("search_performance")
+        if isinstance(search, dict):
+            search = dict(search)
+            search.pop("top_queries", None)
+            scoped["search_performance"] = search
+        else:
+            scoped.pop("search_performance", None)
     return scoped
 
 
@@ -183,7 +201,7 @@ async def get_search_performance_metrics(
     ),
     current_user: User = Depends(get_current_user),
 ):
-    """Get search performance metrics"""
+    """Get search aggregates; include raw top queries only for analytics roles."""
     try:
         performance = (
             await performance_dashboard_service.get_search_performance_metrics(
@@ -197,7 +215,11 @@ async def get_search_performance_metrics(
             "p95_response_time": performance.p95_response_time,
             "success_rate": performance.success_rate,
             "no_results_rate": performance.no_results_rate,
-            "top_queries": performance.top_queries,
+            "top_queries": (
+                performance.top_queries
+                if _can_read_raw_search_queries(current_user)
+                else []
+            ),
             "search_types": performance.search_types,
             "errors": performance.errors,
         }
@@ -362,7 +384,10 @@ async def get_metric_chart_data(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.post("/widgets")
+@router.post(
+    "/widgets",
+    responses={403: {"description": "Analytics role required for top query widgets"}},
+)
 async def create_dashboard_widgets(
     widget_configs: List[Dict[str, Any]], current_user: User = Depends(get_current_user)
 ):
@@ -383,6 +408,15 @@ async def create_dashboard_widgets(
                     raise HTTPException(
                         status_code=400, detail=f"Missing required field: {field}"
                     )
+
+            if (
+                isinstance(config["metrics"], list)
+                and "top_queries" in config["metrics"]
+                and not _can_read_raw_search_queries(current_user)
+            ):
+                raise HTTPException(
+                    status_code=403, detail="Analytics role required for top queries"
+                )
 
             # Validate widget type
             valid_types = [t.value for t in DashboardWidgetType]
@@ -510,6 +544,13 @@ async def get_default_widget_configurations(
                 "refresh_interval": 900,
             },
         ]
+
+        if not _can_read_raw_search_queries(current_user):
+            default_widgets = [
+                widget
+                for widget in default_widgets
+                if "top_queries" not in widget["metrics"]
+            ]
 
         return {
             "default_widgets": default_widgets,
