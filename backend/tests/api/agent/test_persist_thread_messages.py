@@ -31,6 +31,7 @@ from src.services.agent.agent_execution_service import (
     _persist_assistant_message,
     _persist_user_message,
 )
+from src.services.threads.workspace_access import visible_message_document_ids
 
 pytestmark = pytest.mark.integration
 
@@ -300,7 +301,12 @@ async def test_stopped_assistant_citations_round_trip_in_source_order_with_locat
         "second-chunk",
     ]
 
-    response = _format_message_response(row)
+    response = _format_message_response(
+        row,
+        visible_document_ids=await visible_message_document_ids(
+            db_session, [row], user.id
+        ),
+    )
     assert [citation.source_position for citation in response.citations] == [1, 2]
     assert [citation.chunk_id for citation in response.citations] == [
         "first-chunk",
