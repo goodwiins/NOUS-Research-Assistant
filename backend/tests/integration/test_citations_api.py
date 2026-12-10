@@ -467,11 +467,10 @@ async def other_message(test_db: AsyncSession, other_workspace):
 
 class TestCitationTenancy:
     @pytest.mark.asyncio
-    async def test_create_with_foreign_document_returns_403_not_500(
+    async def test_create_with_foreign_document_returns_404(
         self, async_client, test_db: AsyncSession
     ):
-        """W-A1: cross-org document check must surface as 403, not a 500
-        with the auth detail wrapped inside."""
+        """A foreign document is hidden by the citation write-access check."""
         from src.models import Organization
         from src.models.organization import StorageTier
 
@@ -503,7 +502,7 @@ class TestCitationTenancy:
             "/api/v1/citations",
             json={"document_id": str(foreign_doc.id), "document_title": "X"},
         )
-        assert response.status_code == 403
+        assert response.status_code == 404
 
     @pytest.mark.asyncio
     async def test_create_with_foreign_message_returns_403(
