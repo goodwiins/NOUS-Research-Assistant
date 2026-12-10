@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import cast
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
@@ -66,3 +66,51 @@ def test_platform_operator_can_read_global_cache_health(
     assert response.json()["cache_stats"]["memory_entries"] == 37
     assert response.json()["cache_stats"]["hit_rate_percent"] == 83.0
     stats.assert_called_once_with()
+
+
+@pytest.mark.parametrize("attempts", [1, 3])
+def test_organization_admin_cannot_clear_shared_cache(
+    monkeypatch: pytest.MonkeyPatch, attempts: int
+) -> None:
+    operator_id = uuid4()
+    monkeypatch.setattr(
+        dependencies.settings, "PLATFORM_OPERATOR_USER_IDS", str(operator_id)
+    )
+    clear = AsyncMock(return_value=37)
+    monkeypatch.setattr(chat.llm_response_cache, "clear", clear)
+    app = FastAPI()
+    app.include_router(chat.router, prefix="/api/v1")
+    app.dependency_overrides[get_current_user] = lambda: cast(
+        User,
+        SimpleNamespace(id=uuid4(), has_permission=lambda _role: True),
+    )
+
+    with TestClient(app) as client:
+        responses = [client.post("/api/v1/chat/cache/clear") for _ in range(attempts)]
+
+    assert all(response.status_code == 403 for response in responses)
+    clear.assert_not_awaited()
+
+
+def test_platform_operator_can_clear_shared_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    operator_id = uuid4()
+    monkeypatch.setattr(
+        dependencies.settings, "PLATFORM_OPERATOR_USER_IDS", str(operator_id)
+    )
+    clear = AsyncMock(return_value=37)
+    monkeypatch.setattr(chat.llm_response_cache, "clear", clear)
+    app = FastAPI()
+    app.include_router(chat.router, prefix="/api/v1")
+    app.dependency_overrides[get_current_user] = lambda: cast(
+        User,
+        SimpleNamespace(id=operator_id, has_permission=lambda _role: False),
+    )
+
+    with TestClient(app) as client:
+        response = client.post("/api/v1/chat/cache/clear")
+
+    assert response.status_code == 200
+    assert response.json()["cleared_entries"] == 37
+    clear.assert_awaited_once_with()
