@@ -209,7 +209,7 @@ async def test_streaming_response_abort_finalizes_cancelled_without_completion(
         idempotency_key="idem-1",
     )
     graph = _BlockingGraph()
-    db = SimpleNamespace(close=AsyncMock())
+    db = SimpleNamespace(close=AsyncMock(), rollback=AsyncMock())
     persist = AsyncMock(return_value="partial-message")
     finalize = AsyncMock(return_value=None)
     finish_stream = AsyncMock(return_value=None)
@@ -396,7 +396,7 @@ async def test_repeated_cancellation_waits_for_graph_cleanup() -> None:
         idempotency_key="idem-1",
     )
     graph = _BlockingGraph()
-    db = SimpleNamespace(close=AsyncMock())
+    db = SimpleNamespace(close=AsyncMock(), rollback=AsyncMock())
     persist = AsyncMock(return_value="partial-message")
     finish_stream = AsyncMock(return_value=None)
     token_yielded = asyncio.Event()

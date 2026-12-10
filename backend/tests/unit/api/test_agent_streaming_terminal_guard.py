@@ -167,7 +167,7 @@ async def test_graph_park_failure_keeps_confirmation_terminal_and_never_fails_ru
     fake_session.execute.assert_awaited_once()
     statement = fake_session.execute.await_args.args[0]
     assert statement.compile().params["status"] == JobStatus.AWAITING_CONFIRMATION.value
-    fake_session.rollback.assert_awaited_once()
+    assert fake_session.rollback.await_count >= 3
     payload = json.loads(
         next(l for l in frames[-1].splitlines() if l.startswith("data: ")).removeprefix(
             "data: "
@@ -231,7 +231,7 @@ async def test_graph_park_stop_race_finalizes_cancelled_before_confirmation(
         astream_events=_no_stream,
         aupdate_state=AsyncMock(),
     )
-    fake_session = SimpleNamespace(close=AsyncMock())
+    fake_session = SimpleNamespace(close=AsyncMock(), rollback=AsyncMock())
 
     with (
         patch.object(streaming_mod, "AsyncSessionLocal", return_value=fake_session),
