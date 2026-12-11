@@ -49,7 +49,6 @@ from typing import Any, cast
 
 import httpx
 import pytest
-import respx
 
 from src.services.arxiv import arxiv_service as svc
 from src.services.arxiv.arxiv_service import (
@@ -368,6 +367,8 @@ async def test_search_papers_passes_the_budget_only_when_given(
 async def test_capped_page_does_not_retry_upstream_429(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import respx
+
     async def slot(*, max_wait_s: float) -> float:
         assert max_wait_s == 5.0
         return 0.0
@@ -392,6 +393,8 @@ async def test_capped_page_does_not_retry_upstream_429(
 async def test_capped_page_does_not_follow_upstream_redirect(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import respx
+
     async def slot(*, max_wait_s: float) -> float:
         assert max_wait_s == 5.0
         return 0.0
