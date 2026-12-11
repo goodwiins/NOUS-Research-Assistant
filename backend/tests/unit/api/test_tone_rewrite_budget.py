@@ -3,6 +3,7 @@
 import asyncio
 from threading import BoundedSemaphore
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -13,6 +14,7 @@ from fastapi import HTTPException
 
 from src.api.research import tone_engine
 from src.middleware.rate_limiting import resolve_bucket
+from src.models.user import User
 from src.services.research.tone_engine_service import ToneEngineService
 from src.shared.scispace_schemas import RewriteRequest, ToneOption
 
@@ -20,14 +22,16 @@ pytestmark = pytest.mark.unit
 
 
 def _request() -> RewriteRequest:
-    return RewriteRequest(
-        text="These five words need a careful scholarly rewrite.",
-        tone=ToneOption.ACADEMIC,
+    return RewriteRequest.model_validate(
+        {
+            "text": "These five words need a careful scholarly rewrite.",
+            "tone": ToneOption.ACADEMIC,
+        }
     )
 
 
-def _user() -> SimpleNamespace:
-    return SimpleNamespace(id=uuid4(), organization_id=uuid4())
+def _user() -> User:
+    return cast(User, SimpleNamespace(id=uuid4(), organization_id=uuid4()))
 
 
 def test_rewrite_has_a_dedicated_verified_user_bucket() -> None:
@@ -51,6 +55,7 @@ async def test_exhausted_organization_budget_never_calls_provider(
         await tone_engine.rewrite_text(_request(), current_user=user)
 
     assert denied.value.status_code == 429
+    assert denied.value.headers is not None
     assert denied.value.headers["Retry-After"] == "60"
     admission.assert_awaited_once_with(
         user_id=user.id, organization_id=user.organization_id
@@ -111,8 +116,11 @@ async def test_provider_timeout_maps_to_gateway_timeout(
     service = ToneEngineService()
     request = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
     provider = AsyncMock(side_effect=openai.APITimeoutError(request=request))
-    service._client = SimpleNamespace(
-        chat=SimpleNamespace(completions=SimpleNamespace(create=provider))
+    service._client = cast(
+        Any,
+        SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=provider))
+        ),
     )
     monkeypatch.setattr(tone_engine, "_service", service)
     monkeypatch.setattr(
@@ -138,10 +146,13 @@ async def test_token_limited_completion_is_not_returned_as_success(
             )
         ]
     )
-    service._client = SimpleNamespace(
-        chat=SimpleNamespace(
-            completions=SimpleNamespace(create=AsyncMock(return_value=response))
-        )
+    service._client = cast(
+        Any,
+        SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(create=AsyncMock(return_value=response))
+            )
+        ),
     )
     monkeypatch.setattr(tone_engine, "_service", service)
     monkeypatch.setattr(
@@ -164,12 +175,16 @@ async def test_provider_call_has_explicit_output_token_cap() -> None:
         ]
     )
     provider = AsyncMock(return_value=response)
-    service._client = SimpleNamespace(
-        chat=SimpleNamespace(completions=SimpleNamespace(create=provider))
+    service._client = cast(
+        Any,
+        SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=provider))
+        ),
     )
 
     await service.rewrite(
         "These five words need a careful scholarly rewrite.", "academic"
     )
 
+    assert provider.await_args is not None
     assert provider.await_args.kwargs["max_completion_tokens"] == 8192
