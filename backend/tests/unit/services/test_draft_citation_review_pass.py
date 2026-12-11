@@ -70,7 +70,18 @@ def _make_bg_session(documents, add_sink: list):
     session = MagicMock()
 
     docs_result = MagicMock()
-    docs_result.scalars.return_value.all.return_value = documents
+    # The two membership rechecks select Document.id, yielding UUID scalars.
+    docs_result.scalars.return_value.all.return_value = [doc.id for doc in documents]
+    docs_result.all.return_value = [
+        (
+            doc.id,
+            doc.title,
+            doc.document_metadata,
+            doc.content_text,
+            doc.content_summary,
+        )
+        for doc in documents
+    ]
     lock_result = MagicMock()
     lock_result.scalar_one_or_none.return_value = uuid4()
     version_result = MagicMock()

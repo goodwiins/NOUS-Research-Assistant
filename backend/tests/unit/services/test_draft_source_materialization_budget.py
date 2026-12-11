@@ -1,0 +1,120 @@
+"""Bound the database bytes and CPU input for project draft sources."""
+
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import Session
+
+from src.services.research.draft_generation_service import DraftGenerationService
+
+pytestmark = pytest.mark.unit
+
+
+def test_fifty_large_sources_are_truncated_in_sql_before_python() -> None:
+    project_id, workspace_id, org_id, owner_id = (uuid4() for _ in range(4))
+    engine = create_engine("sqlite://")
+    with engine.begin() as connection:
+        for statement in (
+            "CREATE TABLE users (id TEXT PRIMARY KEY, organization_id TEXT)",
+            "CREATE TABLE workspaces (id TEXT PRIMARY KEY, owner_id TEXT, organization_id TEXT, is_deleted BOOLEAN)",
+            "CREATE TABLE collections (id TEXT PRIMARY KEY, workspace_id TEXT, is_deleted BOOLEAN)",
+            "CREATE TABLE collection_documents (document_id TEXT, collection_id TEXT, is_deleted BOOLEAN)",
+            "CREATE TABLE documents (id TEXT PRIMARY KEY, title TEXT, document_metadata TEXT, content_text TEXT, content_summary TEXT, organization_id TEXT, is_deleted BOOLEAN)",
+        ):
+            connection.execute(text(statement))
+        connection.execute(
+            text("INSERT INTO users VALUES (:id, :org)"),
+            {"id": str(owner_id), "org": str(org_id)},
+        )
+        connection.execute(
+            text("INSERT INTO workspaces VALUES (:id, :owner, :org, 0)"),
+            {"id": str(workspace_id), "owner": str(owner_id), "org": str(org_id)},
+        )
+        connection.execute(
+            text("INSERT INTO collections VALUES (:id, :workspace, 0)"),
+            {"id": str(project_id), "workspace": str(workspace_id)},
+        )
+        huge_text = "relevant early evidence. " + "x" * 1_000_000 + "LATE SECRET"
+        for index in range(50):
+            document_id = uuid4()
+            connection.execute(
+                text(
+                    "INSERT INTO documents VALUES (:id, :title, '{}', :body, :summary, :org, 0)"
+                ),
+                {
+                    "id": str(document_id),
+                    "title": f"Source {index}",
+                    "body": huge_text,
+                    "summary": "summary " * 10_000,
+                    "org": str(org_id),
+                },
+            )
+            connection.execute(
+                text("INSERT INTO collection_documents VALUES (:id, :project, 0)"),
+                {"id": str(document_id), "project": str(project_id)},
+            )
+
+        # The bounded projection must retain the canonical live, same-org
+        # membership predicate, including for rows that carry source text.
+        forbidden_ids = []
+        for index, (document_org, document_deleted, membership_deleted) in enumerate(
+            ((uuid4(), 0, 0), (org_id, 1, 0), (org_id, 0, 1))
+        ):
+            document_id = uuid4()
+            forbidden_ids.append(str(document_id))
+            connection.execute(
+                text(
+                    "INSERT INTO documents VALUES (:id, :title, '{}', :body, :summary, :org, :deleted)"
+                ),
+                {
+                    "id": str(document_id),
+                    "title": f"Forbidden source {index}",
+                    "body": "PRIVATE SOURCE BODY",
+                    "summary": "PRIVATE SOURCE SUMMARY",
+                    "org": str(document_org),
+                    "deleted": document_deleted,
+                },
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO collection_documents VALUES (:id, :project, :deleted)"
+                ),
+                {
+                    "id": str(document_id),
+                    "project": str(project_id),
+                    "deleted": membership_deleted,
+                },
+            )
+
+    with Session(engine) as session:
+        statement = DraftGenerationService._bounded_project_documents_query(
+            project_id, None
+        )
+        sql = str(statement)
+        assert "substr(documents.content_text" in sql
+        assert "substr(documents.content_summary" in sql
+        assert ", documents.content_text," not in sql
+        rows = session.execute(statement).all()
+
+    assert len(rows) == 50
+    assert not {str(row[0]) for row in rows}.intersection(forbidden_ids)
+    documents = DraftGenerationService._bounded_documents(rows)
+    assert all(len(doc.content_text) == 32_000 for doc in documents)
+    assert all(len(doc.content_summary) == 8_000 for doc in documents)
+    assert all("LATE SECRET" not in doc.content_text for doc in documents)
+    prompt = DraftGenerationService._build_document_context(
+        documents, queries=["relevant early evidence"]
+    )
+    assert "relevant early evidence" in prompt
+    assert "[Doc 50]" in prompt
+    assert len(prompt) <= DraftGenerationService._DOCUMENT_CONTEXT_BUDGET
+
+
+def test_bounded_source_query_keeps_project_and_tenant_predicates() -> None:
+    statement = DraftGenerationService._bounded_project_documents_query(uuid4(), None)
+    sql = str(statement)
+    assert "collection_documents" in sql
+    assert "documents.organization_id" in sql
+    assert "collections.is_deleted" in sql
+    assert "documents.is_deleted" in sql

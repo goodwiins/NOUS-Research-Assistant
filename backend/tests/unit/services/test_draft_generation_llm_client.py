@@ -220,9 +220,7 @@ async def test_generate_draft_reuses_active_generation():
     user_id = uuid4()
     db = MagicMock()
     query_result = MagicMock()
-    query_result.scalars.return_value.all.return_value = [
-        SimpleNamespace(id=document_id)
-    ]
+    query_result.scalars.return_value.all.return_value = [document_id]
     db.execute = AsyncMock(return_value=query_result)
     db.commit = AsyncMock()
     db.rollback = AsyncMock()
@@ -289,7 +287,7 @@ async def test_active_generation_conflicts_on_exact_instruction_or_source_change
     db = MagicMock()
     query_result = MagicMock()
     query_result.scalars.return_value.all.return_value = [
-        SimpleNamespace(id=document_ids[requested_document_index])
+        document_ids[requested_document_index]
     ]
     db.execute = AsyncMock(return_value=query_result)
     db.commit = AsyncMock()
@@ -418,7 +416,14 @@ async def test_generation_rechecks_exact_sources_immediately_before_model_dispat
             nonlocal query_count
             query_count += 1
             rows = next(sessions)
-            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
+            return SimpleNamespace(
+                all=lambda: (
+                    [(row.id, "Source", {}, "body", "summary") for row in rows]
+                    if query_count == 1
+                    else rows
+                ),
+                scalars=lambda: SimpleNamespace(all=lambda: [row.id for row in rows]),
+            )
 
         async def __aenter__(self) -> ReadSession:
             return self

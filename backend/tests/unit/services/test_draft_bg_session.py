@@ -100,6 +100,7 @@ def _make_document(title: str) -> MagicMock:
     return MagicMock(
         id=uuid4(),
         title=title,
+        document_metadata={},
         content_summary=f"{title} source-grounded evidence.",
         content_text=f"[Page 1]\n{title} source-grounded evidence.",
     )
@@ -111,7 +112,19 @@ def _make_bg_session(documents):
     session = MagicMock()
 
     docs_result = MagicMock()
-    docs_result.scalars.return_value.all.return_value = documents
+    # Membership rechecks project only Document.id, so SQLAlchemy returns
+    # UUID scalars here rather than Document ORM instances.
+    docs_result.scalars.return_value.all.return_value = [doc.id for doc in documents]
+    docs_result.all.return_value = [
+        (
+            doc.id,
+            doc.title,
+            doc.document_metadata,
+            doc.content_text,
+            doc.content_summary,
+        )
+        for doc in documents
+    ]
     review_lock_result = MagicMock()
     review_lock_result.scalar_one_or_none.return_value = uuid4()
     draft_lock_result = MagicMock()
@@ -269,7 +282,17 @@ async def test_two_session_windows_first_closed_before_build_draft_content():
     call_order: List[str] = []
 
     docs_result = MagicMock()
-    docs_result.scalars.return_value.all.return_value = documents
+    docs_result.scalars.return_value.all.return_value = [doc.id for doc in documents]
+    docs_result.all.return_value = [
+        (
+            doc.id,
+            doc.title,
+            doc.document_metadata,
+            doc.content_text,
+            doc.content_summary,
+        )
+        for doc in documents
+    ]
     window1_session = MagicMock()
     window1_session.execute = AsyncMock(return_value=docs_result)
     predispatch_session = MagicMock()

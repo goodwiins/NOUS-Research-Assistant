@@ -285,6 +285,10 @@ class DraftGenerationService:
 
     _BIBLIOGRAPHY_FORMATS = frozenset({"bibtex", "biblatex", "apa", "ieee", "mla"})
     _DOCUMENT_CONTEXT_BUDGET = 32_000
+    # A source is ranked before the final prompt is trimmed. Keep both SQL
+    # transfer and Python passage scoring bounded for each selected document.
+    _MAX_SOURCE_TEXT_CHARS = 32_000
+    _MAX_SOURCE_SUMMARY_CHARS = 8_000
     _MAX_SOURCE_DOCUMENTS = 50
     _MAX_INSTRUCTIONS_CHARS = 8_000
     _MAX_THEMES = 10
@@ -386,14 +390,14 @@ class DraftGenerationService:
         # task or starting model work. Explicit selections must match in full.
         source_query = self._build_project_documents_query(
             project_id, normalized_ids
-        ).options(load_only(cast(Any, Document.id)))
+        ).with_only_columns(Document.id)
         if normalized_ids is None:
             # A project snapshot is an effective selection too. Read only one
             # past the cap so oversized projects fail closed without loading
             # an unbounded list just to discover that they cannot be used.
             source_query = source_query.limit(self._MAX_SOURCE_DOCUMENTS + 1)
         selected_documents = list((await self.db.execute(source_query)).scalars().all())
-        resolved_ids = sorted(str(document.id) for document in selected_documents)
+        resolved_ids = sorted(str(document_id) for document_id in selected_documents)
         if (
             not resolved_ids
             or len(resolved_ids) > self._MAX_SOURCE_DOCUMENTS
@@ -732,6 +736,39 @@ class DraftGenerationService:
             query = query.where(Document.id.in_(document_ids))
         return query
 
+    @classmethod
+    def _bounded_project_documents_query(cls, project_id, document_ids):
+        """Fetch only the source fields and bounded text used by draft/review.
+
+        Preserve the canonical project/organization predicates. The SQL
+        substring happens before transfer, so a large stored text value never
+        reaches this worker in full.
+        """
+        return cls._build_project_documents_query(
+            project_id, document_ids
+        ).with_only_columns(
+            Document.id,
+            Document.title,
+            Document.document_metadata,
+            func.substr(Document.content_text, 1, cls._MAX_SOURCE_TEXT_CHARS),
+            func.substr(Document.content_summary, 1, cls._MAX_SOURCE_SUMMARY_CHARS),
+        )
+
+    @staticmethod
+    def _bounded_documents(rows):
+        # Detached, transient source snapshots keep citation identity and
+        # metadata without an ORM lazy load of the unbounded text column.
+        return [
+            Document(
+                id=document_id,
+                title=title,
+                document_metadata=metadata,
+                content_text=text,
+                content_summary=summary,
+            )
+            for document_id, title, metadata, text, summary in rows
+        ]
+
     @staticmethod
     async def _lock_project_for_draft_version(
         db: AsyncSession, project_id: UUID
@@ -791,12 +828,12 @@ class DraftGenerationService:
                 # drops any id not actually in this project. (Previously the
                 # document_ids branch fetched by id with no scope → cross-tenant
                 # document-content leak into the generated draft.)
-                docs_query = self._build_project_documents_query(
+                docs_query = self._bounded_project_documents_query(
                     project_id, document_ids
                 )
 
                 result = await db.execute(docs_query)
-                documents = result.scalars().all()
+                documents = self._bounded_documents(result.all())
                 document_count = len(documents)
 
                 if not documents or (
@@ -840,13 +877,13 @@ class DraftGenerationService:
                         await db.execute(
                             self._build_project_documents_query(
                                 project_id, document_ids
-                            )
+                            ).with_only_columns(Document.id)
                         )
                     )
                     .scalars()
                     .all()
                 )
-                if sorted(str(document.id) for document in latest_sources) != sorted(
+                if sorted(str(document_id) for document_id in latest_sources) != sorted(
                     str(document_id) for document_id in document_ids or []
                 ):
                     await self._fail_task(
@@ -926,14 +963,16 @@ class DraftGenerationService:
                             await db.execute(
                                 self._build_project_documents_query(
                                     project_id, document_ids
-                                ).with_for_update()
+                                )
+                                .with_only_columns(Document.id)
+                                .with_for_update()
                             )
                         )
                         .scalars()
                         .all()
                     )
                     if sorted(
-                        str(document.id) for document in latest_sources
+                        str(document_id) for document_id in latest_sources
                     ) != sorted(str(document_id) for document_id in document_ids):
                         raise ValueError("Selected project documents are unavailable")
 
