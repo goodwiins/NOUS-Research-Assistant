@@ -248,7 +248,7 @@ async def evaluate_search_quality(
         )
 
     except Exception as e:
-        logger.error(f"Error evaluating search quality: {e}")
+        logger.error("Error evaluating search quality: %s", type(e).__name__)
         raise HTTPException(status_code=500, detail="Internal server error")
 
 

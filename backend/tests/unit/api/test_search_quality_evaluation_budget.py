@@ -195,3 +195,26 @@ async def test_evaluations_leave_event_loop_responsive_and_refuse_third_worker(
     finally:
         release.set()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def test_evaluation_failure_does_not_log_private_query(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    private_query = "private-search-query-sentinel"
+    body = _body()
+    body["search_query"]["query"] = private_query
+    request = search_quality.SearchEvaluationRequest.model_validate(body)
+    caller = cast(User, SimpleNamespace(id=uuid4(), organization_id=uuid4()))
+
+    def fail(**kwargs: Any) -> None:
+        raise ValueError(f"Failed while evaluating {private_query}")
+
+    monkeypatch.setattr(search_quality.search_quality_service, "evaluate_search", fail)
+
+    with pytest.raises(HTTPException) as exc:
+        await search_quality.evaluate_search_quality(request, current_user=caller)
+
+    assert exc.value.status_code == 500
+    assert exc.value.detail == "Internal server error"
+    assert private_query not in caplog.text
+    assert "ValueError" in caplog.text
