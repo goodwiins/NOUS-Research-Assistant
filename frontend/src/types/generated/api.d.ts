@@ -15288,10 +15288,11 @@ export interface components {
              */
             description?: string | null;
             /**
+             * Evaluation Type
              * @description Type of evaluation
              * @default rag_triad
              */
-            evaluation_type: components["schemas"]["EvaluationType"];
+            evaluation_type: string;
             /**
              * Name
              * @description Name of the evaluation job
@@ -16255,12 +16256,6 @@ export interface components {
              */
             questions_per_paper: number;
         };
-        /**
-         * EvaluationType
-         * @description Types of evaluations
-         * @enum {string}
-         */
-        EvaluationType: "rag_triad" | "answer_relevancy" | "faithfulness" | "contextual_relevancy" | "custom_metric" | "batch_evaluation" | "real_time_evaluation";
         /**
          * EvidenceBreakdown
          * @description Detailed breakdown of source stances

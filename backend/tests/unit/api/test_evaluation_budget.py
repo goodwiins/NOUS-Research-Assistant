@@ -189,7 +189,7 @@ def test_search_type_over_64_characters_returns_422_before_admission(
     gate.assert_not_awaited()
 
 
-def test_oversized_evaluation_type_returns_short_422_without_admission(
+def test_oversized_evaluation_type_returns_short_400_without_admission(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     user = SimpleNamespace(id=uuid4(), organization_id=uuid4())
@@ -211,7 +211,7 @@ def test_oversized_evaluation_type_returns_short_422_without_admission(
         json={"name": "n", "questions": ["q"], "evaluation_type": huge_type},
     )
 
-    assert response.status_code == 422
+    assert response.status_code == 400
     assert len(response.content) < 2048
     assert b"secret-marker" not in response.content
     preflight.assert_not_called()

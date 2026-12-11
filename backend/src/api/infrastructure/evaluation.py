@@ -63,19 +63,17 @@ _SearchType = Annotated[str, StringConstraints(max_length=64)]
 _Context = Annotated[List[_Answer], Field(max_length=10)]
 
 
-def _bounded_evaluation_type_input(value: Any) -> EvaluationType | str:
-    # Pydantic includes invalid input in its 422 body. Replace large or
-    # structured values before enum validation so they cannot be reflected.
+def _bounded_evaluation_type_input(value: Any) -> str:
+    # Keep the existing string request contract. Replace large or structured
+    # input before the route's 400 detail can reflect it to the caller.
     if isinstance(value, EvaluationType):
-        return value
+        return value.value
     if isinstance(value, str) and len(value) <= 64:
         return value
     return "<invalid>"
 
 
-_EvaluationTypeInput = Annotated[
-    EvaluationType, BeforeValidator(_bounded_evaluation_type_input)
-]
+_EvaluationTypeInput = Annotated[str, BeforeValidator(_bounded_evaluation_type_input)]
 
 
 async def _require_paid_evaluation_admission(user: User) -> None:
@@ -187,7 +185,7 @@ class DatasetEvaluationRequest(BaseModel):
         None, max_length=2_000, description="Description of the evaluation"
     )
     evaluation_type: _EvaluationTypeInput = Field(
-        EvaluationType.RAG_TRIAD, description="Type of evaluation"
+        EvaluationType.RAG_TRIAD.value, description="Type of evaluation"
     )
     # R5-L14: same unbounded-list/unbounded-limit hazard as BatchEvaluationRequest.
     questions: List[_Question] = Field(
@@ -360,6 +358,14 @@ async def create_evaluation_job(
                 status_code=400, detail="Contexts length must match questions length"
             )
 
+        try:
+            parsed_evaluation_type = EvaluationType(request.evaluation_type)
+        except ValueError:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unknown evaluation_type: {request.evaluation_type!r}",
+            )
+
         # R5-H6: build the real dataset items here so create_evaluation_job
         # persists ONE EvaluationDataset row with the actual questions —
         # this endpoint used to pass dataset=[] and then insert a SECOND,
@@ -383,7 +389,7 @@ async def create_evaluation_job(
         evaluation_request = EvaluationRequest(
             name=request.name,
             description=request.description,
-            evaluation_type=request.evaluation_type,
+            evaluation_type=parsed_evaluation_type,
             dataset=dataset_items,
             parameters={
                 "search_type": request.search_type,
