@@ -40,6 +40,14 @@ def _no_sleep():
 
 
 @pytest.fixture(autouse=True)
+def _stub_live_editor():
+    # These scripted sessions prove transaction boundaries; PostgreSQL tests
+    # exercise the canonical actor authorization query.
+    with patch.object(DraftGenerationService, "_require_live_editor", new=AsyncMock()):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _task_result_row_is_running():
     # GOO-297 binds the draft via finish_task inside the draft transaction and
     # records failures in its own session; these mocked sessions only script
@@ -60,7 +68,7 @@ def _task_result_row_is_running():
 
 @pytest.fixture(autouse=True)
 def _passing_citation_review():
-    async def _review(_db, content, documents):
+    async def _review(_db, content, documents, **_scope):
         cited_indices = sorted(
             {int(match) for match in re.findall(r"\[Doc\s+(\d+)\]", content)}
         )
@@ -201,6 +209,41 @@ async def _run(service, task_id, project_id=None, user_id=None):
         style="academic",
         max_sections=5,
         include_abstract=True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_revoked_editor_during_generation_model_never_reaches_verifier():
+    documents = [_make_document("Doc A")]
+    bg_session = _make_bg_session(documents)
+    service = DraftGenerationService(MagicMock())
+    revoked = False
+
+    async def require_editor(_db, _project, _actor):
+        if revoked:
+            raise ValueError("Draft actor is unavailable")
+
+    async def model_then_revoke(**_kwargs):
+        nonlocal revoked
+        revoked = True
+        return "Finding [Doc 1].", False
+
+    gate = AsyncMock(side_effect=require_editor)
+    reviewer = AsyncMock()
+    service._require_live_editor = gate
+    service._build_draft_content = AsyncMock(side_effect=model_then_revoke)
+    service._review_citations = reviewer
+    patcher = _patch_session_factory(bg_session)
+    try:
+        await _run(service, "task-editor-revoked")
+    finally:
+        patcher.stop()
+
+    assert gate.await_count == 2  # pre-model, then pre-verifier
+    reviewer.assert_not_awaited()
+    assert not any(
+        isinstance(call.args[0], GeneratedDraft)
+        for call in bg_session.add.call_args_list
     )
 
 

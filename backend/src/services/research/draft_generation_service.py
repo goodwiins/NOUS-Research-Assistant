@@ -24,7 +24,7 @@ from sqlalchemy.orm import load_only, selectinload
 
 from src.core.database import AsyncSessionLocal
 from src.models.citation import Citation
-from src.models.collection import Collection
+from src.models.collection import Collection, CollectionDocument
 from src.models.document import Document
 from src.models.draft_citation import DraftCitation
 from src.models.draft_release import DraftRelease
@@ -790,6 +790,42 @@ class DraftGenerationService:
 
         await lock_active_project(db, project_id)
 
+    @staticmethod
+    async def _require_live_editor(
+        db: AsyncSession, project_id: UUID, actor_user_id: UUID
+    ) -> None:
+        """Revalidate the actor before detached source bytes leave or persist."""
+        from src.services.research_engine.project_access import (
+            ResearchAction,
+            resolve_project,
+        )
+
+        actor_org = await db.scalar(
+            select(User.organization_id).where(
+                User.id == actor_user_id,
+                User.is_active.is_(True),
+                User.is_deleted.is_(False),
+            )
+            # A concurrent account deactivation must serialize with the final
+            # review/draft commit, just as the workspace lock serializes a
+            # membership removal. Short pre-call transactions release this.
+            .with_for_update(read=True, of=User)
+        )
+        if actor_org is None:
+            raise ValueError("Draft actor is unavailable")
+        active_org = await db.scalar(
+            select(Organization.id)
+            .where(
+                Organization.id == actor_org,
+                Organization.is_active.is_(True),
+                Organization.is_deleted.is_(False),
+            )
+            .with_for_update(read=True, of=Organization)
+        )
+        if active_org is None:
+            raise ValueError("Draft organization is unavailable")
+        await resolve_project(db, project_id, actor_user_id, ResearchAction.EDIT)
+
     async def _generate_draft_async(
         self,
         task_id: str,
@@ -884,6 +920,7 @@ class DraftGenerationService:
             # the exact active project membership again directly before model
             # dispatch. A partial result is never treated as a smaller scope.
             async with AsyncSessionLocal() as db:
+                await self._require_live_editor(db, project_id, user_id)
                 latest_sources = list(
                     (
                         await db.execute(
@@ -943,6 +980,7 @@ class DraftGenerationService:
                     85,
                     "Verifying citations",
                 )
+                await self._require_live_editor(db, project_id, user_id)
                 # The verifier can send detached excerpts to an external LLM.
                 # Recheck exact live scope after draft generation and release
                 # this short read transaction before that external call.
@@ -963,20 +1001,28 @@ class DraftGenerationService:
                     raise ValueError("Selected project documents are unavailable")
                 await db.commit()
                 citation_review = await self._review_citations(
-                    db, draft_content, documents
+                    db,
+                    draft_content,
+                    documents,
+                    project_id=project_id,
+                    actor_user_id=user_id,
+                    source_ids=document_ids or [],
                 )
                 # The review includes candidate_content. Validate live source
                 # scope under the same locks/transaction as review and draft
                 # persistence, before exposing either artifact.
+                await self._require_live_editor(db, project_id, user_id)
                 await self._lock_project_for_draft_version(db, project_id)
                 latest_sources = (
                     (
                         await db.execute(
                             self._build_project_documents_query(
                                 project_id, document_ids
-                            )
-                            .with_only_columns(Document.id)
-                            .with_for_update()
+                            ).with_only_columns(Document.id)
+                            # Canonical EDIT already holds Workspace SHARE and
+                            # Collection UPDATE. Re-locking joined parents here
+                            # can deadlock two concurrent same-project drafts.
+                            .with_for_update(of=(Document, CollectionDocument))
                         )
                     )
                     .scalars()
@@ -1669,6 +1715,7 @@ class DraftGenerationService:
         self,
         *,
         project_id: UUID,
+        actor_user_id: UUID,
         instructions: str,
         base_version: Optional[int] = None,
         mode: Literal["revise", "citations_only"] = "revise",
@@ -1724,6 +1771,7 @@ class DraftGenerationService:
         # The detached source snapshot can be revoked while the read
         # transaction is released. Recheck exact live membership directly
         # before dispatch, then release this short read transaction too.
+        await self._require_live_editor(self.db, project_id, actor_user_id)
         latest_source_ids = (
             (
                 await self.db.execute(
@@ -1760,6 +1808,7 @@ class DraftGenerationService:
         # The citation verifier can call a second external model with source
         # excerpts. Recheck after revision generation and close the read
         # transaction before invoking it.
+        await self._require_live_editor(self.db, project_id, actor_user_id)
         review_source_ids = (
             (
                 await self.db.execute(
@@ -1778,16 +1827,24 @@ class DraftGenerationService:
             raise ValueError("Base draft source documents are unavailable")
         await self.db.commit()
         citation_review = await self._review_citations(
-            self.db, revised_content, documents
+            self.db,
+            revised_content,
+            documents,
+            project_id=project_id,
+            actor_user_id=actor_user_id,
+            source_ids=scoped_ids,
         )
         try:
+            await self._require_live_editor(self.db, project_id, actor_user_id)
             await self._lock_project_for_draft_version(self.db, project_id)
             latest_source_ids = (
                 (
                     await self.db.execute(
-                        self._build_project_documents_query(project_id, scoped_ids)
-                        .with_only_columns(Document.id)
-                        .with_for_update()
+                        self._build_project_documents_query(
+                            project_id, scoped_ids
+                        ).with_only_columns(Document.id)
+                        # Parent locks are held by the canonical EDIT gate above.
+                        .with_for_update(of=(Document, CollectionDocument))
                     )
                 )
                 .scalars()
@@ -1898,19 +1955,44 @@ class DraftGenerationService:
             "change_summary": summary,
         }
 
-    @staticmethod
     async def _review_citations(
+        self,
         db: AsyncSession,
         content: str,
         documents: List[Document],
+        *,
+        project_id: UUID,
+        actor_user_id: UUID,
+        source_ids: List[UUID],
     ) -> Dict[str, Any]:
         from src.services.research.citation_verification_service import (
             CitationVerificationService,
         )
 
-        return await CitationVerificationService(db).verify_draft_citations(
-            content, documents
-        )
+        async def recheck() -> None:
+            # The verifier may make several external calls per document. A
+            # revocation after its first call must stop every later call.
+            async with AsyncSessionLocal() as check_db:
+                await self._require_live_editor(check_db, project_id, actor_user_id)
+                live_ids = (
+                    (
+                        await check_db.execute(
+                            self._build_project_documents_query(
+                                project_id, source_ids
+                            ).with_only_columns(Document.id)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                if sorted(str(value) for value in live_ids) != sorted(
+                    str(value) for value in source_ids
+                ):
+                    raise ValueError("Selected project documents are unavailable")
+
+        return await CitationVerificationService(
+            db, before_provider_call=recheck
+        ).verify_draft_citations(content, documents)
 
     @classmethod
     async def _persist_draft_review(

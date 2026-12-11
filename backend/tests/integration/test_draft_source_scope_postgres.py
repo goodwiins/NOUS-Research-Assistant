@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -31,7 +31,8 @@ from src.models.organization import Organization
 from src.models.research_project import ResearchProject
 from src.models.research_project_role import ResearchProjectRoleAssignment
 from src.models.user import User
-from src.models.workspace import Workspace, WorkspaceMember
+from src.models.workspace import Workspace, WorkspaceMember, WorkspaceRole
+from src.services.research.citation_extraction_service import CitationExtractionService
 from src.services.research.draft_generation_service import DraftGenerationService
 
 pytestmark = [
@@ -260,7 +261,7 @@ async def test_http_generation_uses_selected_scope_and_persists_postgres_rows() 
         fake_client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
 
         async def passing_review(
-            _db: AsyncSession, content: str, _documents: list[Document]
+            _db: AsyncSession, content: str, _documents: list[Document], **_scope: Any
         ) -> dict[str, Any]:
             indices = DraftGenerationService._citation_indices(content)
             return {
@@ -652,6 +653,60 @@ async def _detach_source(database: _DraftDatabase, document_id: UUID) -> None:
         await session.commit()
 
 
+async def _add_editor_actor(database: _DraftDatabase) -> UUID:
+    """Create a removable project editor distinct from the workspace owner."""
+    actor_id = uuid4()
+    async with database.factory() as session:
+        workspace_id = await session.scalar(
+            select(Collection.workspace_id).where(Collection.id == database.project_id)
+        )
+        assert workspace_id is not None
+        session.add(
+            User(
+                id=actor_id,
+                email=f"{actor_id}@example.test",
+                password_hash="unused-test-hash",
+                first_name=_ensure_fixture_encryption().encrypt_field(
+                    "Editor", "first_name"
+                ),
+                last_name=_ensure_fixture_encryption().encrypt_field(
+                    "Actor", "last_name"
+                ),
+                organization_id=database.organization_id,
+                is_active=True,
+                is_deleted=False,
+            )
+        )
+        session.add(
+            WorkspaceMember(
+                workspace_id=workspace_id,
+                user_id=actor_id,
+                role=WorkspaceRole.EDITOR,
+            )
+        )
+        await session.commit()
+    return actor_id
+
+
+async def _revoke_editor_actor(database: _DraftDatabase, actor_id: UUID) -> None:
+    async with database.factory() as session:
+        member = (
+            await session.execute(
+                select(WorkspaceMember).where(WorkspaceMember.user_id == actor_id)
+            )
+        ).scalar_one()
+        member.is_deleted = True
+        await session.commit()
+
+
+async def _deactivate_editor_actor(database: _DraftDatabase, actor_id: UUID) -> None:
+    async with database.factory() as session:
+        actor = await session.get(User, actor_id)
+        assert actor is not None
+        actor.is_active = False
+        await session.commit()
+
+
 def _passing_review_for(content: str) -> dict[str, Any]:
     indices = DraftGenerationService._citation_indices(content)
     return {
@@ -684,7 +739,7 @@ async def test_generation_revoked_during_review_never_commits_candidate() -> Non
         )
 
         async def review_then_revoke(
-            _db: AsyncSession, content: str, _documents: list[Document]
+            _db: AsyncSession, content: str, _documents: list[Document], **_scope: Any
         ) -> dict[str, Any]:
             assert not _db.in_transaction()
             await _detach_source(database, source_id)
@@ -857,7 +912,10 @@ async def test_revision_revocation_never_calls_stale_model_or_commits_candidate(
             else:
 
                 async def review_then_revoke(
-                    _db: AsyncSession, content: str, _documents: list[Document]
+                    _db: AsyncSession,
+                    content: str,
+                    _documents: list[Document],
+                    **_scope: Any,
                 ) -> dict[str, Any]:
                     assert not _db.in_transaction()
                     await _detach_source(database, source_id)
@@ -868,7 +926,327 @@ async def test_revision_revocation_never_calls_stale_model_or_commits_candidate(
 
             with pytest.raises(ValueError, match="source documents are unavailable"):
                 await service.revise_draft(
-                    project_id=database.project_id, instructions="Clarify"
+                    project_id=database.project_id,
+                    actor_user_id=database.user_id,
+                    instructions="Clarify",
+                )
+
+        if revocation_boundary == "before_model":
+            model.assert_not_awaited()
+        else:
+            model.assert_awaited_once()
+        if revocation_boundary == "during_review":
+            reviewer.assert_awaited_once()
+        else:
+            reviewer.assert_not_awaited()
+        async with database.factory() as verify:
+            assert (await verify.execute(select(DraftReview))).scalars().all() == []
+            versions = (
+                (await verify.execute(select(GeneratedDraft.version))).scalars().all()
+            )
+            assert versions == [1]
+
+
+@pytest.mark.parametrize(
+    "revocation_boundary", ["before_model", "during_model", "during_review"]
+)
+async def test_generation_editor_revocation_blocks_model_verifier_and_persistence(
+    revocation_boundary: str,
+) -> None:
+    dsn = os.getenv("ORCHESTRATION_TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("ORCHESTRATION_TEST_DATABASE_URL is not configured")
+    async with _postgres_draft_schema(dsn) as database:
+        actor_id = await _add_editor_actor(database)
+        service = DraftGenerationService(AsyncMock())
+        service._fail_task = AsyncMock()
+        service._record_generation_metrics = MagicMock()
+        revoked = False
+
+        async def set_status(_task: str, state: str, *_args: Any, **_kw: Any) -> None:
+            nonlocal revoked
+            if (
+                state == "generating"
+                and revocation_boundary == "before_model"
+                and not revoked
+            ):
+                await _revoke_editor_actor(database, actor_id)
+                revoked = True
+
+        async def model_then_maybe_revoke(**_kw: Any) -> tuple[str, bool]:
+            if revocation_boundary == "during_model":
+                await _revoke_editor_actor(database, actor_id)
+            return "Grounded finding [Doc 1].", False
+
+        async def review_then_maybe_revoke(
+            _db: AsyncSession, content: str, _documents: list[Document], **_scope: Any
+        ) -> dict[str, Any]:
+            if revocation_boundary == "during_review":
+                await _revoke_editor_actor(database, actor_id)
+            return _passing_review_for(content)
+
+        service._set_status = AsyncMock(side_effect=set_status)
+        model = AsyncMock(side_effect=model_then_maybe_revoke)
+        reviewer = AsyncMock(side_effect=review_then_maybe_revoke)
+        with (
+            patch(
+                "src.services.research.draft_generation_service.AsyncSessionLocal",
+                database.factory,
+            ),
+            patch.object(service, "_build_draft_content", new=model),
+            patch.object(service, "_review_citations", new=reviewer),
+        ):
+            await service._generate_draft_async(
+                task_id=f"editor-revoked-{revocation_boundary}",
+                project_id=database.project_id,
+                user_id=actor_id,
+                themes=["evidence"],
+                document_ids=[database.document_ids[0]],
+                style="academic",
+                max_sections=2,
+                include_abstract=False,
+            )
+
+        service._fail_task.assert_awaited_once()
+        if revocation_boundary == "before_model":
+            model.assert_not_awaited()
+        else:
+            model.assert_awaited_once()
+        if revocation_boundary == "during_review":
+            reviewer.assert_awaited_once()
+        else:
+            reviewer.assert_not_awaited()
+        async with database.factory() as verify:
+            assert (await verify.execute(select(DraftReview))).scalars().all() == []
+            assert (await verify.execute(select(GeneratedDraft))).scalars().all() == []
+
+
+async def test_deactivated_generation_actor_never_reaches_model() -> None:
+    dsn = os.getenv("ORCHESTRATION_TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("ORCHESTRATION_TEST_DATABASE_URL is not configured")
+    async with _postgres_draft_schema(dsn) as database:
+        actor_id = await _add_editor_actor(database)
+        service = DraftGenerationService(AsyncMock())
+        service._fail_task = AsyncMock()
+        service._record_generation_metrics = MagicMock()
+
+        async def status_then_deactivate(
+            _task: str, state: str, *_args: Any, **_kw: Any
+        ) -> None:
+            if state == "generating":
+                await _deactivate_editor_actor(database, actor_id)
+
+        model = AsyncMock()
+        service._set_status = AsyncMock(side_effect=status_then_deactivate)
+        with (
+            patch(
+                "src.services.research.draft_generation_service.AsyncSessionLocal",
+                database.factory,
+            ),
+            patch.object(service, "_build_draft_content", new=model),
+        ):
+            await service._generate_draft_async(
+                task_id="deactivated-editor-before-model",
+                project_id=database.project_id,
+                user_id=actor_id,
+                themes=["evidence"],
+                document_ids=[database.document_ids[0]],
+                style="academic",
+                max_sections=2,
+                include_abstract=False,
+            )
+        model.assert_not_awaited()
+        service._fail_task.assert_awaited_once()
+        async with database.factory() as verify:
+            assert (await verify.execute(select(DraftReview))).scalars().all() == []
+            assert (await verify.execute(select(GeneratedDraft))).scalars().all() == []
+
+
+@pytest.mark.parametrize("boundary", ["before_model", "before_final_commit"])
+async def test_suspended_organization_blocks_draft_generation(boundary: str) -> None:
+    dsn = os.getenv("ORCHESTRATION_TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("ORCHESTRATION_TEST_DATABASE_URL is not configured")
+    async with _postgres_draft_schema(dsn) as database:
+        service = DraftGenerationService(AsyncMock())
+        service._fail_task = AsyncMock()
+        service._record_generation_metrics = MagicMock()
+
+        async def suspend_org() -> None:
+            async with database.factory() as writer:
+                await writer.execute(
+                    text("UPDATE organizations SET is_active = false WHERE id = :id"),
+                    {"id": database.organization_id},
+                )
+                await writer.commit()
+
+        async def set_status(_task: str, state: str, *_args: Any, **_kw: Any) -> None:
+            if boundary == "before_model" and state == "generating":
+                await suspend_org()
+
+        async def review(
+            _db: AsyncSession, content: str, _docs: list[Document], **_scope: Any
+        ) -> dict[str, Any]:
+            if boundary == "before_final_commit":
+                await suspend_org()
+            return _passing_review_for(content)
+
+        model = AsyncMock(return_value=("Grounded finding [Doc 1].", False))
+        service._set_status = AsyncMock(side_effect=set_status)
+        with (
+            patch(
+                "src.services.research.draft_generation_service.AsyncSessionLocal",
+                database.factory,
+            ),
+            patch.object(service, "_build_draft_content", new=model),
+            patch.object(service, "_review_citations", side_effect=review),
+        ):
+            await service._generate_draft_async(
+                task_id=f"suspended-org-{boundary}",
+                project_id=database.project_id,
+                user_id=database.user_id,
+                themes=["evidence"],
+                document_ids=[database.document_ids[0]],
+                style="academic",
+                max_sections=2,
+                include_abstract=False,
+            )
+        service._fail_task.assert_awaited_once()
+        if boundary == "before_model":
+            model.assert_not_awaited()
+        else:
+            model.assert_awaited_once()
+        async with database.factory() as verify:
+            assert (await verify.execute(select(DraftReview))).scalars().all() == []
+            assert (await verify.execute(select(GeneratedDraft))).scalars().all() == []
+
+
+async def test_verifier_rechecks_live_scope_before_each_provider_call() -> None:
+    dsn = os.getenv("ORCHESTRATION_TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("ORCHESTRATION_TEST_DATABASE_URL is not configured")
+    async with _postgres_draft_schema(dsn) as database:
+        source_id = database.document_ids[0]
+        async with database.factory() as db:
+            document = (
+                await db.execute(select(Document).where(Document.id == source_id))
+            ).scalar_one()
+            document.document_metadata = {"doi": "10.1000/draft-scope"}
+            await db.commit()
+
+        async def revoke_during_identity(**_kwargs: Any) -> None:
+            await _detach_source(database, source_id)
+            return None
+
+        identity_call = AsyncMock(side_effect=revoke_during_identity)
+        outbound_llm = MagicMock()
+        outbound_llm.with_structured_output.return_value.ainvoke = AsyncMock()
+        with (
+            patch(
+                "src.services.research.draft_generation_service.AsyncSessionLocal",
+                database.factory,
+            ),
+            patch.object(
+                CitationExtractionService, "extract_from_crossref", new=identity_call
+            ),
+            patch(
+                "src.services.research.citation_verification_service.build_lightweight_llm",
+                return_value=outbound_llm,
+            ),
+        ):
+            async with database.factory() as db:
+                with pytest.raises(
+                    ValueError, match="project documents are unavailable"
+                ):
+                    await DraftGenerationService(db)._review_citations(
+                        db,
+                        "Grounded finding [Doc 1].",
+                        [document],
+                        project_id=database.project_id,
+                        actor_user_id=database.user_id,
+                        source_ids=[source_id],
+                    )
+        identity_call.assert_awaited_once()
+        outbound_llm.with_structured_output.return_value.ainvoke.assert_not_awaited()
+        async with database.factory() as verify:
+            assert (await verify.execute(select(DraftReview))).scalars().all() == []
+            assert (await verify.execute(select(GeneratedDraft))).scalars().all() == []
+
+
+@pytest.mark.parametrize(
+    "revocation_boundary", ["before_model", "during_model", "during_review"]
+)
+async def test_revision_editor_revocation_blocks_model_verifier_and_persistence(
+    revocation_boundary: str,
+) -> None:
+    dsn = os.getenv("ORCHESTRATION_TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("ORCHESTRATION_TEST_DATABASE_URL is not configured")
+    async with _postgres_draft_schema(dsn) as database:
+        actor_id = await _add_editor_actor(database)
+        source_id = database.document_ids[0]
+        async with database.factory() as setup:
+            setup.add(
+                GeneratedDraft(
+                    project_id=database.project_id,
+                    version=1,
+                    title="Base draft",
+                    content="Original evidence.",
+                    themes=["evidence"],
+                    generation_params={
+                        "source_scope_version": 1,
+                        "selection_mode": "explicit",
+                        "document_ids": [str(source_id)],
+                    },
+                    is_current=True,
+                )
+            )
+            await setup.commit()
+
+        async with database.factory() as session:
+            service = DraftGenerationService(session)
+            model = AsyncMock(return_value="Improved evidence [Doc 1].")
+            reviewer = AsyncMock(return_value=_passing_review_for("[Doc 1]"))
+            if revocation_boundary == "before_model":
+                real_commit = session.commit
+                commits = 0
+
+                async def commit_then_revoke() -> None:
+                    nonlocal commits
+                    await real_commit()
+                    commits += 1
+                    if commits == 1:
+                        await _revoke_editor_actor(database, actor_id)
+
+                session.commit = commit_then_revoke  # type: ignore[method-assign]
+            elif revocation_boundary == "during_model":
+
+                async def model_then_revoke(**_kw: Any) -> str:
+                    await _revoke_editor_actor(database, actor_id)
+                    return "Improved evidence [Doc 1]."
+
+                model.side_effect = model_then_revoke
+            else:
+
+                async def review_then_revoke(
+                    _db: AsyncSession,
+                    content: str,
+                    _documents: list[Document],
+                    **_scope: Any,
+                ) -> dict[str, Any]:
+                    await _revoke_editor_actor(database, actor_id)
+                    return _passing_review_for(content)
+
+                reviewer.side_effect = review_then_revoke
+            service._build_revision_with_llm = model
+            service._review_citations = reviewer
+
+            with pytest.raises(HTTPException, match="Project not found"):
+                await service.revise_draft(
+                    project_id=database.project_id,
+                    actor_user_id=actor_id,
+                    instructions="Clarify",
                 )
 
         if revocation_boundary == "before_model":

@@ -446,6 +446,7 @@ async def test_generation_rechecks_exact_sources_immediately_before_model_dispat
     service._set_status = AsyncMock()
     service._record_generation_metrics = MagicMock()
     service._build_draft_content = AsyncMock()
+    service._require_live_editor = AsyncMock()
 
     await service._generate_draft_async(
         task_id="task-source-recheck",

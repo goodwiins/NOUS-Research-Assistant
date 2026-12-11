@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.document import Document
@@ -16,6 +17,13 @@ from src.services.agent.tools_impl import _tool_revise_draft
 from src.services.research.draft_generation_service import DraftGenerationService
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+ACTOR_ID = UUID(int=99)
+
+
+@pytest.fixture(autouse=True)
+def _stub_live_editor() -> Any:
+    with patch.object(DraftGenerationService, "_require_live_editor", new=AsyncMock()):
+        yield
 
 
 def _document(title: str, text: str = "evidence") -> MagicMock:
@@ -156,7 +164,7 @@ async def _service(
     ):
         service = DraftGenerationService(cast(AsyncSession, session))
 
-    async def _passing_review(_db, content, _documents):
+    async def _passing_review(_db, content, _documents, **_scope):
         indices = DraftGenerationService._citation_indices(content)
         return {
             "verdicts": [
@@ -210,7 +218,9 @@ async def test_revision_review_failure_blocks_persistence(verdict: str) -> None:
         ),
         pytest.raises(ValueError, match="blocked persistence"),
     ):
-        await service.revise_draft(project_id=uuid4(), instructions="Add claim")
+        await service.revise_draft(
+            project_id=uuid4(), actor_user_id=ACTOR_ID, instructions="Add claim"
+        )
 
     assert not any(isinstance(value, GeneratedDraft) for value in session.added)
     reviews = [value for value in session.added if isinstance(value, DraftReview)]
@@ -244,7 +254,9 @@ async def test_minor_revision_persists_review_evidence_and_location() -> None:
         "_build_revision_with_llm",
         new=AsyncMock(return_value="Clarified [Doc 1]."),
     ):
-        await service.revise_draft(project_id=uuid4(), instructions="Clarify")
+        await service.revise_draft(
+            project_id=uuid4(), actor_user_id=ACTOR_ID, instructions="Clarify"
+        )
 
     saved = next(value for value in session.added if isinstance(value, GeneratedDraft))
     citation = next(
@@ -270,7 +282,9 @@ async def test_revision_reviewer_exception_blocks_persistence() -> None:
         ),
         pytest.raises(RuntimeError, match="review unavailable"),
     ):
-        await service.revise_draft(project_id=uuid4(), instructions="Clarify")
+        await service.revise_draft(
+            project_id=uuid4(), actor_user_id=ACTOR_ID, instructions="Clarify"
+        )
 
     assert not any(isinstance(value, GeneratedDraft) for value in session.added)
 
@@ -295,7 +309,9 @@ async def test_revision_skipped_cited_document_blocks_persistence() -> None:
         ),
         pytest.raises(ValueError, match="skipped cited documents"),
     ):
-        await service.revise_draft(project_id=uuid4(), instructions="Clarify")
+        await service.revise_draft(
+            project_id=uuid4(), actor_user_id=ACTOR_ID, instructions="Clarify"
+        )
 
     assert not any(isinstance(value, GeneratedDraft) for value in session.added)
 
@@ -310,6 +326,7 @@ async def test_explicit_base_version_is_used_even_when_later_version_is_current(
     with patch.object(service, "_build_revision_with_llm", new=revision_mock):
         result = await service.revise_draft(
             project_id=uuid4(),
+            actor_user_id=ACTOR_ID,
             instructions="Clarify the claim",
             base_version=2,
         )
@@ -342,7 +359,9 @@ async def test_revision_inherits_full_source_scope_and_excludes_new_documents() 
     revision_mock = AsyncMock(return_value="Revised claim from A [Doc 1].")
 
     with patch.object(service, "_build_revision_with_llm", new=revision_mock):
-        await service.revise_draft(project_id=uuid4(), instructions="Clarify")
+        await service.revise_draft(
+            project_id=uuid4(), actor_user_id=ACTOR_ID, instructions="Clarify"
+        )
 
     assert revision_mock.await_args is not None
     evidence = revision_mock.await_args.kwargs["document_context"]
@@ -372,7 +391,9 @@ async def test_legacy_draft_without_citation_scope_fails_closed() -> None:
         patch.object(service, "_build_revision_with_llm", new=revision_mock),
         pytest.raises(ValueError, match="Legacy draft citation scope is unavailable"),
     ):
-        await service.revise_draft(project_id=uuid4(), instructions="Clarify")
+        await service.revise_draft(
+            project_id=uuid4(), actor_user_id=ACTOR_ID, instructions="Clarify"
+        )
 
     revision_mock.assert_not_awaited()
     assert not any(isinstance(value, GeneratedDraft) for value in session.added)
@@ -393,7 +414,9 @@ async def test_legacy_citation_scope_is_inherited_across_two_revisions() -> None
         "_build_revision_with_llm",
         new=AsyncMock(return_value="First revision [Doc 1]."),
     ):
-        await service.revise_draft(project_id=uuid4(), instructions="Clarify")
+        await service.revise_draft(
+            project_id=uuid4(), actor_user_id=ACTOR_ID, instructions="Clarify"
+        )
 
     first_revision = next(
         value for value in session.added if isinstance(value, GeneratedDraft)
@@ -410,7 +433,9 @@ async def test_legacy_citation_scope_is_inherited_across_two_revisions() -> None
     second_revision_model = AsyncMock(return_value="Second revision [Doc 1].")
     with patch.object(service, "_build_revision_with_llm", new=second_revision_model):
         result = await service.revise_draft(
-            project_id=uuid4(), instructions="Tighten the wording"
+            project_id=uuid4(),
+            actor_user_id=ACTOR_ID,
+            instructions="Tighten the wording",
         )
 
     assert result["version"] == 3
@@ -449,7 +474,9 @@ async def test_inherited_legacy_citation_scope_fails_when_source_was_deleted() -
         patch.object(service, "_build_revision_with_llm", new=revision_mock),
         pytest.raises(ValueError, match="source documents are unavailable"),
     ):
-        await service.revise_draft(project_id=uuid4(), instructions="Clarify")
+        await service.revise_draft(
+            project_id=uuid4(), actor_user_id=ACTOR_ID, instructions="Clarify"
+        )
 
     revision_mock.assert_not_awaited()
     assert not any(isinstance(value, GeneratedDraft) for value in session.added)
@@ -471,6 +498,7 @@ async def test_citations_only_preserves_prose_and_persists_visible_doc_index() -
     with patch.object(service, "_build_revision_with_llm", new=revision_mock):
         result = await service.revise_draft(
             project_id=uuid4(),
+            actor_user_id=ACTOR_ID,
             instructions="Add citations only",
             mode="citations_only",
         )
@@ -492,7 +520,9 @@ async def test_revision_preserves_base_doc_two_identity_when_order_changes() -> 
     revision_mock = AsyncMock(return_value="Clearer claim [Doc 2].")
 
     with patch.object(service, "_build_revision_with_llm", new=revision_mock):
-        await service.revise_draft(project_id=uuid4(), instructions="Clarify")
+        await service.revise_draft(
+            project_id=uuid4(), actor_user_id=ACTOR_ID, instructions="Clarify"
+        )
 
     assert revision_mock.await_args is not None
     documents = revision_mock.await_args.kwargs["document_context"]
@@ -513,7 +543,9 @@ async def test_legacy_context_marker_overrides_renumbered_citation_index() -> No
     revision_mock = AsyncMock(return_value="Claim improved [Doc 2].")
 
     with patch.object(service, "_build_revision_with_llm", new=revision_mock):
-        await service.revise_draft(project_id=uuid4(), instructions="Clarify")
+        await service.revise_draft(
+            project_id=uuid4(), actor_user_id=ACTOR_ID, instructions="Clarify"
+        )
 
     saved_citation = next(
         value for value in session.added if isinstance(value, DraftCitation)
@@ -539,7 +571,9 @@ async def test_default_revision_rejects_stale_current_after_model_call() -> None
         patch.object(service, "_build_revision_with_llm", new=revision_mock),
         pytest.raises(ValueError, match="Current draft changed"),
     ):
-        await service.revise_draft(project_id=uuid4(), instructions="Clarify")
+        await service.revise_draft(
+            project_id=uuid4(), actor_user_id=ACTOR_ID, instructions="Clarify"
+        )
 
     assert session.added == []
     assert base.is_current is True
@@ -553,7 +587,9 @@ async def test_revision_uses_project_row_lock_for_version_allocation() -> None:
     revision_mock = AsyncMock(return_value="Improved [Doc 1].")
 
     with patch.object(service, "_build_revision_with_llm", new=revision_mock):
-        await service.revise_draft(project_id=uuid4(), instructions="Clarify")
+        await service.revise_draft(
+            project_id=uuid4(), actor_user_id=ACTOR_ID, instructions="Clarify"
+        )
 
     statements = [str(call.args[0]) for call in session.execute.await_args_list]
     assert any("FROM collections" in sql and "FOR UPDATE" in sql for sql in statements)
@@ -567,7 +603,9 @@ async def test_revision_reads_bounded_sources_and_rechecks_ids_only() -> None:
         "_build_revision_with_llm",
         new=AsyncMock(return_value="Improved [Doc 1]."),
     ):
-        await service.revise_draft(project_id=uuid4(), instructions="Clarify")
+        await service.revise_draft(
+            project_id=uuid4(), actor_user_id=ACTOR_ID, instructions="Clarify"
+        )
 
     source_sql = [
         str(call.args[0])
@@ -596,7 +634,9 @@ async def test_revision_rechecks_live_source_membership_after_model() -> None:
         patch.object(service, "_build_revision_with_llm", new=model_then_delete),
         pytest.raises(ValueError, match="source documents are unavailable"),
     ):
-        await service.revise_draft(project_id=uuid4(), instructions="Clarify")
+        await service.revise_draft(
+            project_id=uuid4(), actor_user_id=ACTOR_ID, instructions="Clarify"
+        )
     assert not any(isinstance(value, GeneratedDraft) for value in session.added)
     session.rollback.assert_awaited_once()
 
@@ -609,7 +649,9 @@ async def test_revision_instruction_cap_blocks_before_source_and_model() -> None
         patch.object(service, "_build_revision_with_llm", new=model),
         pytest.raises(ValueError, match="8000"),
     ):
-        await service.revise_draft(project_id=uuid4(), instructions="x" * 8_001)
+        await service.revise_draft(
+            project_id=uuid4(), actor_user_id=ACTOR_ID, instructions="x" * 8_001
+        )
     session.execute.assert_not_awaited()
     model.assert_not_awaited()
 
@@ -623,9 +665,41 @@ async def test_oversized_source_metadata_blocks_revision_before_model() -> None:
         patch.object(service, "_build_revision_with_llm", new=model),
         pytest.raises(ValueError, match="metadata exceeds"),
     ):
-        await service.revise_draft(project_id=uuid4(), instructions="Clarify")
+        await service.revise_draft(
+            project_id=uuid4(), actor_user_id=ACTOR_ID, instructions="Clarify"
+        )
     model.assert_not_awaited()
     assert session.commits == 0
+
+
+async def test_revoked_editor_during_revision_model_never_reaches_verifier() -> None:
+    base = _draft(3, "Original [Doc 1].", current=True)
+    service, session = await _service(base, [_document("Paper")])
+    revoked = False
+
+    async def require_editor(_db: Any, _project: UUID, _actor: UUID) -> None:
+        if revoked:
+            raise HTTPException(status_code=404, detail="Project not found")
+
+    async def model_then_revoke(**_kwargs: Any) -> str:
+        nonlocal revoked
+        revoked = True
+        return "Improved evidence [Doc 1]."
+
+    gate = AsyncMock(side_effect=require_editor)
+    reviewer = AsyncMock()
+    service._require_live_editor = gate
+    service._build_revision_with_llm = AsyncMock(side_effect=model_then_revoke)
+    service._review_citations = reviewer
+
+    with pytest.raises(HTTPException, match="Project not found"):
+        await service.revise_draft(
+            project_id=uuid4(), actor_user_id=ACTOR_ID, instructions="Clarify"
+        )
+
+    assert gate.await_count == 2  # pre-model, then pre-verifier
+    reviewer.assert_not_awaited()
+    assert session.added == []
 
 
 async def test_agent_revision_instruction_cap_blocks_before_ownership() -> None:
@@ -680,7 +754,9 @@ async def test_invalid_revisions_never_persist(
         patch.object(service, "_build_revision_with_llm", new=revision_mock),
         pytest.raises(ValueError, match=message),
     ):
-        await service.revise_draft(project_id=uuid4(), instructions="Revise", mode=mode)
+        await service.revise_draft(
+            project_id=uuid4(), actor_user_id=ACTOR_ID, instructions="Revise", mode=mode
+        )
 
     assert session.added == []
     assert base.is_current is True
@@ -696,7 +772,9 @@ async def test_model_failure_leaves_current_pointer_unchanged() -> None:
         patch.object(service, "_build_revision_with_llm", new=revision_mock),
         pytest.raises(RuntimeError, match="model down"),
     ):
-        await service.revise_draft(project_id=uuid4(), instructions="Revise")
+        await service.revise_draft(
+            project_id=uuid4(), actor_user_id=ACTOR_ID, instructions="Revise"
+        )
 
     assert session.added == []
     assert base.is_current is True
@@ -713,7 +791,9 @@ async def test_persistence_failure_rolls_back_without_changing_base() -> None:
         patch.object(service, "_build_revision_with_llm", new=revision_mock),
         pytest.raises(RuntimeError, match="write failed"),
     ):
-        await service.revise_draft(project_id=uuid4(), instructions="Revise")
+        await service.revise_draft(
+            project_id=uuid4(), actor_user_id=ACTOR_ID, instructions="Revise"
+        )
 
     session.rollback.assert_awaited_once()
     assert base.is_current is True
@@ -847,6 +927,7 @@ async def test_agent_tool_returns_completed_revision_metadata() -> None:
     }
     service.revise_draft.assert_awaited_once_with(
         project_id=project.id,
+        actor_user_id=current_user.id,
         instructions="Tighten the argument",
         base_version=2,
         mode="revise",

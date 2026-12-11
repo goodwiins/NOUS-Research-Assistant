@@ -241,7 +241,7 @@ class _FakeRedis:
 
 
 async def _passing_review(
-    _db: AsyncSession, content: str, _documents: list[Any]
+    _db: AsyncSession, content: str, _documents: list[Any], **_scope: Any
 ) -> dict[str, Any]:
     indices = DraftGenerationService._citation_indices(content)
     return {

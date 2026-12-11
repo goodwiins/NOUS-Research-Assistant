@@ -12,7 +12,10 @@ pytestmark = pytest.mark.unit
 from src.models.document import Document
 from src.models.draft_review import DraftReview
 from src.services.research.citation_extraction_service import CitationExtractionService
-from src.services.research.citation_verification_service import _LLMVerdict
+from src.services.research.citation_verification_service import (
+    CitationVerificationService,
+    _LLMVerdict,
+)
 from src.services.research.draft_generation_service import (
     DraftGenerationService,
     DraftGenerationStatus,
@@ -22,6 +25,14 @@ from src.shared.research_schemas import CitationCreate
 
 _MODULE = "src.services.research.draft_generation_service"
 _VERIFIER_MODULE = "src.services.research.citation_verification_service"
+
+
+@pytest.fixture(autouse=True)
+def _stub_live_editor():
+    # The scripted background sessions focus on citation behavior; actor
+    # revocation is exercised against real PostgreSQL in the scope tests.
+    with patch.object(DraftGenerationService, "_require_live_editor", new=AsyncMock()):
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -320,6 +331,13 @@ async def test_end_to_end_identifier_hijacking_forces_major_despite_llm_exact():
     llm = MagicMock()
     llm.with_structured_output.return_value = structured
 
+    async def review_identity(_db, content, documents, **_scope):
+        # This scripted session has no live source tables. Keep this test on
+        # the real verifier; PostgreSQL tests cover the draft provider gate.
+        return await CitationVerificationService(_db).verify_draft_citations(
+            content, documents
+        )
+
     with (
         patch.object(
             CitationExtractionService,
@@ -327,6 +345,7 @@ async def test_end_to_end_identifier_hijacking_forces_major_despite_llm_exact():
             AsyncMock(return_value=mismatched),
         ),
         patch(f"{_VERIFIER_MODULE}.build_lightweight_llm", return_value=llm),
+        patch.object(service, "_review_citations", side_effect=review_identity),
     ):
         patcher = _patch_session_factory(bg_session)
         try:

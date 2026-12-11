@@ -292,7 +292,7 @@ class _FakeRedis:
 
 
 async def _passing_review(
-    _db: AsyncSession, content: str, _documents: list[Any]
+    _db: AsyncSession, content: str, _documents: list[Any], **_scope: Any
 ) -> dict[str, Any]:
     indices = DraftGenerationService._citation_indices(content)
     return {
@@ -374,6 +374,14 @@ async def pipeline(
     with (
         patch(f"{_MODULE}.AsyncSessionLocal", factory),
         patch(f"{_MODULE}.get_redis", new=AsyncMock(return_value=_FakeRedis())),
+        # This reduced SQLite schema exercises draft task transitions, not
+        # canonical project-role authorization. Real PostgreSQL revocation
+        # regressions exercise _require_live_editor against the full schema.
+        patch.object(
+            DraftGenerationService,
+            "_require_live_editor",
+            new=AsyncMock(),
+        ),
         patch.object(
             DraftGenerationService, "_init_openai_client", return_value=(None, "")
         ),

@@ -5250,6 +5250,7 @@ async def _tool_revise_draft(
 
         result = await DraftGenerationService(db).revise_draft(
             project_id=project.id,
+            actor_user_id=current_user.id,
             instructions=instructions,
             base_version=base_version,
             mode=mode,
