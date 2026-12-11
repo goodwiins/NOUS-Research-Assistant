@@ -604,11 +604,13 @@ async def visible_message_document_ids(
 def citation_visible_to_viewer(
     citation: Citation, visible_document_ids: frozenset[UUID]
 ) -> bool:
-    """Keep verified document citations and identifiable external references.
+    """Keep live verified document citations and identifiable external references.
 
     An unlinked citation without an external reference may still carry a
     persisted private-document snippet, so its provenance cannot be proven.
     """
+    if citation.is_deleted is True:
+        return False
     if citation.document_id is not None:
         return citation.document_id in visible_document_ids
     return bool(citation.external_reference_id)

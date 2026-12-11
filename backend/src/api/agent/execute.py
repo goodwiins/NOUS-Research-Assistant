@@ -16,7 +16,7 @@ import logging
 import time
 import uuid as _uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, cast
 from uuid import UUID
 
 from fastapi import (
@@ -132,7 +132,8 @@ from src.services.agent.tools_impl import (  # noqa: F401
     _tool_summarize_document,
     execute_tool,
 )
-from src.services.threads import thread_service, workspace_access
+from src.services.threads import branch_reads, thread_service, workspace_access
+from src.services.threads.message_branches import BranchAccessError
 from src.shared.enums import AgentStreamEvent, JobStatus
 
 from .streaming import (  # noqa: F401
@@ -1835,14 +1836,23 @@ async def get_thread_messages(
     Pass ``limit`` to fetch the most recent N (and ``before`` to page older),
     with ``has_more`` signalling whether older messages remain.
     """
-    # Read access through the access funnel (R8-D3): an editor's own agent
-    # thread in a shared workspace resolves; a thread below a soft-deleted
-    # conversation/workspace does not.
-    thread = await workspace_access.get_thread(
-        db, thread_id, current_user.id, include_messages=False
-    )
-    if not thread:
+    # The branch reader includes the workspace funnel and, for PDF-bound
+    # threads, re-checks document authority before exposing only the selected
+    # ancestry. Linear threads retain the same lock-free workspace check.
+    try:
+        thread_read = await branch_reads.read_thread(
+            db, thread_id=thread_id, actor_id=cast(UUID, current_user.id)
+        )
+    except BranchAccessError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+    if thread_read is None:
         raise HTTPException(status_code=404, detail="Thread not found")
+    thread = thread_read.thread
+    branch_path_ids = (
+        [message.id for message in thread_read.path]
+        if thread_read.path is not None
+        else None
+    )
 
     # The funnel also resolves threads below a PUBLIC workspace for anyone
     # (#1820), so decide the tool-trace projection from the access grant:
@@ -1850,23 +1860,29 @@ async def get_thread_messages(
     # (or unresolved trust) gets the activity-only projection.
     trusted = workspace_access.thread_viewer_is_trusted(thread, current_user.id)
 
-    # Fetch messages with citations eagerly loaded.
+    # Fetch messages with citations eagerly loaded. Branch reads constrain
+    # every query to the authorized selected ancestry, so sibling bodies can
+    # never reach response serialization.
+    filters = [
+        ChatMessage.thread_id == thread_id,
+        ChatMessage.is_deleted == False,
+        # Edit-and-resend tombstones: a superseded turn (and everything
+        # after it) must never render, or a reload shows the answer to a
+        # question the user replaced.
+        ChatMessage.superseded_by_message_id.is_(None),
+    ]
+    if branch_path_ids is not None:
+        filters.append(ChatMessage.id.in_(branch_path_ids))
+
     if limit is None and before is None:
         # Default (no params): full history ascending — unchanged behavior.
         messages_stmt = (
             select(ChatMessage)
-            .where(
-                ChatMessage.thread_id == thread_id,
-                ChatMessage.is_deleted == False,
-                # Edit-and-resend tombstones: a superseded turn (and everything
-                # after it) must never render, or a reload shows the answer to a
-                # question the user replaced.
-                ChatMessage.superseded_by_message_id.is_(None),
-            )
+            .where(*filters)
             .options(selectinload(ChatMessage.citations))
             .order_by(ChatMessage.created_at.asc())
         )
-        messages = (await db.execute(messages_stmt)).scalars().all()
+        messages = list((await db.execute(messages_stmt)).scalars().all())
         total = len(messages)
         has_more = False
     else:
@@ -1879,11 +1895,6 @@ async def get_thread_messages(
         # page query the moment one of them changes (M12: the count used to
         # omit ``created_at < before``, so a ``before=`` page reported the
         # full-thread total instead of the filtered one).
-        filters = [
-            ChatMessage.thread_id == thread_id,
-            ChatMessage.is_deleted == False,
-            ChatMessage.superseded_by_message_id.is_(None),
-        ]
         if before is not None:
             filters.append(ChatMessage.created_at < before)
         page_stmt = (
@@ -1900,12 +1911,47 @@ async def get_thread_messages(
             await db.execute(select(func.count(ChatMessage.id)).where(*filters))
         ).scalar() or 0
 
+    if branch_path_ids is not None:
+        path_position = {
+            message_id: position for position, message_id in enumerate(branch_path_ids)
+        }
+        messages.sort(key=lambda message: path_position[message.id])
+
+    # A workspace reader may belong to another organization. Keep citations
+    # only for live documents the viewer can read, as the sibling thread APIs
+    # do; selected-branch authorization alone does not authorize every source
+    # cited by an otherwise visible answer.
+    citation_document_ids = sorted(
+        {
+            cast(UUID, citation.document_id)
+            for message in messages
+            for citation in message.citations
+            if citation.document_id is not None
+        },
+        key=str,
+    )
+    visible_document_ids = frozenset(
+        await workspace_access.filter_owned_document_ids(
+            db,
+            citation_document_ids,
+            cast(UUID, current_user.id),
+            log_dropped=False,
+        )
+    )
+
     message_responses = []
     for msg in messages:
         # Build citations list from the relationship
         citations_data = None
         if msg.citations:
-            citations_data = [c.to_frontend_format() for c in msg.citations]
+            citations_data = [
+                citation.to_frontend_format()
+                for citation in msg.citations
+                if workspace_access.citation_visible_to_viewer(
+                    citation,
+                    visible_document_ids,
+                )
+            ]
 
         message_responses.append(
             MessageResponse(
