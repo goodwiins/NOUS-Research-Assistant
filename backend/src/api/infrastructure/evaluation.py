@@ -10,7 +10,13 @@ from typing import Annotated, Any, Callable, Dict, List, Optional
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
 from fastapi.responses import JSONResponse
 from kombu.exceptions import OperationalError
-from pydantic import BaseModel, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 from sqlalchemy import Integer, func
 
 from src.core.database import SessionLocal, get_db_sync
@@ -55,6 +61,21 @@ _Question = Annotated[str, StringConstraints(max_length=2_000)]
 _Answer = Annotated[str, StringConstraints(max_length=4_000)]
 _SearchType = Annotated[str, StringConstraints(max_length=64)]
 _Context = Annotated[List[_Answer], Field(max_length=10)]
+
+
+def _bounded_evaluation_type_input(value: Any) -> EvaluationType | str:
+    # Pydantic includes invalid input in its 422 body. Replace large or
+    # structured values before enum validation so they cannot be reflected.
+    if isinstance(value, EvaluationType):
+        return value
+    if isinstance(value, str) and len(value) <= 64:
+        return value
+    return "<invalid>"
+
+
+_EvaluationTypeInput = Annotated[
+    EvaluationType, BeforeValidator(_bounded_evaluation_type_input)
+]
 
 
 async def _require_paid_evaluation_admission(user: User) -> None:
@@ -165,7 +186,9 @@ class DatasetEvaluationRequest(BaseModel):
     description: Optional[str] = Field(
         None, max_length=2_000, description="Description of the evaluation"
     )
-    evaluation_type: str = Field("rag_triad", description="Type of evaluation")
+    evaluation_type: _EvaluationTypeInput = Field(
+        EvaluationType.RAG_TRIAD, description="Type of evaluation"
+    )
     # R5-L14: same unbounded-list/unbounded-limit hazard as BatchEvaluationRequest.
     questions: List[_Question] = Field(
         ..., max_length=_MAX_JOB_ITEMS, description="List of questions"
@@ -337,16 +360,6 @@ async def create_evaluation_job(
                 status_code=400, detail="Contexts length must match questions length"
             )
 
-        # R5-L13: EvaluationType(...) raises ValueError on an unrecognized
-        # free-string evaluation_type — surface it as a 400, not a 500.
-        try:
-            parsed_evaluation_type = EvaluationType(request.evaluation_type)
-        except ValueError:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Unknown evaluation_type: {request.evaluation_type!r}",
-            )
-
         # R5-H6: build the real dataset items here so create_evaluation_job
         # persists ONE EvaluationDataset row with the actual questions —
         # this endpoint used to pass dataset=[] and then insert a SECOND,
@@ -370,7 +383,7 @@ async def create_evaluation_job(
         evaluation_request = EvaluationRequest(
             name=request.name,
             description=request.description,
-            evaluation_type=parsed_evaluation_type,
+            evaluation_type=request.evaluation_type,
             dataset=dataset_items,
             parameters={
                 "search_type": request.search_type,

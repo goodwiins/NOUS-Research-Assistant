@@ -189,6 +189,37 @@ def test_search_type_over_64_characters_returns_422_before_admission(
     gate.assert_not_awaited()
 
 
+def test_oversized_evaluation_type_returns_short_422_without_admission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user = SimpleNamespace(id=uuid4(), organization_id=uuid4())
+    db = MagicMock()
+    app = FastAPI()
+    app.include_router(evaluation.router)
+    app.dependency_overrides[get_current_user] = lambda: user
+    app.dependency_overrides[get_db_sync] = lambda: db
+    preflight = MagicMock()
+    gate = AsyncMock(return_value=True)
+    task = MagicMock()
+    monkeypatch.setattr(evaluation, "_preflight_for_user", preflight)
+    monkeypatch.setattr(evaluation, "admit_expensive_work", gate)
+    monkeypatch.setattr(evaluation, "run_rag_triad_evaluation", task)
+    huge_type = "secret-marker-" + "x" * (2 * 1024 * 1024)
+
+    response = TestClient(app, raise_server_exceptions=False).post(
+        "/evaluation/jobs",
+        json={"name": "n", "questions": ["q"], "evaluation_type": huge_type},
+    )
+
+    assert response.status_code == 422
+    assert len(response.content) < 2048
+    assert b"secret-marker" not in response.content
+    preflight.assert_not_called()
+    gate.assert_not_awaited()
+    db.add.assert_not_called()
+    task.delay.assert_not_called()
+
+
 @pytest.mark.parametrize(
     ("path", "payload"),
     [

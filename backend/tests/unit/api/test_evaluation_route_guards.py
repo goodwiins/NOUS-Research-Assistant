@@ -160,7 +160,7 @@ def test_comparison_creation_filters_out_soft_deleted_jobs(client: Any) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_unknown_evaluation_type_is_a_400_not_a_500(client: Any) -> None:
+def test_unknown_evaluation_type_is_a_422_not_a_500(client: Any) -> None:
     test_client, _db = client
 
     response = test_client.post(
@@ -172,7 +172,7 @@ def test_unknown_evaluation_type_is_a_400_not_a_500(client: Any) -> None:
         },
     )
 
-    assert response.status_code == 400
+    assert response.status_code == 422
 
 
 def test_unknown_report_type_is_a_400_not_a_task_failure(client: Any) -> None:

@@ -9510,10 +9510,9 @@
             "title": "Description"
           },
           "evaluation_type": {
+            "$ref": "#/components/schemas/EvaluationType",
             "default": "rag_triad",
-            "description": "Type of evaluation",
-            "title": "Evaluation Type",
-            "type": "string"
+            "description": "Type of evaluation"
           },
           "name": {
             "description": "Name of the evaluation job",
@@ -11884,6 +11883,20 @@
         },
         "title": "EvaluationDatasetRequest",
         "type": "object"
+      },
+      "EvaluationType": {
+        "description": "Types of evaluations",
+        "enum": [
+          "rag_triad",
+          "answer_relevancy",
+          "faithfulness",
+          "contextual_relevancy",
+          "custom_metric",
+          "batch_evaluation",
+          "real_time_evaluation"
+        ],
+        "title": "EvaluationType",
+        "type": "string"
       },
       "EvidenceBreakdown": {
         "description": "Detailed breakdown of source stances",
