@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from structlog import get_logger
 
+from src.core.config import settings
 from src.core.database import get_db
 from src.core.dependencies import get_current_user
 from src.models import (
@@ -445,6 +446,24 @@ async def add_document_to_project(
                 detail="Document already in project",
             )
 
+        extraction_skipped_reason: Optional[str] = None
+        if document.content_text:
+            if existing:
+                # Re-adding a soft-deleted link must not create another
+                # automatic task for a pair that may still be pending.
+                extraction_skipped_reason = "readded_document"
+            else:
+                linked_count = (
+                    await db.execute(
+                        select(func.count(CollectionDocument.id)).where(
+                            CollectionDocument.collection_id == project_id,
+                            CollectionDocument.is_deleted.is_(False),
+                        )
+                    )
+                ).scalar_one()
+                if linked_count >= settings.EXTRACTION_MATRIX_MAX_AUTO_DOCUMENTS:
+                    extraction_skipped_reason = "project_document_limit"
+
         # Reuse a soft-deleted junction row instead of inserting a duplicate
         # against uq_collection_documents. This makes remove-then-re-add
         # equivalent to a normal add while preserving the association history.
@@ -494,17 +513,26 @@ async def add_document_to_project(
                 ),
             },
             "extraction_task_ids": extraction_task_ids,
+            "extraction_skipped_reason": extraction_skipped_reason,
         }
 
-        # Auto-extract: fire background extraction for all matrices in this project
-        if document.content_text:
+        # Auto-extract at most the configured number of matrices. Existing
+        # over-limit projects may still add documents, but get an explicit
+        # skip reason instead of unbounded paid extraction fanout.
+        if document.content_text and extraction_skipped_reason is None:
             from src.models.extraction_matrix import ExtractionMatrix as EM
 
-            matrix_query = select(EM).where(
-                and_(EM.project_id == project_id, EM.is_deleted == False)
+            matrix_query = (
+                select(EM)
+                .where(and_(EM.project_id == project_id, EM.is_deleted == False))
+                .limit(settings.EXTRACTION_MATRIX_MAX_ACTIVE_PER_PROJECT + 1)
             )
             matrix_result = await db.execute(matrix_query)
             matrices = matrix_result.scalars().all()
+
+            if len(matrices) > settings.EXTRACTION_MATRIX_MAX_ACTIVE_PER_PROJECT:
+                response["extraction_skipped_reason"] = "project_matrix_limit"
+                matrices = []
 
             from src.services.research.extraction_forms_service import (
                 extraction_task_kwargs,
