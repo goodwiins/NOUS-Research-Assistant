@@ -5175,7 +5175,10 @@ export interface paths {
         post?: never;
         /**
          * Cleanup Old Jobs
-         * @description Clean up old processing jobs (admin only)
+         * @description Clean up terminal jobs older than the capability lifetime (admin only).
+         *
+         *     The minimum age exceeds Trigger batch capabilities' lifetime,
+         *     preserving their committed document-to-job binding for claimed retries.
          */
         delete: operations["cleanup_old_jobs_api_v1_processing_jobs_cleanup_delete"];
         options?: never;

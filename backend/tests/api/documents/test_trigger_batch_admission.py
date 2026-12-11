@@ -12,7 +12,11 @@ from fastapi.testclient import TestClient
 
 from src.api.documents import processing as processing_mod
 from src.core.database import get_db
-from src.core.dependencies import get_current_organization, get_current_user
+from src.core.dependencies import (
+    get_current_organization,
+    get_current_user,
+    require_admin,
+)
 from src.middleware.multi_tenancy import MultiTenancyMiddleware
 from src.models.document import ProcessingStatus
 from src.models.processing import JobStatus
@@ -84,6 +88,39 @@ def test_foreign_or_deleted_document_rejected_before_quota(
     )
     assert response.status_code == 404
     scenario.reserve.assert_not_awaited()
+
+
+def test_admin_cleanup_rejects_age_below_capability_lifetime() -> None:
+    """A fresh failed job must survive until its two-hour cap expires."""
+    db = SimpleNamespace(
+        execute=AsyncMock(),
+        delete=AsyncMock(),
+        commit=AsyncMock(),
+        rollback=AsyncMock(),
+    )
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = []
+    db.execute.return_value = result
+    app = FastAPI()
+    app.include_router(processing_mod.router)
+    app.dependency_overrides[require_admin] = lambda: SimpleNamespace()
+    app.dependency_overrides[get_current_organization] = lambda: SimpleNamespace(
+        id=uuid4()
+    )
+    app.dependency_overrides[get_db] = lambda: db
+    with TestClient(app) as client:
+        for days in (0, -1):
+            response = client.delete(f"/processing/jobs/cleanup?days={days}")
+            assert response.status_code == 422
+        db.execute.assert_not_awaited()
+        db.delete.assert_not_awaited()
+        db.commit.assert_not_awaited()
+
+        response = client.delete("/processing/jobs/cleanup?days=1")
+        assert response.status_code == 200
+        assert response.json()["cleaned_count"] == 0
+        db.execute.assert_awaited_once()
+        db.commit.assert_awaited_once()
 
 
 def test_coworker_document_rejected_before_quota(scenario: SimpleNamespace) -> None:

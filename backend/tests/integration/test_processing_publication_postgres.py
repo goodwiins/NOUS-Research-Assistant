@@ -181,6 +181,31 @@ async def test_trigger_batch_retry_recovers_committed_job_after_ambiguous_publis
                 trigger_batch_capability_hash=cap_hash,
             )
 
+    # A worker may fail this committed job while the scoped capability is
+    # still valid. Its row remains the durable binding for a claimed retry.
+    async with publication_db.factory() as db:
+        document = await db.get(Document, publication_db.doc_id)
+        assert document is not None
+        document.processing_status = ProcessingStatus.FAILED
+        rows = (
+            (
+                await db.execute(
+                    select(ProcessingJob).where(
+                        ProcessingJob.document_id == publication_db.doc_id,
+                        ProcessingJob.parameters[
+                            "trigger_batch_capability_hash"
+                        ].as_string()
+                        == cap_hash,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(rows) == 1
+        rows[0].status = JobStatus.FAILED
+        await db.commit()
+
     async with publication_db.factory() as db:
         pipeline = _pipeline(db)
         pipeline.queue_processing_job = publish
@@ -192,6 +217,7 @@ async def test_trigger_batch_retry_recovers_committed_job_after_ambiguous_publis
             trigger_batch_capability_hash=cap_hash,
         )
         assert original.parameters["trigger_batch_capability_hash"] == cap_hash
+        assert original.status == JobStatus.FAILED
 
     async with publication_db.factory() as db:
         rows = (

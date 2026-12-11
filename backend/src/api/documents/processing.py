@@ -35,6 +35,7 @@ from src.models.organization import Organization
 from src.models.processing import JobStatus, ProcessingJob
 from src.models.user import User, UserRole
 from src.services.processing.batch_trigger_admission import (
+    CAPABILITY_TTL_SECONDS,
     MAX_BATCH_DOCUMENTS,
     BatchAdmissionError,
     authorize_batch_documents,
@@ -47,6 +48,7 @@ from src.services.processing.processing_service import (
 )
 
 router = APIRouter(prefix="/processing", tags=["processing"])
+MIN_JOB_CLEANUP_DAYS = CAPABILITY_TTL_SECONDS // (24 * 60 * 60) + 1
 
 
 # Request/Response Models
@@ -711,12 +713,16 @@ async def get_queue_status(
 
 @router.delete("/jobs/cleanup")
 async def cleanup_old_jobs(
-    days: int = 30,
+    days: int = Query(30, ge=MIN_JOB_CLEANUP_DAYS),
     current_user: User = Depends(require_admin),
     organization: Organization = Depends(get_current_organization),
     db: AsyncSession = Depends(get_db),
 ):
-    """Clean up old processing jobs (admin only)"""
+    """Clean up terminal jobs older than the capability lifetime (admin only).
+
+    The minimum age exceeds Trigger batch capabilities' lifetime,
+    preserving their committed document-to-job binding for claimed retries.
+    """
     try:
         from datetime import timedelta
 
