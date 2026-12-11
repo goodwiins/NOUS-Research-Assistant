@@ -8,9 +8,11 @@ failure and returns the failed connector names in `failed_connectors`.
 """
 
 import asyncio
+import gc
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, cast
 from unittest.mock import AsyncMock
+from weakref import ref
 
 import pytest
 from fastapi import HTTPException
@@ -19,6 +21,7 @@ from pydantic import ValidationError
 from src.api.connectors.router import (
     SearchRequest,
     SearchResponse,
+    _shared_connector_slots,
     fetch_record,
     search_connectors,
 )
@@ -78,6 +81,31 @@ class _BadConn(ExternalDBConnector):
 
 
 _USER = cast(User, SimpleNamespace(id="user", organization_id="org"))
+
+
+@pytest.mark.unit
+def test_shared_slots_do_not_retain_closed_event_loops() -> None:
+    """A contended semaphore binds its loop; the pool must not leak that loop."""
+    loop_ref = None
+
+    async def contend() -> None:
+        nonlocal loop_ref
+        loop_ref = ref(asyncio.get_running_loop())
+        slots = _shared_connector_slots()
+        for _ in range(3):
+            await slots.acquire()
+        waiter = asyncio.create_task(slots.acquire())
+        await asyncio.sleep(0)
+        assert not waiter.done()
+        slots.release()
+        await waiter
+        for _ in range(3):
+            slots.release()
+
+    asyncio.run(contend())
+    gc.collect()
+    assert loop_ref is not None
+    assert loop_ref() is None
 
 
 @pytest.fixture(autouse=True)
@@ -294,6 +322,79 @@ async def test_connector_slots_are_shared_across_requests() -> None:
             connector_registry._connectors.pop(name, None)
 
     assert peak == 3
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_record_fetch_waits_for_search_slots() -> None:
+    active = 0
+    started = asyncio.Event()
+    release = asyncio.Event()
+    fetch_started = asyncio.Event()
+    names = [f"slot_search_{index}" for index in range(3)]
+
+    async def hold_search(*_args: Any, **_kwargs: Any) -> List[ConnectorResult]:
+        nonlocal active
+        active += 1
+        if active == 3:
+            started.set()
+        try:
+            await release.wait()
+        finally:
+            active -= 1
+        return []
+
+    for name in names:
+        connector_registry.register(
+            cast(
+                ExternalDBConnector,
+                SimpleNamespace(
+                    info=_info(name), is_available=lambda: True, search=hold_search
+                ),
+            )
+        )
+
+    fetch_info = _info("slot_fetch")
+    fetch_info.capabilities.append(ConnectorCapability.FETCH)
+
+    async def fetch(_record_id: str) -> ConnectorResult:
+        fetch_started.set()
+        return ConnectorResult(
+            id="123", title="record", source="slot_fetch", url="https://example.com"
+        )
+
+    connector_registry.register(
+        cast(
+            ExternalDBConnector,
+            SimpleNamespace(
+                info=fetch_info, is_available=lambda: True, fetch_by_id=fetch
+            ),
+        )
+    )
+    search_task = None
+    fetch_task = None
+    try:
+        search_task = asyncio.create_task(
+            _search(SearchRequest(query="hello", connectors=names))
+        )
+        await asyncio.wait_for(started.wait(), timeout=1)
+        fetch_task = asyncio.create_task(
+            fetch_record("slot_fetch", "123", current_user=_USER)
+        )
+        await asyncio.sleep(0.01)
+        assert not fetch_started.is_set()
+        release.set()
+        await asyncio.gather(search_task, fetch_task)
+    finally:
+        release.set()
+        await asyncio.gather(
+            *(task for task in (search_task, fetch_task) if task is not None),
+            return_exceptions=True,
+        )
+        for name in [*names, "slot_fetch"]:
+            connector_registry._connectors.pop(name, None)
+
+    assert fetch_started.is_set()
 
 
 @pytest.mark.unit

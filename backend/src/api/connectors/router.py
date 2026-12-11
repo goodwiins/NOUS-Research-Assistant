@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from typing import Any, Dict, List, Optional
-from weakref import WeakKeyDictionary
+from weakref import ReferenceType, WeakKeyDictionary, ref
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -32,19 +32,22 @@ SEARCH_DEADLINE_SECONDS = 30
 # One outbound slot pool per API worker event loop, shared by concurrent
 # search and record-fetch requests. Redis admission bounds request starts
 # across workers, while this semaphore bounds active calls only in one loop.
-_connector_slots: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
-    WeakKeyDictionary()
-)
+# Keep the value weak too: a contended asyncio.Semaphore stores its event loop,
+# so a strong dictionary value would keep a closed loop alive indefinitely.
+_connector_slots: WeakKeyDictionary[
+    asyncio.AbstractEventLoop, ReferenceType[asyncio.Semaphore]
+] = WeakKeyDictionary()
 _connector_slots_lock = threading.Lock()
 
 
 def _shared_connector_slots() -> asyncio.Semaphore:
     loop = asyncio.get_running_loop()
     with _connector_slots_lock:
-        slots = _connector_slots.get(loop)
+        slots_ref = _connector_slots.get(loop)
+        slots = slots_ref() if slots_ref is not None else None
         if slots is None:
             slots = asyncio.Semaphore(MAX_CONCURRENT_SEARCHES)
-            _connector_slots[loop] = slots
+            _connector_slots[loop] = ref(slots)
     return slots
 
 
