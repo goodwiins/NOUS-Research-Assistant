@@ -47,6 +47,7 @@ USER_ROUTERS = [
 # other orgs ingested plus server paths (audit 2026-11 F4).
 OPERATOR_ROUTERS = [arxiv_bulk_router, arxiv_llm_bulk_router, arxiv_local_router]
 EXPENSIVE = {
+    "/api/v1/arxiv/search",  # in-handler admission before upstream search
     "/api/v1/arxiv/papers/metadata",  # lazy admission on upstream miss
     "/api/v1/arxiv/papers/pdf",  # lazy admission on upstream miss
     "/api/v1/arxiv/papers/sync",
@@ -63,7 +64,6 @@ EXPENSIVE = {
     "/force-sync",
 }
 CHEAP = {
-    "/api/v1/arxiv/search",  # authenticated discovery search, own row cap
     "/api/v1/arxiv/categories",  # static
     "/history",
     "/stats",
@@ -71,7 +71,11 @@ CHEAP = {
     "/extracted-features",
 }
 LAZY_ADMISSION = {"/api/v1/arxiv/papers/metadata", "/api/v1/arxiv/papers/pdf"}
-IN_HANDLER = {"/api/v1/arxiv/ingest", "/api/v1/arxiv/create-dataset"} | LAZY_ADMISSION
+IN_HANDLER = {
+    "/api/v1/arxiv/search",
+    "/api/v1/arxiv/ingest",
+    "/api/v1/arxiv/create-dataset",
+} | LAZY_ADMISSION
 
 
 def _routes(router: Any) -> list[APIRoute]:

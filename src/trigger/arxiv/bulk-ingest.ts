@@ -40,12 +40,14 @@ export const bulkIngestArxiv = task({
 
     // The endpoint returns a bare array. Validating it means a shape change
     // fails the run loudly instead of silently ingesting zero papers.
+    // The backend caps this search at 45 seconds. Let that deadline return
+    // before the client aborts so a slow search is not retried while running.
     const papers = await backendClient.post(
       "/api/v1/arxiv/search",
       searchParams,
       ArxivSearchResponseSchema,
       undefined,
-      { idempotent: true },
+      { idempotent: true, timeoutMs: 50_000 },
     );
     metadata.set("totalPapers", papers.length);
     metadata.set("status", "ingesting");

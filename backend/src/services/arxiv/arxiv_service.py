@@ -137,14 +137,21 @@ _arxiv_gate_disabled = False
 class ArxivRateGated(Exception):
     """The rate gate would make a budgeted caller wait longer than its budget.
 
-    Raised only for a caller that passed ``max_gate_wait_s`` (``discover_papers``
-    does; every other caller keeps the unbudgeted behaviour). Nothing was
+    Raised only for a caller that passed ``max_gate_wait_s``. Nothing was
     reserved and nothing was sent to arXiv, so the caller may retry later.
     """
 
     def __init__(self, budget_s: float) -> None:
         super().__init__(f"arXiv rate gate wait exceeds the {budget_s:g}s budget")
         self.budget_s = budget_s
+
+
+class ArxivSearchBudgetExceeded(Exception):
+    """A capped search could not finish without returning incomplete results."""
+
+
+class ArxivSearchIncomplete(Exception):
+    """The upstream feed remained incomplete after its empty-page retry."""
 
 
 async def _acquire_arxiv_rate_slot(
@@ -456,7 +463,13 @@ class ArXivIngestionService:
     _last_request_time: float = 0.0
 
     async def _make_async_request(
-        self, url: str, params: Dict, *, max_gate_wait_s: Optional[float] = None
+        self,
+        url: str,
+        params: Dict,
+        *,
+        max_gate_wait_s: Optional[float] = None,
+        max_attempts: int = 2,
+        allow_redirects: bool = True,
     ) -> str:
         """Make asynchronous request using httpx with rate limiting and 429 retry
 
@@ -493,11 +506,12 @@ class ArXivIngestionService:
         # cancelled state with no usable error. Fail fast on rate limit: at
         # most one short retry, surface clean IngestionError, let the agent
         # tell the user "rate-limited, try again shortly" instead of hanging.
-        max_attempts = 2
         saw_rate_limit = False
         for attempt in range(max_attempts):
             try:
-                async with httpx.AsyncClient(follow_redirects=True) as client:
+                async with httpx.AsyncClient(
+                    follow_redirects=allow_redirects
+                ) as client:
                     response = await client.get(url, params=params, timeout=20.0)
 
                     if response.status_code == 429:
@@ -572,6 +586,7 @@ class ArXivIngestionService:
         sort_order: str = "descending",
         *,
         max_gate_wait_s: Optional[float] = None,
+        max_pages: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
         """
         Search for papers on arXiv using the API
@@ -585,9 +600,14 @@ class ArXivIngestionService:
             sort_by: Field to sort by (submittedDate, lastUpdatedDate, relevance)
             sort_order: Sort order (ascending, descending)
             max_gate_wait_s: Longest the caller will wait for the arXiv rate
-                gate, per request. Over that, ``ArxivRateGated`` is raised (or,
-                when an earlier page was already read, those papers are
-                returned). ``None`` waits as long as the gate says.
+                gate, per request. Over that, ``ArxivRateGated`` is raised;
+                uncapped callers keep previously read pages. ``None`` waits
+                as long as the gate says.
+            max_pages: Maximum upstream page attempts, including empty-page
+                retries. A capped search disables HTTP retries and redirects
+                so each page attempt spends one upstream request, and raises
+                rather than silently returning incomplete results. ``None``
+                keeps existing service behavior.
 
         Returns:
             List of paper metadata dictionaries
@@ -620,14 +640,22 @@ class ArXivIngestionService:
 
         papers = []
         api_offset = 0  # Tracks pagination offset for API calls
+        page_attempts = 0
+        exhausted_upstream = False
+        known_total_available: Optional[int] = None
         empty_page_retries = 0  # arXiv sporadically returns empty mid-scan pages
         max_api_results = (
             max_results * 5
         )  # Limit total API fetches to prevent infinite loop
 
-        while len(papers) < max_results and api_offset < max_api_results:
+        while (
+            len(papers) < max_results
+            and api_offset < max_api_results
+            and (max_pages is None or page_attempts < max_pages)
+        ):
             params["start"] = api_offset
             params["max_results"] = min(self.BATCH_SIZE, max_results - len(papers))
+            page_attempts += 1
 
             try:
                 logger.info(
@@ -637,13 +665,13 @@ class ArXivIngestionService:
                 # Use async httpx directly. The budget is passed only when one
                 # was asked for, so a replaced ``_make_async_request`` that
                 # predates it keeps working.
-                gate = (
-                    {}
-                    if max_gate_wait_s is None
-                    else {"max_gate_wait_s": max_gate_wait_s}
-                )
+                request_options: Dict[str, Any] = {}
+                if max_gate_wait_s is not None:
+                    request_options["max_gate_wait_s"] = max_gate_wait_s
+                if max_pages is not None:
+                    request_options.update(max_attempts=1, allow_redirects=False)
                 response_text = await self._make_async_request(
-                    self.ARXIV_API_BASE, params, **gate
+                    self.ARXIV_API_BASE, params, **request_options
                 )
 
                 if not response_text:
@@ -711,21 +739,35 @@ class ArXivIngestionService:
                 )
                 if total_results_elem is not None:
                     total_available = int(total_results_elem.text)
+                    if max_pages is not None and (
+                        total_available < api_offset
+                        or (
+                            known_total_available is not None
+                            and total_available < known_total_available
+                        )
+                    ):
+                        raise ArxivSearchIncomplete()
+                    known_total_available = total_available
                     logger.info(
                         f"ArXiv reports {total_available} total results, fetched {api_offset} so far"
                     )
                     if api_offset >= total_available:
                         logger.info(f"Reached end of available results")
+                        exhausted_upstream = True
                         break
 
                 if entries_in_batch == 0:
                     # arXiv sporadically returns an empty page mid-pagination
                     # even when totalResults says more remain (known server
-                    # quirk). Retry the same offset once before concluding the
-                    # scan is done, else results are silently truncated.
+                    # quirk). A capped search also remembers the last known
+                    # total when this page omits it, so missing metadata cannot
+                    # turn a partial result into a successful response.
+                    effective_total = total_available
+                    if max_pages is not None and effective_total is None:
+                        effective_total = known_total_available
                     if (
-                        total_available is not None
-                        and api_offset < total_available
+                        effective_total is not None
+                        and api_offset < effective_total
                         and empty_page_retries < 1
                     ):
                         empty_page_retries += 1
@@ -733,23 +775,41 @@ class ArXivIngestionService:
                             "Empty page at offset %d with %d total available; "
                             "retrying once",
                             api_offset,
-                            total_available,
+                            effective_total,
                         )
                         continue
+                    if max_pages is not None:
+                        if (
+                            effective_total is not None
+                            and api_offset >= effective_total
+                        ):
+                            exhausted_upstream = True
+                            break
+                        raise ArxivSearchIncomplete()
                     logger.info(f"No entries in batch, stopping")
+                    exhausted_upstream = True
                     break
 
             except ArxivRateGated:
-                # Not a failure of the search: the gate is busy. A later page
-                # that cannot get a slot in budget must not throw away the
-                # pages already read.
-                if not papers:
+                # Preserve prior pages for legacy uncapped callers. A capped
+                # REST search must not report those pages as complete.
+                if max_pages is not None or not papers:
                     raise
                 logger.info("arXiv rate gate busy; returning %d papers", len(papers))
                 break
+            except ArxivSearchIncomplete:
+                raise
             except Exception as e:
                 logger.error(f"Error fetching arXiv papers: {e}")
                 raise IngestionError(f"Failed to fetch papers from arXiv: {e}")
+
+        if (
+            max_pages is not None
+            and not exhausted_upstream
+            and len(papers) < max_results
+            and (page_attempts >= max_pages or api_offset >= max_api_results)
+        ):
+            raise ArxivSearchBudgetExceeded()
 
         logger.info(f"Fetched {len(papers)} papers from arXiv")
         return papers[:max_results]
