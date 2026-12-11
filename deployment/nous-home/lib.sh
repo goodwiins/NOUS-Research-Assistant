@@ -63,10 +63,14 @@ ensure_release_clone() {
   git -C "$NOUS_RELEASE_DIR" fetch --quiet origin "$NOUS_BRANCH"
 }
 
-health_sha() {  # url -> the git_sha /health reports, or nothing
-  curl -fsS -m 10 "$1" 2>/dev/null |
-    python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("git_sha",""))' 2>/dev/null ||
+sha_from_health_body() {  # /health JSON on stdin -> its git_sha, or nothing
+  python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("git_sha",""))' 2>/dev/null ||
     true
+}
+
+health_sha() {  # url -> the git_sha /health reports, or nothing
+  # || true: under pipefail a failed curl must not end the caller (set -e).
+  curl -fsS -m 10 "$1" 2>/dev/null | sha_from_health_body || true
 }
 
 post_status() {  # sha state description

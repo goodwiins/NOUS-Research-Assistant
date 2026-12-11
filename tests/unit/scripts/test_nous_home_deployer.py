@@ -67,6 +67,10 @@ def main(argv):
             if alembic == ["heads"]:
                 print("\n".join(r + " (head)" for r in state["heads"]))
             elif alembic == ["current"]:
+                # alembic_noise models stray stdout lines from the
+                # DB-connected command (logging, warnings, app imports).
+                for line in state.get("alembic_noise", []):
+                    print(line)
                 print("\n".join(r + " (head)" for r in state["current"]))
             elif alembic[:1] == ["upgrade"]:
                 if state.get("fail_migrate"):
@@ -118,6 +122,9 @@ state = load()
 url = argv[-1]
 if state["live"] == "crashed" or (state.get("public_down") and "127.0.0.1" not in url):
     sys.exit(22)
+if state.get("no_sha"):
+    print(json.dumps({"status": "healthy"}))
+    sys.exit(0)
 print(json.dumps({"status": "healthy", "git_sha": state["live"]}))
 '''
 
@@ -386,3 +393,66 @@ def test_manual_rollback_restores_previous_and_pauses(rig: Rig) -> None:
 
 def test_rollback_without_a_previous_image_fails(rig: Rig) -> None:
     assert rig.run("deploy.sh", "--rollback").returncode == 1
+
+
+def test_health_without_git_sha_fails_before_building(rig: Rig) -> None:
+    rig.update(no_sha=True)
+    assert rig.run("deploy.sh", rig.c2).returncode == 1
+    assert not any(" build " in c for c in rig.calls())
+    state = rig.state()
+    assert state["live"] == OLD_SHA
+    assert state["statuses"][-1]["state"] == "failure"
+    assert "HEALTH_EXPOSE_BUILD_SHA" in state["statuses"][-1]["description"]
+
+
+def test_dry_run_also_catches_health_without_git_sha(rig: Rig) -> None:
+    rig.update(no_sha=True)
+    assert rig.run("deploy.sh", "--dry-run", rig.c2).returncode == 1
+    assert not any(" build " in c for c in rig.calls())
+    assert "HEALTH_EXPOSE_BUILD_SHA" in rig.log()
+
+
+def test_unreachable_health_does_not_block_a_fix(rig: Rig) -> None:
+    # A crashed backend answers nothing; that is not the missing-flag case,
+    # and a deploy is how a fix for the crash arrives.
+    rig.update(live="crashed")
+    assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+    assert rig.state()["live"] == rig.c2
+
+
+def test_stray_alembic_output_is_not_a_revision(rig: Rig) -> None:
+    rig.update(
+        alembic_noise=[
+            "INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.",
+            "WARNING x",
+            "loading settings",
+        ]
+    )
+    assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+    calls = rig.calls()
+    assert not any("pg_dump" in c or "upgrade heads" in c for c in calls)
+    assert "database already at head" in rig.log()
+
+
+def test_prune_keeps_the_newest_sha_tags(rig: Rig) -> None:
+    older = [str(n) * 40 for n in range(1, 5)]  # inserted oldest first
+    images = rig.state()["images"]
+    images.update({f"{IMAGE}:{sha}": sha for sha in older})
+    rig.update(images=images)
+    assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+    tags = {k.split(":", 1)[1] for k in rig.state()["images"]}
+    sha_tags = {t for t in tags if len(t) == 40}
+    assert sha_tags == {rig.c2, older[3], older[2]}
+    assert {"local", "previous"} <= tags
+
+
+def test_stopped_backend_refreshes_previous_from_local(rig: Rig) -> None:
+    # :previous is stale (older than :local) and no backend container runs.
+    stale = "b" * 40
+    images = rig.state()["images"]
+    images[f"{IMAGE}:previous"] = stale
+    rig.update(images=images, running=False, current=["rev1"], fail_migrate=True)
+    assert rig.run("deploy.sh", rig.c2).returncode == 1
+    images = rig.state()["images"]
+    assert images[f"{IMAGE}:local"] == OLD_SHA
+    assert images[f"{IMAGE}:previous"] == OLD_SHA

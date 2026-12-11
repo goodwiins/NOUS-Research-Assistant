@@ -80,6 +80,23 @@ scan_compose() {
   fi
 }
 
+check_health_reports_sha() {
+  # Health verification and rollback compare /health's git_sha, which the
+  # backend returns only with HEALTH_EXPOSE_BUILD_SHA=true. Without it every
+  # deploy would roll back, so stop before building. A backend that does not
+  # answer at all is not this case: a deploy may be the fix for it.
+  local cid body
+  cid="$(compose ps -q backend 2>/dev/null || true)"
+  [[ -n "$cid" ]] || return 0
+  body="$(curl -fsS -m 10 "$NOUS_LOCAL_HEALTH_URL" 2>/dev/null || true)"
+  if [[ -z "$body" ]]; then
+    log "WARNING: the running backend did not answer $NOUS_LOCAL_HEALTH_URL"
+    return 0
+  fi
+  [[ -n "$(sha_from_health_body <<<"$body")" ]] ||
+    fail "/health reports no git_sha; set HEALTH_EXPOSE_BUILD_SHA=true in the env file"
+}
+
 build_image() {
   local cid running
   PREVIOUS_SHA="$(read_state deployed_sha)"
@@ -88,6 +105,10 @@ build_image() {
   if [[ -n "$cid" ]]; then
     running="$(dk inspect --format '{{.Image}}' "$cid")"
     dk tag "$running" "$NOUS_IMAGE:previous"
+  elif dk image inspect "$NOUS_IMAGE:local" >/dev/null 2>&1; then
+    # Nothing runs: :local is the newest known-good image, and an older
+    # :previous must never be restored over it.
+    dk tag "$NOUS_IMAGE:local" "$NOUS_IMAGE:previous"
   fi
   TAG_MOVED=1  # from here on, :local may point at the new build
   log "building $NOUS_IMAGE:${SHA:0:12}"
@@ -98,7 +119,9 @@ build_image() {
 alembic_revisions() {  # heads|current -> sorted revision ids, one per line
   local out
   out="$(compose run --rm --no-deps -T --entrypoint alembic backend "$1" 2>/dev/null)" || return 1
-  printf '%s\n' "$out" | awk '$1 ~ /^[0-9A-Za-z_]+$/ {print $1}' | sort -u
+  # A revision line is a bare id or an id plus a marker such as "(head)";
+  # anything else on stdout (log lines, warnings) is noise.
+  printf '%s\n' "$out" | awk '$1 ~ /^[0-9a-z_]+$/ && (NF == 1 || $2 ~ /^\(/) {print $1}' | sort -u
 }
 
 backup_database() {
@@ -258,6 +281,7 @@ main() {
   fi
   checkout
   scan_compose
+  check_health_reports_sha
   build_image
   migrate
   if [[ "$DRY_RUN" == 1 ]]; then
