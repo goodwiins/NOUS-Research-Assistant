@@ -418,7 +418,7 @@ async def test_generation_rechecks_exact_sources_immediately_before_model_dispat
             rows = next(sessions)
             return SimpleNamespace(
                 all=lambda: (
-                    [(row.id, "Source", {}, "body", "summary") for row in rows]
+                    [(row.id, "Source", {}, False, "body", "summary") for row in rows]
                     if query_count == 1
                     else rows
                 ),

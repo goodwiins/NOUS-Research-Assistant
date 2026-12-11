@@ -603,6 +603,7 @@ AGENT_TOOLS = [
                     "instructions": {
                         "type": "string",
                         "description": "The requested changes. Do not include draft content.",
+                        "maxLength": 8000,
                     },
                     "base_version": {
                         "type": "integer",
@@ -5225,6 +5226,8 @@ async def _tool_revise_draft(
         return {"error": "project_id is required"}
     if not instructions:
         return {"error": "Revision instructions are required"}
+    if len(instructions) > 8_000:
+        return {"error": "Revision instructions exceed 8000 characters"}
     if base_version is not None and (
         not isinstance(base_version, int)
         or isinstance(base_version, bool)

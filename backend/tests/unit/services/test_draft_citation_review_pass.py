@@ -77,6 +77,7 @@ def _make_bg_session(documents, add_sink: list):
             doc.id,
             doc.title,
             doc.document_metadata,
+            False,
             doc.content_text,
             doc.content_summary,
         )
@@ -92,7 +93,7 @@ def _make_bg_session(documents, add_sink: list):
         side_effect=[
             docs_result,
             docs_result,
-            lock_result,
+            docs_result,
             lock_result,
             docs_result,
             version_result,
@@ -263,7 +264,7 @@ async def test_reviewer_exception_blocks_persistence():
             patcher.stop()
 
     assert add_sink == []
-    bg_session.commit.assert_not_awaited()
+    assert bg_session.commit.await_count == 1
     status = DraftGenerationService.get_status("task-flag-on-error")
     assert status["status"] == DraftGenerationStatus.FAILED
     assert "crossref outage" in status["current_step"]
@@ -344,7 +345,7 @@ async def test_end_to_end_identifier_hijacking_forces_major_despite_llm_exact():
     assert len(add_sink) == 1
     assert isinstance(add_sink[0], DraftReview)
     assert add_sink[0].outcome == "blocked"
-    assert bg_session.commit.await_count == 1
+    assert bg_session.commit.await_count == 2
     status = DraftGenerationService.get_status("task-hijack")
     assert status["status"] == DraftGenerationStatus.FAILED
     assert "major" in status["current_step"]

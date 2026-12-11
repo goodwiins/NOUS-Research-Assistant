@@ -24,6 +24,7 @@ def _document(title: str, text: str = "evidence") -> MagicMock:
     doc.title = title
     doc.content_text = text
     doc.content_summary = "summary"
+    doc.document_metadata = {}
     return doc
 
 
@@ -60,6 +61,7 @@ class _RevisionSession:
         self.fail_persistence = False
         self.commits = 0
         self.current_id = base.id
+        self.oversized_metadata = False
 
     async def _execute(self, statement: Any) -> MagicMock:
         sql = str(statement)
@@ -80,11 +82,31 @@ class _RevisionSession:
                 ),
                 None,
             )
-            result.scalars.return_value.all.return_value = (
+            documents = (
                 [document for document in self.documents if document.id in selected]
                 if selected is not None
                 else self.documents
             )
+            if "SELECT documents.id," in sql:
+                result.all.return_value = [
+                    (
+                        document.id,
+                        document.title,
+                        (
+                            None
+                            if self.oversized_metadata
+                            else document.document_metadata
+                        ),
+                        self.oversized_metadata,
+                        document.content_text,
+                        document.content_summary,
+                    )
+                    for document in documents
+                ]
+            else:
+                result.scalars.return_value.all.return_value = [
+                    document.id for document in documents
+                ]
         elif sql.lstrip().upper().startswith("UPDATE"):
             pass
         else:
@@ -100,7 +122,7 @@ class _RevisionSession:
         ):
             raise RuntimeError("write failed")
         for value in self.added:
-            if isinstance(value, GeneratedDraft) and value.id is None:
+            if isinstance(value, (GeneratedDraft, DraftReview)) and value.id is None:
                 value.id = uuid4()
 
     async def _commit(self) -> None:
@@ -195,7 +217,7 @@ async def test_revision_review_failure_blocks_persistence(verdict: str) -> None:
     assert len(reviews) == 1
     assert reviews[0].outcome == "blocked"
     assert base.is_current is True
-    assert session.commits == 2
+    assert session.commits == 4  # source read, pre-model, pre-review, blocked review
 
 
 async def test_minor_revision_persists_review_evidence_and_location() -> None:
@@ -296,7 +318,7 @@ async def test_explicit_base_version_is_used_even_when_later_version_is_current(
     assert result["version"] == 4
     assert revision_mock.await_args is not None
     assert revision_mock.await_args.kwargs["base_content"] == base_v2.content
-    assert session.commits == 3  # release read, durable review, then draft
+    assert session.commits == 4  # source read, pre-model, pre-review, atomic write
 
 
 async def test_revision_inherits_full_source_scope_and_excludes_new_documents() -> None:
@@ -519,10 +541,9 @@ async def test_default_revision_rejects_stale_current_after_model_call() -> None
     ):
         await service.revise_draft(project_id=uuid4(), instructions="Clarify")
 
-    assert [type(value) for value in session.added] == [DraftReview]
-    assert session.added[0].outcome == "passed"
+    assert session.added == []
     assert base.is_current is True
-    assert session.commits == 2
+    assert session.commits == 3  # source read, pre-model, pre-review
     session.rollback.assert_awaited_once()
 
 
@@ -536,6 +557,103 @@ async def test_revision_uses_project_row_lock_for_version_allocation() -> None:
 
     statements = [str(call.args[0]) for call in session.execute.await_args_list]
     assert any("FROM collections" in sql and "FOR UPDATE" in sql for sql in statements)
+
+
+async def test_revision_reads_bounded_sources_and_rechecks_ids_only() -> None:
+    base = _draft(3, "Original [Doc 1].", current=True)
+    service, session = await _service(base, [_document("Paper")])
+    with patch.object(
+        service,
+        "_build_revision_with_llm",
+        new=AsyncMock(return_value="Improved [Doc 1]."),
+    ):
+        await service.revise_draft(project_id=uuid4(), instructions="Clarify")
+
+    source_sql = [
+        str(call.args[0])
+        for call in session.execute.await_args_list
+        if "FROM documents" in str(call.args[0])
+    ]
+    assert len(source_sql) == 4
+    assert "substr(documents.content_text" in source_sql[0]
+    assert "CASE WHEN" in source_sql[0]
+    for query in source_sql[1:]:
+        assert "SELECT documents.id " in query
+        assert "documents.content_text" not in query
+        assert "documents.document_metadata" not in query
+
+
+async def test_revision_rechecks_live_source_membership_after_model() -> None:
+    source = _document("Paper")
+    base = _draft(3, "Original [Doc 1].", current=True)
+    service, session = await _service(base, [source])
+
+    async def model_then_delete(**_kwargs: object) -> str:
+        session.documents.clear()
+        return "Improved [Doc 1]."
+
+    with (
+        patch.object(service, "_build_revision_with_llm", new=model_then_delete),
+        pytest.raises(ValueError, match="source documents are unavailable"),
+    ):
+        await service.revise_draft(project_id=uuid4(), instructions="Clarify")
+    assert not any(isinstance(value, GeneratedDraft) for value in session.added)
+    session.rollback.assert_awaited_once()
+
+
+async def test_revision_instruction_cap_blocks_before_source_and_model() -> None:
+    base = _draft(3, "Original [Doc 1].", current=True)
+    service, session = await _service(base, [_document("Paper")])
+    model = AsyncMock()
+    with (
+        patch.object(service, "_build_revision_with_llm", new=model),
+        pytest.raises(ValueError, match="8000"),
+    ):
+        await service.revise_draft(project_id=uuid4(), instructions="x" * 8_001)
+    session.execute.assert_not_awaited()
+    model.assert_not_awaited()
+
+
+async def test_oversized_source_metadata_blocks_revision_before_model() -> None:
+    base = _draft(3, "Original [Doc 1].", current=True)
+    service, session = await _service(base, [_document("Paper")])
+    session.oversized_metadata = True
+    model = AsyncMock()
+    with (
+        patch.object(service, "_build_revision_with_llm", new=model),
+        pytest.raises(ValueError, match="metadata exceeds"),
+    ):
+        await service.revise_draft(project_id=uuid4(), instructions="Clarify")
+    model.assert_not_awaited()
+    assert session.commits == 0
+
+
+async def test_agent_revision_instruction_cap_blocks_before_ownership() -> None:
+    from src.services.agent import tools as agent_tools
+    from src.services.agent.tools_impl import AGENT_TOOLS
+
+    schema = next(
+        tool["function"]["parameters"]
+        for tool in AGENT_TOOLS
+        if tool["function"]["name"] == "revise_draft"
+    )
+    assert schema["properties"]["instructions"]["maxLength"] == 8000
+    assert (
+        agent_tools.revise_draft.args_schema.model_json_schema()["properties"][
+            "instructions"
+        ]["maxLength"]
+        == 8000
+    )
+    with patch(
+        "src.services.agent.tools_impl._verify_project_ownership", new=AsyncMock()
+    ) as ownership:
+        result = await _tool_revise_draft(
+            {"project_id": str(uuid4()), "instructions": "x" * 8_001},
+            MagicMock(),
+            MagicMock(),
+        )
+    assert result == {"error": "Revision instructions exceed 8000 characters"}
+    ownership.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -566,7 +684,7 @@ async def test_invalid_revisions_never_persist(
 
     assert session.added == []
     assert base.is_current is True
-    assert session.commits == 1
+    assert session.commits == 2
 
 
 async def test_model_failure_leaves_current_pointer_unchanged() -> None:
@@ -582,7 +700,7 @@ async def test_model_failure_leaves_current_pointer_unchanged() -> None:
 
     assert session.added == []
     assert base.is_current is True
-    assert session.commits == 1
+    assert session.commits == 2
 
 
 async def test_persistence_failure_rolls_back_without_changing_base() -> None:
@@ -600,7 +718,7 @@ async def test_persistence_failure_rolls_back_without_changing_base() -> None:
     session.rollback.assert_awaited_once()
     assert base.is_current is True
     assert any(isinstance(value, DraftReview) for value in session.added)
-    assert session.commits == 2
+    assert session.commits == 3  # passing review rolled back with failed draft
 
 
 async def test_document_context_includes_evidence_beyond_500_and_is_bounded() -> None:

@@ -40,11 +40,12 @@ def test_fifty_large_sources_are_truncated_in_sql_before_python() -> None:
             document_id = uuid4()
             connection.execute(
                 text(
-                    "INSERT INTO documents VALUES (:id, :title, '{}', :body, :summary, :org, 0)"
+                    "INSERT INTO documents VALUES (:id, :title, :metadata, :body, :summary, :org, 0)"
                 ),
                 {
                     "id": str(document_id),
                     "title": f"Source {index}",
+                    "metadata": ('{"doi":"10.1000/kept"}' if index == 0 else "{}"),
                     "body": huge_text,
                     "summary": "summary " * 10_000,
                     "org": str(org_id),
@@ -100,6 +101,7 @@ def test_fifty_large_sources_are_truncated_in_sql_before_python() -> None:
     assert len(rows) == 50
     assert not {str(row[0]) for row in rows}.intersection(forbidden_ids)
     documents = DraftGenerationService._bounded_documents(rows)
+    assert any(doc.document_metadata == {"doi": "10.1000/kept"} for doc in documents)
     assert all(len(doc.content_text) == 32_000 for doc in documents)
     assert all(len(doc.content_summary) == 8_000 for doc in documents)
     assert all("LATE SECRET" not in doc.content_text for doc in documents)
@@ -109,6 +111,37 @@ def test_fifty_large_sources_are_truncated_in_sql_before_python() -> None:
     assert "relevant early evidence" in prompt
     assert "[Doc 50]" in prompt
     assert len(prompt) <= DraftGenerationService._DOCUMENT_CONTEXT_BUDGET
+
+    # A live source with a megabyte of JSON must return only a size flag,
+    # never its metadata payload, and fail closed before any model input.
+    oversized_id = uuid4()
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO documents VALUES (:id, 'Oversized', :metadata, 'body', 'summary', :org, 0)"
+            ),
+            {
+                "id": str(oversized_id),
+                "metadata": '{"private":"' + "M" * 1_000_000 + '"}',
+                "org": str(org_id),
+            },
+        )
+        connection.execute(
+            text("INSERT INTO collection_documents VALUES (:id, :project, 0)"),
+            {"id": str(oversized_id), "project": str(project_id)},
+        )
+    with Session(engine) as session:
+        rows = session.execute(
+            DraftGenerationService._bounded_project_documents_query(
+                project_id, [oversized_id]
+            )
+        ).all()
+    assert len(rows) == 1
+    assert rows[0][2] is None
+    assert rows[0][3] is True
+    assert "M" * 100 not in repr(rows)
+    with pytest.raises(ValueError, match="metadata exceeds"):
+        DraftGenerationService._bounded_documents(rows)
 
 
 def test_bounded_source_query_keeps_project_and_tenant_predicates() -> None:
