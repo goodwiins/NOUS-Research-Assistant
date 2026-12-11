@@ -24,6 +24,12 @@ from src.models.evaluation import EvaluationJob
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def isolate_capacity_preflight(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Route unit tests use synthetic sessions; PostgreSQL covers preflight."""
+    monkeypatch.setattr(evaluation, "_preflight_for_user", lambda *_args: None)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["dataset", "batch", "real_time"])
 @pytest.mark.parametrize("dispatch_fails", [False, True])
@@ -152,6 +158,35 @@ def test_paid_input_budget_rejects_oversized_work(
 ) -> None:
     with pytest.raises(ValidationError):
         model.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("path", "payload"),
+    [
+        ("/evaluation/jobs", {"name": "n", "questions": ["q"]}),
+        ("/evaluation/jobs/batch", {"name": "n", "queries": ["q"]}),
+    ],
+)
+def test_search_type_over_64_characters_returns_422_before_admission(
+    monkeypatch: pytest.MonkeyPatch, path: str, payload: dict
+) -> None:
+    user = SimpleNamespace(id=uuid4(), organization_id=uuid4())
+    app = FastAPI()
+    app.include_router(evaluation.router)
+    app.dependency_overrides[get_current_user] = lambda: user
+    app.dependency_overrides[get_db_sync] = lambda: MagicMock()
+    preflight = MagicMock()
+    gate = AsyncMock(return_value=True)
+    monkeypatch.setattr(evaluation, "_preflight_for_user", preflight)
+    monkeypatch.setattr(evaluation, "admit_expensive_work", gate)
+
+    response = TestClient(app, raise_server_exceptions=False).post(
+        path, json={**payload, "search_type": "x" * 65}
+    )
+
+    assert response.status_code == 422
+    preflight.assert_not_called()
+    gate.assert_not_awaited()
 
 
 @pytest.mark.parametrize(

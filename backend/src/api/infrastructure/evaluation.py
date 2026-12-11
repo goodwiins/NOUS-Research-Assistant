@@ -26,7 +26,10 @@ from src.models.evaluation import (
     MetricType,
 )
 from src.models.user import User
-from src.services.evaluation.evaluation_admission import reserve_evaluation_capacity
+from src.services.evaluation.evaluation_admission import (
+    preflight_evaluation_capacity,
+    reserve_evaluation_capacity,
+)
 from src.services.evaluation.rag_evaluation_service import (
     EvaluationRequest,
     RAGEvaluationInput,
@@ -50,6 +53,7 @@ _MAX_JOB_INPUT_CHARS = 64_000
 _MAX_REAL_TIME_INPUT_CHARS = 32_000
 _Question = Annotated[str, StringConstraints(max_length=2_000)]
 _Answer = Annotated[str, StringConstraints(max_length=4_000)]
+_SearchType = Annotated[str, StringConstraints(max_length=64)]
 _Context = Annotated[List[_Answer], Field(max_length=10)]
 
 
@@ -68,6 +72,18 @@ def _reserve_for_user(db: Any, user: User) -> None:
     reserve_evaluation_capacity(
         db, user_id=user.id, organization_id=user.organization_id
     )
+
+
+def _preflight_for_user(db: Any, user: User) -> None:
+    preflight_evaluation_capacity(
+        db, user_id=user.id, organization_id=user.organization_id
+    )
+
+
+async def _preflight_paid_evaluation_capacity(db: Any, user: User) -> None:
+    # The request-scoped sync Session must not be closed while its preflight
+    # thread is still querying after an HTTP cancellation.
+    await to_thread_finish_on_cancel(_preflight_for_user, db, user, guard_session=db)
 
 
 # Pydantic models for API requests/responses
@@ -93,7 +109,7 @@ class BatchEvaluationRequest(BaseModel):
     queries: List[_Question] = Field(
         ..., max_length=_MAX_JOB_ITEMS, description="List of queries to evaluate"
     )
-    search_type: str = Field("hybrid", description="Search type to use")
+    search_type: _SearchType = Field("hybrid", description="Search type to use")
     search_limit: int = Field(
         5, ge=1, le=50, description="Number of search results to retrieve"
     )
@@ -162,7 +178,7 @@ class DatasetEvaluationRequest(BaseModel):
         max_length=_MAX_JOB_ITEMS,
         description="Expected contexts for each question",
     )
-    search_type: str = Field(
+    search_type: _SearchType = Field(
         "hybrid", description="Search type if contexts not provided"
     )
     search_limit: int = Field(
@@ -366,6 +382,7 @@ async def create_evaluation_job(
 
         # Create evaluation job — this also persists the single
         # EvaluationDataset row built from dataset_items above.
+        await _preflight_paid_evaluation_capacity(db, current_user)
         await _require_paid_evaluation_admission(current_user)
         job = await to_thread_finish_on_cancel(
             _accept_and_dispatch_dataset,
@@ -406,6 +423,7 @@ async def create_batch_evaluation_job(
         if not request.queries:
             raise HTTPException(status_code=400, detail="Queries list cannot be empty")
 
+        await _preflight_paid_evaluation_capacity(db, current_user)
         await _require_paid_evaluation_admission(current_user)
 
         # Create evaluation job
@@ -462,6 +480,7 @@ async def evaluate_real_time(
     Perform real-time evaluation of a single query-answer pair
     """
     try:
+        await _preflight_paid_evaluation_capacity(db, current_user)
         await _require_paid_evaluation_admission(current_user)
         job = EvaluationJob(
             name=f"Real-time Evaluation: {request.query[:50]}...",

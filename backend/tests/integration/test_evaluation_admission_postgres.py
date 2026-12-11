@@ -9,10 +9,12 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Iterator
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 from kombu.exceptions import OperationalError
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
@@ -20,6 +22,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 import src.models  # noqa: F401 - register mapped dependencies for test DDL
 from src.api.infrastructure import evaluation as evaluation_api
+from src.core.database import get_db_sync
+from src.core.dependencies import get_current_user
 from src.core.thread_offload import session_is_abandoned, to_thread_finish_on_cancel
 from src.models.base import Base
 from src.models.evaluation import EvaluationDataset, EvaluationJob, EvaluationType
@@ -48,7 +52,8 @@ def sessions(request: pytest.FixtureRequest) -> Iterator[sessionmaker[Session]]:
     engine = create_engine(url, connect_args={"options": f"-csearch_path={schema}"})
     with engine.begin() as connection:
         connection.execute(text("""CREATE TABLE organizations (
-                id uuid PRIMARY KEY, is_deleted boolean NOT NULL DEFAULT false
+                id uuid PRIMARY KEY, is_deleted boolean NOT NULL DEFAULT false,
+                is_active boolean NOT NULL DEFAULT true
             )"""))
         connection.execute(text("""CREATE TABLE evaluation_jobs (
                 id uuid PRIMARY KEY, organization_id uuid NOT NULL,
@@ -126,6 +131,129 @@ def test_two_workers_cannot_both_consume_last_org_slot(
     with sessions() as db:
         assert (
             db.execute(text("SELECT count(*) FROM evaluation_jobs")).scalar_one() == 1
+        )
+
+
+def test_inactive_organization_is_denied_before_capacity_reservation(
+    sessions: sessionmaker[Session],
+) -> None:
+    organization, user = uuid4(), uuid4()
+    with sessions.begin() as db:
+        db.execute(
+            text("INSERT INTO organizations (id,is_active) VALUES (:id,false)"),
+            {"id": organization},
+        )
+
+    with sessions() as db:
+        with pytest.raises(HTTPException) as denied:
+            admission.reserve_evaluation_capacity(
+                db, user_id=user, organization_id=organization
+            )
+        assert denied.value.status_code == 403
+    with sessions() as db:
+        with pytest.raises(HTTPException) as denied:
+            admission.preflight_evaluation_capacity(
+                db, user_id=user, organization_id=organization
+            )
+        assert denied.value.status_code == 403
+        assert not db.in_transaction()
+
+
+def test_suspension_serializes_with_locked_admission(
+    sessions: sessionmaker[Session],
+) -> None:
+    organization, user = uuid4(), uuid4()
+    with sessions.begin() as db:
+        db.execute(
+            text("INSERT INTO organizations (id,is_active) VALUES (:id,true)"),
+            {"id": organization},
+        )
+
+    with sessions() as suspending:
+        suspending.execute(
+            text("UPDATE organizations SET is_active=false WHERE id=:id"),
+            {"id": organization},
+        )
+
+        def admit_after_suspension() -> int:
+            with sessions() as db:
+                try:
+                    admission.reserve_evaluation_capacity(
+                        db, user_id=user, organization_id=organization
+                    )
+                except HTTPException as exc:
+                    return exc.status_code
+                return 200
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            waiting = pool.submit(admit_after_suspension)
+            with pytest.raises(TimeoutError):
+                waiting.result(timeout=0.5)
+            suspending.commit()
+            assert waiting.result(timeout=5) == 403
+
+    with sessions() as db:
+        assert (
+            db.execute(text("SELECT count(*) FROM evaluation_jobs")).scalar_one() == 0
+        )
+
+
+@pytest.mark.parametrize(
+    ("path", "payload"),
+    [
+        ("/evaluation/jobs", {"name": "n", "questions": ["q"]}),
+        ("/evaluation/jobs/batch", {"name": "n", "queries": ["q"]}),
+        (
+            "/evaluation/real-time",
+            {"query": "q", "generated_answer": "a", "retrieved_context": ["c"]},
+        ),
+    ],
+)
+@pytest.mark.parametrize("capacity_scope", ["user", "organization"])
+def test_full_capacity_preflight_does_not_debit_shared_organization_budget(
+    sessions: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    payload: dict,
+    capacity_scope: str,
+) -> None:
+    organization, user = uuid4(), uuid4()
+    with sessions.begin() as db:
+        db.execute(
+            text("INSERT INTO organizations (id,is_active) VALUES (:id,true)"),
+            {"id": organization},
+        )
+        if capacity_scope == "user":
+            for _ in range(admission.MAX_USER_ACTIVE_EVALUATIONS):
+                _insert_job(db, organization, user)
+        else:
+            for _ in range(admission.MAX_ORG_ACTIVE_EVALUATIONS):
+                _insert_job(db, organization, uuid4())
+
+    def request_db() -> Iterator[Session]:
+        with sessions() as db:
+            yield db
+
+    app = FastAPI()
+    app.include_router(evaluation_api.router)
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+        id=user, organization_id=organization
+    )
+    app.dependency_overrides[get_db_sync] = request_db
+    shared_gate = AsyncMock(return_value=True)
+    monkeypatch.setattr(evaluation_api, "admit_expensive_work", shared_gate)
+
+    response = TestClient(app, raise_server_exceptions=False).post(path, json=payload)
+
+    assert response.status_code == 429, response.text
+    shared_gate.assert_not_awaited()
+    with sessions() as db:
+        assert db.execute(
+            text("SELECT count(*) FROM evaluation_jobs")
+        ).scalar_one() == (
+            admission.MAX_USER_ACTIVE_EVALUATIONS
+            if capacity_scope == "user"
+            else admission.MAX_ORG_ACTIVE_EVALUATIONS
         )
 
 

@@ -3524,6 +3524,7 @@
           "search_type": {
             "default": "hybrid",
             "description": "Search type to use",
+            "maxLength": 64,
             "title": "Search Type",
             "type": "string"
           }
@@ -9558,6 +9559,7 @@
           "search_type": {
             "default": "hybrid",
             "description": "Search type if contexts not provided",
+            "maxLength": 64,
             "title": "Search Type",
             "type": "string"
           }

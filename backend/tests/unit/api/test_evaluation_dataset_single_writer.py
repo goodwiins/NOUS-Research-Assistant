@@ -47,6 +47,7 @@ def isolate_admission(monkeypatch: pytest.MonkeyPatch) -> None:
         return None
 
     monkeypatch.setattr(evaluation, "_require_paid_evaluation_admission", admit)
+    monkeypatch.setattr(evaluation, "_preflight_for_user", lambda _db, _user: None)
     monkeypatch.setattr(evaluation, "_reserve_for_user", lambda _db, _user: None)
 
 
