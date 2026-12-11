@@ -83,6 +83,11 @@ class _BadConn(ExternalDBConnector):
 _USER = cast(User, SimpleNamespace(id="user", organization_id="org"))
 
 
+def _request(query: str, connectors: list[str] | None = None) -> SearchRequest:
+    """Exercise Pydantic defaults and validation without its MyPy plugin shim."""
+    return SearchRequest.model_validate({"query": query, "connectors": connectors})
+
+
 @pytest.mark.unit
 def test_shared_slots_do_not_retain_closed_event_loops() -> None:
     """A contended semaphore binds its loop; the pool must not leak that loop."""
@@ -128,7 +133,7 @@ async def test_failed_connector_reported_not_swallowed() -> None:
     connector_registry.register(_BadConn())
     try:
         resp = await _search(
-            SearchRequest(query="hello", connectors=["good_conn", "bad_conn"])
+            _request(query="hello", connectors=["good_conn", "bad_conn"])
         )
     finally:
         connector_registry._connectors.pop("good_conn", None)
@@ -146,7 +151,7 @@ async def test_failed_connector_reported_not_swallowed() -> None:
 @pytest.mark.unit
 def test_connector_name_list_has_request_bound() -> None:
     with pytest.raises(ValidationError):
-        SearchRequest(query="hello", connectors=["pubmed"] * 13)
+        _request(query="hello", connectors=["pubmed"] * 13)
 
 
 @pytest.mark.unit
@@ -160,7 +165,7 @@ async def test_implicit_all_selection_has_total_work_bound(
     monkeypatch.setattr(connector_registry, "list_available", lambda: [connector] * 13)
 
     with pytest.raises(HTTPException) as exc:
-        await _search(SearchRequest(query="hello"))
+        await _search(_request(query="hello"))
 
     assert exc.value.status_code == 503
     search.assert_not_awaited()
@@ -173,7 +178,7 @@ async def test_invalid_or_unavailable_search_does_not_debit_shared_quota(
     monkeypatch: pytest.MonkeyPatch, _admission: AsyncMock
 ) -> None:
     with pytest.raises(HTTPException) as unknown:
-        await _search(SearchRequest(query="hello", connectors=["missing-connector"]))
+        await _search(_request(query="hello", connectors=["missing-connector"]))
     assert unknown.value.status_code == 404
     _admission.assert_not_awaited()
 
@@ -182,7 +187,7 @@ async def test_invalid_or_unavailable_search_does_not_debit_shared_quota(
     connector_registry.register(connector)
     try:
         with pytest.raises(HTTPException) as unavailable:
-            await _search(SearchRequest(query="hello", connectors=["good_conn"]))
+            await _search(_request(query="hello", connectors=["good_conn"]))
     finally:
         connector_registry._connectors.pop("good_conn", None)
     assert unavailable.value.status_code == 503
@@ -208,9 +213,7 @@ async def test_duplicate_names_dispatch_once_and_output_is_capped() -> None:
 
     connector.search = search_many  # type: ignore[method-assign]
     try:
-        response = await _search(
-            SearchRequest(query="hello", connectors=["good_conn"] * 12)
-        )
+        response = await _search(_request(query="hello", connectors=["good_conn"] * 12))
     finally:
         connector_registry._connectors.pop("good_conn", None)
 
@@ -258,7 +261,7 @@ async def test_implicit_search_limits_concurrent_connectors() -> None:
 
     try:
         task = asyncio.create_task(
-            _search(SearchRequest(query="hello", connectors=connectors))
+            _search(_request(query="hello", connectors=connectors))
         )
         await asyncio.wait_for(started.wait(), timeout=1)
         assert peak == 3
@@ -306,10 +309,10 @@ async def test_connector_slots_are_shared_across_requests() -> None:
 
     try:
         first = asyncio.create_task(
-            _search(SearchRequest(query="hello", connectors=names[:3]))
+            _search(_request(query="hello", connectors=names[:3]))
         )
         second = asyncio.create_task(
-            _search(SearchRequest(query="hello", connectors=names[3:]))
+            _search(_request(query="hello", connectors=names[3:]))
         )
         await asyncio.wait_for(started.wait(), timeout=1)
         await asyncio.sleep(0.01)
@@ -375,7 +378,7 @@ async def test_record_fetch_waits_for_search_slots() -> None:
     fetch_task = None
     try:
         search_task = asyncio.create_task(
-            _search(SearchRequest(query="hello", connectors=names))
+            _search(_request(query="hello", connectors=names))
         )
         await asyncio.wait_for(started.wait(), timeout=1)
         fetch_task = asyncio.create_task(
@@ -404,7 +407,7 @@ async def test_search_requires_shared_admission(
 ) -> None:
     _admission.side_effect = RuntimeError("denied")
     with pytest.raises(RuntimeError, match="denied"):
-        await _search(SearchRequest(query="hello", connectors=["pubmed"]))
+        await _search(_request(query="hello", connectors=["pubmed"]))
     _admission.assert_awaited_once_with(_USER)
 
 
@@ -473,7 +476,7 @@ async def test_search_deadline_cancels_outbound_work(
     monkeypatch.setattr("src.api.connectors.router.SEARCH_DEADLINE_SECONDS", 0.01)
     try:
         with pytest.raises(HTTPException) as exc:
-            await _search(SearchRequest(query="hello", connectors=["good_conn"]))
+            await _search(_request(query="hello", connectors=["good_conn"]))
     finally:
         connector_registry._connectors.pop("good_conn", None)
 
