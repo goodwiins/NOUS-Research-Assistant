@@ -34,6 +34,23 @@ from kombu.exceptions import OperationalError
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def isolate_admission(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """These broker transport tests use a synthetic DB, not quota rows."""
+    from src.api.infrastructure import evaluation
+
+    async def admit(_user: Any) -> None:
+        return None
+
+    monkeypatch.setattr(evaluation, "_require_paid_evaluation_admission", admit)
+    monkeypatch.setattr(evaluation, "_reserve_for_user", lambda _db, _user: None)
+    cleanups: list[str] = []
+    monkeypatch.setattr(
+        evaluation, "_mark_pending_job_failed", lambda job_id: cleanups.append(job_id)
+    )
+    return cleanups
+
+
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch):  # type: ignore[no-untyped-def]
     """Router mounted bare, with auth and the DB session overridden."""
@@ -62,8 +79,11 @@ def _broken_task(exc: BaseException) -> MagicMock:
 
 
 class TestBrokerOutageIsReported:
-    def test_batch_job_returns_503_and_marks_the_row_failed(
-        self, client: Any, monkeypatch: pytest.MonkeyPatch
+    def test_batch_job_returns_503_and_requests_row_cleanup(
+        self,
+        client: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        isolate_admission: list[str],
     ) -> None:
         from src.api.infrastructure import evaluation
 
@@ -82,11 +102,11 @@ class TestBrokerOutageIsReported:
         assert (
             response.status_code == 503
         ), "a job that was never enqueued must not be reported as created"
-        # The row was committed before the dispatch, so it must not be left
-        # 'pending' with no worker behind it.
+        # The independent cleanup transaction is exercised against Postgres
+        # separately; this route test verifies that the failure schedules it.
         added = [c.args[0] for c in db.add.call_args_list]
         assert added, "expected a job row to have been added"
-        assert added[0].status == "failed"
+        assert isolate_admission == [str(added[0].id)]
 
     def test_report_trigger_returns_503(
         self, client: Any, monkeypatch: pytest.MonkeyPatch

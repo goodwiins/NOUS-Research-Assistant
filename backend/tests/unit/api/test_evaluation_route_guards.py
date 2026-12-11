@@ -28,6 +28,19 @@ from kombu.exceptions import OperationalError
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def isolate_admission(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Route-shape tests use a synthetic DB; quota behavior has its own tests."""
+    from src.api.infrastructure import evaluation
+
+    async def admit(_user: Any) -> None:
+        return None
+
+    monkeypatch.setattr(evaluation, "_require_paid_evaluation_admission", admit)
+    monkeypatch.setattr(evaluation, "_reserve_for_user", lambda _db, _user: None)
+    monkeypatch.setattr(evaluation, "_mark_pending_job_failed", lambda _job_id: None)
+
+
 @pytest.fixture
 def client() -> Any:
     from src.api.infrastructure import evaluation

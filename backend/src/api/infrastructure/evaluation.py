@@ -2,18 +2,18 @@
 Evaluation API endpoints for RAG Triad metrics and evaluation workflows
 """
 
-import asyncio
 import logging
-from datetime import datetime
-from typing import Any, Dict, List, Optional
+import threading
+from datetime import datetime, timezone
+from typing import Annotated, Any, Callable, Dict, List, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
 from fastapi.responses import JSONResponse
 from kombu.exceptions import OperationalError
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 from sqlalchemy import Integer, func
 
-from src.core.database import get_db_sync
+from src.core.database import SessionLocal, get_db_sync
 from src.core.dependencies import get_current_user
 from src.core.thread_offload import to_thread_finish_on_cancel
 from src.models.evaluation import (
@@ -26,11 +26,13 @@ from src.models.evaluation import (
     MetricType,
 )
 from src.models.user import User
+from src.services.evaluation.evaluation_admission import reserve_evaluation_capacity
 from src.services.evaluation.rag_evaluation_service import (
     EvaluationRequest,
     RAGEvaluationInput,
     rag_evaluation_service,
 )
+from src.services.expensive_work_admission import admit_expensive_work
 from src.tasks.evaluation_tasks import (
     generate_evaluation_report,
     run_batch_evaluation,
@@ -42,6 +44,30 @@ from src.tasks.evaluation_tasks import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/evaluation", tags=["evaluation"])
+
+_MAX_JOB_ITEMS = 10
+_MAX_JOB_INPUT_CHARS = 64_000
+_MAX_REAL_TIME_INPUT_CHARS = 32_000
+_Question = Annotated[str, StringConstraints(max_length=2_000)]
+_Answer = Annotated[str, StringConstraints(max_length=4_000)]
+_Context = Annotated[List[_Answer], Field(max_length=10)]
+
+
+async def _require_paid_evaluation_admission(user: User) -> None:
+    if user.organization_id is None:
+        raise HTTPException(status_code=403, detail="Organization required")
+    if not await admit_expensive_work(
+        user_id=user.id, organization_id=user.organization_id
+    ):
+        raise HTTPException(
+            status_code=429, detail="Evaluation budget reached; retry later"
+        )
+
+
+def _reserve_for_user(db: Any, user: User) -> None:
+    reserve_evaluation_capacity(
+        db, user_id=user.id, organization_id=user.organization_id
+    )
 
 
 # Pydantic models for API requests/responses
@@ -60,31 +86,52 @@ class EvaluationInput(BaseModel):
 class BatchEvaluationRequest(BaseModel):
     """Request for batch evaluation"""
 
-    name: str = Field(..., description="Name of the evaluation job")
+    name: str = Field(..., max_length=255, description="Name of the evaluation job")
     description: Optional[str] = Field(
-        None, description="Description of the evaluation"
+        None, max_length=2_000, description="Description of the evaluation"
     )
-    queries: List[str] = Field(
-        ..., max_length=100, description="List of queries to evaluate"
+    queries: List[_Question] = Field(
+        ..., max_length=_MAX_JOB_ITEMS, description="List of queries to evaluate"
     )
     search_type: str = Field("hybrid", description="Search type to use")
     search_limit: int = Field(
         5, ge=1, le=50, description="Number of search results to retrieve"
     )
-    reference_answers: Optional[List[str]] = Field(
-        None, description="Reference answers for queries"
+    reference_answers: Optional[List[_Answer]] = Field(
+        None, max_length=_MAX_JOB_ITEMS, description="Reference answers for queries"
     )
+
+    @model_validator(mode="after")
+    def bound_total_input(self) -> "BatchEvaluationRequest":
+        total = sum(map(len, self.queries)) + sum(
+            map(len, self.reference_answers or [])
+        )
+        if total > _MAX_JOB_INPUT_CHARS:
+            raise ValueError("Evaluation input exceeds character budget")
+        return self
 
 
 class RealTimeEvaluationRequest(BaseModel):
     """Request for real-time evaluation"""
 
-    query: str = Field(..., description="Query to evaluate")
-    generated_answer: str = Field(..., description="Generated answer")
-    retrieved_context: List[str] = Field(..., description="Retrieved context passages")
-    reference_answer: Optional[str] = Field(
+    query: _Question = Field(..., description="Query to evaluate")
+    generated_answer: _Answer = Field(..., description="Generated answer")
+    retrieved_context: _Context = Field(..., description="Retrieved context passages")
+    reference_answer: Optional[_Answer] = Field(
         None, description="Reference answer for comparison"
     )
+
+    @model_validator(mode="after")
+    def bound_total_input(self) -> "RealTimeEvaluationRequest":
+        total = (
+            len(self.query)
+            + len(self.generated_answer)
+            + len(self.reference_answer or "")
+            + sum(map(len, self.retrieved_context))
+        )
+        if total > _MAX_REAL_TIME_INPUT_CHARS:
+            raise ValueError("Evaluation input exceeds character budget")
+        return self
 
 
 class ComparisonRequest(BaseModel):
@@ -98,18 +145,22 @@ class ComparisonRequest(BaseModel):
 class DatasetEvaluationRequest(BaseModel):
     """Request for dataset-based evaluation"""
 
-    name: str = Field(..., description="Name of the evaluation job")
+    name: str = Field(..., max_length=255, description="Name of the evaluation job")
     description: Optional[str] = Field(
-        None, description="Description of the evaluation"
+        None, max_length=2_000, description="Description of the evaluation"
     )
     evaluation_type: str = Field("rag_triad", description="Type of evaluation")
     # R5-L14: same unbounded-list/unbounded-limit hazard as BatchEvaluationRequest.
-    questions: List[str] = Field(..., max_length=100, description="List of questions")
-    reference_answers: Optional[List[str]] = Field(
-        None, description="Reference answers"
+    questions: List[_Question] = Field(
+        ..., max_length=_MAX_JOB_ITEMS, description="List of questions"
     )
-    contexts: Optional[List[List[str]]] = Field(
-        None, description="Expected contexts for each question"
+    reference_answers: Optional[List[_Answer]] = Field(
+        None, max_length=_MAX_JOB_ITEMS, description="Reference answers"
+    )
+    contexts: Optional[List[_Context]] = Field(
+        None,
+        max_length=_MAX_JOB_ITEMS,
+        description="Expected contexts for each question",
     )
     search_type: str = Field(
         "hybrid", description="Search type if contexts not provided"
@@ -118,27 +169,126 @@ class DatasetEvaluationRequest(BaseModel):
         5, ge=1, le=50, description="Search results limit if contexts not provided"
     )
 
+    @model_validator(mode="after")
+    def bound_total_input(self) -> "DatasetEvaluationRequest":
+        total = sum(map(len, self.questions))
+        total += sum(map(len, self.reference_answers or []))
+        total += sum(len(passage) for group in self.contexts or [] for passage in group)
+        if total > _MAX_JOB_INPUT_CHARS:
+            raise ValueError("Evaluation input exceeds character budget")
+        return self
 
-def _fail_job_quietly(db, job, job_id_str: str) -> None:
-    """Best-effort "the queue rejected this" marker on an already-committed row.
 
-    The sync ``SessionLocal`` leaves ``expire_on_commit=True`` (unlike
-    ``AsyncSessionLocal``), so ``job`` is expired here and ``fail_job`` reads
-    ``started_at`` — a lazy refresh. When the outage is shared infrastructure
-    rather than Redis alone, that refresh (or the commit) raises *inside* the
-    except block, escapes to the outer 500 handler, and the caller loses the
-    503 this path exists to deliver. Swallow it: an unmarked row is a smaller
-    problem than a misreported status.
+def _mark_pending_job_failed(job_id_str: str) -> None:
+    """Clean up a failed dispatch with an independent transaction.
+
+    This runs in its own thread: the request's offload thread may already be
+    abandoned after cancellation, and the thread-local commit gate would
+    refuse even a fresh Session's commit on that thread. A broker error can
+    also follow successful delivery, so never change a worker-claimed row.
+    """
+    try:
+        with SessionLocal() as db:
+            changed = (
+                db.query(EvaluationJob)
+                .filter(
+                    EvaluationJob.id == job_id_str,
+                    EvaluationJob.status == EvaluationStatus.PENDING.value,
+                )
+                .update(
+                    {
+                        EvaluationJob.status: EvaluationStatus.FAILED.value,
+                        EvaluationJob.error_message: (
+                            "Evaluation queue unavailable; the job was not started."
+                        ),
+                        EvaluationJob.completed_at: datetime.now(timezone.utc),
+                    },
+                    synchronize_session=False,
+                )
+            )
+            if changed:
+                db.commit()
+            else:
+                db.rollback()
+    except Exception:
+        logger.exception("could not mark evaluation job %s failed", job_id_str)
+
+
+def _fail_job_quietly(job_id_str: str) -> None:
+    """Best-effort cleanup after an ambiguous broker failure.
+
+    Wait briefly for the status update so normal failures return with a
+    terminal row. If the database is slow, the independent thread continues
+    after this caller (or its cancelled request) stops waiting.
     """
     logger.exception(
         "evaluation enqueue failed for job %s — marking failed", job_id_str
     )
+    cleanup = threading.Thread(
+        target=_mark_pending_job_failed,
+        args=(job_id_str,),
+        name="evaluation-enqueue-cleanup",
+        daemon=True,
+    )
+    cleanup.start()
+    cleanup.join(timeout=5)
+    if cleanup.is_alive():
+        logger.warning(
+            "evaluation enqueue cleanup still running for job %s", job_id_str
+        )
+
+
+def _persist_admitted_job(db: Any, user: User, job: EvaluationJob) -> EvaluationJob:
+    """Commit the job while the organization admission lock is still held."""
+    _reserve_for_user(db, user)
+    db.add(job)
+    db.flush()
+    # A failed refresh must roll back the reservation; detach before commit so
+    # the returned fields stay available without a post-commit database read.
+    db.refresh(job)
+    db.expunge(job)
+    db.commit()
+    return job
+
+
+def _accept_and_dispatch_job(
+    db: Any, user: User, job: EvaluationJob, dispatch: Callable[[str], Any]
+) -> tuple[EvaluationJob, Any]:
+    """Run commit and broker dispatch in one cancellation-shielded thread."""
+    job = _persist_admitted_job(db, user, job)
+    job_id = str(job.id)
     try:
-        job.fail_job("Evaluation queue unavailable; the job was not started.")
-        db.commit()
+        task = dispatch(job_id)
+    except OperationalError:
+        _fail_job_quietly(job_id)
+        raise HTTPException(
+            status_code=503,
+            detail="Evaluation queue unavailable. Please retry.",
+        )
     except Exception:
-        db.rollback()
-        logger.exception("could not mark evaluation job %s failed", job_id_str)
+        _fail_job_quietly(job_id)
+        raise
+    return job, task
+
+
+def _accept_and_dispatch_dataset(
+    db: Any, user: User, request: EvaluationRequest
+) -> EvaluationJob:
+    """Keep the dataset write and enqueue in one offloaded operation."""
+    _reserve_for_user(db, user)
+    job = rag_evaluation_service._create_evaluation_job_sync(request, db)
+    try:
+        run_rag_triad_evaluation.delay(str(job.id))
+    except OperationalError:
+        _fail_job_quietly(str(job.id))
+        raise HTTPException(
+            status_code=503,
+            detail="Evaluation queue unavailable. Please retry.",
+        )
+    except Exception:
+        _fail_job_quietly(str(job.id))
+        raise
+    return job
 
 
 # Evaluation job endpoints
@@ -216,22 +366,14 @@ async def create_evaluation_job(
 
         # Create evaluation job — this also persists the single
         # EvaluationDataset row built from dataset_items above.
-        job = await rag_evaluation_service.create_evaluation_job(evaluation_request, db)
-
-        # Enqueue inline so a broker failure reaches the caller — see the note
-        # in create_batch_evaluation_job.
-        job_id_str = str(job.id)
-        try:
-            # .delay() is a blocking broker round-trip (GOO-466 / GOO-643).
-            await asyncio.to_thread(run_rag_triad_evaluation.delay, job_id_str)
-        except OperationalError:
-            await to_thread_finish_on_cancel(
-                _fail_job_quietly, db, job, job_id_str, guard_session=db
-            )
-            raise HTTPException(
-                status_code=503,
-                detail="Evaluation queue unavailable. Please retry.",
-            )
+        await _require_paid_evaluation_admission(current_user)
+        job = await to_thread_finish_on_cancel(
+            _accept_and_dispatch_dataset,
+            db,
+            current_user,
+            evaluation_request,
+            guard_session=db,
+        )
 
         logger.info(f"Created evaluation job {job.id} for user {current_user.id}")
 
@@ -252,7 +394,7 @@ async def create_evaluation_job(
 
 
 @router.post("/jobs/batch", response_model=Dict[str, Any])
-def create_batch_evaluation_job(
+async def create_batch_evaluation_job(
     request: BatchEvaluationRequest,
     current_user: User = Depends(get_current_user),
     db=Depends(get_db_sync),
@@ -263,6 +405,8 @@ def create_batch_evaluation_job(
     try:
         if not request.queries:
             raise HTTPException(status_code=400, detail="Queries list cannot be empty")
+
+        await _require_paid_evaluation_admission(current_user)
 
         # Create evaluation job
         job = EvaluationJob(
@@ -278,26 +422,17 @@ def create_batch_evaluation_job(
             organization_id=str(current_user.organization_id),
         )
 
-        db.add(job)
-        db.commit()
-        db.refresh(job)
-
-        # Enqueue LAST, inline, and inside try — the row is durable first, so
-        # the worker's claim always finds it. Going through
-        # ``background_tasks.add_task`` deferred the enqueue until after the
-        # response was sent, so a broker failure could not be reported: the
-        # caller received a job_id for a job that would never run and would
-        # poll a "pending" row forever. Mirrors the dispatch in
-        # ``api/agent/execute.py`` and the sibling ``/real-time`` endpoint.
-        job_id_str = str(job.id)
-        try:
-            run_batch_evaluation.delay(job_id_str, request.queries)
-        except OperationalError:
-            _fail_job_quietly(db, job, job_id_str)
-            raise HTTPException(
-                status_code=503,
-                detail="Evaluation queue unavailable. Please retry.",
-            )
+        # Commit then enqueue in the same offloaded operation. If the HTTP
+        # coroutine is cancelled, that operation still finishes its dispatch
+        # or marks the committed row failed before releasing the Session.
+        job, _task = await to_thread_finish_on_cancel(
+            _accept_and_dispatch_job,
+            db,
+            current_user,
+            job,
+            lambda job_id: run_batch_evaluation.delay(job_id, request.queries),
+            guard_session=db,
+        )
 
         logger.info(f"Created batch evaluation job {job.id} for user {current_user.id}")
 
@@ -318,7 +453,7 @@ def create_batch_evaluation_job(
 
 
 @router.post("/real-time", response_model=Dict[str, Any])
-def evaluate_real_time(
+async def evaluate_real_time(
     request: RealTimeEvaluationRequest,
     current_user: User = Depends(get_current_user),
     db=Depends(get_db_sync),
@@ -327,21 +462,33 @@ def evaluate_real_time(
     Perform real-time evaluation of a single query-answer pair
     """
     try:
-        # Start real-time evaluation task
-        try:
-            task = run_real_time_evaluation.delay(
+        await _require_paid_evaluation_admission(current_user)
+        job = EvaluationJob(
+            name=f"Real-time Evaluation: {request.query[:50]}...",
+            evaluation_type=EvaluationType.REAL_TIME_EVALUATION.value,
+            status=EvaluationStatus.PENDING.value,
+            parameters={"real_time": True},
+            dataset_size=1,
+            user_id=current_user.id,
+            organization_id=current_user.organization_id,
+        )
+        # The durable PENDING row is committed before broker dispatch, in the
+        # same cancellation-shielded thread. The worker claims it once.
+        job, task = await to_thread_finish_on_cancel(
+            _accept_and_dispatch_job,
+            db,
+            current_user,
+            job,
+            lambda job_id: run_real_time_evaluation.delay(
                 request.query,
                 request.generated_answer,
                 request.retrieved_context,
                 request.reference_answer,
                 str(current_user.organization_id),
-            )
-        except OperationalError:
-            logger.exception("real-time evaluation enqueue failed")
-            raise HTTPException(
-                status_code=503,
-                detail="Evaluation queue unavailable. Please retry.",
-            )
+                job_id=job_id,
+            ),
+            guard_session=db,
+        )
 
         logger.info(f"Started real-time evaluation for user {current_user.id}")
 
