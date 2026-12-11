@@ -16240,7 +16240,7 @@ export interface components {
             /**
              * Num Papers
              * @description Number of papers to include
-             * @default 50
+             * @default 10
              */
             num_papers: number;
             /**

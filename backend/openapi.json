@@ -11859,9 +11859,9 @@
             "type": "array"
           },
           "num_papers": {
-            "default": 50,
+            "default": 10,
             "description": "Number of papers to include",
-            "maximum": 200.0,
+            "maximum": 10.0,
             "minimum": 1.0,
             "title": "Num Papers",
             "type": "integer"

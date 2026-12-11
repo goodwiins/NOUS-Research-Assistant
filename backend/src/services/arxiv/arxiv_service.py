@@ -1280,8 +1280,8 @@ class ArXivIngestionService:
             "test_cases": [],
         }
 
-        # Sample papers (limit to reasonable number for demo)
-        sample_papers = random.sample(papers, min(50, len(papers)))
+        # Bound provider calls even when this service is used outside the route.
+        sample_papers = random.sample(papers, min(10, len(papers)))
 
         for paper in sample_papers:
             # Generate questions based on paper content
