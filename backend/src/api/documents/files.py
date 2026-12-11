@@ -6,7 +6,7 @@ import logging
 import os
 import uuid
 from datetime import datetime
-from typing import AsyncIterator, List, Optional
+from typing import AsyncIterator, List, Optional, cast
 from urllib.parse import quote
 
 import httpx
@@ -35,6 +35,10 @@ from src.services.documents.file_service import (
     FileValidationError,
     admit_upload_transfer,
     get_file_service,
+)
+from src.services.processing.batch_trigger_admission import (
+    BatchAdmissionError,
+    batch_trigger_admission,
 )
 from src.shared.enums import ApiDocumentStatus
 from src.shared.pagination import Page, PaginationParams
@@ -807,6 +811,19 @@ async def reprocess_file(
         not_found_detail="File not found",
         forbidden_detail="Can only reprocess your own files or require admin role",
     )
+
+    # Authorization is checked by the document lock; spend one shared unit
+    # before mutating status or creating a new ingestion job.
+    try:
+        admitted = await batch_trigger_admission.reserve_direct(
+            user_id=cast(uuid.UUID, current_user.id),
+            organization_id=cast(uuid.UUID, organization.id),
+            document_count=1,
+        )
+    except BatchAdmissionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    if not admitted:
+        raise HTTPException(status_code=429, detail="Processing work limit exceeded")
 
     try:
         # Reset processing status

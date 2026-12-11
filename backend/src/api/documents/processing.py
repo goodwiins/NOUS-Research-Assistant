@@ -6,7 +6,7 @@ import asyncio
 import hashlib
 import logging
 from datetime import datetime, timedelta
-from typing import List, Literal, Optional
+from typing import List, Literal, Optional, cast
 from uuid import UUID
 
 from fastapi import (
@@ -30,7 +30,7 @@ from src.core.dependencies import (
     get_current_user,
     require_admin,
 )
-from src.models.document import Document
+from src.models.document import Document, ProcessingStatus
 from src.models.organization import Organization
 from src.models.processing import JobStatus, ProcessingJob
 from src.models.user import User, UserRole
@@ -75,7 +75,7 @@ class ProcessingStatusResponse(BaseModel):
 
 
 class BatchProcessingRequest(BaseModel):
-    document_ids: List[str] = Field(..., max_length=100)
+    document_ids: List[str] = Field(..., max_length=MAX_BATCH_DOCUMENTS)
     priority: Optional[str] = "normal"
 
 
@@ -283,8 +283,34 @@ async def start_document_processing(
     current_user: User = Depends(get_current_user),
     organization: Organization = Depends(get_current_organization),
     processing_service: ProcessingPipeline = Depends(get_processing_service),
+    db: AsyncSession = Depends(get_db),
 ):
     """Start processing for a document"""
+    try:
+        processable = await authorize_batch_documents(
+            db,
+            document_ids=[document_id],
+            user_id=cast(UUID, current_user.id),
+            organization_id=cast(UUID, organization.id),
+            is_admin=current_user.has_permission(UserRole.ADMIN),
+        )
+        if not processable:
+            raise HTTPException(status_code=400, detail="Invalid processing request")
+        admitted = await batch_trigger_admission.reserve_direct(
+            user_id=cast(UUID, current_user.id),
+            organization_id=cast(UUID, organization.id),
+            document_count=1,
+        )
+    except BatchAdmissionError as exc:
+        # Retain the route's existing 400 for an inaccessible document.
+        if exc.status_code == 404:
+            raise HTTPException(
+                status_code=400, detail="Invalid processing request"
+            ) from exc
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    if not admitted:
+        raise HTTPException(status_code=429, detail="Processing work limit exceeded")
+
     try:
         job = await processing_service.process_document(
             document_id=str(document_id),
@@ -447,8 +473,13 @@ async def start_batch_processing(
     db: AsyncSession = Depends(get_db),
 ):
     """Start batch processing for multiple documents"""
+    if len(set(request.document_ids)) != len(request.document_ids):
+        raise HTTPException(
+            status_code=400, detail="Duplicate document IDs are not allowed"
+        )
     results = []
     errors = []
+    is_admin = current_user.has_permission(UserRole.ADMIN)
 
     # Only expose processable documents owned by the caller (or an admin).
     conditions = [
@@ -456,10 +487,14 @@ async def start_batch_processing(
         Document.organization_id == organization.id,
         Document.is_deleted == False,
     ]
-    if not current_user.has_permission(UserRole.ADMIN):
+    if not is_admin:
         conditions.append(Document.uploaded_by_user_id == current_user.id)
-    documents_result = await db.execute(select(Document).where(*conditions))
-    documents = documents_result.scalars().all()
+    # Project only fields needed for admission: extracted text and metadata
+    # may be large and must not be transferred before the work reservation.
+    documents_result = await db.execute(
+        select(Document.id, Document.processing_status).where(*conditions)
+    )
+    documents = documents_result.all()
 
     found_document_ids = {str(doc.id) for doc in documents}
     missing_document_ids = set(request.document_ids) - found_document_ids
@@ -472,8 +507,35 @@ async def start_batch_processing(
             ]
         )
 
-    # Process found documents
+    processable_documents = []
     for document in documents:
+        if document.processing_status in (
+            ProcessingStatus.PENDING,
+            ProcessingStatus.FAILED,
+        ):
+            processable_documents.append(document)
+        else:
+            errors.append(
+                {"document_id": str(document.id), "error": "Failed to queue document"}
+            )
+
+    if processable_documents:
+        try:
+            admitted = await batch_trigger_admission.reserve_direct(
+                user_id=cast(UUID, current_user.id),
+                organization_id=cast(UUID, organization.id),
+                document_count=len(processable_documents),
+            )
+        except BatchAdmissionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        if not admitted:
+            raise HTTPException(
+                status_code=429, detail="Processing work limit exceeded"
+            )
+
+    # A single reservation precedes the first side effect. Individual job
+    # failures retain the historical partial-success response shape.
+    for document in processable_documents:
         try:
             # Pass org explicitly (defense-in-depth) — these documents were
             # pre-filtered by org above, but process_document shouldn't rely on
@@ -483,7 +545,7 @@ async def start_batch_processing(
                 document_id=str(document.id),
                 user_id=str(current_user.id),
                 organization_id=str(organization.id),
-                is_admin=current_user.has_permission(UserRole.ADMIN),
+                is_admin=is_admin,
             )
             results.append(
                 {

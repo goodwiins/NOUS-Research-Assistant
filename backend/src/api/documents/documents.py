@@ -6,7 +6,7 @@ import asyncio
 import logging
 import uuid as uuid_module
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional
+from typing import List, Optional, cast
 
 from fastapi import (
     APIRouter,
@@ -45,6 +45,10 @@ from src.models.organization import Organization
 from src.models.processing import JobStatus, ProcessingJob
 from src.models.user import User, UserRole
 from src.services.documents.file_service import FileService, get_file_service
+from src.services.processing.batch_trigger_admission import (
+    BatchAdmissionError,
+    batch_trigger_admission,
+)
 from src.shared.enums import (
     ApiDocumentStatus,
     DocumentDateRange,
@@ -1231,6 +1235,19 @@ async def reprocess_document(
             "message": "Document already processed successfully. Use force_reprocess=true to override.",
             "processing_status": document.processing_status.value,
         }
+
+    # The locked document has already passed live org/uploader authorization.
+    # Reserve shared processing work before resetting status or creating a job.
+    try:
+        admitted = await batch_trigger_admission.reserve_direct(
+            user_id=cast(uuid_module.UUID, current_user.id),
+            organization_id=cast(uuid_module.UUID, organization.id),
+            document_count=1,
+        )
+    except BatchAdmissionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    if not admitted:
+        raise HTTPException(status_code=429, detail="Processing work limit exceeded")
 
     try:
         # Reset processing status
