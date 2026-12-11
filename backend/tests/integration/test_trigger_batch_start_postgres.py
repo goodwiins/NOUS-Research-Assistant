@@ -18,6 +18,7 @@ from src.models.document import Document, DocumentType, ProcessingStatus
 from src.models.organization import Organization
 from src.models.processing import ProcessingJob
 from src.models.user import User, UserRole
+from src.services.processing.batch_trigger_admission import lock_live_processing_actor
 from src.services.processing.processing_service import ProcessingPipeline
 
 pytestmark = [
@@ -47,8 +48,10 @@ def _fixture_encryption() -> Any:
 
 
 @pytest.mark.parametrize("revocation", ["demotion", "suspension"])
+@pytest.mark.parametrize("start_kind", ["trigger", "direct"])
 async def test_actor_and_org_state_stays_locked_until_job_create_commit(
     revocation: str,
+    start_kind: str,
 ) -> None:
     """Keep actor and organization state stable until the job commit.
 
@@ -114,7 +117,13 @@ async def test_actor_and_org_state_stays_locked_until_job_create_commit(
         commit_reached = asyncio.Event()
         allow_commit = asyncio.Event()
         async with factory() as creator:
-            actor = await _load_trigger_batch_user(creator, user_id, org_id)
+            actor = (
+                await _load_trigger_batch_user(creator, user_id, org_id)
+                if start_kind == "trigger"
+                else await lock_live_processing_actor(
+                    creator, user_id=user_id, organization_id=org_id
+                )
+            )
             assert actor.has_permission(UserRole.ADMIN)
             real_commit = creator.commit
 
@@ -134,7 +143,9 @@ async def test_actor_and_org_state_stays_locked_until_job_create_commit(
                     user_id=str(actor.id),
                     organization_id=str(org_id),
                     is_admin=actor.has_permission(UserRole.ADMIN),
-                    trigger_batch_capability_hash="a" * 64,
+                    trigger_batch_capability_hash=(
+                        "a" * 64 if start_kind == "trigger" else None
+                    ),
                 )
             )
             await asyncio.wait_for(commit_reached.wait(), timeout=5)

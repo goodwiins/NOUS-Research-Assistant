@@ -23782,6 +23782,7 @@
                 "items": {
                   "type": "string"
                 },
+                "maxItems": 25,
                 "type": "array"
               },
               {
@@ -49357,7 +49358,7 @@
     },
     "/api/v1/processing/retry": {
       "post": {
-        "description": "Retry failed processing jobs",
+        "description": "Retry at most one reserved batch of failed processing jobs.",
         "operationId": "retry_failed_jobs_api_v1_processing_retry_post",
         "requestBody": {
           "content": {

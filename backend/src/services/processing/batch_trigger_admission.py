@@ -18,7 +18,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.config import settings
 from src.core.redis_url_policy import verified_rediss_url
 from src.models.document import Document, ProcessingStatus
+from src.models.organization import Organization
 from src.models.processing import JobStatus, JobType, ProcessingJob
+from src.models.user import User
 
 MAX_BATCH_DOCUMENTS = 25
 MAX_USER_DOCUMENTS_PER_MINUTE = 50
@@ -85,6 +87,35 @@ def _decode_capability(value: str) -> BatchCapability:
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise BatchAdmissionError(503, "Batch capability unavailable") from exc
+
+
+async def lock_live_processing_actor(
+    db: AsyncSession, *, user_id: UUID, organization_id: UUID
+) -> User:
+    """Reload actor and tenant under shared locks through the next job commit.
+
+    Call before any Document/ProcessingJob update lock to keep the lock order
+    consistent with Trigger starts and account revocation.
+    """
+    actor = (
+        await db.execute(
+            select(User)
+            .join(Organization, User.organization_id == Organization.id)
+            .where(
+                User.id == user_id,
+                User.organization_id == organization_id,
+                User.is_active.is_(True),
+                User.is_deleted.is_(False),
+                Organization.is_active.is_(True),
+                Organization.is_deleted.is_(False),
+            )
+            .with_for_update(read=True, of=(User, Organization))
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if actor is None:
+        raise BatchAdmissionError(404, "Processing actor unavailable")
+    return actor
 
 
 async def authorize_batch_documents(

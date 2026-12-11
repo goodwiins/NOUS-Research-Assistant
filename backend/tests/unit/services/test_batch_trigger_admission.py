@@ -6,11 +6,15 @@ import shutil
 import socket
 import subprocess
 import time
+from types import SimpleNamespace
 from typing import Iterator
+from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi import HTTPException
 
+from src.api.documents import processing as processing_mod
 from src.core.config import settings
 from src.services.processing.batch_trigger_admission import (
     CAPABILITY_TTL_SECONDS,
@@ -462,6 +466,49 @@ async def test_single_direct_starts_share_the_trigger_run_limit(redis_url: str) 
         assert not await admission.reserve_direct(
             user_id=user_id, organization_id=organization_id, document_count=1
         )
+    finally:
+        if admission._redis is not None:
+            await admission._redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_retry_route_fails_closed_when_five_shared_runs_are_spent(
+    redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    admission = BatchTriggerAdmission(redis_url)
+    user_id, organization_id, job_id = uuid4(), uuid4(), uuid4()
+    actor = SimpleNamespace(id=user_id, has_permission=lambda _: True)
+    selection = MagicMock()
+    selection.scalars.return_value.all.return_value = [job_id]
+    db = SimpleNamespace(
+        execute=AsyncMock(return_value=selection), rollback=AsyncMock()
+    )
+    queue = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        processing_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
+    )
+    monkeypatch.setattr(
+        processing_mod.batch_trigger_admission,
+        "reserve_direct",
+        admission.reserve_direct,
+    )
+    try:
+        for _ in range(5):
+            assert await admission.reserve_direct(
+                user_id=user_id, organization_id=organization_id, document_count=1
+            )
+        with pytest.raises(HTTPException) as error:
+            await processing_mod.retry_failed_jobs(
+                processing_mod.RetryProcessingRequest(
+                    job_ids=None, organization_wide=True
+                ),
+                current_user=actor,
+                organization=SimpleNamespace(id=organization_id),
+                processing_service=SimpleNamespace(queue_processing_job=queue),
+                db=db,
+            )
+        assert error.value.status_code == 429
+        queue.assert_not_awaited()
     finally:
         if admission._redis is not None:
             await admission._redis.aclose()

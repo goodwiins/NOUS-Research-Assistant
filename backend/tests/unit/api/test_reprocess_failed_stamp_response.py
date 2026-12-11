@@ -32,6 +32,19 @@ ORG_ID = uuid.uuid4()
 USER_ID = uuid.uuid4()
 
 
+@pytest.fixture(autouse=True)
+def stub_live_actor(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The SQLite stamp fixture omits identity tables; PG races test the guard."""
+    from src.api.documents import documents as documents_mod
+    from src.api.documents import files as files_mod
+
+    async def live_actor(*_args: Any, **_kwargs: Any) -> SimpleNamespace:
+        return SimpleNamespace(id=USER_ID, has_permission=lambda _: False)
+
+    monkeypatch.setattr(documents_mod, "lock_live_processing_actor", live_actor)
+    monkeypatch.setattr(files_mod, "lock_live_processing_actor", live_actor)
+
+
 @pytest_asyncio.fixture
 async def db(tmp_path: Path) -> AsyncIterator[AsyncSession]:
     # File-backed so the stamp's own session (a second connection) sees the
