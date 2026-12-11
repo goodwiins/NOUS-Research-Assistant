@@ -10,7 +10,9 @@ from src.services.arxiv.persistence import ArxivPersistenceResult
 pytestmark = pytest.mark.unit
 
 
-async def test_rest_ingest_batches_normalized_unique_ids_and_keeps_versions(monkeypatch):
+async def test_rest_ingest_batches_normalized_unique_ids_and_keeps_versions(
+    monkeypatch,
+):
     metadata = [
         {"id": "2401.00001v2"},
         {"id": "math.GT/0309136v1"},
