@@ -1,0 +1,388 @@
+"""Behaviour tests for the nous-home deployer (deployment/nous-home/).
+
+The scripts drive docker, gh, curl and launchctl. Stub versions of those four
+commands come first on PATH. The stubs share one JSON state file that models
+the image tags, the live backend and GitHub. git is real: each test gets a
+throwaway origin repository with a develop branch.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import plistlib
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.unit
+
+ROOT = Path(__file__).resolve().parents[3]
+DEPLOYER = ROOT / "deployment" / "nous-home"
+BASH = "/bin/bash"
+IMAGE = "nous-home/backend"
+OLD_SHA = "a" * 40
+
+STUB_COMMON = r'''
+import json, os, sys
+IMAGE = "nous-home/backend"
+def load():
+    with open(os.environ["STUB_STATE"]) as fh:
+        return json.load(fh)
+def save(state):
+    with open(os.environ["STUB_STATE"], "w") as fh:
+        json.dump(state, fh)
+def record(name, argv):
+    with open(os.environ["STUB_CALLS"], "a") as fh:
+        fh.write(name + " " + " ".join(argv) + "\n")
+'''
+
+DOCKER_STUB = r'''
+def main(argv):
+    record("docker", argv)
+    if argv[:1] == ["--context"]:
+        argv = argv[2:]
+    state = load()
+    images = state["images"]
+    if argv[0] == "compose":
+        rest = argv[1:]
+        while rest and rest[0] in ("-f", "--project-directory", "--env-file"):
+            rest = rest[2:]
+        sub, args = rest[0], rest[1:]
+        if sub == "config":
+            if state.get("fail_config"):
+                return 1
+            print(state.get("rendered", "services: {}"))
+        elif sub == "build":
+            if state.get("fail_build"):
+                return 1
+            images[IMAGE + ":local"] = os.environ.get("GIT_SHA", "unknown")
+        elif sub == "ps":
+            if state.get("running"):
+                print("cid-backend")
+        elif sub == "run":
+            alembic = args[args.index("backend") + 1:]
+            if alembic == ["heads"]:
+                print("\n".join(r + " (head)" for r in state["heads"]))
+            elif alembic == ["current"]:
+                print("\n".join(r + " (head)" for r in state["current"]))
+            elif alembic[:1] == ["upgrade"]:
+                if state.get("fail_migrate"):
+                    return 1
+                state["current"] = list(state["heads"])
+        elif sub == "exec":
+            if state.get("fail_dump"):
+                return 1
+            sys.stdout.write("PGDMP-fake-dump")
+        elif sub == "up":
+            new = images.get(IMAGE + ":local", "")
+            state["live"] = "crashed" if state.get("crash_sha") == new else new
+            state["running"] = True
+        save(state)
+        return 0
+    if argv[0] == "inspect":
+        fmt = argv[argv.index("--format") + 1]
+        if fmt == "{{.Image}}":
+            print("img-" + state["live"])
+        elif fmt == "{{.State.Health.Status}}":
+            print("unhealthy" if state["live"] == "crashed" else "healthy")
+        return 0
+    if argv[0] == "tag":
+        src, dst = argv[1], argv[2]
+        value = src[4:] if src.startswith("img-") else images.get(src)
+        if value is None:
+            return 1
+        images[dst] = value
+        save(state)
+        return 0
+    if argv[:2] == ["image", "inspect"]:
+        return 0 if argv[-1] in images else 1
+    if argv[:2] == ["image", "ls"]:
+        tags = [k.split(":", 1)[1] for k in images if k.startswith(IMAGE + ":")]
+        print("\n".join(reversed(tags)))
+        return 0
+    if argv[:2] == ["image", "rm"]:
+        images.pop(argv[-1], None)
+        save(state)
+    return 0
+
+sys.exit(main(sys.argv[1:]))
+'''
+
+CURL_STUB = r'''
+argv = sys.argv[1:]
+record("curl", argv)
+state = load()
+url = argv[-1]
+if state["live"] == "crashed" or (state.get("public_down") and "127.0.0.1" not in url):
+    sys.exit(22)
+print(json.dumps({"status": "healthy", "git_sha": state["live"]}))
+'''
+
+GH_STUB = r'''
+argv = sys.argv[1:]
+record("gh", argv)
+state = load()
+if argv[:2] == ["run", "list"]:
+    if state.get("gh_down"):
+        sys.exit(1)
+    print(state.get("green", ""))
+elif argv[:1] == ["api"]:
+    fields = dict(argv[i + 1].split("=", 1) for i, a in enumerate(argv) if a == "-f")
+    sha = [a for a in argv if "/statuses/" in a][0].rsplit("/", 1)[1]
+    fields["sha"] = sha
+    state["statuses"].append(fields)
+    save(state)
+'''
+
+LAUNCHCTL_STUB = r'''
+record("launchctl", sys.argv[1:])
+'''
+
+
+def _git(cwd: Path, *args: str) -> str:
+    result = subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip()
+
+
+class Rig:
+    """A fake Mac mini: stub tools, an origin repo, and a NOUS_ROOT."""
+
+    def __init__(self, tmp: Path) -> None:
+        self.tmp = tmp
+        bin_dir = tmp / "bin"
+        bin_dir.mkdir()
+        stubs = {
+            "docker": DOCKER_STUB,
+            "gh": GH_STUB,
+            "curl": CURL_STUB,
+            "launchctl": LAUNCHCTL_STUB,
+        }
+        for name, body in stubs.items():
+            path = bin_dir / name
+            path.write_text("#!/usr/bin/env python3\n" + STUB_COMMON + body)
+            path.chmod(0o755)
+        self.calls_file = tmp / "calls.log"
+        self.calls_file.touch()
+        self.state_file = tmp / "stub-state.json"
+
+        self.origin = tmp / "origin"
+        self.origin.mkdir()
+        _git(self.origin, "init", "-q", "-b", "develop")
+        compose = self.origin / "config/docker-compose/docker-compose.nous-home.yml"
+        compose.parent.mkdir(parents=True)
+        compose.write_text("name: nous-home\n")
+        _git(self.origin, "add", ".")
+        _git(self.origin, "commit", "-q", "-m", "c1")
+        self.c1 = _git(self.origin, "rev-parse", "HEAD")
+        (self.origin / "README.md").write_text("two\n")
+        _git(self.origin, "add", ".")
+        _git(self.origin, "commit", "-q", "-m", "c2")
+        self.c2 = _git(self.origin, "rev-parse", "HEAD")
+
+        self.root = tmp / "nous"
+        self.root.mkdir()
+        (self.root / ".env.nous-home").write_text("POSTGRES_PASSWORD=test\n")
+        (tmp / "home").mkdir()
+        self._save(
+            {
+                "images": {f"{IMAGE}:local": OLD_SHA},
+                "live": OLD_SHA,
+                "running": True,
+                "heads": ["rev2"],
+                "current": ["rev2"],
+                "statuses": [],
+            }
+        )
+        self.env = {
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "HOME": str(tmp / "home"),
+            "NOUS_ROOT": str(self.root),
+            "NOUS_REMOTE_URL": str(self.origin),
+            "NOUS_HEALTH_TIMEOUT": "1",
+            "NOUS_HEALTH_INTERVAL": "0.1",
+            "NOUS_LAUNCH_AGENTS_DIR": str(tmp / "LaunchAgents"),
+            "STUB_STATE": str(self.state_file),
+            "STUB_CALLS": str(self.calls_file),
+        }
+
+    def _save(self, state: dict) -> None:
+        self.state_file.write_text(json.dumps(state))
+
+    def state(self) -> dict:
+        return json.loads(self.state_file.read_text())
+
+    def update(self, **changes: object) -> None:
+        state = self.state()
+        state.update(changes)
+        self._save(state)
+
+    def run(self, script: str, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [BASH, str(DEPLOYER / script), *args],
+            env={**self.env, **env},
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+    def calls(self) -> list[str]:
+        return self.calls_file.read_text().splitlines()
+
+    def log(self) -> str:
+        path = self.root / "logs" / "deployer.log"
+        return path.read_text() if path.exists() else ""
+
+    def read_state(self, name: str) -> str:
+        path = self.root / "state" / name
+        return path.read_text().strip() if path.exists() else ""
+
+    def write_state(self, name: str, value: str) -> None:
+        path = self.root / "state" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value + "\n")
+
+
+@pytest.fixture
+def rig(tmp_path: Path) -> Rig:
+    return Rig(tmp_path)
+
+
+def _ups(rig: Rig) -> list[str]:
+    return [c for c in rig.calls() if c.startswith("docker") and " up -d " in c]
+
+
+# --- deploy.sh -----------------------------------------------------------
+
+
+def test_deploy_switches_only_the_app_services(rig: Rig) -> None:
+    result = rig.run("deploy.sh", rig.c2)
+    assert result.returncode == 0, rig.log()
+    state = rig.state()
+    assert state["live"] == rig.c2
+    assert state["images"][f"{IMAGE}:previous"] == OLD_SHA
+    assert state["images"][f"{IMAGE}:{rig.c2}"] == rig.c2
+    ups = _ups(rig)
+    assert len(ups) == 1
+    assert ups[0].endswith("up -d --no-build --no-deps backend celery-worker celery-beat")
+    assert rig.read_state("deployed_sha") == rig.c2
+    assert rig.read_state("previous_sha") == OLD_SHA
+    assert [s["state"] for s in state["statuses"]] == ["pending", "success"]
+    assert {s["context"] for s in state["statuses"]} == {"nous-home/deploy"}
+    assert not any("pg_dump" in c or "upgrade heads" in c for c in rig.calls())
+
+
+def test_pending_migration_is_backed_up_before_upgrade(rig: Rig) -> None:
+    rig.update(current=["rev1"])
+    result = rig.run("deploy.sh", rig.c2)
+    assert result.returncode == 0, rig.log()
+    calls = rig.calls()
+    dump = next(i for i, c in enumerate(calls) if "pg_dump" in c)
+    upgrade = next(i for i, c in enumerate(calls) if "upgrade heads" in c)
+    up = next(i for i, c in enumerate(calls) if " up -d " in c)
+    assert dump < upgrade < up
+    backups = list((rig.root / "backups").glob(f"pre-{rig.c2[:12]}-*.dump"))
+    assert len(backups) == 1
+    assert backups[0].read_text() == "PGDMP-fake-dump"
+    assert stat.S_IMODE(backups[0].stat().st_mode) == 0o600
+    assert rig.state()["current"] == ["rev2"]
+
+
+def test_failed_migration_leaves_the_old_containers_running(rig: Rig) -> None:
+    rig.update(current=["rev1"], fail_migrate=True)
+    assert rig.run("deploy.sh", rig.c2).returncode == 1
+    state = rig.state()
+    assert state["live"] == OLD_SHA
+    assert state["images"][f"{IMAGE}:local"] == OLD_SHA
+    assert _ups(rig) == []
+    assert state["statuses"][-1]["state"] == "failure"
+    assert "backup" in state["statuses"][-1]["description"]
+    assert rig.read_state("deployed_sha") == ""
+
+
+def test_compose_scan_blocks_aws_endpoints(rig: Rig) -> None:
+    rig.update(rendered="DATABASE_URL: postgresql://u@db.x.rds.amazonaws.com/nous")
+    assert rig.run("deploy.sh", rig.c2).returncode == 1
+    assert not any(" build " in c for c in rig.calls())
+    assert rig.state()["live"] == OLD_SHA
+
+
+def test_forced_health_failure_rolls_back(rig: Rig) -> None:
+    result = rig.run("deploy.sh", rig.c2, NOUS_DEPLOY_FAIL_HEALTH="1")
+    assert result.returncode == 1
+    state = rig.state()
+    assert state["live"] == OLD_SHA
+    assert state["images"][f"{IMAGE}:local"] == OLD_SHA
+    assert len(_ups(rig)) == 2
+    assert "rolled back to " + OLD_SHA[:12] in state["statuses"][-1]["description"]
+    assert rig.read_state("deployed_sha") == ""
+
+
+def test_unhealthy_new_image_rolls_back(rig: Rig) -> None:
+    rig.update(crash_sha=rig.c2)
+    assert rig.run("deploy.sh", rig.c2).returncode == 1
+    assert rig.state()["live"] == OLD_SHA
+
+
+def test_public_url_failure_does_not_roll_back(rig: Rig) -> None:
+    rig.update(public_down=True)
+    assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+    status = rig.state()["statuses"][-1]
+    assert status["state"] == "success"
+    assert "did not confirm" in status["description"]
+
+
+def test_dry_run_changes_nothing(rig: Rig) -> None:
+    rig.update(current=["rev1"])
+    result = rig.run("deploy.sh", "--dry-run", rig.c2)
+    assert result.returncode == 0, rig.log()
+    state = rig.state()
+    assert state["live"] == OLD_SHA
+    assert state["images"][f"{IMAGE}:local"] == OLD_SHA
+    assert state["current"] == ["rev1"]
+    assert state["statuses"] == []
+    assert _ups(rig) == []
+    assert not any("pg_dump" in c for c in rig.calls())
+    assert "migrations pending" in rig.log()
+    assert rig.read_state("deployed_sha") == ""
+
+
+@pytest.mark.parametrize("args", [[], ["develop"], ["abc123"], ["--dry-run"]])
+def test_rejects_anything_but_a_full_sha(rig: Rig, args: list[str]) -> None:
+    assert rig.run("deploy.sh", *args).returncode == 2
+
+
+def test_live_lock_makes_a_second_deploy_wait(rig: Rig) -> None:
+    rig.write_state("lock/pid", str(os.getpid()))
+    assert rig.run("deploy.sh", rig.c2).returncode == 75
+    assert rig.state()["live"] == OLD_SHA
+
+
+def test_stale_lock_is_cleared(rig: Rig) -> None:
+    rig.write_state("lock/pid", "999999")
+    assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+    assert not (rig.root / "state" / "lock").exists()
+
+
+def test_manual_rollback_restores_previous_and_pauses(rig: Rig) -> None:
+    assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+    result = rig.run("deploy.sh", "--rollback")
+    assert result.returncode == 0, rig.log()
+    assert rig.state()["live"] == OLD_SHA
+    assert rig.read_state("deployed_sha") == OLD_SHA
+    assert (rig.root / "state" / "paused").exists()
+    assert rig.read_state(f"failures/{rig.c2}") == "2"
+    assert rig.run("deploy.sh", "--resume").returncode == 0
+    assert not (rig.root / "state" / "paused").exists()
+
+
+def test_rollback_without_a_previous_image_fails(rig: Rig) -> None:
+    assert rig.run("deploy.sh", "--rollback").returncode == 1
