@@ -8,7 +8,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from typing import Iterator
+from typing import Iterator, cast
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
@@ -115,7 +115,7 @@ def test_two_workers_cannot_both_consume_last_org_slot(
                     db, user_id=second_user, organization_id=organization
                 )
             except HTTPException as exc:
-                return exc.status_code
+                return int(exc.status_code)
             return 200
 
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -182,7 +182,7 @@ def test_suspension_serializes_with_locked_admission(
                         db, user_id=user, organization_id=organization
                     )
                 except HTTPException as exc:
-                    return exc.status_code
+                    return int(exc.status_code)
                 return 200
 
         with ThreadPoolExecutor(max_workers=1) as pool:
@@ -471,7 +471,7 @@ async def test_cancel_after_dataset_commit_still_enqueues_real_postgres_row(
         delivered.append(job_id)
 
     monkeypatch.setattr(evaluation_api.run_rag_triad_evaluation, "delay", dispatch)
-    user = SimpleNamespace(id=uuid4(), organization_id=organization_id)
+    user = cast(User, SimpleNamespace(id=uuid4(), organization_id=organization_id))
     request = _evaluation_request("cancelled request", organization_id)
     with factory() as db:
         task = asyncio.create_task(
@@ -504,7 +504,7 @@ def test_refresh_failure_before_commit_leaves_no_real_postgres_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     factory, organization_id = service_sessions
-    user = SimpleNamespace(id=uuid4(), organization_id=organization_id)
+    user = cast(User, SimpleNamespace(id=uuid4(), organization_id=organization_id))
     monkeypatch.setattr(
         evaluation_api.run_rag_triad_evaluation,
         "delay",
@@ -529,7 +529,7 @@ def test_broker_failure_marks_detached_reserved_row_failed_on_postgres(
     service_sessions: tuple[sessionmaker[Session], UUID],
 ) -> None:
     factory, organization_id = service_sessions
-    user = SimpleNamespace(id=uuid4(), organization_id=organization_id)
+    user = cast(User, SimpleNamespace(id=uuid4(), organization_id=organization_id))
     job = EvaluationJob(
         name="broker failure",
         evaluation_type=EvaluationType.BATCH_EVALUATION.value,
@@ -557,7 +557,7 @@ def test_ambiguous_broker_error_does_not_fail_worker_claimed_row(
     service_sessions: tuple[sessionmaker[Session], UUID],
 ) -> None:
     factory, organization_id = service_sessions
-    user = SimpleNamespace(id=uuid4(), organization_id=organization_id)
+    user = cast(User, SimpleNamespace(id=uuid4(), organization_id=organization_id))
     job = EvaluationJob(
         name="already claimed",
         evaluation_type=EvaluationType.BATCH_EVALUATION.value,
@@ -581,7 +581,7 @@ async def test_cancelled_request_cleans_broker_failure_after_offload_abandonment
 ) -> None:
     """A late publish error must still release its committed capacity slot."""
     factory, organization_id = service_sessions
-    user = SimpleNamespace(id=uuid4(), organization_id=organization_id)
+    user = cast(User, SimpleNamespace(id=uuid4(), organization_id=organization_id))
     job = EvaluationJob(
         name="late broker failure",
         evaluation_type=EvaluationType.BATCH_EVALUATION.value,
@@ -625,6 +625,6 @@ async def test_cancelled_request_cleans_broker_failure_after_offload_abandonment
 
     def row_is_failed_sync() -> bool:
         with factory() as verify:
-            return verify.query(EvaluationJob).one().status == "failed"
+            return bool(verify.query(EvaluationJob).one().status == "failed")
 
     await asyncio.wait_for(wait_for_failure(), timeout=5)

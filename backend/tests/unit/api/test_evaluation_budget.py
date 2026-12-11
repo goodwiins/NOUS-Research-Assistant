@@ -6,6 +6,7 @@ import asyncio
 import threading
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from typing import Any, Callable, cast
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -20,6 +21,7 @@ from src.core.database import get_db_sync
 from src.core.dependencies import get_current_user
 from src.core.thread_offload import to_thread_finish_on_cancel
 from src.models.evaluation import EvaluationJob
+from src.models.user import User
 
 pytestmark = pytest.mark.unit
 
@@ -37,7 +39,7 @@ async def test_cancellation_after_commit_still_dispatches_job(
     monkeypatch: pytest.MonkeyPatch, kind: str, dispatch_fails: bool
 ) -> None:
     """A cancelled request cannot strand a committed PENDING capacity row."""
-    user = SimpleNamespace(id=uuid4(), organization_id=uuid4())
+    user = cast(User, SimpleNamespace(id=uuid4(), organization_id=uuid4()))
     db = MagicMock()
     db.info = {}
     job = SimpleNamespace(id=uuid4())
@@ -62,6 +64,8 @@ async def test_cancellation_after_commit_still_dispatches_job(
             raise OperationalError("broker down")
         dispatched.append(job_id)
 
+    operation: Callable[..., Any]
+    args: tuple[Any, ...]
     if kind == "dataset":
         monkeypatch.setattr(evaluation, "_reserve_for_user", lambda *_args: None)
         monkeypatch.setattr(
@@ -104,7 +108,7 @@ def test_refresh_failure_rolls_back_before_dispatch(
 
     db = MagicMock()
     db.refresh.side_effect = RuntimeError("refresh unavailable")
-    user = SimpleNamespace(id=uuid4(), organization_id=uuid4())
+    user = cast(User, SimpleNamespace(id=uuid4(), organization_id=uuid4()))
     monkeypatch.setattr(evaluation, "_reserve_for_user", lambda *_args: None)
     dispatch = MagicMock()
     if kind == "dataset":
