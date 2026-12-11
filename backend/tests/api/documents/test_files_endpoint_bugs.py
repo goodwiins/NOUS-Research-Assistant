@@ -60,15 +60,22 @@ def test_reprocess_creates_job_and_enqueues():
     db.commit = AsyncMock()
     org = MagicMock()
     org.id = uuid.uuid4()
+    user = _user()
 
     with (
         patch("src.tasks.processing_tasks.process_document_ingestion") as task,
         patch("src.tasks.enqueue.enqueue_after_commit") as enqueue,
+        patch.object(
+            files_mod.batch_trigger_admission,
+            "reserve_direct",
+            new_callable=AsyncMock,
+            return_value=True,
+        ) as reserve,
     ):
         resp = asyncio.run(
             files_mod.reprocess_file(
                 str(document.id),
-                current_user=_user(),
+                current_user=user,
                 organization=org,
                 db=db,
             )
@@ -81,6 +88,9 @@ def test_reprocess_creates_job_and_enqueues():
     enq_args = enqueue.call_args.args
     assert enq_args[0] is db and enq_args[1] is task
     db.commit.assert_awaited_once()
+    reserve.assert_awaited_once_with(
+        user_id=user.id, organization_id=org.id, document_count=1
+    )
     assert "job_id" in resp
 
 

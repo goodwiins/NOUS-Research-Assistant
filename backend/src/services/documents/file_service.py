@@ -24,6 +24,7 @@ from pypdf import PdfReader
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from src.core.config import settings
 from src.core.database import get_db
@@ -1602,6 +1603,18 @@ class FileService:
         document = (
             await self.db.execute(
                 select(Document)
+                .options(
+                    load_only(
+                        Document.id,
+                        Document.organization_id,
+                        Document.uploaded_by_user_id,
+                        Document.processing_status,
+                        Document.file_path,
+                        Document.document_type,
+                        Document.mime_type,
+                        raiseload=True,
+                    )
+                )
                 .where(
                     Document.id == document_id,
                     Document.organization_id == organization_id,
