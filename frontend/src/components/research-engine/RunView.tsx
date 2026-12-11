@@ -1,11 +1,17 @@
 'use client';
 
-import { captureAccountSession, getAccountSignal } from '@/lib/account-session';
+import {
+  captureAccountSession,
+  getAccountSessionRevision,
+  getAccountSignal,
+  onAccountSessionReset,
+} from '@/lib/account-session';
 import {
   useCallback,
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactElement,
 } from 'react';
 import { useRouter } from 'next/navigation';
@@ -162,18 +168,41 @@ export function RunView({ runId }: RunViewProps): ReactElement {
     enabled: false,
   });
 
-  const [loadFailedRunId, setLoadFailedRunId] = useState<string | null>(null);
+  // Clearing the query cache does not re-render mounted observers, so an
+  // account reset re-renders this view itself.
+  const accountRevision = useSyncExternalStore(
+    onAccountSessionReset,
+    getAccountSessionRevision,
+    () => 0
+  );
+  const [view, setView] = useState<{
+    runId: string;
+    accountRevision: number;
+    load: 'loading' | 'loaded' | 'failed';
+  }>({ runId, accountRevision, load: 'loading' });
+  // A run change or an account reset starts the view over: nothing loaded
+  // for an earlier run or session shows until this view's own snapshot lands.
+  // The view never loads the run again under the new session.
+  if (view.runId !== runId || view.accountRevision !== accountRevision) {
+    setView({ runId, accountRevision, load: 'loading' });
+  }
+  const currentView =
+    view.runId === runId && view.accountRevision === accountRevision;
 
-  // The run shows once this mount's run and steps fetch has succeeded.
-  const hydrated = runQuery.data !== undefined && stepsQuery.data !== undefined;
+  const hydrated =
+    currentView &&
+    view.load === 'loaded' &&
+    runQuery.data !== undefined &&
+    stepsQuery.data !== undefined;
   const activeRun = hydrated ? runQuery.data : undefined;
   const runSteps: RunStepState[] = (hydrated && stepsQuery.data) || [];
-  const loadFailed = !hydrated && loadFailedRunId === runId;
+  const loadFailed = !hydrated && currentView && view.load === 'failed';
   const isLoading = !hydrated && !loadFailed;
-  const pendingReview = reviewQuery.data
-    ? resolveProjectedReview(reviewQuery.data, runSteps)
-    : null;
-  const finalStatus = finalStatusQuery.data ?? null;
+  const pendingReview =
+    hydrated && reviewQuery.data
+      ? resolveProjectedReview(reviewQuery.data, runSteps)
+      : null;
+  const finalStatus = (hydrated && finalStatusQuery.data) || null;
 
   const [actionError, setActionError] = useState<{
     runId: string;
@@ -184,6 +213,19 @@ export function RunView({ runId }: RunViewProps): ReactElement {
   const resumeAuthorizedRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const requestRef = useRef(0);
+  // The run this mount shows, the account session it was mounted under, and
+  // a generation that changes on every mount, run change and unmount.
+  const viewRef = useRef<{
+    runId: string | null;
+    generation: number;
+    isMountAccount: () => boolean;
+  }>({ runId: null, generation: 0, isMountAccount: () => false });
+  const captureView = useCallback((): (() => boolean) => {
+    const { generation } = viewRef.current;
+    const isCurrentAccount = captureAccountSession();
+    return () =>
+      viewRef.current.generation === generation && isCurrentAccount();
+  }, []);
   const markResumeAuthorized = useCallback((authorized: boolean): void => {
     resumeAuthorizedRef.current = authorized;
     setResumeAuthorized(authorized);
@@ -191,17 +233,30 @@ export function RunView({ runId }: RunViewProps): ReactElement {
 
   const refreshRun = useCallback(
     async (preservePendingReview = false): Promise<boolean> => {
+      // A refresh for a run this view no longer shows, or after an account
+      // reset, never starts.
+      if (
+        viewRef.current.runId !== runId ||
+        !viewRef.current.isMountAccount()
+      ) {
+        return false;
+      }
       const isCurrentAccount = captureAccountSession();
+      const revision = getAccountSessionRevision();
       const requestId = ++requestRef.current;
       const isCurrentRequest = (): boolean =>
         requestRef.current === requestId && isCurrentAccount();
+      const isThisView = (current: typeof view): boolean =>
+        current.runId === runId && current.accountRevision === revision;
       try {
         const { run, steps } = await fetchRunSnapshot(runId);
         // Only the newest refresh writes, and run and steps land together: a
         // superseded or partly failed refresh leaves the last durable state.
         if (!isCurrentRequest()) return false;
         publishRunSnapshot(queryClient, runId, run, steps);
-        setLoadFailedRunId(null);
+        setView((current) =>
+          isThisView(current) ? { ...current, load: 'loaded' } : current
+        );
         const waitingForAuthorizedStreamClaim =
           resumeAuthorizedRef.current &&
           run.status === 'paused' &&
@@ -252,7 +307,14 @@ export function RunView({ runId }: RunViewProps): ReactElement {
         return true;
       } catch {
         // RunView shows a stable message for the failure, never the raw error.
-        if (isCurrentRequest()) setLoadFailedRunId(runId);
+        if (isCurrentRequest()) {
+          // A failed refresh after a successful one keeps the shown run.
+          setView((current) =>
+            isThisView(current) && current.load !== 'loaded'
+              ? { ...current, load: 'failed' }
+              : current
+          );
+        }
         return false;
       }
     },
@@ -264,6 +326,11 @@ export function RunView({ runId }: RunViewProps): ReactElement {
     requestRef.current += 1;
     abortRef.current?.abort();
     const isCurrentAccount = captureAccountSession();
+    viewRef.current = {
+      runId,
+      generation: viewRef.current.generation + 1,
+      isMountAccount: isCurrentAccount,
+    };
     queueMicrotask(() => {
       if (cancelled || !isCurrentAccount()) return;
       markResumeAuthorized(false);
@@ -277,6 +344,11 @@ export function RunView({ runId }: RunViewProps): ReactElement {
     return () => {
       cancelled = true;
       requestRef.current += 1;
+      viewRef.current = {
+        runId: null,
+        generation: viewRef.current.generation + 1,
+        isMountAccount: () => false,
+      };
       abortRef.current?.abort();
       queryClient.removeQueries({ queryKey: researchEngineKeys.run(runId) });
     };
@@ -455,12 +527,19 @@ export function RunView({ runId }: RunViewProps): ReactElement {
 
   const refreshReviewState = useCallback(
     async (options?: { resumeAuthorized?: boolean }): Promise<void> => {
+      // A review panel that outlived its run never authorizes another view.
+      if (
+        viewRef.current.runId !== runId ||
+        !viewRef.current.isMountAccount()
+      ) {
+        throw new Error('The run is no longer shown.');
+      }
       if (options?.resumeAuthorized) markResumeAuthorized(true);
       if (!(await refreshRun(true))) {
         throw new Error('The durable run state could not be refreshed.');
       }
     },
-    [markResumeAuthorized, refreshRun]
+    [markResumeAuthorized, refreshRun, runId]
   );
 
   const steps: StepData[] = runSteps.map((step) => ({
@@ -489,13 +568,18 @@ export function RunView({ runId }: RunViewProps): ReactElement {
     activeRun?.total_tokens ||
     0;
 
+  // Actions capture the view when they start: a response that lands after a
+  // run change, an account reset or an unmount starts no refresh.
   const handlePause = async (): Promise<void> => {
+    const isCurrentView = captureView();
     setActionError(null);
     setActionLoading(true);
     try {
       await pauseRun(runId);
+      if (!isCurrentView()) return;
       if (!(await refreshRun())) throw new Error('Refresh failed');
     } catch {
+      if (!isCurrentView()) return;
       setActionError({
         runId,
         message: 'Pause failed. The run may have already finished.',
@@ -506,13 +590,16 @@ export function RunView({ runId }: RunViewProps): ReactElement {
   };
 
   const handleResume = async (): Promise<void> => {
+    const isCurrentView = captureView();
     setActionError(null);
     setActionLoading(true);
     try {
       await resumeRun(runId);
+      if (!isCurrentView()) return;
       markResumeAuthorized(true);
       if (!(await refreshRun())) throw new Error('Refresh failed');
     } catch {
+      if (!isCurrentView()) return;
       setActionError({
         runId,
         message: 'Resume failed. Try again in a moment.',
@@ -524,6 +611,7 @@ export function RunView({ runId }: RunViewProps): ReactElement {
 
   const handleContinueUnverified = async (): Promise<void> => {
     if (!activeRun?.output_hash) return;
+    const isCurrentView = captureView();
     setActionError(null);
     setActionLoading(true);
     try {
@@ -531,9 +619,11 @@ export function RunView({ runId }: RunViewProps): ReactElement {
         continue_unverified: true,
         output_hash: activeRun.output_hash,
       });
+      if (!isCurrentView()) return;
       markResumeAuthorized(true);
       if (!(await refreshRun())) throw new Error('Refresh failed');
     } catch {
+      if (!isCurrentView()) return;
       setActionError({
         runId,
         message:

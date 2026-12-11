@@ -1,5 +1,6 @@
 'use client';
 
+import { useSyncExternalStore } from 'react';
 import {
   useQuery,
   type QueryClient,
@@ -9,7 +10,11 @@ import {
   type UseQueryResult,
 } from '@tanstack/react-query';
 
-import { captureAccountSession } from '@/lib/account-session';
+import {
+  captureAccountSession,
+  getAccountSessionRevision,
+  onAccountSessionReset,
+} from '@/lib/account-session';
 import {
   getPendingReview,
   getRun,
@@ -382,6 +387,14 @@ export function useResearchEngineProjects(): UseQueryResult<
   ResearchProject[],
   Error
 > {
+  // Clearing the query cache on an account reset does not re-render mounted
+  // observers. Re-rendering here drops the previous account's list at once and
+  // reads the list again under the new session.
+  useSyncExternalStore(
+    onAccountSessionReset,
+    getAccountSessionRevision,
+    () => 0
+  );
   return useQuery(researchEngineProjectsQuery());
 }
 

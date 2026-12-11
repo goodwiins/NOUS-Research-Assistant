@@ -79,6 +79,35 @@ it.each(['success', 'rejection'])(
   }
 );
 
+it('hides A projects as soon as the account resets and reads B projects', async () => {
+  let resolveB!: (value: never) => void;
+  vi.mocked(listProjects)
+    .mockResolvedValueOnce([{ id: 'A-project' } as never])
+    .mockReturnValueOnce(
+      new Promise((yes) => {
+        resolveB = yes;
+      })
+    );
+  const queryClient = renderDashboard();
+  expect(await screen.findByText('A-project')).toBeInTheDocument();
+
+  act(() => {
+    queryClient.clear();
+    resetAccountSession();
+  });
+
+  expect(screen.queryByText('A-project')).not.toBeInTheDocument();
+  expect(
+    screen.getByRole('status', { name: 'Loading projects' })
+  ).toBeInTheDocument();
+  await waitFor(() => expect(listProjects).toHaveBeenCalledTimes(2));
+  await act(async () => {
+    resolveB([{ id: 'B-project' }] as never);
+  });
+  expect(await screen.findByText('B-project')).toBeInTheDocument();
+  expect(screen.queryByText('A-project')).not.toBeInTheDocument();
+});
+
 it('renders projects from the projects query', async () => {
   const queryClient = createTestQueryClient();
   vi.mocked(listProjects).mockResolvedValueOnce([{ id: 'B-project' } as never]);
