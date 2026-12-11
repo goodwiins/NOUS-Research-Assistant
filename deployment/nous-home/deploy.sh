@@ -78,7 +78,7 @@ on_exit() {
 }
 
 restore_local() {  # put :local back where it was before the build
-  if [[ -n "$LOCAL_BEFORE" ]]; then dk tag "$LOCAL_BEFORE" "$NOUS_IMAGE:local"; fi
+  if [[ -n "$LOCAL_BEFORE" ]]; then dk tag "$LOCAL_BEFORE" "$NOUS_IMAGE:local" || return 1; fi
   TAG_MOVED=0
 }
 
@@ -112,10 +112,26 @@ scan_compose() {
 
 check_env_flag() {
   # The new build is verified by the git_sha /health reports, which needs
-  # this flag. Match only; never print the env file.
-  grep -Eq '^HEALTH_EXPOSE_BUILD_SHA=(true|1|True|"(true|1|True)"|'"'"'(true|1|True)'"'"')$' \
-    "$NOUS_ENV_FILE" ||
-    fail "set HEALTH_EXPOSE_BUILD_SHA=true in the env file; without it the new build cannot be verified"
+  # this flag. The last assignment wins, as at runtime. The value is only
+  # compared here; never print or log it or any other env-file line.
+  local value
+  value="$(grep -E '^(export[[:space:]]+)?HEALTH_EXPOSE_BUILD_SHA=' "$NOUS_ENV_FILE" 2>/dev/null |
+    tail -n 1 || true)"
+  value="${value%$'\r'}"
+  value="${value#export}"
+  value="${value#"${value%%[![:space:]]*}"}"   # leading space left by "export"
+  value="${value#HEALTH_EXPOSE_BUILD_SHA=}"
+  value="${value%%[[:space:]]#*}"              # a trailing " # comment"
+  value="${value%"${value##*[![:space:]]}"}"   # trailing whitespace
+  case "$value" in
+    \"*\") value="${value:1:${#value}-2}" ;;
+    \'*\') value="${value:1:${#value}-2}" ;;
+  esac
+  value="$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]')"
+  case "$value" in
+    true | 1 | yes) ;;
+    *) fail "set HEALTH_EXPOSE_BUILD_SHA=true in the env file; without it the new build cannot be verified" ;;
+  esac
 }
 
 image_git_sha() {  # image -> the GIT_SHA baked into it, or nothing
@@ -144,7 +160,8 @@ inspect_current() {
     RUNNING_IMAGE="$LOCAL_BEFORE"
   fi
   if ! is_sha "$sha" && [[ -n "$RUNNING_IMAGE" ]]; then sha="$(image_git_sha "$RUNNING_IMAGE")"; fi
-  if ! is_sha "$sha"; then sha="$(read_state deployed_sha)"; fi
+  # No fallback to deployed_sha: /health could never confirm a commit that
+  # neither /health nor the image reports.
   if is_sha "$sha"; then
     PREVIOUS_SHA="$sha"
   else
@@ -271,7 +288,6 @@ rollback_and_fail() {
 }
 
 switch_and_verify() {
-  if [[ -n "$RUNNING_IMAGE" ]]; then dk tag "$RUNNING_IMAGE" "$NOUS_IMAGE:previous"; fi
   log "starting ${SHA:0:12} for ${APP_SERVICES[*]}"
   start_app_services || rollback_and_fail "compose up failed"
   if [[ "${NOUS_DEPLOY_FAIL_HEALTH:-0}" == 1 ]]; then
@@ -295,7 +311,16 @@ prune_images() {
 
 finish() {
   local public
-  if [[ -n "$PREVIOUS_SHA" ]]; then write_state previous_sha "$PREVIOUS_SHA"; fi
+  # :previous and previous_sha move together, and only after a verified
+  # switch, so --rollback always gets a matching image and commit.
+  if [[ -n "$RUNNING_IMAGE" ]]; then
+    dk tag "$RUNNING_IMAGE" "$NOUS_IMAGE:previous"
+    if [[ -n "$PREVIOUS_SHA" ]]; then
+      write_state previous_sha "$PREVIOUS_SHA"
+    else
+      rm -f "$NOUS_STATE_DIR/previous_sha"  # unknown: --rollback checks health only
+    fi
+  fi
   write_state deployed_sha "$SHA"
   prune_images
   if [[ "$(health_sha "$NOUS_PUBLIC_HEALTH_URL")" == "$SHA" ]]; then
@@ -322,9 +347,14 @@ manual_rollback() {
   start_app_services || { log "compose up failed during rollback"; exit 1; }
   write_state paused "rolled back from ${current:-unknown} at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   if [[ -n "$current" ]]; then mark_failures "$current" "$NOUS_MAX_FAILURES"; fi
-  if [[ -n "$PREVIOUS_SHA" ]] && wait_for_live_sha "$PREVIOUS_SHA"; then
-    write_state deployed_sha "$PREVIOUS_SHA"
-    log "rolled back to ${PREVIOUS_SHA:0:12}; auto-deploy paused (deploy.sh --resume)"
+  if wait_for_live_sha "$PREVIOUS_SHA"; then
+    if [[ -n "$PREVIOUS_SHA" ]]; then
+      write_state deployed_sha "$PREVIOUS_SHA"
+      log "rolled back to ${PREVIOUS_SHA:0:12}; auto-deploy paused (deploy.sh --resume)"
+    else
+      rm -f "$NOUS_STATE_DIR/deployed_sha"
+      log "rolled back to the previous image (commit unknown; checked by container health only); auto-deploy paused (deploy.sh --resume)"
+    fi
     exit 0
   fi
   log "rollback started but the previous version did not report healthy"

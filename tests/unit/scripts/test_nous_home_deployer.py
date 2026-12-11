@@ -115,6 +115,8 @@ def main(argv):
         src, dst = argv[1], argv[2]
         if state.get("fail_sha_tag") and len(dst.rsplit(":", 1)[1]) == 40:
             return 1
+        if state.get("fail_local_tag") and dst == IMAGE + ":local":
+            return 1
         value = resolve(images, src)
         if value is None:
             return 1
@@ -225,6 +227,10 @@ class Rig:
         _git(self.origin, "add", ".")
         _git(self.origin, "commit", "-q", "-m", "c2")
         self.c2 = _git(self.origin, "rev-parse", "HEAD")
+        compose.write_text("name: nous-home\n# c3\n")
+        _git(self.origin, "add", ".")
+        _git(self.origin, "commit", "-q", "-m", "c3")
+        self.c3 = _git(self.origin, "rev-parse", "HEAD")
 
         self.root = tmp / "nous"
         self.root.mkdir()
@@ -463,6 +469,9 @@ def test_rollback_target_comes_from_image_env(rig: Rig) -> None:
 
 
 def test_unknown_previous_sha_rollback_checks_container_health(rig: Rig) -> None:
+    # /health and the image both lack the sha. A stale deployed_sha must not
+    # be trusted: /health could never confirm it.
+    rig.write_state("deployed_sha", "c" * 40)
     rig.update(old_container_no_sha=True, image_git_sha="unknown")
     result = rig.run("deploy.sh", rig.c2, NOUS_DEPLOY_FAIL_HEALTH="1")
     assert result.returncode == 1
@@ -470,6 +479,16 @@ def test_unknown_previous_sha_rollback_checks_container_health(rig: Rig) -> None
     desc = rig.state()["statuses"][-1]["description"]
     assert "rolled back" in desc and "NOT VERIFIED" not in desc
     assert "container health only" in rig.log()
+
+
+def test_unknown_previous_sha_is_not_recorded(rig: Rig) -> None:
+    rig.write_state("previous_sha", "d" * 40)
+    rig.update(old_container_no_sha=True, image_git_sha="unknown")
+    assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+    assert rig.read_state("previous_sha") == ""
+    result = rig.run("deploy.sh", "--rollback")
+    assert result.returncode == 0, rig.log()
+    assert rig.state()["live"] == OLD_SHA
 
 
 def test_unreachable_health_does_not_block_a_fix(rig: Rig) -> None:
@@ -599,3 +618,64 @@ def test_rollback_after_migration_status_names_the_dump(rig: Rig) -> None:
     result = rig.run("deploy.sh", rig.c2, NOUS_DEPLOY_FAIL_HEALTH="1")
     assert result.returncode == 1
     assert _backup_name(rig) in rig.state()["statuses"][-1]["description"]
+
+
+def test_rollback_after_an_auto_rollback_restores_the_older_sha(rig: Rig) -> None:
+    assert rig.run("deploy.sh", rig.c1).returncode == 0, rig.log()
+    assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+    result = rig.run("deploy.sh", rig.c3, NOUS_DEPLOY_FAIL_HEALTH="1")
+    assert result.returncode == 1
+    assert rig.state()["live"] == rig.c2
+    assert rig.run("deploy.sh", "--rollback").returncode == 0, rig.log()
+    state = rig.state()
+    assert state["live"] == rig.c1
+    assert state["up_heads"][-1] == rig.c1
+    assert rig.read_state("deployed_sha") == rig.c1
+
+
+def test_failed_local_restore_is_logged(rig: Rig) -> None:
+    rig.update(fail_build=True, fail_local_tag=True)
+    assert rig.run("deploy.sh", rig.c2).returncode == 1
+    assert f"could not restore {IMAGE}:local" in rig.log()
+
+
+ENV_BASE = "POSTGRES_PASSWORD=test\n"
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        "HEALTH_EXPOSE_BUILD_SHA=true\nHEALTH_EXPOSE_BUILD_SHA=false\n",
+        "HEALTH_EXPOSE_BUILD_SHA=yes\nHEALTH_EXPOSE_BUILD_SHA=\n",
+    ],
+)
+def test_env_flag_last_assignment_wins_when_off(rig: Rig, lines: str) -> None:
+    (rig.root / ".env.nous-home").write_text(ENV_BASE + lines)
+    assert rig.run("deploy.sh", rig.c2).returncode == 1
+    assert "HEALTH_EXPOSE_BUILD_SHA" in rig.state()["statuses"][-1]["description"]
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        "HEALTH_EXPOSE_BUILD_SHA=false\nexport HEALTH_EXPOSE_BUILD_SHA=TRUE\n",
+        "HEALTH_EXPOSE_BUILD_SHA=true\r\n",
+        'HEALTH_EXPOSE_BUILD_SHA="Yes"  # on for deploys\n',
+        "HEALTH_EXPOSE_BUILD_SHA='1'\n",
+    ],
+)
+def test_env_flag_accepted_forms(rig: Rig, lines: str) -> None:
+    (rig.root / ".env.nous-home").write_text(ENV_BASE + lines)
+    assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+
+
+@pytest.mark.parametrize("flag", ["true", "false"])
+def test_env_file_secrets_never_leak(rig: Rig, flag: str) -> None:
+    secret = "s3cr3t-Value-4242"
+    (rig.root / ".env.nous-home").write_text(
+        f"S3_SECRET_KEY={secret}\nHEALTH_EXPOSE_BUILD_SHA={flag}\n"
+    )
+    result = rig.run("deploy.sh", rig.c2)
+    assert result.returncode == (0 if flag == "true" else 1)
+    seen = result.stdout + result.stderr + rig.log() + json.dumps(rig.state()["statuses"])
+    assert secret not in seen
