@@ -22,7 +22,13 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from src.core.config import get_settings
 from src.core.dependencies import get_current_user
-from src.services.arxiv.arxiv_service import ArXivIngestionService
+from src.services.arxiv.arxiv_service import (
+    ArXivIngestionService,
+    ArxivRateGated,
+    ArxivSearchBudgetExceeded,
+    ArxivSearchIncomplete,
+    IngestionError,
+)
 from src.services.arxiv.persistence import persist_arxiv_documents
 from src.services.expensive_work_admission import (
     admit_expensive_work,
@@ -38,6 +44,9 @@ settings = get_settings()
 MAX_ARXIV_INGEST_PAPERS = 50
 MAX_ARXIV_DATASET_WORK = 500
 ARXIV_BACKGROUND_DEADLINE_SECONDS = 5 * 60
+ARXIV_REST_SEARCH_MAX_PAGES = 10
+ARXIV_REST_SEARCH_MAX_GATE_WAIT_SECONDS = 5.0
+ARXIV_REST_SEARCH_DEADLINE_SECONDS = 45.0
 _ARXIV_ID_PATTERN = re.compile(
     r"^(?:arxiv:)?(?:\d{4}\.\d{4,5}(?:v\d+)?|[a-z][a-z0-9-]*(?:\.[a-z]{2})?/\d{7}(?:v\d+)?)$",
     re.IGNORECASE,
@@ -168,10 +177,10 @@ async def get_arxiv_service() -> ArXivIngestionService:
 @router.post(
     "/search",
     response_model=List[ArXivPaperResponse],
-    dependencies=[Depends(get_current_user)],
 )
 async def search_arxiv_papers(
     request: ArXivSearchRequest,
+    current_user: UserResponse = Depends(get_current_user),
 ):
     """
     Search for papers on arXiv
@@ -179,17 +188,30 @@ async def search_arxiv_papers(
     This endpoint allows searching the arXiv database for papers
     matching specific criteria.
     """
+    organization_id = _get_verified_organization_id(current_user)
     try:
-        async with ArXivIngestionService() as arxiv_service:
-            papers = await arxiv_service.search_papers(
-                query=request.query,
-                max_results=request.max_results,
-                date_from=request.date_from,
-                date_to=request.date_to,
-                categories=request.categories,
-                sort_by=request.sort_by,
-                sort_order=request.sort_order,
-            )
+        async with asyncio.timeout(ARXIV_REST_SEARCH_DEADLINE_SECONDS):
+            if not await admit_expensive_work(
+                user_id=current_user.id, organization_id=organization_id
+            ):
+                raise HTTPException(
+                    status_code=429,
+                    detail="Too many expensive research jobs; retry later",
+                    headers={"Retry-After": "60"},
+                )
+
+            async with ArXivIngestionService() as arxiv_service:
+                papers = await arxiv_service.search_papers(
+                    query=request.query,
+                    max_results=request.max_results,
+                    date_from=request.date_from,
+                    date_to=request.date_to,
+                    categories=request.categories,
+                    sort_by=request.sort_by,
+                    sort_order=request.sort_order,
+                    max_gate_wait_s=ARXIV_REST_SEARCH_MAX_GATE_WAIT_SECONDS,
+                    max_pages=ARXIV_REST_SEARCH_MAX_PAGES,
+                )
 
             # Convert to response model
             response = []
@@ -217,7 +239,34 @@ async def search_arxiv_papers(
 
             return response
 
-    except Exception as e:
+    except ArxivRateGated:
+        raise HTTPException(
+            status_code=429,
+            detail="ArXiv search is busy; retry shortly",
+            headers={"Retry-After": "5"},
+        ) from None
+    except ArxivSearchBudgetExceeded:
+        raise HTTPException(
+            status_code=422,
+            detail="ArXiv search exceeds the request work budget; narrow the query",
+        ) from None
+    except ArxivSearchIncomplete:
+        raise HTTPException(
+            status_code=503,
+            detail="ArXiv returned incomplete search results; retry later",
+            headers={"Retry-After": "5"},
+        ) from None
+    except IngestionError:
+        raise HTTPException(
+            status_code=503,
+            detail="ArXiv search temporarily unavailable",
+            headers={"Retry-After": "5"},
+        ) from None
+    except TimeoutError:
+        raise HTTPException(status_code=504, detail="ArXiv search timed out") from None
+    except HTTPException:
+        raise
+    except Exception:
         raise HTTPException(status_code=500, detail="Internal server error")
 
 

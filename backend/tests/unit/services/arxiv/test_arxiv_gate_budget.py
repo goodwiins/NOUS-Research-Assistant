@@ -47,10 +47,16 @@ from __future__ import annotations
 import time
 from typing import Any, cast
 
+import httpx
 import pytest
+import respx
 
 from src.services.arxiv import arxiv_service as svc
-from src.services.arxiv.arxiv_service import ArXivIngestionService, ArxivRateGated
+from src.services.arxiv.arxiv_service import (
+    ArXivIngestionService,
+    ArxivRateGated,
+    IngestionError,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -350,8 +356,64 @@ async def test_search_papers_passes_the_budget_only_when_given(
 
     await service.search_papers(query="all:x", max_results=1)
     await service.search_papers(query="all:x", max_results=1, max_gate_wait_s=1.0)
+    await service.search_papers(query="all:x", max_results=1, max_pages=1)
 
-    assert seen == [{}, {"max_gate_wait_s": 1.0}]
+    assert seen == [
+        {},
+        {"max_gate_wait_s": 1.0},
+        {"max_attempts": 1, "allow_redirects": False},
+    ]
+
+
+async def test_capped_page_does_not_retry_upstream_429(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def slot(*, max_wait_s: float) -> float:
+        assert max_wait_s == 5.0
+        return 0.0
+
+    monkeypatch.setattr(svc, "_acquire_arxiv_rate_slot", slot)
+    service = _service()
+    with respx.mock:
+        upstream = respx.get(service.ARXIV_API_BASE).mock(
+            return_value=httpx.Response(429, headers={"Retry-After": "1"})
+        )
+        with pytest.raises(IngestionError):
+            await service._make_async_request(
+                service.ARXIV_API_BASE,
+                {"search_query": "all:biology"},
+                max_gate_wait_s=5.0,
+                max_attempts=1,
+                allow_redirects=False,
+            )
+    assert upstream.call_count == 1
+
+
+async def test_capped_page_does_not_follow_upstream_redirect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def slot(*, max_wait_s: float) -> float:
+        assert max_wait_s == 5.0
+        return 0.0
+
+    monkeypatch.setattr(svc, "_acquire_arxiv_rate_slot", slot)
+    service = _service()
+    destination = "https://export.arxiv.org/api/redirected"
+    with respx.mock:
+        first = respx.get(service.ARXIV_API_BASE).mock(
+            return_value=httpx.Response(302, headers={"Location": destination})
+        )
+        second = respx.get(destination).mock(return_value=httpx.Response(200))
+        with pytest.raises(httpx.HTTPStatusError):
+            await service._make_async_request(
+                service.ARXIV_API_BASE,
+                {"search_query": "all:biology"},
+                max_gate_wait_s=5.0,
+                max_attempts=1,
+                allow_redirects=False,
+            )
+    assert first.call_count == 1
+    assert second.call_count == 0
 
 
 async def test_search_papers_lets_the_gate_error_through_unwrapped(
