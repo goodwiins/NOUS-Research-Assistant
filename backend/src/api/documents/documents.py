@@ -48,6 +48,7 @@ from src.services.documents.file_service import FileService, get_file_service
 from src.services.processing.batch_trigger_admission import (
     BatchAdmissionError,
     batch_trigger_admission,
+    lock_live_processing_actor,
 )
 from src.shared.enums import (
     ApiDocumentStatus,
@@ -1225,8 +1226,16 @@ async def reprocess_document(
 
     from src.services.documents.file_service import FileService
 
+    try:
+        actor = await lock_live_processing_actor(
+            db,
+            user_id=cast(uuid_module.UUID, current_user.id),
+            organization_id=cast(uuid_module.UUID, organization.id),
+        )
+    except BatchAdmissionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     document = await FileService(db).lock_document_for_reprocessing(
-        document_id, organization.id, current_user
+        document_id, organization.id, actor
     )
 
     # Check if reprocessing is needed
@@ -1240,7 +1249,7 @@ async def reprocess_document(
     # Reserve shared processing work before resetting status or creating a job.
     try:
         admitted = await batch_trigger_admission.reserve_direct(
-            user_id=cast(uuid_module.UUID, current_user.id),
+            user_id=cast(uuid_module.UUID, actor.id),
             organization_id=cast(uuid_module.UUID, organization.id),
             document_count=1,
         )
@@ -1273,7 +1282,7 @@ async def reprocess_document(
             priority=JobPriority.NORMAL,
             document_id=document.id,
             organization_id=organization.id,
-            created_by_user_id=current_user.id,
+            created_by_user_id=actor.id,
             parameters={
                 "document_id": str(document.id),
                 "file_path": document.file_path,

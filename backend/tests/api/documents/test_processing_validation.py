@@ -53,12 +53,17 @@ def _org() -> MagicMock:
 
 
 @pytest.fixture()
-def client() -> Iterator[TestClient]:
+def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     app = FastAPI()
     app.include_router(processing_mod.router)
 
     user = _user()
     org = _org()
+
+    async def live_actor(*_args: object, **_kwargs: object) -> MagicMock:
+        return user
+
+    monkeypatch.setattr(processing_mod, "lock_live_processing_actor", live_actor)
 
     # Async db.execute(...) result stub covering every shape the routes call:
     # scalar_one_or_none() (single-row lookups), scalar_one() (count queries),
@@ -215,6 +220,11 @@ def test_batch_processing_admin_can_select_coworker_document(
     monkeypatch.setattr(
         processing_mod.batch_trigger_admission, "reserve_direct", reserve_direct
     )
+    monkeypatch.setattr(
+        processing_mod,
+        "lock_live_processing_actor",
+        AsyncMock(return_value=user),
+    )
 
     response = asyncio.run(
         processing_mod.start_batch_processing(
@@ -330,6 +340,11 @@ def test_start_processing_uses_dependency_organization_not_raw_user_field(
     # Deliberately mismatched from `org` to prove the org argument comes from
     # the dependency, not from the user object.
     user.organization_id = "None"
+    monkeypatch.setattr(
+        processing_mod,
+        "lock_live_processing_actor",
+        AsyncMock(return_value=user),
+    )
     document_id = uuid.uuid4()
     document = MagicMock(
         id=document_id,

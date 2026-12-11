@@ -45,6 +45,13 @@ def scenario(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
     monkeypatch.setattr(
         processing_mod.batch_trigger_admission, "reserve_direct", reserve_direct
     )
+
+    # Route authorization is covered by PostgreSQL races; this fake DB only
+    # supplies the document projection used by quota/response tests.
+    async def live_actor(*_args: Any, **_kwargs: Any) -> Any:
+        return user
+
+    monkeypatch.setattr(processing_mod, "lock_live_processing_actor", live_actor)
     app = FastAPI()
     app.include_router(processing_mod.router)
     app.dependency_overrides[get_current_user] = lambda: user
@@ -187,6 +194,182 @@ def test_batch_without_authorized_documents_does_not_debit_work(
     assert response.json()["successful_count"] == 0
     scenario.reserve_direct.assert_not_awaited()
     scenario.service.process_document.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_single_revoked_after_reservation_never_dispatches(
+    scenario: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def revoked(*_args: Any, **_kwargs: Any) -> Any:
+        assert scenario.reserve_direct.await_count == 1
+        raise BatchAdmissionError(404, "Processing actor unavailable")
+
+    monkeypatch.setattr(processing_mod, "lock_live_processing_actor", revoked)
+    response = scenario.client.post(
+        f"/processing/documents/{scenario.document.id}/process"
+    )
+    assert response.status_code == 404
+    scenario.service.process_document.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_batch_revoked_after_reservation_reports_unstarted_rows(
+    scenario: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def revoked(*_args: Any, **_kwargs: Any) -> Any:
+        assert scenario.reserve_direct.await_count == 1
+        raise BatchAdmissionError(404, "Processing actor unavailable")
+
+    monkeypatch.setattr(processing_mod, "lock_live_processing_actor", revoked)
+    response = scenario.client.post(
+        "/processing/batch", json={"document_ids": [str(scenario.document.id)]}
+    )
+    assert response.status_code == 200
+    assert response.json()["successful_count"] == 0
+    assert response.json()["errors"] == [
+        {"document_id": str(scenario.document.id), "error": "Failed to queue document"}
+    ]
+    scenario.service.process_document.assert_not_awaited()
+
+
+def test_batch_rechecks_actor_after_first_job_commit(
+    scenario: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    second = SimpleNamespace(id=uuid4(), processing_status=ProcessingStatus.PENDING)
+    scenario.result.all.return_value = [scenario.document, second]
+    lock_actor = AsyncMock(
+        side_effect=[
+            scenario.user,
+            BatchAdmissionError(404, "Processing actor unavailable"),
+        ]
+    )
+    monkeypatch.setattr(processing_mod, "lock_live_processing_actor", lock_actor)
+    response = scenario.client.post(
+        "/processing/batch",
+        json={"document_ids": [str(scenario.document.id), str(second.id)]},
+    )
+    assert response.status_code == 200
+    assert response.json()["successful_count"] == 1
+    assert response.json()["errors"] == [
+        {"document_id": str(second.id), "error": "Failed to queue document"}
+    ]
+    scenario.service.process_document.assert_awaited_once()
+    assert lock_actor.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_org_wide_retry_refuses_more_than_one_bounded_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    actor = SimpleNamespace(id=uuid4(), has_permission=lambda _: True)
+    organization = SimpleNamespace(id=uuid4())
+    selected = MagicMock()
+    selected.scalars.return_value.all.return_value = [uuid4() for _ in range(26)]
+    db = SimpleNamespace(execute=AsyncMock(return_value=selected), rollback=AsyncMock())
+    reserve = AsyncMock(return_value=True)
+    queue = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        processing_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
+    )
+    monkeypatch.setattr(
+        processing_mod.batch_trigger_admission, "reserve_direct", reserve
+    )
+    with pytest.raises(HTTPException) as error:
+        await cast(Any, processing_mod.retry_failed_jobs)(
+            processing_mod.RetryProcessingRequest(job_ids=None, organization_wide=True),
+            current_user=actor,
+            organization=organization,
+            processing_service=SimpleNamespace(queue_processing_job=queue),
+            db=db,
+        )
+    assert error.value.status_code == 429
+    reserve.assert_not_awaited()
+    queue.assert_not_awaited()
+    query = db.execute.await_args.args[0]
+    assert "LIMIT" in str(query)
+
+
+@pytest.mark.asyncio
+async def test_retry_counts_only_published_jobs_after_one_reservation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    actor = SimpleNamespace(id=uuid4(), has_permission=lambda _: True)
+    organization = SimpleNamespace(id=uuid4())
+    ids = [uuid4(), uuid4()]
+    selection = MagicMock()
+    selection.scalars.return_value.all.return_value = ids
+    jobs = [MagicMock(can_retry=True) for _ in ids]
+    rows = [MagicMock() for _ in jobs]
+    for row, job in zip(rows, jobs):
+        row.scalar_one_or_none.return_value = job
+    db = SimpleNamespace(
+        execute=AsyncMock(side_effect=[selection, *rows]),
+        commit=AsyncMock(),
+        rollback=AsyncMock(),
+    )
+    reserve = AsyncMock(return_value=True)
+    queue = AsyncMock(side_effect=[True, False])
+    monkeypatch.setattr(
+        processing_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
+    )
+    monkeypatch.setattr(
+        processing_mod.batch_trigger_admission, "reserve_direct", reserve
+    )
+    result = await cast(Any, processing_mod.retry_failed_jobs)(
+        processing_mod.RetryProcessingRequest(job_ids=None, organization_wide=True),
+        current_user=actor,
+        organization=organization,
+        processing_service=SimpleNamespace(queue_processing_job=queue),
+        db=db,
+    )
+    assert result["retried_count"] == 1
+    reserve.assert_awaited_once_with(
+        user_id=actor.id, organization_id=organization.id, document_count=2
+    )
+    assert queue.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_retry_revocation_after_first_job_reports_partial_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    actor = SimpleNamespace(id=uuid4(), has_permission=lambda _: True)
+    organization = SimpleNamespace(id=uuid4())
+    ids = [uuid4(), uuid4()]
+    selection = MagicMock()
+    selection.scalars.return_value.all.return_value = ids
+    first_job = MagicMock(can_retry=True)
+    first_row = MagicMock()
+    first_row.scalar_one_or_none.return_value = first_job
+    db = SimpleNamespace(
+        execute=AsyncMock(side_effect=[selection, first_row]),
+        commit=AsyncMock(),
+        rollback=AsyncMock(),
+    )
+    lock_actor = AsyncMock(
+        side_effect=[
+            actor,
+            actor,
+            BatchAdmissionError(404, "Processing actor unavailable"),
+        ]
+    )
+    queue = AsyncMock(return_value=True)
+    monkeypatch.setattr(processing_mod, "lock_live_processing_actor", lock_actor)
+    monkeypatch.setattr(
+        processing_mod.batch_trigger_admission,
+        "reserve_direct",
+        AsyncMock(return_value=True),
+    )
+    result = await cast(Any, processing_mod.retry_failed_jobs)(
+        processing_mod.RetryProcessingRequest(job_ids=None, organization_wide=True),
+        current_user=actor,
+        organization=organization,
+        processing_service=SimpleNamespace(queue_processing_job=queue),
+        db=db,
+    )
+    assert result["retried_count"] == 1
+    assert "Retried 1" in result["message"]
+    queue.assert_awaited_once_with(ids[0])
 
 
 @pytest.mark.asyncio

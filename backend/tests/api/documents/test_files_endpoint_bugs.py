@@ -28,6 +28,16 @@ from src.shared.pagination import PaginationParams
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def stub_live_actor(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These endpoint stubs do not include User/Organization SQL tables."""
+
+    async def live_actor(*_args: object, **_kwargs: object) -> MagicMock:
+        return _user()
+
+    monkeypatch.setattr(files_mod, "lock_live_processing_actor", live_actor)
+
+
 def _result(value):
     r = MagicMock()
     r.scalars.return_value.first.return_value = value

@@ -5254,7 +5254,7 @@ export interface paths {
         put?: never;
         /**
          * Retry Failed Jobs
-         * @description Retry failed processing jobs
+         * @description Retry at most one reserved batch of failed processing jobs.
          */
         post: operations["retry_failed_jobs_api_v1_processing_retry_post"];
         delete?: never;

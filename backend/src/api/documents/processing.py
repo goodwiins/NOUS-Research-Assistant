@@ -41,6 +41,7 @@ from src.services.processing.batch_trigger_admission import (
     authorize_batch_documents,
     batch_fingerprint,
     batch_trigger_admission,
+    lock_live_processing_actor,
 )
 from src.services.processing.processing_service import (
     ProcessingPipeline,
@@ -80,7 +81,7 @@ class BatchProcessingRequest(BaseModel):
 
 
 class RetryProcessingRequest(BaseModel):
-    job_ids: Optional[List[str]] = None
+    job_ids: Optional[List[str]] = Field(None, max_length=MAX_BATCH_DOCUMENTS)
     organization_wide: bool = False
 
 
@@ -312,11 +313,16 @@ async def start_document_processing(
         raise HTTPException(status_code=429, detail="Processing work limit exceeded")
 
     try:
+        actor = await lock_live_processing_actor(
+            db,
+            user_id=cast(UUID, current_user.id),
+            organization_id=cast(UUID, organization.id),
+        )
         job = await processing_service.process_document(
             document_id=str(document_id),
-            user_id=str(current_user.id),
+            user_id=str(actor.id),
             organization_id=str(organization.id),
-            is_admin=current_user.has_permission(UserRole.ADMIN),
+            is_admin=actor.has_permission(UserRole.ADMIN),
         )
 
         return {
@@ -325,6 +331,8 @@ async def start_document_processing(
             "status": job.status.value,
         }
 
+    except BatchAdmissionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     except ValueError:
         logger.warning("Invalid processing request", exc_info=True)
         raise HTTPException(
@@ -535,17 +543,22 @@ async def start_batch_processing(
 
     # A single reservation precedes the first side effect. Individual job
     # failures retain the historical partial-success response shape.
-    for document in processable_documents:
+    for index, document in enumerate(processable_documents):
         try:
+            actor = await lock_live_processing_actor(
+                db,
+                user_id=cast(UUID, current_user.id),
+                organization_id=cast(UUID, organization.id),
+            )
             # Pass org explicitly (defense-in-depth) — these documents were
             # pre-filtered by org above, but process_document shouldn't rely on
             # the caller having scoped first; a future refactor of that filter
             # would otherwise silently reopen the id-only-lookup IDOR.
             job = await processing_service.process_document(
                 document_id=str(document.id),
-                user_id=str(current_user.id),
+                user_id=str(actor.id),
                 organization_id=str(organization.id),
-                is_admin=is_admin,
+                is_admin=actor.has_permission(UserRole.ADMIN),
             )
             results.append(
                 {
@@ -554,6 +567,12 @@ async def start_batch_processing(
                     "status": "queued",
                 }
             )
+        except BatchAdmissionError:
+            errors.extend(
+                {"document_id": str(remaining.id), "error": "Failed to queue document"}
+                for remaining in processable_documents[index:]
+            )
+            break
         except Exception:
             logger.error("Batch processing: failed to queue document", exc_info=True)
             errors.append(
@@ -578,41 +597,94 @@ async def retry_failed_jobs(
     processing_service: ProcessingPipeline = Depends(get_processing_service),
     db: AsyncSession = Depends(get_db),
 ):
-    """Retry failed processing jobs"""
+    """Retry at most one reserved batch of failed processing jobs."""
     try:
-        if request.organization_wide:
-            # Retry all failed jobs for the organization
-            retried_count = await processing_service.retry_failed_jobs(
-                organization_id=str(organization.id)
-            )
-            message = f"Retried {retried_count} failed jobs organization-wide"
-        elif request.job_ids:
-            # Retry specific jobs
-            retried_count = 0
-            for job_id in request.job_ids:
-                job_result = await db.execute(
-                    select(ProcessingJob).where(
-                        ProcessingJob.id == job_id,
-                        ProcessingJob.organization_id == organization.id,
-                    )
-                )
-                job = job_result.scalar_one_or_none()
-
-                if job and job.can_retry:
-                    job.retry_job()
-                    await db.commit()
-                    await processing_service.queue_processing_job(job_id)
-                    retried_count += 1
-
-            message = f"Retried {retried_count} specified jobs"
-        else:
+        if not request.organization_wide and not request.job_ids:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Either job_ids or organization_wide must be specified",
             )
 
+        actor = await lock_live_processing_actor(
+            db,
+            user_id=cast(UUID, current_user.id),
+            organization_id=cast(UUID, organization.id),
+        )
+        if not actor.has_permission(UserRole.ADMIN):
+            raise HTTPException(status_code=403, detail="Admin access required")
+
+        candidates = select(ProcessingJob.id).where(
+            ProcessingJob.organization_id == organization.id,
+            ProcessingJob.is_deleted.is_(False),
+            ProcessingJob.status == JobStatus.FAILED,
+            ProcessingJob.retry_count < ProcessingJob.max_retries,
+        )
+        if not request.organization_wide:
+            candidates = candidates.where(ProcessingJob.id.in_(request.job_ids or []))
+        selected = (
+            (
+                await db.execute(
+                    candidates.order_by(
+                        ProcessingJob.created_at, ProcessingJob.id
+                    ).limit(MAX_BATCH_DOCUMENTS + 1)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if len(selected) > MAX_BATCH_DOCUMENTS:
+            raise HTTPException(
+                status_code=429, detail="Retry batch exceeds work limit"
+            )
+        if selected:
+            admitted = await batch_trigger_admission.reserve_direct(
+                user_id=cast(UUID, actor.id),
+                organization_id=cast(UUID, organization.id),
+                document_count=len(selected),
+            )
+            if not admitted:
+                raise HTTPException(
+                    status_code=429, detail="Processing work limit exceeded"
+                )
+
+        retried_count = 0
+        for job_id in selected:
+            # A prior queue call commits this session, so renew the actor and
+            # tenant SHARE locks before every later job mutation.
+            try:
+                actor = await lock_live_processing_actor(
+                    db,
+                    user_id=cast(UUID, current_user.id),
+                    organization_id=cast(UUID, organization.id),
+                )
+            except BatchAdmissionError:
+                break
+            if not actor.has_permission(UserRole.ADMIN):
+                break
+            job = (
+                await db.execute(
+                    select(ProcessingJob).where(
+                        ProcessingJob.id == job_id,
+                        ProcessingJob.organization_id == organization.id,
+                        ProcessingJob.is_deleted.is_(False),
+                    )
+                )
+            ).scalar_one_or_none()
+            if job is None or not job.can_retry:
+                continue
+            job.retry_job()
+            await db.commit()
+            if await processing_service.queue_processing_job(job_id):
+                retried_count += 1
+
+        scope = "organization-wide" if request.organization_wide else "specified"
+        message = f"Retried {retried_count} {scope} failed jobs"
+
         return {"message": message, "retried_count": retried_count}
 
+    except BatchAdmissionError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     except HTTPException:
         raise
     except Exception:
