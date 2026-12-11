@@ -40,6 +40,14 @@ def _no_sleep():
 
 
 @pytest.fixture(autouse=True)
+def _stub_live_editor():
+    # These scripted sessions prove transaction boundaries; PostgreSQL tests
+    # exercise the canonical actor authorization query.
+    with patch.object(DraftGenerationService, "_require_live_editor", new=AsyncMock()):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _task_result_row_is_running():
     # GOO-297 binds the draft via finish_task inside the draft transaction and
     # records failures in its own session; these mocked sessions only script
@@ -60,7 +68,7 @@ def _task_result_row_is_running():
 
 @pytest.fixture(autouse=True)
 def _passing_citation_review():
-    async def _review(_db, content, documents):
+    async def _review(_db, content, documents, **_scope):
         cited_indices = sorted(
             {int(match) for match in re.findall(r"\[Doc\s+(\d+)\]", content)}
         )
@@ -100,6 +108,7 @@ def _make_document(title: str) -> MagicMock:
     return MagicMock(
         id=uuid4(),
         title=title,
+        document_metadata={},
         content_summary=f"{title} source-grounded evidence.",
         content_text=f"[Page 1]\n{title} source-grounded evidence.",
     )
@@ -111,11 +120,22 @@ def _make_bg_session(documents):
     session = MagicMock()
 
     docs_result = MagicMock()
-    docs_result.scalars.return_value.all.return_value = documents
+    # Membership rechecks project only Document.id, so SQLAlchemy returns
+    # UUID scalars here rather than Document ORM instances.
+    docs_result.scalars.return_value.all.return_value = [doc.id for doc in documents]
+    docs_result.all.return_value = [
+        (
+            doc.id,
+            doc.title,
+            doc.document_metadata,
+            False,
+            doc.content_text,
+            doc.content_summary,
+        )
+        for doc in documents
+    ]
     review_lock_result = MagicMock()
     review_lock_result.scalar_one_or_none.return_value = uuid4()
-    draft_lock_result = MagicMock()
-    draft_lock_result.scalar_one_or_none.return_value = uuid4()
     version_result = MagicMock()
     version_result.scalar.return_value = 0
     update_result = MagicMock()
@@ -124,8 +144,8 @@ def _make_bg_session(documents):
         side_effect=[
             docs_result,
             docs_result,
+            docs_result,
             review_lock_result,
-            draft_lock_result,
             docs_result,
             version_result,
             update_result,
@@ -136,8 +156,8 @@ def _make_bg_session(documents):
     return session
 
 
-def _assert_review_committed_before_draft(session: MagicMock) -> None:
-    """The audit row must survive even if later draft persistence fails."""
+def _assert_review_and_draft_commit_together(session: MagicMock) -> None:
+    """A passing review and its promoted draft share one commit."""
     review_add = next(
         index
         for index, call in enumerate(session.mock_calls)
@@ -159,7 +179,7 @@ def _assert_review_committed_before_draft(session: MagicMock) -> None:
 
     assert len(commits) == 2
     assert session.commit.await_count == 2
-    assert review_add < commits[0] < draft_add < citation_add < commits[1]
+    assert commits[0] < review_add < draft_add < citation_add < commits[1]
 
 
 def _patch_session_factory(bg_session):
@@ -193,6 +213,41 @@ async def _run(service, task_id, project_id=None, user_id=None):
 
 
 @pytest.mark.asyncio
+async def test_revoked_editor_during_generation_model_never_reaches_verifier():
+    documents = [_make_document("Doc A")]
+    bg_session = _make_bg_session(documents)
+    service = DraftGenerationService(MagicMock())
+    revoked = False
+
+    async def require_editor(_db, _project, _actor):
+        if revoked:
+            raise ValueError("Draft actor is unavailable")
+
+    async def model_then_revoke(**_kwargs):
+        nonlocal revoked
+        revoked = True
+        return "Finding [Doc 1].", False
+
+    gate = AsyncMock(side_effect=require_editor)
+    reviewer = AsyncMock()
+    service._require_live_editor = gate
+    service._build_draft_content = AsyncMock(side_effect=model_then_revoke)
+    service._review_citations = reviewer
+    patcher = _patch_session_factory(bg_session)
+    try:
+        await _run(service, "task-editor-revoked")
+    finally:
+        patcher.stop()
+
+    assert gate.await_count == 2  # pre-model, then pre-verifier
+    reviewer.assert_not_awaited()
+    assert not any(
+        isinstance(call.args[0], GeneratedDraft)
+        for call in bg_session.add.call_args_list
+    )
+
+
+@pytest.mark.asyncio
 async def test_background_task_never_touches_ctor_session():
     ctor_session = MagicMock()  # the caller's (already-closed) session
     documents = [_make_document("Doc A")]
@@ -211,7 +266,7 @@ async def test_background_task_never_touches_ctor_session():
 
     ctor_session.execute.assert_not_called()
     bg_session.execute.assert_awaited()
-    _assert_review_committed_before_draft(bg_session)
+    _assert_review_and_draft_commit_together(bg_session)
 
 
 @pytest.mark.asyncio
@@ -232,7 +287,7 @@ async def test_happy_path_completes_through_patched_session():
 
     status = DraftGenerationService.get_status("task-happy")
     assert status["status"] == DraftGenerationStatus.COMPLETED
-    _assert_review_committed_before_draft(bg_session)
+    _assert_review_and_draft_commit_together(bg_session)
 
 
 @pytest.mark.asyncio
@@ -269,7 +324,18 @@ async def test_two_session_windows_first_closed_before_build_draft_content():
     call_order: List[str] = []
 
     docs_result = MagicMock()
-    docs_result.scalars.return_value.all.return_value = documents
+    docs_result.scalars.return_value.all.return_value = [doc.id for doc in documents]
+    docs_result.all.return_value = [
+        (
+            doc.id,
+            doc.title,
+            doc.document_metadata,
+            False,
+            doc.content_text,
+            doc.content_summary,
+        )
+        for doc in documents
+    ]
     window1_session = MagicMock()
     window1_session.execute = AsyncMock(return_value=docs_result)
     predispatch_session = MagicMock()
@@ -279,14 +345,12 @@ async def test_two_session_windows_first_closed_before_build_draft_content():
     version_result.scalar.return_value = 0
     review_lock_result = MagicMock()
     review_lock_result.scalar_one_or_none.return_value = uuid4()
-    draft_lock_result = MagicMock()
-    draft_lock_result.scalar_one_or_none.return_value = uuid4()
     update_result = MagicMock()
     window2_session = MagicMock()
     window2_session.execute = AsyncMock(
         side_effect=[
+            docs_result,
             review_lock_result,
-            draft_lock_result,
             docs_result,
             version_result,
             update_result,
@@ -339,7 +403,7 @@ async def test_two_session_windows_first_closed_before_build_draft_content():
         "enter:w2",
         "exit:w2",
     ]
-    _assert_review_committed_before_draft(window2_session)
+    _assert_review_and_draft_commit_together(window2_session)
 
 
 @pytest.mark.asyncio

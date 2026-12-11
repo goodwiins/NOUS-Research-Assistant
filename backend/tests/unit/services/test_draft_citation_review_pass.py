@@ -12,7 +12,10 @@ pytestmark = pytest.mark.unit
 from src.models.document import Document
 from src.models.draft_review import DraftReview
 from src.services.research.citation_extraction_service import CitationExtractionService
-from src.services.research.citation_verification_service import _LLMVerdict
+from src.services.research.citation_verification_service import (
+    CitationVerificationService,
+    _LLMVerdict,
+)
 from src.services.research.draft_generation_service import (
     DraftGenerationService,
     DraftGenerationStatus,
@@ -22,6 +25,14 @@ from src.shared.research_schemas import CitationCreate
 
 _MODULE = "src.services.research.draft_generation_service"
 _VERIFIER_MODULE = "src.services.research.citation_verification_service"
+
+
+@pytest.fixture(autouse=True)
+def _stub_live_editor():
+    # The scripted background sessions focus on citation behavior; actor
+    # revocation is exercised against real PostgreSQL in the scope tests.
+    with patch.object(DraftGenerationService, "_require_live_editor", new=AsyncMock()):
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -70,7 +81,19 @@ def _make_bg_session(documents, add_sink: list):
     session = MagicMock()
 
     docs_result = MagicMock()
-    docs_result.scalars.return_value.all.return_value = documents
+    # The two membership rechecks select Document.id, yielding UUID scalars.
+    docs_result.scalars.return_value.all.return_value = [doc.id for doc in documents]
+    docs_result.all.return_value = [
+        (
+            doc.id,
+            doc.title,
+            doc.document_metadata,
+            False,
+            doc.content_text,
+            doc.content_summary,
+        )
+        for doc in documents
+    ]
     lock_result = MagicMock()
     lock_result.scalar_one_or_none.return_value = uuid4()
     version_result = MagicMock()
@@ -81,7 +104,7 @@ def _make_bg_session(documents, add_sink: list):
         side_effect=[
             docs_result,
             docs_result,
-            lock_result,
+            docs_result,
             lock_result,
             docs_result,
             version_result,
@@ -252,7 +275,7 @@ async def test_reviewer_exception_blocks_persistence():
             patcher.stop()
 
     assert add_sink == []
-    bg_session.commit.assert_not_awaited()
+    assert bg_session.commit.await_count == 1
     status = DraftGenerationService.get_status("task-flag-on-error")
     assert status["status"] == DraftGenerationStatus.FAILED
     assert "crossref outage" in status["current_step"]
@@ -308,6 +331,13 @@ async def test_end_to_end_identifier_hijacking_forces_major_despite_llm_exact():
     llm = MagicMock()
     llm.with_structured_output.return_value = structured
 
+    async def review_identity(_db, content, documents, **_scope):
+        # This scripted session has no live source tables. Keep this test on
+        # the real verifier; PostgreSQL tests cover the draft provider gate.
+        return await CitationVerificationService(_db).verify_draft_citations(
+            content, documents
+        )
+
     with (
         patch.object(
             CitationExtractionService,
@@ -315,6 +345,7 @@ async def test_end_to_end_identifier_hijacking_forces_major_despite_llm_exact():
             AsyncMock(return_value=mismatched),
         ),
         patch(f"{_VERIFIER_MODULE}.build_lightweight_llm", return_value=llm),
+        patch.object(service, "_review_citations", side_effect=review_identity),
     ):
         patcher = _patch_session_factory(bg_session)
         try:
@@ -333,7 +364,7 @@ async def test_end_to_end_identifier_hijacking_forces_major_despite_llm_exact():
     assert len(add_sink) == 1
     assert isinstance(add_sink[0], DraftReview)
     assert add_sink[0].outcome == "blocked"
-    assert bg_session.commit.await_count == 1
+    assert bg_session.commit.await_count == 2
     status = DraftGenerationService.get_status("task-hijack")
     assert status["status"] == DraftGenerationStatus.FAILED
     assert "major" in status["current_step"]

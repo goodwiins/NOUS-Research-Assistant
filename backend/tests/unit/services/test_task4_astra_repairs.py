@@ -24,7 +24,7 @@ class _UnscheduledTask:
 def _snapshot_db(count: int) -> tuple[MagicMock, list[SimpleNamespace]]:
     rows = [SimpleNamespace(id=uuid4()) for _ in range(count)]
     query_result = MagicMock()
-    query_result.scalars.return_value.all.return_value = rows
+    query_result.scalars.return_value.all.return_value = [row.id for row in rows]
     db = MagicMock()
     db.execute = AsyncMock(return_value=query_result)
     db.commit = AsyncMock()
