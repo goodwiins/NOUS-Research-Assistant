@@ -23,6 +23,18 @@ from src.core.redis_url_policy import verified_rediss_url
 pytestmark = pytest.mark.unit
 
 
+def _settings_redis_url(raw: str) -> str:
+    """Isolate the Redis policy check from the runner's database settings."""
+    return Settings.model_validate(
+        {
+            "ENVIRONMENT": "test",
+            "DATABASE_URL": "postgresql://test:test@localhost:5432/test",
+            "SUPABASE_DB_URL": "",
+            "REDIS_URL": raw,
+        }
+    ).REDIS_URL
+
+
 def test_settings_and_caller_urls_remove_insecure_overrides() -> None:
     original = (
         "rediss://user:secret@localhost:6379/0?ssl_cert_reqs=none&"
@@ -36,9 +48,7 @@ def test_settings_and_caller_urls_remove_insecure_overrides() -> None:
     }
     for url in (
         verified_rediss_url(original),
-        Settings.model_validate(
-            {"ENVIRONMENT": "test", "REDIS_URL": original}
-        ).REDIS_URL,
+        _settings_redis_url(original),
     ):
         assert urlsplit(url).netloc == "user:secret@localhost:6379"
         assert parse_qs(urlsplit(url).query) == expected
@@ -149,9 +159,7 @@ def test_shared_url_enforces_real_certificate_and_hostname_checks(
         raw = f"rediss://{host}:{port}/0?ssl_cert_reqs=none&ssl_check_hostname=false"
         if trust_ca:
             raw += f"&ssl_ca_certs={ca_path}"
-        url = Settings.model_validate(
-            {"ENVIRONMENT": "test", "REDIS_URL": raw}
-        ).REDIS_URL
+        url = _settings_redis_url(raw)
         connection = redis.from_url(url).connection_pool.make_connection()
         try:
             if should_connect:
