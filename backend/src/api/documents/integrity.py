@@ -21,6 +21,7 @@ from src.services.documents.integrity_detection_service import (
     IntegrityDetectionService,
     IntegrityInputTooLargeError,
     IntegrityTimeBudgetError,
+    IntegrityWorkerError,
 )
 from src.shared.scispace_schemas import IntegrityScoreResponse, IntegritySegmentScore
 
@@ -164,11 +165,16 @@ async def trigger_integrity_check(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Integrity analysis exceeded its time limit.",
         )
+    except IntegrityWorkerError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Integrity analysis worker is temporarily unavailable.",
+        )
     except Exception as exc:
         logger.error(
             "integrity_analysis_failed",
             document_id=str(document_id),
-            error=str(exc),
+            error_type=type(exc).__name__,
         )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

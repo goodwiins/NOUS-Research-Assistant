@@ -305,6 +305,7 @@ def test_sixth_integrity_check_within_a_minute_is_rate_limited() -> None:
         (integrity_mod.IntegrityInputTooLargeError(), 413),
         (integrity_mod.IntegrityCapacityError(), 503),
         (integrity_mod.IntegrityTimeBudgetError(), 503),
+        (integrity_mod.IntegrityWorkerError(), 503),
     ],
 )
 def test_integrity_resource_limits_return_safe_http_errors(
@@ -347,6 +348,7 @@ def test_integrity_resource_limits_return_safe_http_errors(
     assert "analy" in exc_info.value.detail.lower()
     db.rollback.assert_awaited_once()
     db.execute.assert_awaited_once()
+    db.commit.assert_not_called()
 
 
 def test_deleted_document_during_inference_cannot_receive_a_score() -> None:

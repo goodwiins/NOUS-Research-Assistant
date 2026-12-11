@@ -424,6 +424,11 @@ async def lifespan(app: FastAPI):
         except Exception as exc:
             logger.warning("TypeSafe client shutdown failed (%s)", type(exc).__name__)
 
+    # Stop cached classifier children before the API worker closes its pools.
+    from src.api.documents.integrity import _service as integrity_service
+
+    integrity_service.close()
+
     # Shutdown
     logger.info("Shutting down Multimodal RAG System...")
 
