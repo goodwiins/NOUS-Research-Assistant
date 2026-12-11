@@ -73,7 +73,27 @@ SITES: List[Site] = [
         _FINISH,
     ),
     # Celery broker publishes (GOO-643)
-    Site("api/infrastructure/evaluation.py", "create_evaluation_job", "delay"),
+    Site(
+        "api/infrastructure/evaluation.py",
+        "create_evaluation_job",
+        "_accept_and_dispatch_dataset",
+        _FINISH,
+        True,
+    ),
+    Site(
+        "api/infrastructure/evaluation.py",
+        "create_batch_evaluation_job",
+        "_accept_and_dispatch_job",
+        _FINISH,
+        True,
+    ),
+    Site(
+        "api/infrastructure/evaluation.py",
+        "evaluate_real_time",
+        "_accept_and_dispatch_job",
+        _FINISH,
+        True,
+    ),
     Site("api/documents/processing.py", "cancel_processing_job", "revoke"),
     Site("api/research/projects.py", "add_document_to_project", "apply_async"),
     # Sync search / DB in async handlers (GOO-643)
@@ -124,13 +144,6 @@ SITES: List[Site] = [
         "api/evidence/router.py",
         "classify_sources_for_claim",
         "rollback",
-        _FINISH,
-        True,
-    ),
-    Site(
-        "api/infrastructure/evaluation.py",
-        "create_evaluation_job",
-        "_fail_job_quietly",
         _FINISH,
         True,
     ),
@@ -283,6 +296,23 @@ def test_blocking_call_stays_off_the_loop(site: Site) -> None:
             and id(n) not in lambdas
         ]
     assert not direct, f"{site.target} called directly on the loop at lines {direct}"
+
+
+def test_dataset_evaluation_broker_calls_stay_in_offloaded_sync_helper() -> None:
+    tree = _tree("api/infrastructure/evaluation.py")
+    route = _function(tree, "create_evaluation_job")
+    helpers = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "_accept_and_dispatch_dataset"
+    ]
+    assert len(helpers) == 1
+    helper = helpers[0]
+    assert _calls_attr(helper, "delay")
+    assert _calls_attr(helper, "_fail_job_quietly")
+    assert not _calls_attr(route, "delay")
+    assert not _calls_attr(route, "_fail_job_quietly")
 
 
 # ---- GOO-766: every offload that takes a sync Session, not just the list ----

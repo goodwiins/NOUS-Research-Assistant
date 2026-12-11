@@ -19,8 +19,6 @@ pytestmark = pytest.mark.unit
 SYNC_HANDLERS = {
     "src.api.evidence.router": ["get_evidence_breakdown"],
     "src.api.infrastructure.evaluation": [
-        "create_batch_evaluation_job",
-        "evaluate_real_time",
         "get_evaluation_job",
         "list_evaluation_jobs",
         "get_evaluation_metrics",
@@ -113,9 +111,8 @@ def test_evidence_save_rolls_back_on_failure(monkeypatch: pytest.MonkeyPatch) ->
     db.commit.assert_not_called()
 
 
-def test_evaluation_job_is_refreshed_after_its_last_commit() -> None:
-    """The handler reads job.id/name/status/created_at on the event loop;
-    the last commit expires them, so the reload must happen in the thread."""
+def test_evaluation_job_is_loaded_and_detached_before_commit() -> None:
+    """The response reads job fields on the loop after the sync Session commits."""
     from src.services.evaluation.rag_evaluation_service import (
         EvaluationRequest,
         EvaluationType,
@@ -133,8 +130,9 @@ def test_evaluation_job_is_refreshed_after_its_last_commit() -> None:
         organization_id="org",
     )
 
-    rag_evaluation_service._create_evaluation_job_sync(request, db)
+    job = rag_evaluation_service._create_evaluation_job_sync(request, db)
 
     calls = [name for name, _args, _kwargs in db.method_calls]
-    last_commit = max(i for i, name in enumerate(calls) if name == "commit")
-    assert "refresh" in calls[last_commit + 1 :]
+    assert calls.index("refresh") < calls.index("expunge") < calls.index("commit")
+    db.refresh.assert_called_once_with(job)
+    db.expunge.assert_called_once_with(job)

@@ -234,8 +234,8 @@ class EvaluationTask(Task):
         logger.error(f"Evaluation task {task_id} failed: {str(exc)}")
 
         # Update job status if this is an evaluation job
-        if args and len(args) > 0:
-            job_id = args[0]
+        job_id = (kwargs or {}).get("job_id") or (args[0] if args else None)
+        if job_id:
             db = SessionLocal()
             try:
                 job = db.query(EvaluationJob).filter(EvaluationJob.id == job_id).first()
@@ -624,6 +624,7 @@ def run_real_time_evaluation(
     retrieved_context: List[str],
     reference_answer: str = None,
     organization_id: str = None,
+    job_id: str = None,
 ):
     """
     Run real-time evaluation for a single query-answer pair
@@ -631,71 +632,69 @@ def run_real_time_evaluation(
     db = SessionLocal()
     job = None
     try:
-        # Idempotency guard for acks_late redelivery: unlike the job_id-based
-        # tasks above, this task CREATES its job — a redelivered message would
-        # create a second EvaluationJob and re-incur paid LLM evaluation. The
-        # Celery task id is stable across redeliveries of the same message, so
-        # stamp it into parameters and short-circuit when a job for this
-        # delivery already exists.
         task_id = getattr(self.request, "id", None)
-        if task_id:
-            # Serialize deliveries of this task id: held until the commit that
-            # creates (or fails) the job, so two concurrent deliveries can't
-            # both find no job and both create one.
-            _lock_real_time_delivery(db, task_id)
-            existing = (
-                db.query(EvaluationJob)
-                .filter(
-                    EvaluationJob.evaluation_type
-                    == EvaluationType.REAL_TIME_EVALUATION.value,
-                    EvaluationJob.parameters["celery_task_id"].as_string() == task_id,
+        if job_id is not None:
+            job, skip = _claim_evaluation_job(db, job_id, task_id)
+            if skip is not None:
+                _skip_delivery(self, skip)
+            if (
+                job.evaluation_type != EvaluationType.REAL_TIME_EVALUATION.value
+                or str(job.organization_id) != organization_id
+            ):
+                raise EvaluationFailure("Real-time evaluation job scope mismatch")
+            _start_claimed_job(job, task_id)
+            db.commit()
+        else:
+            # Compatibility for messages queued before the route gained a
+            # pre-enqueue row. Preserve the old idempotency guard for them.
+            if task_id:
+                _lock_real_time_delivery(db, task_id)
+                existing = (
+                    db.query(EvaluationJob)
+                    .filter(
+                        EvaluationJob.evaluation_type
+                        == EvaluationType.REAL_TIME_EVALUATION.value,
+                        EvaluationJob.parameters["celery_task_id"].as_string()
+                        == task_id,
+                    )
+                    .first()
                 )
-                .first()
+                if existing and existing.status not in _TERMINAL_EVAL_STATUSES:
+                    existing.fail_job(_WORKER_LOST_MESSAGE)
+                    db.commit()
+                    _skip_delivery(
+                        self,
+                        {
+                            "status": existing.status,
+                            "job_id": str(existing.id),
+                            "skipped": "worker_lost",
+                        },
+                    )
+                if existing:
+                    _skip_delivery(
+                        self,
+                        {
+                            "status": existing.status,
+                            "job_id": str(existing.id),
+                            "skipped": "duplicate_delivery",
+                        },
+                    )
+
+            job = EvaluationJob(
+                name=f"Real-time Evaluation: {query[:50]}...",
+                evaluation_type=EvaluationType.REAL_TIME_EVALUATION.value,
+                parameters={
+                    "real_time": True,
+                    "query": query,
+                    "celery_task_id": task_id,
+                },
+                dataset_size=1,
+                organization_id=organization_id,
             )
-            if existing and existing.status not in _TERMINAL_EVAL_STATUSES:
-                # Same delivery and the job never finished: the earlier
-                # attempt died. RUNNING since the job is started on creation;
-                # PENDING for rows written before that.
-                existing.fail_job(_WORKER_LOST_MESSAGE)
-                db.commit()
-                _skip_delivery(
-                    self,
-                    {
-                        "status": existing.status,
-                        "job_id": str(existing.id),
-                        "skipped": "worker_lost",
-                    },
-                )
-            if existing:
-                _skip_delivery(
-                    self,
-                    {
-                        "status": existing.status,
-                        "job_id": str(existing.id),
-                        "skipped": "duplicate_delivery",
-                    },
-                )
-
-        # Create a temporary evaluation job for real-time evaluation
-        job = EvaluationJob(
-            name=f"Real-time Evaluation: {query[:50]}...",
-            evaluation_type=EvaluationType.REAL_TIME_EVALUATION.value,
-            parameters={
-                "real_time": True,
-                "query": query,
-                "celery_task_id": task_id,
-            },
-            dataset_size=1,
-            organization_id=organization_id,
-        )
-        # RUNNING from the first commit, so a redelivery after a lost worker
-        # finds an unfinished job (see the guard above) instead of a PENDING
-        # row that nothing ever moves on.
-        job.start_job()
-
-        db.add(job)
-        db.commit()
-        db.refresh(job)
+            job.start_job()
+            db.add(job)
+            db.commit()
+            db.refresh(job)
 
         logger.info(f"Starting real-time evaluation for query: {query[:100]}...")
 

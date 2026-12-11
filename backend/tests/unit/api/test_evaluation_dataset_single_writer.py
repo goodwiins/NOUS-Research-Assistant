@@ -38,6 +38,19 @@ from fastapi.testclient import TestClient
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def isolate_admission(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Single-writer tests mock persistence and do not construct quota rows."""
+    from src.api.infrastructure import evaluation
+
+    async def admit(_user: Any) -> None:
+        return None
+
+    monkeypatch.setattr(evaluation, "_require_paid_evaluation_admission", admit)
+    monkeypatch.setattr(evaluation, "_preflight_for_user", lambda _db, _user: None)
+    monkeypatch.setattr(evaluation, "_reserve_for_user", lambda _db, _user: None)
+
+
 @dataclass
 class _FakeJob:
     """A concrete stand-in for the ORM EvaluationJob the mocked service
@@ -86,13 +99,13 @@ def test_create_job_hands_the_service_the_real_dataset_and_never_writes_its_own(
     )
     captured: dict[str, Any] = {}
 
-    async def _fake_create_evaluation_job(request: Any, db: Any) -> _FakeJob:
+    def _fake_create_evaluation_job(request: Any, db: Any) -> _FakeJob:
         captured["request"] = request
         return fake_job
 
     monkeypatch.setattr(
         evaluation.rag_evaluation_service,
-        "create_evaluation_job",
+        "_create_evaluation_job_sync",
         _fake_create_evaluation_job,
     )
     monkeypatch.setattr(
@@ -142,13 +155,13 @@ def test_create_job_dataset_items_default_missing_answers_and_contexts(
     )
     captured: dict[str, Any] = {}
 
-    async def _fake_create_evaluation_job(request: Any, db: Any) -> _FakeJob:
+    def _fake_create_evaluation_job(request: Any, db: Any) -> _FakeJob:
         captured["request"] = request
         return fake_job
 
     monkeypatch.setattr(
         evaluation.rag_evaluation_service,
-        "create_evaluation_job",
+        "_create_evaluation_job_sync",
         _fake_create_evaluation_job,
     )
     monkeypatch.setattr(

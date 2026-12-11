@@ -3470,6 +3470,7 @@
           "description": {
             "anyOf": [
               {
+                "maxLength": 2000,
                 "type": "string"
               },
               {
@@ -3481,15 +3482,17 @@
           },
           "name": {
             "description": "Name of the evaluation job",
+            "maxLength": 255,
             "title": "Name",
             "type": "string"
           },
           "queries": {
             "description": "List of queries to evaluate",
             "items": {
+              "maxLength": 2000,
               "type": "string"
             },
-            "maxItems": 100,
+            "maxItems": 10,
             "title": "Queries",
             "type": "array"
           },
@@ -3497,8 +3500,10 @@
             "anyOf": [
               {
                 "items": {
+                  "maxLength": 4000,
                   "type": "string"
                 },
+                "maxItems": 10,
                 "type": "array"
               },
               {
@@ -3519,6 +3524,7 @@
           "search_type": {
             "default": "hybrid",
             "description": "Search type to use",
+            "maxLength": 64,
             "title": "Search Type",
             "type": "string"
           }
@@ -9474,10 +9480,13 @@
               {
                 "items": {
                   "items": {
+                    "maxLength": 4000,
                     "type": "string"
                   },
+                  "maxItems": 10,
                   "type": "array"
                 },
+                "maxItems": 10,
                 "type": "array"
               },
               {
@@ -9490,6 +9499,7 @@
           "description": {
             "anyOf": [
               {
+                "maxLength": 2000,
                 "type": "string"
               },
               {
@@ -9507,15 +9517,17 @@
           },
           "name": {
             "description": "Name of the evaluation job",
+            "maxLength": 255,
             "title": "Name",
             "type": "string"
           },
           "questions": {
             "description": "List of questions",
             "items": {
+              "maxLength": 2000,
               "type": "string"
             },
-            "maxItems": 100,
+            "maxItems": 10,
             "title": "Questions",
             "type": "array"
           },
@@ -9523,8 +9535,10 @@
             "anyOf": [
               {
                 "items": {
+                  "maxLength": 4000,
                   "type": "string"
                 },
+                "maxItems": 10,
                 "type": "array"
               },
               {
@@ -9545,6 +9559,7 @@
           "search_type": {
             "default": "hybrid",
             "description": "Search type if contexts not provided",
+            "maxLength": 64,
             "title": "Search Type",
             "type": "string"
           }
@@ -21266,17 +21281,20 @@
         "properties": {
           "generated_answer": {
             "description": "Generated answer",
+            "maxLength": 4000,
             "title": "Generated Answer",
             "type": "string"
           },
           "query": {
             "description": "Query to evaluate",
+            "maxLength": 2000,
             "title": "Query",
             "type": "string"
           },
           "reference_answer": {
             "anyOf": [
               {
+                "maxLength": 4000,
                 "type": "string"
               },
               {
@@ -21289,8 +21307,10 @@
           "retrieved_context": {
             "description": "Retrieved context passages",
             "items": {
+              "maxLength": 4000,
               "type": "string"
             },
+            "maxItems": 10,
             "title": "Retrieved Context",
             "type": "array"
           }
