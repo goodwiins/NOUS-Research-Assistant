@@ -5131,12 +5131,15 @@ async def _tool_create_draft(
             style=style,
             **native_kwargs,
         )
-        if result.get("error_category") == "draft_generation_conflict":
+        if result.get("error_category") in {
+            "draft_generation_conflict",
+            "draft_generation_rate_limited",
+        }:
             return {
                 **result,
                 "automatic_retry_allowed": False,
                 "retry_guidance": (
-                    "Wait for the active generation to finish, then use its status before starting another draft."
+                    "Wait before starting another draft generation; check an active task's status if available."
                 ),
             }
         task_id = str(result.get("task_id", ""))

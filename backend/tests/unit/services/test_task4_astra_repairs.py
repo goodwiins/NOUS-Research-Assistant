@@ -50,9 +50,45 @@ def _make_service_observable(
     monkeypatch.setattr(
         DraftGenerationService, "_fire_and_forget", staticmethod(capture_and_close)
     )
+
+    async def accept_without_database_admission(
+        service: DraftGenerationService, **_kwargs: Any
+    ) -> None:
+        # These source-cap tests use a single canned query result. Shared
+        # admission is exercised against PostgreSQL in its own tests.
+        await service.db.commit()
+
+    monkeypatch.setattr(
+        DraftGenerationService,
+        "_register_shared_task",
+        accept_without_database_admission,
+    )
     published = AsyncMock()
     monkeypatch.setattr(DraftGenerationService, "publish_status", published)
     return scheduled, published
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_shared_theme_cap_accepts_rest_upper_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db, _ = _snapshot_db(1)
+    scheduled, _ = _make_service_observable(monkeypatch)
+    monkeypatch.setattr(
+        DraftGenerationService,
+        "_init_openai_client",
+        staticmethod(lambda: (None, "")),
+    )
+
+    result = await DraftGenerationService(db).generate_draft(
+        project_id=uuid4(),
+        user_id=uuid4(),
+        themes=["x" * 500] * 10,
+    )
+
+    assert result["status"] == "pending"
+    assert scheduled == ["_generate_draft_async", "_heartbeat_status"]
 
 
 @pytest.mark.unit

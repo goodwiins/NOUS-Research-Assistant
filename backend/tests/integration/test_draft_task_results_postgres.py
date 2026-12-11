@@ -31,6 +31,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select, text, update
 from sqlalchemy.engine import Connection, make_url
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -52,6 +53,7 @@ from src.services.research.draft_generation_service import (
     finish_task,
     reconcile_task,
     start_task,
+    touch_task,
 )
 
 pytestmark = [
@@ -350,6 +352,263 @@ async def _complete_one(
     # Cache expiry + process-local loss.
     _generation_status.clear()
     fake_redis.store.clear()
+
+
+async def test_two_workers_admit_one_paid_generation_and_reuse_its_task(
+    decision_engine: AsyncEngine,
+    factory: async_sessionmaker[AsyncSession],
+    fake_redis: _FakeRedis,
+) -> None:
+    """The project row lock covers the retained-row check and commit.
+
+    Simulate separate processes by hiding the in-memory status from both
+    callers. The second caller must wait for the first transaction and must
+    not dispatch a second provider call.
+    """
+    ids = await _seed(decision_engine)
+    real_start = start_task
+    entered, release = asyncio.Event(), asyncio.Event()
+    generation_coroutines: list[Any] = []
+
+    async def paused_start(db: AsyncSession, **kwargs: Any) -> None:
+        entered.set()
+        await release.wait()
+        await real_start(db, **kwargs)
+
+    class _Scheduled:
+        def add_done_callback(self, _callback: Any) -> None:
+            pass
+
+    def capture(coro: Any) -> _Scheduled:
+        if coro.__name__ == "_generate_draft_async":
+            generation_coroutines.append(coro)
+        else:
+            coro.close()
+        return _Scheduled()
+
+    async def request() -> dict[str, Any]:
+        async with factory() as db:
+            return await DraftGenerationService(db).generate_draft(
+                ids["collection"], ids["user"], ["topic"], [ids["document"]]
+            )
+
+    with (
+        patch(f"{_MODULE}.start_task", new=paused_start),
+        patch.object(DraftGenerationService, "get_latest_status", return_value=None),
+        patch.object(
+            DraftGenerationService, "_fire_and_forget", new=staticmethod(capture)
+        ),
+    ):
+        first = asyncio.create_task(request())
+        await entered.wait()
+        second = asyncio.create_task(request())
+        await asyncio.sleep(0.1)
+        assert not second.done(), "second worker must wait for the first commit"
+        release.set()
+        accepted, reused = await asyncio.gather(first, second)
+
+    assert accepted["task_id"] == reused["task_id"]
+    assert len(generation_coroutines) == 1
+    provider = AsyncMock(return_value=_content("once"))
+    with patch.object(DraftGenerationService, "_build_draft_content", new=provider):
+        await generation_coroutines[0]
+    provider.assert_awaited_once()
+    async with factory() as db:
+        rows = list((await db.execute(select(DraftTaskResult))).scalars())
+    assert len(rows) == 1
+
+
+async def test_recovering_heartbeat_cannot_revive_stale_task_during_admission(
+    decision_engine: AsyncEngine,
+    factory: async_sessionmaker[AsyncSession],
+    fake_redis: _FakeRedis,
+) -> None:
+    """A heartbeat between the fresh read and stale write cannot admit two tasks.
+
+    The old worker can keep doing provider work while its database heartbeat is
+    temporarily unavailable. Its recovery races the replacement admission on
+    another worker; both transactions must serialize on the retained row.
+    """
+    ids = await _seed(decision_engine)
+    old_task_id = "recovering-task"
+    new_task_id = "replacement-task"
+    async with factory() as db:
+        await start_task(
+            db,
+            task_id=old_task_id,
+            collection_id=ids["collection"],
+            actor_user_id=ids["user"],
+            request_fingerprint="a" * 64,
+        )
+        await db.execute(
+            update(DraftTaskResult)
+            .where(DraftTaskResult.task_id == old_task_id)
+            .values(heartbeat_at=datetime.now(timezone.utc) - timedelta(seconds=121))
+        )
+        await db.commit()
+
+    fresh_read_done, resume_admission = asyncio.Event(), asyncio.Event()
+    heartbeat_started = asyncio.Event()
+
+    async def admit_replacement() -> dict[str, Any] | None:
+        async with factory() as db:
+            original_execute = db.execute
+
+            async def pause_after_fresh_read(statement: Any, *args: Any, **kwargs: Any):
+                result = await original_execute(statement, *args, **kwargs)
+                if "draft_task_results.heartbeat_at >= " in str(statement):
+                    fresh_read_done.set()
+                    await resume_admission.wait()
+                return result
+
+            with patch.object(db, "execute", new=pause_after_fresh_read):
+                return await DraftGenerationService(db)._register_shared_task(
+                    task_id=new_task_id,
+                    project_id=ids["collection"],
+                    user_id=ids["user"],
+                    request_hash="b" * 64,
+                    selection_mode="explicit",
+                    document_ids=[str(ids["document"])],
+                )
+
+    async def recover_heartbeat() -> None:
+        async with factory() as db:
+            heartbeat_started.set()
+            await touch_task(db, old_task_id)
+            await db.commit()
+
+    admission = asyncio.create_task(admit_replacement())
+    try:
+        await asyncio.wait_for(fresh_read_done.wait(), timeout=5)
+        # NOWAIT makes the ordering deterministic: the admission must have
+        # locked the old row before its freshness decision. Without the fix,
+        # this query succeeds, proving a heartbeat can commit in the gap.
+        async with factory() as db:
+            with pytest.raises(DBAPIError) as locked:
+                await db.execute(
+                    select(DraftTaskResult.task_id)
+                    .where(DraftTaskResult.task_id == old_task_id)
+                    .with_for_update(nowait=True, of=DraftTaskResult)
+                )
+            assert getattr(locked.value.orig, "sqlstate", None) == "55P03"
+        heartbeat = asyncio.create_task(recover_heartbeat())
+        await asyncio.wait_for(heartbeat_started.wait(), timeout=5)
+    finally:
+        resume_admission.set()
+    assert await asyncio.wait_for(admission, timeout=5) is None
+    await asyncio.wait_for(heartbeat, timeout=5)
+
+    async with factory() as db:
+        rows = list((await db.execute(select(DraftTaskResult))).scalars())
+    assert {row.task_id: row.state for row in rows} == {
+        old_task_id: "interrupted",
+        new_task_id: "running",
+    }
+
+
+@pytest.mark.parametrize(
+    ("user_limit", "org_limit"), [(1, 50), (10, 1)], ids=["user", "org"]
+)
+async def test_hourly_budget_rejects_second_paid_task_before_provider_dispatch(
+    decision_engine: AsyncEngine,
+    factory: async_sessionmaker[AsyncSession],
+    fake_redis: _FakeRedis,
+    user_limit: int,
+    org_limit: int,
+) -> None:
+    ids = await _seed(decision_engine)
+    async with factory() as db:
+        await start_task(
+            db,
+            task_id="prior-paid-task",
+            collection_id=ids["collection"],
+            actor_user_id=ids["user"],
+            request_fingerprint="f" * 64,
+        )
+        await finish_task(db, task_id="prior-paid-task", state="failed")
+        await db.commit()
+
+    with (
+        patch.object(DraftGenerationService, "get_latest_status", return_value=None),
+        patch.object(DraftGenerationService, "_MAX_USER_DRAFTS_PER_HOUR", user_limit),
+        patch.object(DraftGenerationService, "_MAX_ORG_DRAFTS_PER_HOUR", org_limit),
+        patch.object(DraftGenerationService, "_fire_and_forget") as dispatch,
+    ):
+        async with factory() as db:
+            result = await DraftGenerationService(db).generate_draft(
+                ids["collection"], ids["user"], ["new topic"], [ids["document"]]
+            )
+    assert result["error_category"] == "draft_generation_rate_limited"
+    dispatch.assert_not_called()
+    async with factory() as db:
+        assert await db.scalar(select(func.count()).select_from(DraftTaskResult)) == 1
+
+
+async def test_organization_budget_is_atomic_across_projects(
+    decision_engine: AsyncEngine,
+    factory: async_sessionmaker[AsyncSession],
+    fake_redis: _FakeRedis,
+) -> None:
+    ids = await _seed(decision_engine)
+    other_project = uuid4()
+    async with decision_engine.begin() as connection:
+        await connection.execute(
+            text("""INSERT INTO collections
+                (id,workspace_id,name,project_type,research_status,tags,is_private,
+                 created_at,updated_at,is_deleted)
+                VALUES (:id,:workspace,'other-draft','research','active',
+                        '[]',true,now(),now(),false)"""),
+            {"id": other_project, "workspace": ids["workspace"]},
+        )
+        await connection.execute(
+            text("""INSERT INTO collection_documents
+                (id,collection_id,document_id,sort_order,created_at,updated_at,is_deleted)
+                VALUES (:id,:collection,:document,0,now(),now(),false)"""),
+            {"id": uuid4(), "collection": other_project, "document": ids["document"]},
+        )
+
+    real_start = start_task
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def paused_start(db: AsyncSession, **kwargs: Any) -> None:
+        entered.set()
+        await release.wait()
+        await real_start(db, **kwargs)
+
+    class _Scheduled:
+        def add_done_callback(self, _callback: Any) -> None:
+            pass
+
+    def discard(coro: Any) -> _Scheduled:
+        coro.close()
+        return _Scheduled()
+
+    async def request(project_id: UUID) -> dict[str, Any]:
+        async with factory() as db:
+            return await DraftGenerationService(db).generate_draft(
+                project_id, ids["user"], ["topic"], [ids["document"]]
+            )
+
+    with (
+        patch(f"{_MODULE}.start_task", new=paused_start),
+        patch.object(DraftGenerationService, "get_latest_status", return_value=None),
+        patch.object(DraftGenerationService, "_MAX_ORG_DRAFTS_PER_HOUR", 1),
+        patch.object(
+            DraftGenerationService, "_fire_and_forget", new=staticmethod(discard)
+        ),
+    ):
+        first = asyncio.create_task(request(ids["collection"]))
+        await entered.wait()
+        second = asyncio.create_task(request(other_project))
+        await asyncio.sleep(0.1)
+        assert not second.done(), "second project must wait on the org budget lock"
+        release.set()
+        accepted, limited = await asyncio.gather(first, second)
+
+    assert "task_id" in accepted
+    assert limited["error_category"] == "draft_generation_rate_limited"
+    async with factory() as db:
+        assert await db.scalar(select(func.count()).select_from(DraftTaskResult)) == 1
 
 
 # 1 -------------------------------------------------------------------------

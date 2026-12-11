@@ -8,6 +8,7 @@ import pytest
 
 from src.models.user import User
 from src.services.agent.tools_impl import _dispatch_tool, _tool_create_draft
+from src.services.research.draft_generation_service import DraftGenerationService
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -212,9 +213,12 @@ async def test_create_draft_tool_returns_readable_terminal_failure() -> None:
     )
 
 
-async def test_create_draft_tool_preserves_generation_conflict_without_waiting() -> (
-    None
-):
+@pytest.mark.parametrize(
+    "error_category", ["draft_generation_conflict", "draft_generation_rate_limited"]
+)
+async def test_create_draft_tool_preserves_admission_rejection_without_waiting(
+    error_category: str,
+) -> None:
     project = SimpleNamespace(id=uuid4(), name="Transformers")
     user = cast(User, SimpleNamespace(id=uuid4()))
     db, _request_transaction_open = _request_session()
@@ -222,7 +226,7 @@ async def test_create_draft_tool_preserves_generation_conflict_without_waiting()
     service.generate_draft = AsyncMock(
         return_value={
             "error": "A different draft generation is already in progress for this project.",
-            "error_category": "draft_generation_conflict",
+            "error_category": error_category,
         }
     )
 
@@ -241,6 +245,44 @@ async def test_create_draft_tool_preserves_generation_conflict_without_waiting()
             {"project_id": str(project.id), "themes": ["attention"]}, db, user
         )
 
-    assert result["error_category"] == "draft_generation_conflict"
+    assert result["error_category"] == error_category
     assert "task_id" not in result
+    assert result["automatic_retry_allowed"] is False
     service_cls.wait_for_terminal_status.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "themes",
+    [["topic"] * 11, ["x" * 501], ["topic", 42], "topic"],
+    ids=["too-many", "too-long", "non-string-item", "not-a-list"],
+)
+async def test_create_draft_tool_rejects_invalid_themes_before_paid_work(
+    themes: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.core.config import settings
+
+    monkeypatch.setattr(settings, "ARTIFACTS_ENABLED", False)
+    project = SimpleNamespace(id=uuid4(), name="Bound project")
+    user = cast(User, SimpleNamespace(id=uuid4(), organization_id=uuid4()))
+    db, _ = _request_session()
+    db.execute = AsyncMock()
+
+    with (
+        patch(
+            "src.services.agent.tools_impl._verify_project_ownership",
+            new=AsyncMock(return_value=project),
+        ),
+        patch.object(
+            DraftGenerationService, "_init_openai_client", return_value=(None, "")
+        ),
+        patch.object(DraftGenerationService, "_fire_and_forget") as dispatch,
+    ):
+        result = await _tool_create_draft(
+            {"project_id": str(project.id), "themes": themes}, db, user
+        )
+
+    assert result["error_type"] == "fatal"
+    assert "task_id" not in result
+    db.execute.assert_not_awaited()
+    db.commit.assert_not_awaited()
+    dispatch.assert_not_called()
