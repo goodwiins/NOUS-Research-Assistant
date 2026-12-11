@@ -95,7 +95,8 @@ export const OrganizationSettingsPage = (): ReactElement => {
   const canManageMembers = Boolean(
     user &&
     workspace &&
-    (workspace.owner_id === user.id || user.role === 'admin')
+    ((workspace.owner_id != null && workspace.owner_id === user.id) ||
+      user.role === 'admin')
   );
 
   const handleAddMember = async (

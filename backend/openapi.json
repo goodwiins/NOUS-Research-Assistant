@@ -32452,9 +32452,16 @@
             "title": "Organization Id"
           },
           "owner_id": {
-            "format": "uuid",
-            "title": "Owner Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id"
           },
           "updated_at": {
             "format": "date-time",
@@ -32673,9 +32680,16 @@
             "title": "Organization Id"
           },
           "owner_id": {
-            "format": "uuid",
-            "title": "Owner Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id"
           },
           "updated_at": {
             "format": "date-time",
