@@ -679,3 +679,152 @@ def test_env_file_secrets_never_leak(rig: Rig, flag: str) -> None:
     assert result.returncode == (0 if flag == "true" else 1)
     seen = result.stdout + result.stderr + rig.log() + json.dumps(rig.state()["statuses"])
     assert secret not in seen
+
+
+# --- poll.sh -------------------------------------------------------------
+
+
+def test_poll_deploys_a_new_green_commit_once(rig: Rig) -> None:
+    rig.update(green=rig.c2)
+    assert rig.run("poll.sh").returncode == 0
+    assert rig.state()["live"] == rig.c2, rig.log()
+    before = len(rig.calls())
+    assert rig.run("poll.sh").returncode == 0
+    assert not any(c.startswith("docker") for c in rig.calls()[before:])
+
+
+def test_poll_stops_retrying_after_two_failures(rig: Rig) -> None:
+    rig.update(green=rig.c2, fail_build=True)
+    for _ in range(3):
+        assert rig.run("poll.sh").returncode == 0
+    # docker calls only: the failure status reads "image build failed".
+    builds = [c for c in rig.calls() if c.startswith("docker") and " build " in c]
+    assert len(builds) == 2
+    assert rig.read_state(f"failures/{rig.c2}") == "2"
+    # The outcome is easy to find: the exit code and the failure count.
+    log = rig.log()
+    assert f"{rig.c2[:12]} exited 1; failure 1/2" in log
+    assert f"{rig.c2[:12]} exited 1; failure 2/2" in log
+    assert "giving up on " + rig.c2[:12] in log
+
+
+def test_poll_does_nothing_while_paused(rig: Rig) -> None:
+    rig.update(green=rig.c2)
+    rig.write_state("paused", "manual rollback")
+    assert rig.run("poll.sh").returncode == 0
+    assert rig.state()["live"] == OLD_SHA
+
+
+def test_poll_never_deploys_an_older_commit(rig: Rig) -> None:
+    rig.write_state("deployed_sha", rig.c2)
+    rig.update(green=rig.c1)
+    assert rig.run("poll.sh").returncode == 0
+    assert not any(" build " in c for c in rig.calls())
+
+
+def test_poll_survives_github_being_unreachable(rig: Rig) -> None:
+    rig.update(gh_down=True)
+    assert rig.run("poll.sh").returncode == 0
+    assert rig.state()["live"] == OLD_SHA
+    assert "could not query GitHub" in rig.log()
+
+
+def test_poll_leaves_a_running_deploy_alone(rig: Rig) -> None:
+    rig.update(green=rig.c2)
+    rig.write_state("lock/pid", str(os.getpid()))
+    assert rig.run("poll.sh").returncode == 0
+    assert rig.state()["live"] == OLD_SHA
+    assert not any(c.startswith(("docker", "gh")) for c in rig.calls())
+    assert not (rig.root / "release").exists()
+    assert rig.read_state(f"failures/{rig.c2}") == ""
+    assert rig.read_state("lock/pid") == str(os.getpid())
+
+
+def test_poll_ignores_a_corrupt_failure_count(rig: Rig) -> None:
+    rig.update(green=rig.c2)
+    rig.write_state(f"failures/{rig.c2}", "x[$(touch pwned)]")
+    assert rig.run("poll.sh").returncode == 0
+    assert rig.state()["live"] == rig.c2, rig.log()
+    assert not list(rig.tmp.rglob("pwned"))
+
+
+# --- install.sh ----------------------------------------------------------
+
+
+def test_install_no_load_copies_scripts_and_writes_the_agent(rig: Rig) -> None:
+    result = rig.run("install.sh", "--no-load")
+    assert result.returncode == 0, result.stderr
+    dest = rig.root / "deployer"
+    for name in ("lib.sh", "deploy.sh", "poll.sh"):
+        assert (dest / name).read_text() == (DEPLOYER / name).read_text()
+        assert os.access(dest / name, os.X_OK)
+    agent = rig.tmp / "LaunchAgents" / "com.nous-home.deployer.plist"
+    plist = plistlib.loads(agent.read_bytes())
+    assert plist["Label"] == "com.nous-home.deployer"
+    assert plist["ProgramArguments"] == ["/bin/bash", str(dest / "poll.sh")]
+    assert plist["StartInterval"] == 120
+    env = plist["EnvironmentVariables"]
+    assert "/opt/homebrew/bin" in env["PATH"]
+    assert env["NOUS_ROOT"] == str(rig.root)
+    assert not any(c.startswith("launchctl") for c in rig.calls())
+
+
+def test_install_loads_the_agent(rig: Rig) -> None:
+    assert rig.run("install.sh").returncode == 0
+    calls = rig.calls()
+    bootout = next(i for i, c in enumerate(calls) if c.startswith("launchctl bootout gui/"))
+    bootstrap = next(
+        i for i, c in enumerate(calls) if c.startswith("launchctl bootstrap gui/")
+    )
+    assert bootout < bootstrap
+
+
+def test_install_refuses_to_reload_during_a_deploy(rig: Rig) -> None:
+    rig.write_state("lock/pid", str(os.getpid()))
+    result = rig.run("install.sh")
+    assert result.returncode == 75
+    assert "deploy" in result.stderr and str(os.getpid()) in result.stderr
+    assert not any(c.startswith("launchctl") for c in rig.calls())
+    assert not (rig.root / "deployer").exists()
+    assert rig.read_state("lock/pid") == str(os.getpid())
+
+
+def test_install_no_load_runs_during_a_deploy(rig: Rig) -> None:
+    rig.write_state("lock/pid", str(os.getpid()))
+    assert rig.run("install.sh", "--no-load").returncode == 0
+    assert (rig.root / "deployer" / "poll.sh").exists()
+    assert not any(c.startswith("launchctl") for c in rig.calls())
+
+
+def test_install_force_reloads_during_a_deploy(rig: Rig) -> None:
+    rig.write_state("lock/pid", str(os.getpid()))
+    assert rig.run("install.sh", "--force").returncode == 0
+    assert any(c.startswith("launchctl bootstrap gui/") for c in rig.calls())
+    assert "--force" in rig.log()
+
+
+def test_install_ignores_a_stale_lock(rig: Rig) -> None:
+    rig.write_state("lock/pid", "999999")
+    assert rig.run("install.sh").returncode == 0
+    assert any(c.startswith("launchctl bootstrap gui/") for c in rig.calls())
+
+
+def test_install_rejects_unknown_arguments(rig: Rig) -> None:
+    assert rig.run("install.sh", "--bogus").returncode == 2
+    assert not (rig.root / "deployer").exists()
+
+
+def test_poll_and_install_never_print_env_file_contents(rig: Rig) -> None:
+    secret = "s3cr3t-Value-4242"
+    (rig.root / ".env.nous-home").write_text(
+        f"S3_SECRET_KEY={secret}\nHEALTH_EXPOSE_BUILD_SHA=true\n"
+    )
+    rig.update(green=rig.c2)
+    seen = ""
+    for script, args in (("poll.sh", ()), ("install.sh", ("--no-load",)), ("install.sh", ())):
+        result = rig.run(script, *args)
+        assert result.returncode == 0, result.stderr
+        seen += result.stdout + result.stderr
+    agent = rig.tmp / "LaunchAgents" / "com.nous-home.deployer.plist"
+    seen += rig.log() + agent.read_text() + json.dumps(rig.state()["statuses"])
+    assert secret not in seen

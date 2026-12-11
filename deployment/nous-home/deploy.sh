@@ -16,7 +16,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NOUS_LOG_TAG=deploy
 
 APP_SERVICES=(backend celery-worker celery-beat)
-LOCK_DIR="$NOUS_STATE_DIR/lock"
+LOCK_DIR="$NOUS_LOCK_DIR"
 DRY_RUN=0
 SHA=""
 PREVIOUS_SHA=""

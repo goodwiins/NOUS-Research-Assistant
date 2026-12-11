@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Template: install.sh replaces __NOUS_ROOT__ and writes the result to
+     ~/Library/LaunchAgents/com.nous-home.deployer.plist. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.nous-home.deployer</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>__NOUS_ROOT__/deployer/poll.sh</string>
+  </array>
+  <key>StartInterval</key>
+  <integer>120</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>LimitLoadToSessionType</key>
+  <array>
+    <string>Aqua</string>
+    <string>Background</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>NOUS_ROOT</key>
+    <string>__NOUS_ROOT__</string>
+    <key>SSH_AUTH_SOCK</key>
+    <string></string>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>__NOUS_ROOT__/logs/deployer.launchd.log</string>
+  <key>StandardErrorPath</key>
+  <string>__NOUS_ROOT__/logs/deployer.launchd.log</string>
+</dict>
+</plist>

@@ -8,6 +8,8 @@
 NOUS_ROOT="${NOUS_ROOT:-$HOME/nous}"
 NOUS_RELEASE_DIR="${NOUS_RELEASE_DIR:-$NOUS_ROOT/release}"
 NOUS_STATE_DIR="${NOUS_STATE_DIR:-$NOUS_ROOT/state}"
+# deploy.sh holds this directory, with its pid in "pid", while it runs.
+NOUS_LOCK_DIR="$NOUS_STATE_DIR/lock"
 NOUS_BACKUP_DIR="${NOUS_BACKUP_DIR:-$NOUS_ROOT/backups}"
 NOUS_LOG_FILE="${NOUS_LOG_FILE:-$NOUS_ROOT/logs/deployer.log}"
 NOUS_ENV_FILE="${NOUS_ENV_FILE:-$NOUS_ROOT/.env.nous-home}"
@@ -54,6 +56,16 @@ write_state() {  # name value
 }
 
 mark_failures() { write_state "failures/$1" "$2"; }
+
+deploy_lock_pid() {  # -> the pid of a live deploy.sh holding the lock; fails if none
+  local pid
+  pid="$(cat "$NOUS_LOCK_DIR/pid" 2>/dev/null || true)"
+  if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+    printf '%s\n' "$pid"
+    return 0
+  fi
+  return 1
+}
 
 ensure_release_clone() {
   if [[ ! -d "$NOUS_RELEASE_DIR/.git" ]]; then
