@@ -44,6 +44,26 @@ _ARXIV_ID_PATTERN = re.compile(
 )
 
 
+def _normalize_arxiv_ingest_id(paper_id: str) -> str:
+    """Canonicalize aliases without dropping an explicit revision.
+
+    Match ``normalize_paper_id``'s prefix/archive casing while retaining this
+    endpoint's full accepted version syntax.
+    """
+    normalized = paper_id.strip()
+    if normalized.lower().startswith("arxiv:"):
+        normalized = normalized[6:]
+    normalized = re.sub(r"V(?=\d+$)", "v", normalized)
+    if "/" in normalized:
+        archive, number = normalized.split("/", 1)
+        parts = archive.split(".", 1)
+        archive = parts[0].lower()
+        if len(parts) == 2:
+            archive += f".{parts[1].upper()}"
+        normalized = f"{archive}/{number}"
+    return normalized
+
+
 # Pydantic models
 class ArXivSearchRequest(BaseModel):
     query: str = Field(..., description="Search query for arXiv papers")
@@ -518,14 +538,14 @@ async def _process_arxiv_ingestion_work(
     batch_size: int,
 ):
     async with ArXivIngestionService() as arxiv_service:
-        # First, get paper metadata
-        papers = []
-        for paper_id in paper_ids:
-            search_results = await arxiv_service.search_papers(
-                query=f"id:{paper_id}", max_results=1
+        # The raw request is capped before this point. Collapse equivalent IDs
+        # without dropping distinct explicit versions before the single lookup.
+        lookup_ids = list(
+            dict.fromkeys(
+                _normalize_arxiv_ingest_id(paper_id) for paper_id in paper_ids
             )
-            if search_results:
-                papers.extend(search_results)
+        )
+        papers = await arxiv_service.get_papers_by_ids(lookup_ids)
 
         if papers:
             documents = await arxiv_service.ingest_papers(
