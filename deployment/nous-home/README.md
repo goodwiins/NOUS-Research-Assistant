@@ -12,7 +12,7 @@ Design: [2026-12-10 design](../../docs/plans/2026-12-10-nous-home-auto-deploy-de
 | File | What it does |
 | --- | --- |
 | `poll.sh` | The LaunchAgent runs it every 120 s. It asks GitHub for the newest green `develop` commit, and runs `deploy.sh` if that commit is new, is on `develop` and moves forward along it. It always exits 0. |
-| `deploy.sh` | Deploys one commit. It refuses to run without `HEALTH_EXPOSE_BUILD_SHA=true`. It checks out the commit, scans the rendered compose config for AWS or DigitalOcean endpoints, and builds `nous-home/backend:<sha>`. If migrations are pending, it runs `pg_dump` and then `alembic upgrade heads`. It restarts `backend`, `celery-worker` and `celery-beat`, and waits until `/health` reports the new `git_sha`. If any step after the switch fails, it rolls back. |
+| `deploy.sh` | Deploys one commit. It refuses to run without `HEALTH_EXPOSE_BUILD_SHA=true`. It checks out the commit, scans the rendered compose config for AWS or DigitalOcean endpoints, and builds `nous-home/backend:<sha>`. If migrations are pending, it runs `pg_dump` and then `alembic upgrade heads`. It restarts `backend`, `celery-worker` and `celery-beat`, and waits until `/health` reports the new `git_sha`, `backend` and `celery-worker` report healthy, and `celery-beat` runs without restarting. If any step after the switch fails, it rolls back. |
 | `lib.sh` | Settings (most are overridable by env, such as `NOUS_ROOT`) and helpers that the other scripts source. |
 | `install.sh` | Copies `lib.sh`, `deploy.sh` and `poll.sh` to `~/nous/deployer/`, then writes and loads the LaunchAgent. |
 | `com.nous-home.deployer.plist` | The LaunchAgent template. `install.sh` fills in `NOUS_ROOT`. |

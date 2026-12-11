@@ -311,18 +311,31 @@ migrate() {
   MIGRATED="$BACKUP_FILE"
 }
 
-backend_healthy() {
-  local cid
-  cid="$(compose ps -q backend 2>/dev/null || true)"
-  [[ -n "$cid" ]] &&
-    [[ "$(dk inspect --format '{{.State.Health.Status}}' "$cid" 2>/dev/null)" == healthy ]]
+app_services_healthy() {
+  # Every app service, not only the backend: a worker or beat that cannot
+  # start on the new image must fail the deploy too. A service with a
+  # healthcheck (backend, celery-worker) must report healthy; one without
+  # (celery-beat) must be running and never restarted since it was created,
+  # so a crash loop caught between restarts does not pass.
+  local service cid state
+  for service in "${APP_SERVICES[@]}"; do
+    cid="$(compose ps -q "$service" 2>/dev/null || true)"
+    [[ -n "$cid" ]] || return 1
+    state="$(dk inspect --format \
+      '{{.State.Status}} {{.RestartCount}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' \
+      "$cid" 2>/dev/null)" || return 1
+    case "$state" in
+      "running "*" healthy" | "running 0 none") ;;
+      *) return 1 ;;
+    esac
+  done
 }
 
 wait_for_live_sha() {  # sha, or "" to check container health only
   local deadline=$((SECONDS + NOUS_HEALTH_TIMEOUT))
   while ((SECONDS <= deadline)); do
     if { [[ -z "$1" ]] || [[ "$(health_sha "$NOUS_LOCAL_HEALTH_URL")" == "$1" ]]; } &&
-      backend_healthy; then
+      app_services_healthy; then
       return 0
     fi
     sleep "$NOUS_HEALTH_INTERVAL"

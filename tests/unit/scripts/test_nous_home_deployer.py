@@ -89,7 +89,7 @@ def main(argv):
             images[IMAGE + ":local"] = os.environ.get("GIT_SHA", "unknown")
         elif sub == "ps":
             if state.get("running"):
-                print("cid-backend")
+                print("cid-" + args[-1])
         elif sub == "run":
             alembic = args[args.index("backend") + 1:]
             if alembic == ["heads"]:
@@ -124,8 +124,16 @@ def main(argv):
         fmt = argv[argv.index("--format") + 1]
         if fmt == "{{.Image}}":
             print("img-" + state["live"])
-        elif fmt == "{{.State.Health.Status}}":
-            print("unhealthy" if state["live"] == "crashed" else "healthy")
+        elif fmt.startswith("{{.State.Status}}"):
+            # "status restarts health", health "none" without a healthcheck.
+            # service_states: per-service overrides while the given commit
+            # (service_states_sha) is live.
+            service = argv[-1][len("cid-"):]
+            health = "none" if service == "celery-beat" else "healthy"
+            line = "running 0 " + ("unhealthy" if state["live"] == "crashed" else health)
+            if state.get("service_states_sha") == state["live"]:
+                line = state.get("service_states", {}).get(service, line)
+            print(line)
         return 0
     if argv[0] == "tag":
         src, dst = argv[1], argv[2]
@@ -457,6 +465,34 @@ def test_unhealthy_new_image_rolls_back(rig: Rig) -> None:
     rig.update(crash_sha=rig.c2)
     assert rig.run("deploy.sh", rig.c2).returncode == 1
     assert rig.state()["live"] == OLD_SHA
+
+
+@pytest.mark.parametrize(
+    ("service", "state"),
+    [
+        ("celery-worker", "running 0 unhealthy"),
+        ("celery-worker", "restarting 3 starting"),
+        ("celery-beat", "running 2 none"),
+        ("celery-beat", "exited 0 none"),
+    ],
+)
+def test_broken_celery_service_rolls_back(rig: Rig, service: str, state: str) -> None:
+    # The backend reports the new commit healthy, but a Celery service does not.
+    rig.update(service_states_sha=rig.c2, service_states={service: state})
+    assert rig.run("deploy.sh", rig.c2).returncode == 1
+    final = rig.state()
+    assert final["live"] == OLD_SHA
+    assert final["images"][f"{IMAGE}:local"] == OLD_SHA
+    assert "rolled back to " + OLD_SHA[:12] in final["statuses"][-1]["description"]
+    assert rig.read_state("deployed_sha") == ""
+
+
+def test_every_app_service_is_checked(rig: Rig) -> None:
+    assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+    checked = {
+        c.split()[-1] for c in rig.calls() if c.startswith("docker") and " ps -q " in c
+    }
+    assert {"backend", "celery-worker", "celery-beat"} <= checked
 
 
 def test_public_url_failure_does_not_roll_back(rig: Rig) -> None:
