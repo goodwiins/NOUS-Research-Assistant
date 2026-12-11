@@ -291,7 +291,9 @@ describe('RunView durable run state', () => {
       });
     });
     expect(signal?.aborted).toBe(true);
-    expect(getRun).toHaveBeenCalledOnce();
+    // One read for A's mount and one for the view under the new session; the
+    // buffered run_complete starts none.
+    expect(getRun).toHaveBeenCalledTimes(2);
     expect(cachedRun()?.status).toBe('running');
   });
 
@@ -1211,7 +1213,9 @@ describe('RunView durable run state', () => {
   });
 
   it('hides the previous account run as soon as the account resets', async () => {
-    vi.mocked(getRun).mockResolvedValue(run({ status: 'completed' }));
+    vi.mocked(getRun)
+      .mockResolvedValueOnce(run({ status: 'completed' }))
+      .mockRejectedValueOnce(new Error('not visible to account B'));
     vi.mocked(listSteps).mockResolvedValue([persistedStep()]);
     renderView(<RunView runId={RUN_ID} />);
     expect(
@@ -1229,9 +1233,76 @@ describe('RunView durable run state', () => {
     expect(
       screen.getByRole('status', { name: 'Loading run' })
     ).toBeInTheDocument();
-    await act(async () => {});
-    // The view never reads the run again under the new session.
-    expect(getRun).toHaveBeenCalledOnce();
+    // The view reads the run again under the new session and settles on the
+    // stable load error instead of the skeleton.
+    expect(
+      await screen.findByText('The run could not be loaded. Try again.')
+    ).toBeInTheDocument();
+    expect(getRun).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('Completed')).toBeNull();
+  });
+
+  it('reports the newer refresh outcome when a pause refresh is superseded', async () => {
+    let resolveOlder!: (value: RunResponse) => void;
+    let resolveNewer!: (value: RunResponse) => void;
+    vi.mocked(getRun)
+      .mockResolvedValueOnce(run())
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveOlder = resolve;
+        })
+      )
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveNewer = resolve;
+        })
+      );
+    vi.mocked(listSteps).mockResolvedValue([persistedStep()]);
+    vi.mocked(pauseRun).mockResolvedValue(
+      run({ status: 'paused', pause_reason: 'user_paused' })
+    );
+    const encoder = new TextEncoder();
+    let streamController!: ReadableStreamDefaultController<Uint8Array>;
+    vi.mocked(fetch).mockResolvedValue(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            streamController = controller;
+          },
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        }
+      )
+    );
+
+    renderView(<RunView runId={RUN_ID} />);
+    await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
+    // The pause refresh is still reading when a stream event starts a newer one.
+    await waitFor(() => expect(getRun).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      streamController.enqueue(
+        encoder.encode(
+          `event: step_complete\ndata: ${JSON.stringify({
+            run_id: RUN_ID,
+            step_index: 0,
+          })}\n\n`
+        )
+      );
+    });
+    await waitFor(() => expect(getRun).toHaveBeenCalledTimes(3));
+
+    await act(async () => {
+      resolveOlder(run({ status: 'running' }));
+    });
+    await act(async () => {
+      resolveNewer(run({ status: 'paused', pause_reason: 'user_paused' }));
+    });
+
+    expect(await screen.findByText('Paused')).toBeInTheDocument();
+    expect(screen.queryByText(/pause failed/i)).toBeNull();
   });
 
   it('starts no refresh when a pause lands after the view moved to another run', async () => {

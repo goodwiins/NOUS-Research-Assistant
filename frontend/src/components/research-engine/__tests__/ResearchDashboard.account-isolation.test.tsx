@@ -108,6 +108,36 @@ it('hides A projects as soon as the account resets and reads B projects', async 
   expect(screen.queryByText('A-project')).not.toBeInTheDocument();
 });
 
+it('reads the list again when the dashboard mounts again', async () => {
+  // The app's defaults: a cached list stays fresh for 5 minutes.
+  const queryClient = createTestQueryClient();
+  queryClient.setDefaultOptions({
+    queries: { retry: false, staleTime: 5 * 60 * 1000, gcTime: Infinity },
+  });
+  vi.mocked(listProjects)
+    .mockResolvedValueOnce([{ id: 'old-project' } as never])
+    .mockResolvedValueOnce([
+      { id: 'old-project' } as never,
+      { id: 'new-project' } as never,
+    ]);
+  const first = render(
+    <QueryClientProvider client={queryClient}>
+      <ResearchDashboard />
+    </QueryClientProvider>
+  );
+  expect(await screen.findByText('old-project')).toBeInTheDocument();
+  first.unmount();
+
+  render(
+    <QueryClientProvider client={queryClient}>
+      <ResearchDashboard />
+    </QueryClientProvider>
+  );
+
+  expect(await screen.findByText('new-project')).toBeInTheDocument();
+  expect(listProjects).toHaveBeenCalledTimes(2);
+});
+
 it('renders projects from the projects query', async () => {
   const queryClient = createTestQueryClient();
   vi.mocked(listProjects).mockResolvedValueOnce([{ id: 'B-project' } as never]);

@@ -182,7 +182,7 @@ export function RunView({ runId }: RunViewProps): ReactElement {
   }>({ runId, accountRevision, load: 'loading' });
   // A run change or an account reset starts the view over: nothing loaded
   // for an earlier run or session shows until this view's own snapshot lands.
-  // The view never loads the run again under the new session.
+  // The mount effect then reads the run again under the new session.
   if (view.runId !== runId || view.accountRevision !== accountRevision) {
     setView({ runId, accountRevision, load: 'loading' });
   }
@@ -213,6 +213,10 @@ export function RunView({ runId }: RunViewProps): ReactElement {
   const resumeAuthorizedRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const requestRef = useRef(0);
+  const latestRefreshRef = useRef<{
+    requestId: number;
+    result: Promise<boolean>;
+  } | null>(null);
   // The run this mount shows, the account session it was mounted under, and
   // a generation that changes on every mount, run change and unmount.
   const viewRef = useRef<{
@@ -231,8 +235,8 @@ export function RunView({ runId }: RunViewProps): ReactElement {
     setResumeAuthorized(authorized);
   }, []);
 
-  const refreshRun = useCallback(
-    async (preservePendingReview = false): Promise<boolean> => {
+  const loadRun = useCallback(
+    async (preservePendingReview: boolean): Promise<boolean> => {
       // A refresh for a run this view no longer shows, or after an account
       // reset, never starts.
       if (
@@ -241,6 +245,7 @@ export function RunView({ runId }: RunViewProps): ReactElement {
       ) {
         return false;
       }
+      const { generation } = viewRef.current;
       const isCurrentAccount = captureAccountSession();
       const revision = getAccountSessionRevision();
       const requestId = ++requestRef.current;
@@ -248,11 +253,23 @@ export function RunView({ runId }: RunViewProps): ReactElement {
         requestRef.current === requestId && isCurrentAccount();
       const isThisView = (current: typeof view): boolean =>
         current.runId === runId && current.accountRevision === revision;
+      // A refresh superseded by a newer one in the same view reports the
+      // newer refresh's outcome. One superseded by an unmount, run change or
+      // account reset reports failure.
+      const superseded = (): Promise<boolean> | boolean => {
+        const newer = latestRefreshRef.current;
+        return newer !== null &&
+          newer.requestId > requestId &&
+          viewRef.current.generation === generation &&
+          isCurrentAccount()
+          ? newer.result
+          : false;
+      };
       try {
         const { run, steps } = await fetchRunSnapshot(runId);
         // Only the newest refresh writes, and run and steps land together: a
         // superseded or partly failed refresh leaves the last durable state.
-        if (!isCurrentRequest()) return false;
+        if (!isCurrentRequest()) return superseded();
         publishRunSnapshot(queryClient, runId, run, steps);
         setView((current) =>
           isThisView(current) ? { ...current, load: 'loaded' } : current
@@ -276,15 +293,14 @@ export function RunView({ runId }: RunViewProps): ReactElement {
           }
           try {
             const review = await fetchPendingReview(runId);
-            if (!isCurrentRequest()) return false;
+            if (!isCurrentRequest()) return superseded();
             publishPendingReview(queryClient, runId, review);
           } catch {
-            if (isCurrentRequest()) {
-              setActionError({
-                runId,
-                message: 'The pending review could not be loaded. Try again.',
-              });
-            }
+            if (!isCurrentRequest()) return superseded();
+            setActionError({
+              runId,
+              message: 'The pending review could not be loaded. Try again.',
+            });
             return false;
           }
         } else {
@@ -306,21 +322,32 @@ export function RunView({ runId }: RunViewProps): ReactElement {
         }
         return true;
       } catch {
+        if (!isCurrentRequest()) return superseded();
         // RunView shows a stable message for the failure, never the raw error.
-        if (isCurrentRequest()) {
-          // A failed refresh after a successful one keeps the shown run.
-          setView((current) =>
-            isThisView(current) && current.load !== 'loaded'
-              ? { ...current, load: 'failed' }
-              : current
-          );
-        }
+        // A failed refresh after a successful one keeps the shown run.
+        setView((current) =>
+          isThisView(current) && current.load !== 'loaded'
+            ? { ...current, load: 'failed' }
+            : current
+        );
         return false;
       }
     },
     [runId, queryClient, markResumeAuthorized]
   );
 
+  const refreshRun = useCallback(
+    (preservePendingReview = false): Promise<boolean> => {
+      const result = loadRun(preservePendingReview);
+      // `loadRun` takes its request id before its first await.
+      latestRefreshRef.current = { requestId: requestRef.current, result };
+      return result;
+    },
+    [loadRun]
+  );
+
+  // Runs again on every run change and account reset, so the view reads the
+  // run under the session it now shows.
   useEffect(() => {
     let cancelled = false;
     requestRef.current += 1;
@@ -352,7 +379,14 @@ export function RunView({ runId }: RunViewProps): ReactElement {
       abortRef.current?.abort();
       queryClient.removeQueries({ queryKey: researchEngineKeys.run(runId) });
     };
-  }, [markResumeAuthorized, queryClient, refreshRun, runId, setActiveRunId]);
+  }, [
+    accountRevision,
+    markResumeAuthorized,
+    queryClient,
+    refreshRun,
+    runId,
+    setActiveRunId,
+  ]);
 
   const runStatus = activeRun?.status;
   const shouldStream =

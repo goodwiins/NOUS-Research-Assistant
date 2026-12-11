@@ -371,7 +371,10 @@ export function publishPendingReview(
   );
 }
 
-/** Errors show at once; the app default `retry: 3` would delay them. */
+/**
+ * Errors show at once; the app default `retry: 3` would delay them. Every
+ * mount reads the list again, so a project created or changed elsewhere shows.
+ */
 export function researchEngineProjectsQuery(): ResearchEngineQueryOptions<
   ResearchProject[],
   ReturnType<typeof researchEngineKeys.projects>
@@ -380,6 +383,7 @@ export function researchEngineProjectsQuery(): ResearchEngineQueryOptions<
     queryKey: researchEngineKeys.projects(),
     queryFn: () => forCurrentAccount(async () => (await listProjects()) ?? []),
     retry: false,
+    refetchOnMount: 'always',
   };
 }
 
