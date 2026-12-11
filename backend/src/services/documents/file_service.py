@@ -23,15 +23,6 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-# Optional pandas import for spreadsheet processing
-try:
-    import pandas as pd
-
-    PANDAS_AVAILABLE = True
-except ImportError:
-    pd = None
-    PANDAS_AVAILABLE = False
-
 from src.core.config import settings
 from src.core.database import get_db
 from src.core.thread_offload import to_thread_finish_on_cancel
@@ -40,6 +31,11 @@ from src.models.organization import Organization
 from src.models.processing import JobPriority, JobStatus, JobType, ProcessingJob
 from src.models.user import User, UserRole
 from src.services.bedrock_sync import mark_deleted as mark_bedrock_deleted
+from src.services.documents.spreadsheet_ingestion_budget import (
+    MAX_SPREADSHEET_INPUT_BYTES,
+    SpreadsheetParserUnavailable,
+    extract_bounded_spreadsheet_text,
+)
 from src.shared.enums import SatelliteSyncStatus
 
 logger = logging.getLogger(__name__)
@@ -258,6 +254,11 @@ class FileService:
 
     def get_file_type(self, filename: str, content: bytes = None) -> DocumentType:
         """Determine document type based on file extension and content"""
+        # CSV often sniffs as text/plain. Keep spreadsheet extensions on the
+        # bounded extraction path even when MIME detection is generic.
+        if Path(filename).suffix.lower() in {".xlsx", ".csv"}:
+            return DocumentType.SPREADSHEET
+
         # Get MIME type
         mime_type, _ = mimetypes.guess_type(filename)
 
@@ -394,6 +395,16 @@ class FileService:
             raise FileValidationError(
                 f"File extension '{file_ext}' is not allowed",
                 public_detail="File type is not allowed",
+            )
+        if file_ext == ".xls":
+            raise FileValidationError(
+                "Legacy XLS parser is not installed",
+                public_detail="Legacy XLS files are unsupported; save as XLSX or CSV",
+            )
+        if file_ext in {".xlsx", ".csv"} and file_size > MAX_SPREADSHEET_INPUT_BYTES:
+            raise FileValidationError(
+                "Spreadsheet exceeds processing input limit",
+                public_detail="Spreadsheet exceeds the processing size limit",
             )
 
         # Read content for type detection
@@ -856,26 +867,15 @@ class FileService:
                 return "\n\n".join(text)
 
             elif document.document_type in [DocumentType.SPREADSHEET]:
-                # Excel file - process if pandas is available
-                if not PANDAS_AVAILABLE:
-                    logger.warning(
-                        "Pandas not available, skipping spreadsheet processing"
-                    )
-                    # Empty (no text), not a capability-gap string — the latter
-                    # would be indexed as the document's content.
-                    return ""
                 try:
-                    if file_path.endswith(".csv"):
-                        df = pd.read_csv(file_path)
-                    else:
-                        df = pd.read_excel(file_path)
-                    return df.to_string()
+                    return extract_bounded_spreadsheet_text(file_path)
+                except SpreadsheetParserUnavailable:
+                    logger.warning("Read-only spreadsheet parser is unavailable")
+                    # Preserve the existing capability-gap behavior.
+                    return ""
                 except Exception:
-                    # pandas IS available here (the missing-pandas capability
-                    # gap returned "" above), so this is a real parse failure of
-                    # an existing file. Raise — returning "" would index the
-                    # corrupt file as empty and mark it COMPLETED/indexed, i.e.
-                    # silently unqueryable. The pipeline catches this → FAILED.
+                    # A real parse or budget failure must not be indexed as
+                    # empty searchable content.
                     logger.error("Spreadsheet extraction failed")
                     raise
 

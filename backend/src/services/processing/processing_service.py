@@ -20,6 +20,11 @@ from src.core.database import get_db
 from src.models.document import Document, DocumentType, ProcessingStatus
 from src.models.entity import Entity, EntityType, ExtractionMethod
 from src.models.processing import JobPriority, JobStatus, JobType, ProcessingJob
+from src.services.documents.spreadsheet_ingestion_budget import (
+    SpreadsheetExtractionError,
+    SpreadsheetParserUnavailable,
+    extract_bounded_spreadsheet_text,
+)
 from src.services.processing.audio_processing_service import AudioProcessingService
 from src.services.processing.entity_extraction_service import EntityExtractionService
 from src.services.processing.image_processing_service import ImageProcessingService
@@ -371,6 +376,10 @@ class ProcessingPipeline:
                 "has_meaningful_content": quality_assessment["has_meaningful_content"],
             }
 
+        except SpreadsheetExtractionError:
+            # A rejected workbook must fail ingestion, not complete as empty
+            # searchable content after a parser or budget failure.
+            raise
         except Exception as e:
             logger.error(f"Text extraction failed for document {document.id}: {str(e)}")
             raise
@@ -598,15 +607,9 @@ class ProcessingPipeline:
     def _extract_text_from_spreadsheet(self, file_path: str) -> str:
         """Extract text from spreadsheet file"""
         try:
-            import pandas as pd
-
-            if file_path.endswith(".csv"):
-                df = pd.read_csv(file_path)
-            else:
-                df = pd.read_excel(file_path)
-            return df.to_string()
-        except Exception as e:
-            logger.error(f"Spreadsheet extraction failed: {str(e)}")
+            return extract_bounded_spreadsheet_text(file_path)
+        except SpreadsheetParserUnavailable:
+            logger.warning("Read-only spreadsheet parser is unavailable")
             return ""
 
     def _extract_text_from_presentation(self, file_path: str) -> str:

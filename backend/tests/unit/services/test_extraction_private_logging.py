@@ -40,10 +40,13 @@ def test_parser_failure_keeps_private_path_and_exception_out_of_logs(
         else "/tmp/private-client-acquisition.pptx"
     )
     if document_type == DocumentType.SPREADSHEET:
-        fake_pandas = MagicMock()
-        fake_pandas.read_excel.side_effect = ValueError(PRIVATE_DETAIL)
-        monkeypatch.setattr(fs_mod, "PANDAS_AVAILABLE", True)
-        monkeypatch.setattr(fs_mod, "pd", fake_pandas)
+
+        def fail_spreadsheet(_path: str) -> str:
+            raise ValueError(PRIVATE_DETAIL)
+
+        monkeypatch.setattr(
+            fs_mod, "extract_bounded_spreadsheet_text", fail_spreadsheet
+        )
     else:
         fake_pptx = types.ModuleType("pptx")
 

@@ -56,6 +56,8 @@ _SAFE_FILE_VALIDATION_DETAILS = frozenset(
         "Insufficient storage quota",
         "Archive uploads are not supported; extract and upload the files",
         "File type is not allowed",
+        "Legacy XLS files are unsupported; save as XLSX or CSV",
+        "Spreadsheet exceeds the processing size limit",
     }
 )
 
