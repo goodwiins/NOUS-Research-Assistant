@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -88,10 +88,17 @@ async def test_matrix_rejects_before_persist_or_queue(
     enqueue.assert_not_called()
 
     if expected_queries >= 2:
-        recent_sql = str(db.execute.await_args_list[1].args[0])
+        recent_query = db.execute.await_args_list[1].args[0]
+        recent_sql = str(recent_query)
         assert "created_at" in recent_sql
         # Deleted matrices still debit the creation window.
         assert "is_deleted" not in recent_sql
+        cutoff = next(
+            value
+            for value in recent_query.compile().params.values()
+            if isinstance(value, datetime)
+        )
+        assert cutoff.tzinfo == timezone.utc
     if expected_queries == 3:
         doc_query = db.execute.await_args_list[2].args[0]
         assert (

@@ -7,7 +7,7 @@ validate project ownership before granting access.
 """
 
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 from uuid import UUID
 
@@ -161,12 +161,13 @@ async def create_matrix(
 
     # Include deleted matrices to prevent delete/recreate from evading this
     # rolling project cap. A durable organization-wide model-cost meter is
-    # tracked separately in GOO-961.
+    # tracked separately in GOO-1056.
     recent_count = (
         await db.execute(
             select(func.count(ExtractionMatrix.id)).where(
                 ExtractionMatrix.project_id == project_id,
-                ExtractionMatrix.created_at >= datetime.utcnow() - timedelta(days=1),
+                ExtractionMatrix.created_at
+                >= datetime.now(timezone.utc) - timedelta(days=1),
             )
         )
     ).scalar_one()
