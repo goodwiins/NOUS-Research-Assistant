@@ -7,11 +7,12 @@ import asyncio
 import hashlib
 import json
 import re
+import secrets
 import threading
 import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple, cast
 from uuid import UUID
 from weakref import WeakValueDictionary
 
@@ -19,7 +20,7 @@ import structlog
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only, selectinload
 
 from src.core.database import AsyncSessionLocal
 from src.models.citation import Citation
@@ -31,6 +32,7 @@ from src.models.draft_review import DraftReview
 from src.models.draft_task_result import DraftTaskResult
 from src.models.generated_draft import GeneratedDraft
 from src.models.manuscript_release import ManuscriptRelease
+from src.models.organization import Organization
 from src.models.peer_review import (
     PeerReviewComment,
     PeerReviewResponse,
@@ -285,6 +287,10 @@ class DraftGenerationService:
     _DOCUMENT_CONTEXT_BUDGET = 32_000
     _MAX_SOURCE_DOCUMENTS = 50
     _MAX_INSTRUCTIONS_CHARS = 8_000
+    _MAX_THEMES = 10
+    _MAX_THEME_CHARS = 500
+    _MAX_USER_DRAFTS_PER_HOUR = 10
+    _MAX_ORG_DRAFTS_PER_HOUR = 50
     _SOURCE_SCOPE_VERSION = 1
     _CITATION_RE = re.compile(r"\[Doc (\d+)\]")
     _REFUSAL_RE = re.compile(
@@ -355,6 +361,17 @@ class DraftGenerationService:
         Returns:
             Generation status with task ID
         """
+        # REST validates these bounds, but agent tools and direct service
+        # callers reach this paid prompt without going through that route.
+        if (
+            not isinstance(themes, list)
+            or not 1 <= len(themes) <= self._MAX_THEMES
+            or any(
+                not isinstance(theme, str) or len(theme) > self._MAX_THEME_CHARS
+                for theme in themes
+            )
+        ):
+            raise ValueError("Invalid draft themes")
         style = self._normalize_style(style)
         normalized_ids = self._normalize_document_selection(document_ids)
         if instructions is not None and (
@@ -367,7 +384,9 @@ class DraftGenerationService:
 
         # Resolve the exact authorized project snapshot before publishing a
         # task or starting model work. Explicit selections must match in full.
-        source_query = self._build_project_documents_query(project_id, normalized_ids)
+        source_query = self._build_project_documents_query(
+            project_id, normalized_ids
+        ).options(load_only(cast(Any, Document.id)))
         if normalized_ids is None:
             # A project snapshot is an effective selection too. Read only one
             # past the cap so oversized projects fail closed without loading
@@ -408,10 +427,9 @@ class DraftGenerationService:
                     project_id, user_id=user_id, active_only=True
                 )
                 if active is None:
-                    # Use MD5 for non-security task ID generation (usedforsecurity=False)
-                    task_id = hashlib.md5(
-                        f"{project_id}:{time.time()}".encode(), usedforsecurity=False
-                    ).hexdigest()[:12]
+                    task_id = secrets.token_hex(6)
+                    while task_id in _generation_status:
+                        task_id = secrets.token_hex(6)
                     _generation_status[task_id] = {
                         "status": DraftGenerationStatus.PENDING,
                         "progress": 0,
@@ -455,14 +473,17 @@ class DraftGenerationService:
             return existing
         # GOO-297: the task is never fired without its retained row.
         try:
-            await start_task(
-                self.db,
+            shared_result = await self._register_shared_task(
                 task_id=task_id,
-                collection_id=project_id,
-                actor_user_id=user_id,
-                request_fingerprint=request_hash,
+                project_id=project_id,
+                user_id=user_id,
+                request_hash=request_hash,
+                selection_mode=selection_mode,
+                document_ids=normalized_ids,
             )
-            await self.db.commit()
+            if shared_result is not None:
+                _generation_status.pop(task_id, None)
+                return shared_result
         except BaseException:
             _generation_status.pop(task_id, None)
             raise
@@ -497,6 +518,145 @@ class DraftGenerationService:
             "selection_mode": selection_mode,
             "document_ids": list(normalized_ids),
         }
+
+    async def _register_shared_task(
+        self,
+        *,
+        task_id: str,
+        project_id: UUID,
+        user_id: UUID,
+        request_hash: str,
+        selection_mode: str,
+        document_ids: List[str],
+    ) -> Optional[Dict[str, Any]]:
+        """Accept under durable project and organization locks before model work.
+
+        The route normally owns the project lock already. Taking it here also
+        protects agent-tool and other service callers. A retained running row
+        is the cross-worker lease; its heartbeat determines when a dead worker
+        may be replaced. The organization row serializes hourly paid-work
+        reservations across different projects in the same tenant.
+        """
+        from src.services.research_engine.project_access import lock_active_project
+
+        await lock_active_project(self.db, project_id)
+        # Heartbeats update DraftTaskResult without taking the project lock.
+        # Lock every running row before deciding whether it is fresh: a stale
+        # heartbeat that commits between the fresh-row read and interruption
+        # would otherwise let two running tasks be accepted for this project.
+        (
+            await self.db.execute(
+                select(DraftTaskResult.task_id)
+                .where(
+                    DraftTaskResult.collection_id == project_id,
+                    DraftTaskResult.state == "running",
+                )
+                .with_for_update(of=DraftTaskResult)
+            )
+        ).scalars().all()
+        threshold = _utcnow() - timedelta(seconds=_DRAFT_ACTIVE_STALE_SECONDS)
+        active = (
+            (
+                await self.db.execute(
+                    select(DraftTaskResult)
+                    .where(
+                        DraftTaskResult.collection_id == project_id,
+                        DraftTaskResult.state == "running",
+                        DraftTaskResult.heartbeat_at >= threshold,
+                    )
+                    .order_by(DraftTaskResult.started_at.desc())
+                    .limit(1)
+                )
+            )
+            .scalars()
+            .first()
+        )
+        if active is not None:
+            active_task_id = active.task_id
+            matches_request = (
+                active.actor_user_id == user_id
+                and active.request_fingerprint == request_hash
+            )
+            await self.db.rollback()
+            if matches_request:
+                return {
+                    "task_id": active_task_id,
+                    "status": DraftGenerationStatus.PENDING,
+                    "message": "Matching draft generation already in progress",
+                    "selection_mode": selection_mode,
+                    "document_ids": list(document_ids),
+                }
+            return {
+                "error": "A different draft generation is already in progress for this project.",
+                "error_category": "draft_generation_conflict",
+            }
+        await self.db.execute(
+            update(DraftTaskResult)
+            .where(
+                DraftTaskResult.collection_id == project_id,
+                DraftTaskResult.state == "running",
+                DraftTaskResult.heartbeat_at < threshold,
+            )
+            .values(
+                state="interrupted", error_code="process_lost", terminal_at=_utcnow()
+            )
+        )
+
+        organization_id = await self.db.scalar(
+            select(User.organization_id).where(User.id == user_id)
+        )
+        if organization_id is not None:
+            await self.db.execute(
+                select(Organization.id)
+                .where(Organization.id == organization_id)
+                .with_for_update(of=Organization)
+            )
+        else:
+            # Legacy unassigned users still receive a per-user paid budget.
+            await self.db.execute(
+                select(User.id).where(User.id == user_id).with_for_update(of=User)
+            )
+        since = _utcnow() - timedelta(hours=1)
+        user_count = await self.db.scalar(
+            select(func.count())
+            .select_from(DraftTaskResult)
+            .where(
+                DraftTaskResult.actor_user_id == user_id,
+                DraftTaskResult.started_at >= since,
+            )
+        )
+        org_count = 0
+        if organization_id is not None:
+            org_count = (
+                await self.db.scalar(
+                    select(func.count())
+                    .select_from(DraftTaskResult)
+                    .join(User, User.id == DraftTaskResult.actor_user_id)
+                    .where(
+                        User.organization_id == organization_id,
+                        DraftTaskResult.started_at >= since,
+                    )
+                )
+                or 0
+            )
+        if (user_count or 0) >= self._MAX_USER_DRAFTS_PER_HOUR or (
+            organization_id is not None and org_count >= self._MAX_ORG_DRAFTS_PER_HOUR
+        ):
+            await self.db.rollback()
+            return {
+                "error": "Draft generation budget reached; retry later.",
+                "error_category": "draft_generation_rate_limited",
+            }
+
+        await start_task(
+            self.db,
+            task_id=task_id,
+            collection_id=project_id,
+            actor_user_id=user_id,
+            request_fingerprint=request_hash,
+        )
+        await self.db.commit()
+        return None
 
     @classmethod
     def _normalize_document_selection(
