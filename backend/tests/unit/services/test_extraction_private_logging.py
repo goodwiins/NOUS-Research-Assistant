@@ -5,11 +5,12 @@ import sys
 import types
 from contextlib import contextmanager
 from types import SimpleNamespace
+from typing import Iterator, cast
 from unittest.mock import MagicMock
 
 import pytest
 
-from src.models.document import DocumentType
+from src.models.document import Document, DocumentType
 from src.services.documents import file_service as fs_mod
 from src.services.documents.file_service import FileService
 from src.services.processing import multimodal_processing_service as multimodal_mod
@@ -32,7 +33,7 @@ def test_parser_failure_keeps_private_path_and_exception_out_of_logs(
     document_type: DocumentType,
 ) -> None:
     service = FileService.__new__(FileService)
-    document = SimpleNamespace(id="doc-1", document_type=document_type)
+    document = cast(Document, SimpleNamespace(id="doc-1", document_type=document_type))
     private_path = (
         PRIVATE_PATH
         if document_type == DocumentType.SPREADSHEET
@@ -49,7 +50,7 @@ def test_parser_failure_keeps_private_path_and_exception_out_of_logs(
         def fail_presentation(_path: str) -> None:
             raise ValueError(PRIVATE_DETAIL)
 
-        fake_pptx.Presentation = fail_presentation
+        setattr(fake_pptx, "Presentation", fail_presentation)
         monkeypatch.setitem(sys.modules, "pptx", fake_pptx)
 
     with caplog.at_level(logging.ERROR, logger=fs_mod.logger.name):
@@ -69,7 +70,7 @@ def test_file_service_outer_failure_keeps_private_exception_out_of_logs(
     from src.services.documents import storage_utils
 
     @contextmanager
-    def local_file(_document: object):
+    def local_file(_document: object) -> Iterator[str]:
         yield PRIVATE_PATH
 
     monkeypatch.setattr(storage_utils, "local_file_for_document", local_file)
@@ -81,7 +82,7 @@ def test_file_service_outer_failure_keeps_private_exception_out_of_logs(
         FileService, "_extract_text_from_path", staticmethod(fail_parser)
     )
     service = FileService.__new__(FileService)
-    document = SimpleNamespace(id="doc-1")
+    document = cast(Document, SimpleNamespace(id="doc-1"))
 
     with caplog.at_level(logging.WARNING, logger=fs_mod.logger.name):
         with pytest.raises(ValueError, match=PRIVATE_DETAIL):
@@ -108,7 +109,7 @@ async def test_multimodal_extraction_failure_keeps_private_exception_out_of_logs
     monkeypatch.setattr(fs_mod, "FileService", FailingFileService)
     service = MultimodalProcessingService.__new__(MultimodalProcessingService)
     service.db = MagicMock()
-    document = SimpleNamespace(id="doc-1")
+    document = cast(Document, SimpleNamespace(id="doc-1"))
 
     with caplog.at_level(logging.ERROR, logger=multimodal_mod.logger.name):
         with pytest.raises(ValueError, match=PRIVATE_DETAIL):

@@ -5,11 +5,12 @@ from __future__ import annotations
 import contextlib
 import logging
 from types import SimpleNamespace
-from typing import Any, Iterator
+from typing import Any, Iterator, cast
 from unittest.mock import MagicMock
 
 import pytest
 
+from src.models.entity import Entity
 from src.models.graph import BatchEntityRequest, CreateEntityRequest, EntityType
 from src.models.processing import ProcessingJob
 from src.services.knowledge_graph.knowledge_graph_service import KnowledgeGraphService
@@ -155,8 +156,11 @@ def test_spacy_relationship_failure_log_omits_private_content(
 ) -> None:
     private_name = "private-entity-marker"
     service = object.__new__(ees.EntityExtractionService)
-    entity = SimpleNamespace(
-        properties=MagicMock(get=MagicMock(side_effect=RuntimeError(private_name)))
+    entity = cast(
+        Entity,
+        SimpleNamespace(
+            properties=MagicMock(get=MagicMock(side_effect=RuntimeError(private_name)))
+        ),
     )
 
     with caplog.at_level(logging.ERROR, logger=ees.logger.name):
