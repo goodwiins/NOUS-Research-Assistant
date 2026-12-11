@@ -31620,6 +31620,7 @@
                 "items": {
                   "type": "integer"
                 },
+                "maxItems": 5,
                 "type": "array"
               },
               {
@@ -31647,6 +31648,7 @@
                 "items": {
                   "type": "integer"
                 },
+                "maxItems": 5,
                 "type": "array"
               },
               {
@@ -31661,6 +31663,7 @@
                 "items": {
                   "type": "integer"
                 },
+                "maxItems": 5,
                 "type": "array"
               },
               {
@@ -31673,6 +31676,7 @@
             "anyOf": [
               {
                 "additionalProperties": true,
+                "maxProperties": 5,
                 "type": "object"
               },
               {
