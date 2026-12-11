@@ -213,7 +213,24 @@ async def evaluate_search_quality(
         evaluation = await asyncio.wrap_future(job)
 
         # Convert results to dict for JSON serialization
-        results_data = [result.model_dump(mode="json") for result in evaluation.results]
+        # Evaluation echoes caller-supplied results. Keep the response to the
+        # established display fields; the full SearchResult also carries
+        # organization and uploader identifiers that this endpoint did not
+        # previously return.
+        results_data = [
+            result.model_dump(
+                mode="json",
+                include={
+                    "document_id",
+                    "title",
+                    "document_type",
+                    "content_preview",
+                    "relevance_score",
+                    "metadata",
+                },
+            )
+            for result in evaluation.results
+        ]
 
         return SearchEvaluationResponse(
             query_id=evaluation.query_id,
