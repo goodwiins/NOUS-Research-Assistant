@@ -211,6 +211,7 @@ def test_hung_classifier_is_reaped_and_replacement_recovers(hang_point):
         assert await service.analyze("ready") == {"text": "ready"}
         if hang_point == "hang-forward":
             assert await service.analyze("warm") == {"text": "warm"}
+        normal_budget = service.MAX_ANALYSIS_SECONDS
         service.MAX_ANALYSIS_SECONDS = 2.0
         pending = asyncio.create_task(service.analyze(hang_point))
         for _ in range(100):
@@ -226,6 +227,7 @@ def test_hung_classifier_is_reaped_and_replacement_recovers(hang_point):
         await _wait_for_worker_reap(service, old_worker.process.pid)
         assert not old_worker.process.is_alive()
         assert old_worker.process.exitcode is not None
+        service.MAX_ANALYSIS_SECONDS = normal_budget
         assert await service.analyze("recovered") == {"text": "recovered"}
         assert next(iter(service._workers)).process.pid != old_worker.process.pid
 
@@ -366,6 +368,7 @@ def test_ipc_stall_is_reaped_before_capacity_recovers(failure, monkeypatch):
                 return original_read(*args, **kwargs)
 
             monkeypatch.setattr(service, "_read_response", track_read)
+        normal_budget = service.MAX_ANALYSIS_SECONDS
         service.MAX_ANALYSIS_SECONDS = 1.0
         text = (
             "😀" * service.MAX_TEXT_CHARACTERS
@@ -384,6 +387,7 @@ def test_ipc_stall_is_reaped_before_capacity_recovers(failure, monkeypatch):
         assert old_worker.process.exitcode is not None
         assert not old_worker.process.is_alive()
         service._worker_target = _synthetic_worker
+        service.MAX_ANALYSIS_SECONDS = normal_budget
         assert await service.analyze("recovered") == {"text": "recovered"}
         assert next(iter(service._workers)).process.pid != old_worker.process.pid
 
