@@ -17,3 +17,7 @@ a707c4aaa39a47d72958c7bc417599f3142f3260:.gitleaksignore:generic-api-key:10
 # Historical discovery launcher: a fixed synthetic bearer label for the local
 # gateway double, never a provider or user credential. Match only this finding.
 fa2ecf5f17f358e3843e7f63d54f13ac25c6ae78:evals/harness-mcp-discovery-v1/environment/launcher/launch.py:generic-api-key:50
+
+# nous-home plan draft (PR #2436): the flagged line names the legacy S3 bucket,
+# not a credential. Match only this finding.
+bad360823fad87f5bd336f3556da2d6f794257d1:docs/plans/2026-12-01-mac-mini-selfhost.md:generic-api-key:79

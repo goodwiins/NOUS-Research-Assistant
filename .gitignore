@@ -62,6 +62,7 @@ Thumbs.db
 # Root-level per-environment files (scripts/deploy.sh loads .env.$ENVIRONMENT)
 /.env.*
 !/.env.example
+!/.env.nous-home.example
 
 # Generated secrets and local backups (scripts/setup-secrets.sh, scripts/deploy.sh)
 /scripts/seed-secrets.env
