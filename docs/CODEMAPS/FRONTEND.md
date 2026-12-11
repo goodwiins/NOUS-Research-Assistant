@@ -60,7 +60,7 @@ src/
     researchEngineService.ts, integration*Service.ts, harnessService.ts, ...
     analytics/      Analytics-specific clients
   store/            Zustand slices (import chat state only via `@/store/chat-store`)
-    chat-store.ts + chat/   Conversation transcript (the one sanctioned Zustand cache of server data)
+    chat-store.ts + chat/   Conversation transcript (a sanctioned Zustand cache of server data, with authStore for the session and /auth/me profile)
     agentChatStore.ts, llm-chat-store.ts, projectChatStore.ts, citationStore.ts,
     projectStore.ts, pipelineStore.ts, research-engine-store.ts, sidebar-store.ts,
     artifactPanelStore.ts, notificationStore.ts

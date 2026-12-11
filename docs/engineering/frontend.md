@@ -39,15 +39,20 @@ backend owns; each entity has exactly **one** client-side cache, never two.
 
 - **TanStack Query owns request-backed server state** — documents, analytics,
   workspace-data reads. If it comes from an endpoint and isn't the chat
-  transcript, Query caches it.
-- **The chat Zustand store (`@/store/chat-store`) is the one sanctioned
-  exception** — the server-canonical owner of the chat transcript
-  (workspaces/conversations/threads/messages). The backend is still the
-  writer; the store is the client cache. Going forward it's the *only* store
-  sanctioned to own a server entity outside Query. Other stores
-  (`projectStore`, `projectChatStore`, `agentChatStore`, `pipelineStore`)
-  predate this rule and already hold server-derived state; they are grandfathered,
-  not a license to add more. See [Chat state ownership](#chat-state-ownership).
+  transcript or the `/auth/me` profile, Query caches it.
+- **The chat store and `authStore` are the sanctioned owners outside
+  Query.** The chat Zustand store (`@/store/chat-store`) is the
+  server-canonical owner of the chat transcript
+  (workspaces/conversations/threads/messages); the backend is still the
+  writer, the store is the client cache. `authStore`
+  (`stores/authStore.ts`) owns the session and the `/auth/me` profile
+  (`user`, `organization`). `agentChatStore` shares the chat store's status
+  for the global agent widget's transcript (see its verdict below). Going
+  forward no other store may add a server entity outside Query. Other
+  stores (`projectStore`, `projectChatStore`, `pipelineStore`) predate
+  this rule and already hold server-derived state; they are grandfathered,
+  not a license to add more. See [Chat state ownership](#chat-state-ownership)
+  and the verdicts under "Legacy server-state stores" below.
 - **Never dual-cache the same entity** in Query and the store. If some future
   need genuinely requires both, it demands an explicit written reconciliation
   contract (who wins, when each invalidates) — not two caches drifting apart.
@@ -87,10 +92,11 @@ backend owns; each entity has exactly **one** client-side cache, never two.
 
 ## Legacy server-state stores — audit verdicts & contracts
 
-Four Zustand stores predate the one-cache-owner rule (see "Server-state
-ownership") and hold server entities outside TanStack Query. Audited
+Five Zustand stores hold server entities outside TanStack Query (see
+"Server-state ownership"). Four predate the one-cache-owner rule; audited
 2026-07: exactly one live dual-cache existed; the rest are single-owner.
-Verdicts:
+The fifth, `authStore`, is a sanctioned owner, not a grandfathered one
+(recorded 2026-12). Verdicts:
 
 - **`projectStore`** — *the* dual-cache: `projectDocuments`/`projectNotes`
   are also Query-cached by `useProjectWorkingFolders` under
@@ -120,6 +126,16 @@ Verdicts:
 - **`pipelineStore`** — exemption: `PipelineState` has a single consumer
   (`ResearchPipeline`), no Query duplicate, and per-project supersession
   tokens; migrating it to Query would fix no live hazard.
+- **`authStore`** (`stores/authStore.ts`) — sanctioned session and profile
+  owner: the server-canonical cache of the `GET /auth/me` profile (`user`,
+  `organization`) plus the session flags. It also runs sign-in, sign-up,
+  sign-out, rejected-session invalidation (`invalidateRejectedSession`) and
+  user-scoped clearing (`clearUserScopedClientState`), and no Query cache
+  duplicates the profile. **Contract:** the profile has one cache, the
+  store; profile reads go through the store (`useAuth` in
+  `hooks/useAuth.tsx`, or `useAuthStore`). A Query cache of `/auth/me`
+  (for example `['auth', 'me']`) must not be added unless this contract is
+  extended first.
 
 Don't add a second cache for any of these entities; if one becomes
 necessary, extend the contract here first.

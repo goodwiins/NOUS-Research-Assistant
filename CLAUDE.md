@@ -79,7 +79,7 @@ pnpm --dir tests/e2e exec playwright test --project=chromium   # browser + runni
 
 **API contract pipeline.** FastAPI/Pydantic is the source of truth. `generate_openapi.py` produces `backend/openapi.json`, then `generate:api-types` produces `frontend/src/types/generated/api.d.ts`. Never hand-edit either. A schema change and both regenerated files land in the same PR. `oasdiff` blocks ERR-level breaking changes unless the PR carries the `api-breaking-approved` label. In the frontend, alias generated shapes on touch (`types/api/workspace-contract.ts` is the example); don't re-type them or cast with `as unknown as`.
 
-**Frontend state.** One cache owner per server entity. TanStack Query owns request-backed data. The chat Zustand store is the single sanctioned exception, for the chat transcript.
+**Frontend state.** One cache owner per server entity. TanStack Query owns request-backed data. The sanctioned exceptions are the chat Zustand store, for the chat transcript, and `authStore`, for the session and the `/auth/me` profile.
 - Import only from `@/store/chat-store`, never from `store/chat/*`.
 - The backend is the sole persisted-chat writer, so hooks must not add a second create-message call. Terminal reconciliation belongs to `chat-store`'s `refreshMessages`.
 - `app/(dashboard)/chat/page.tsx` is a composition root: no service imports, no business logic.
