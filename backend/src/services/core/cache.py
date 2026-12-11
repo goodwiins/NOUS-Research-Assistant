@@ -10,6 +10,8 @@ from typing import Any, Dict, List, Optional
 
 import redis.asyncio as redis
 
+from src.core.redis_url_policy import verified_rediss_url
+
 from ..config.knowledge_graph_config import config
 
 logger = logging.getLogger(__name__)
@@ -18,7 +20,7 @@ logger = logging.getLogger(__name__)
 async def get_redis_client() -> redis.Redis:
     """Get Redis client"""
     return redis.from_url(
-        config.REDIS_URL,
+        verified_rediss_url(config.REDIS_URL),
         encoding="utf-8",
         decode_responses=True,
         socket_connect_timeout=5,

@@ -27,6 +27,7 @@ except ImportError:
 from src.config.analytics_config import get_analytics_config
 from src.core.background_tasks import spawn
 from src.core.config import settings
+from src.core.redis_url_policy import verified_rediss_url
 from src.exceptions.analytics_exceptions import CacheError, CacheMissError
 
 logger = logging.getLogger(__name__)
@@ -141,7 +142,7 @@ def _redis_url(config: Any) -> Optional[str]:
     local run without Redis does not retry a connect every window.
     """
     if config.redis_analytics_url:
-        return config.redis_analytics_url
+        return verified_rediss_url(config.redis_analytics_url)
     if "REDIS_URL" not in getattr(settings, "model_fields_set", ()):
         return None
     return getattr(settings, "REDIS_URL", None) or None

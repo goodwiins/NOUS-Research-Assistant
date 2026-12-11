@@ -21,6 +21,7 @@ from src.models.organization import Organization
 from src.models.user import User
 
 from ..core.config import settings
+from ..core.redis_url_policy import verified_rediss_url
 from ..core.security import check_iat_is_numeric
 
 logger = logging.getLogger(__name__)
@@ -39,7 +40,7 @@ class WebSocketAuthenticator:
         max_concurrent_sessions: int = 10,
         rate_limit_per_minute: int = 60,
     ):
-        self.redis_url = redis_url
+        self.redis_url = verified_rediss_url(redis_url)
         self.session_ttl = session_ttl
         self.refresh_threshold = refresh_threshold
         self.max_concurrent_sessions = max_concurrent_sessions
