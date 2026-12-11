@@ -1,8 +1,10 @@
 """Safe public error handling for the file upload endpoint."""
 
+import asyncio
 import io
 import logging
 from datetime import datetime, timezone
+from threading import BoundedSemaphore
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
@@ -45,6 +47,50 @@ def _organization() -> SimpleNamespace:
         storage_available_gb=10.0,
         can_upload_file=lambda _size: True,
     )
+
+
+@pytest.mark.asyncio
+async def test_upload_slots_reject_excess_and_release_after_cancel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A saturated process never starts another storage transfer."""
+    monkeypatch.setattr(files_module, "_UPLOAD_SLOTS", BoundedSemaphore(1))
+    entered = asyncio.Event()
+
+    async def paused_upload(**_kwargs: object) -> None:
+        entered.set()
+        await asyncio.Event().wait()
+
+    service = SimpleNamespace(upload_file=AsyncMock(side_effect=paused_upload))
+
+    async def submit() -> None:
+        await files_module.upload_file(
+            file=cast(Any, _upload()),
+            title="Sample",
+            description=None,
+            tags=None,
+            is_public=False,
+            processing_priority="normal",
+            enable_quality_check=True,
+            custom_metadata=None,
+            current_user=cast(Any, _user()),
+            db=MagicMock(),
+            file_service=cast(Any, service),
+        )
+
+    active = asyncio.create_task(submit())
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    with pytest.raises(HTTPException) as exc_info:
+        await asyncio.wait_for(submit(), timeout=1)
+    assert exc_info.value.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+    assert exc_info.value.detail == "Too many concurrent uploads"
+    assert service.upload_file.await_count == 1
+
+    active.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await active
+    assert files_module._UPLOAD_SLOTS.acquire(blocking=False)
+    files_module._UPLOAD_SLOTS.release()
 
 
 @pytest.mark.asyncio
