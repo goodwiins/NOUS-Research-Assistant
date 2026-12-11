@@ -186,6 +186,13 @@ API_BUCKETS: Tuple[BucketConfig, ...] = (
         methods=frozenset({"GET"}),
     ),
     BucketConfig(name="research", requests=60, window=60, prefix="/api/v1/research"),
+    BucketConfig(
+        name="research_rewrite",
+        requests=3,
+        window=60,
+        prefix="/api/v1/research/rewrite",
+        methods=frozenset({"POST"}),
+    ),
     BucketConfig(name="search", requests=60, window=60, prefix="/api/v1/search"),
     BucketConfig(
         name="connectors", requests=60, window=60, prefix="/api/v1/connectors"
