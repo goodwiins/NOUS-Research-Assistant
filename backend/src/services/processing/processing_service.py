@@ -135,6 +135,7 @@ class ProcessingPipeline:
         user_id: str,
         organization_id: Optional[str] = None,
         is_admin: bool = False,
+        trigger_batch_capability_hash: Optional[str] = None,
     ) -> ProcessingJob:
         """Start processing for a document.
 
@@ -154,6 +155,28 @@ class ProcessingPipeline:
 
         if str(document.uploaded_by_user_id) != user_id and not is_admin:
             raise ValueError(f"Document {document_id} not found")
+
+        if trigger_batch_capability_hash is not None:
+            # The Document row lock serializes starts for this document. The
+            # binding is committed with the job, so a lost response or failed
+            # Redis bind can recover its original job without another publish.
+            previous = await self.db.scalar(
+                select(ProcessingJob)
+                .where(
+                    ProcessingJob.document_id == document.id,
+                    ProcessingJob.organization_id == document.organization_id,
+                    ProcessingJob.is_deleted == False,
+                    ProcessingJob.parameters[
+                        "trigger_batch_capability_hash"
+                    ].as_string()
+                    == trigger_batch_capability_hash,
+                )
+                .order_by(ProcessingJob.created_at.desc())
+                .limit(1)
+            )
+            if previous is not None:
+                await self.db.commit()
+                return previous
 
         if document.processing_status not in [
             ProcessingStatus.PENDING,
@@ -176,6 +199,11 @@ class ProcessingPipeline:
                 "document_id": document_id,
                 "document_type": document.document_type.value,
                 "file_path": document.file_path,
+                **(
+                    {"trigger_batch_capability_hash": trigger_batch_capability_hash}
+                    if trigger_batch_capability_hash is not None
+                    else {}
+                ),
             },
         )
 

@@ -3662,6 +3662,7 @@
           "state": {
             "enum": [
               "new",
+              "resume",
               "existing"
             ],
             "title": "State",

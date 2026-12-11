@@ -11,6 +11,7 @@ from uuid import uuid4
 
 import pytest
 
+from src.core.config import settings
 from src.services.processing.batch_trigger_admission import (
     CAPABILITY_TTL_SECONDS,
     BatchAdmissionError,
@@ -86,6 +87,22 @@ async def test_same_key_returns_one_run_and_changed_payload_conflicts(
         state, run_id, token = await reserve()
         assert (state, run_id) == ("new", "")
         assert token is not None
+        assert admission._redis is not None
+        request_key = f"trigger_batch:{user_id}:request:{key}"
+        request_value = await admission._redis.get(request_key)
+        assert request_value is not None
+        assert token not in request_value
+        assert hashlib.sha256(token.encode()).hexdigest() in request_value
+        capability_key = (
+            "trigger_batch:capability:" + hashlib.sha256(token.encode()).hexdigest()
+        )
+        await admission._redis.delete(capability_key)
+        assert await reserve() == ("resume", "", token)
+        assert await admission._redis.get(capability_key) is not None
+        # A lost Trigger response can be retried with exactly the same scoped
+        # bearer without storing that bearer in Redis or debiting quota again.
+        assert await reserve() == ("resume", "", token)
+        assert await reserve() == ("resume", "", token)
         assert await reserve() == ("pending", "", None)
         await admission.complete(
             user_id=user_id,
@@ -95,6 +112,39 @@ async def test_same_key_returns_one_run_and_changed_payload_conflicts(
         )
         assert await reserve() == ("existing", "run_original", None)
         assert await reserve("b" * 64) == ("conflict", "", None)
+    finally:
+        if admission._redis is not None:
+            await admission._redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_pending_replay_fails_closed_after_secret_rotation(
+    redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    admission = BatchTriggerAdmission(redis_url)
+    user_id, organization_id, key, document_id = (uuid4() for _ in range(4))
+    arguments = dict(
+        user_id=user_id,
+        organization_id=organization_id,
+        document_ids=[document_id],
+        idempotency_key=key,
+        fingerprint="a" * 64,
+        document_count=1,
+        processable=True,
+    )
+    try:
+        state, _, old_token = await admission.reserve(**arguments)
+        assert state == "new" and old_token
+        monkeypatch.setattr(settings, "SECRET_KEY", settings.SECRET_KEY + "rotated")
+        assert await admission.reserve(**arguments) == ("pending", "", None)
+        assert admission._redis is not None
+        assert (
+            await admission._redis.get(
+                "trigger_batch:capability:"
+                + hashlib.sha256(old_token.encode()).hexdigest()
+            )
+            is not None
+        )
     finally:
         if admission._redis is not None:
             await admission._redis.aclose()
@@ -251,9 +301,8 @@ async def test_capability_only_starts_approved_document_once_and_polls_bound_job
             user_id,
             organization_id,
         )
-        with pytest.raises(BatchAdmissionError) as reused:
-            await admission.claim_document(token, document_id)
-        assert reused.value.status_code == 409
+        assert await admission.claim_document(token, document_id) == capability
+        assert await admission.lookup_document(token, document_id) == capability
         await admission.bind_job(token, document_id, job_id)
         assert await admission.lookup_job(token, job_id) == (capability, document_id)
         other_state, _, other_token = await admission.reserve(

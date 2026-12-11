@@ -109,6 +109,7 @@ describe('Trigger document batch admission', () => {
     expect(triggerOptions.headers['idempotency-key']).toBe(
       `batch:${userId}:${requestKey}`
     );
+    expect(triggerOptions.headers['idempotency-key-ttl']).toBe('24h');
     expect(JSON.parse(triggerOptions.body).payload).toMatchObject({
       documentIds: [documentId],
       capability,
@@ -163,5 +164,34 @@ describe('Trigger document batch admission', () => {
     );
     expect((await post(body)).status).toBe(409);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('replays a pending submission with the same capability and Trigger key', async () => {
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ state: 'resume', run_id: null, capability })
+    );
+    fetchMock.mockResolvedValueOnce(Response.json({ id: 'run_original', isCached: true }));
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const response = await post(body);
+    expect(await response.json()).toEqual({ runId: 'run_original' });
+    expect(fetchMock.mock.calls[1][1].headers['idempotency-key']).toBe(
+      `batch:${userId}:${requestKey}`
+    );
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body).payload.capability).toBe(
+      capability
+    );
+  });
+
+  it('recovers an ambiguous Trigger timeout on the same user key', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ state: 'new', capability }));
+    fetchMock.mockRejectedValueOnce(new Error('timeout'));
+    expect((await post(body)).status).toBe(503);
+    fetchMock.mockResolvedValueOnce(Response.json({ state: 'resume', capability }));
+    fetchMock.mockResolvedValueOnce(Response.json({ id: 'run_original', isCached: true }));
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    expect(await (await post(body)).json()).toEqual({ runId: 'run_original' });
+    expect(fetchMock.mock.calls[1][1].headers['idempotency-key']).toBe(
+      fetchMock.mock.calls[3][1].headers['idempotency-key']
+    );
   });
 });

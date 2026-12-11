@@ -127,3 +127,67 @@ def test_mounted_trigger_poll_budget_distinguishes_verified_cap_from_ip(
 
     assert valid not in caplog.text
     assert invalid not in caplog.text
+
+
+def test_mounted_trigger_start_budget_uses_verified_cap_and_shared_ip(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    document_id = uuid4()
+    path = f"/api/v1/processing/trigger-batch/documents/{document_id}/process"
+    valid, invalid = "c" * 43, "d" * 43
+    lookup = AsyncMock()
+
+    async def verify(token: str, requested: object) -> object:
+        assert requested == document_id
+        if token != valid:
+            raise BatchAdmissionError(404, "Batch work not found")
+        return object()
+
+    lookup.side_effect = verify
+    monkeypatch.setattr(
+        rate_limiting.batch_trigger_admission, "lookup_document", lookup
+    )
+    limiter = CountingLimiter()
+    app = FastAPI()
+
+    @app.post(path)
+    async def start() -> dict[str, bool]:
+        return {"ok": True}
+
+    app.add_middleware(ApiRateLimitMiddleware, limiter=limiter)
+    app.add_middleware(MultiTenancyMiddleware)
+    cap_key = (
+        f"api:trigger_batch_start:cap:{hashlib.sha256(valid.encode()).hexdigest()}"
+    )
+    ip_key = "api:trigger_batch_start_ip:testclient"
+    default_key = "api:default:testclient"
+
+    with TestClient(app) as client:
+        assert (
+            client.post(path, headers={"X-Trigger-Batch-Capability": valid}).status_code
+            == 200
+        )
+        assert limiter.calls[-2:] == [(ip_key, 20000, 300), (cap_key, 100, 300)]
+        limiter.counts[cap_key] = 100
+        assert (
+            client.post(path, headers={"X-Trigger-Batch-Capability": valid}).status_code
+            == 429
+        )
+        limiter.counts[default_key] = 600
+        assert (
+            client.post(
+                path, headers={"X-Trigger-Batch-Capability": invalid}
+            ).status_code
+            == 429
+        )
+        assert limiter.calls[-2:] == [(ip_key, 20000, 300), (default_key, 600, 300)]
+        limiter.counts[ip_key] = 20000
+        before = lookup.await_count
+        assert (
+            client.post(path, headers={"X-Trigger-Batch-Capability": valid}).status_code
+            == 429
+        )
+        assert lookup.await_count == before
+
+    assert valid not in caplog.text
+    assert invalid not in caplog.text

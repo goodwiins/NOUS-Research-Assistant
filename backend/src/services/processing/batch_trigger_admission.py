@@ -1,9 +1,10 @@
 """Shared, fail-closed admission for user-submitted Trigger document batches."""
 
 import asyncio
+import base64
 import hashlib
+import hmac
 import json
-import secrets
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -23,6 +24,7 @@ MAX_USER_DOCUMENTS_PER_MINUTE = 50
 MAX_USER_RUNS_PER_MINUTE = 5
 IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60
 CAPABILITY_TTL_SECONDS = 2 * 60 * 60
+MAX_PENDING_REPLAYS = 3
 
 
 class BatchAdmissionError(Exception):
@@ -43,6 +45,21 @@ class BatchCapability:
 
 def _capability_key(token: str) -> str:
     return "trigger_batch:capability:" + hashlib.sha256(token.encode()).hexdigest()
+
+
+def _derive_capability(
+    user_id: UUID, organization_id: UUID, idempotency_key: UUID, fingerprint: str
+) -> str:
+    """Recover one scoped bearer token across replicas without storing it.
+
+    Rotating SECRET_KEY invalidates pending replay because Redis stores only
+    the old token's digest; an already recorded run ID remains readable.
+    """
+    message = (
+        f"trigger-batch-v1:{user_id}:{organization_id}:{idempotency_key}:{fingerprint}"
+    )
+    digest = hmac.new(settings.SECRET_KEY.encode(), message.encode(), hashlib.sha256)
+    return base64.urlsafe_b64encode(digest.digest()).rstrip(b"=").decode()
 
 
 def _decode_capability(value: str) -> BatchCapability:
@@ -116,8 +133,27 @@ class BatchTriggerAdmission:
         if string.sub(existing, 1, separator - 1) ~= ARGV[1] then
             return {'conflict', ''}
         end
-        local run_id = string.sub(existing, separator + 1)
-        if run_id == '' then return {'pending', ''} end
+        local second = string.find(existing, '|', separator + 1, true)
+        local run_id = second and string.sub(existing, separator + 1, second - 1)
+            or string.sub(existing, separator + 1)
+        if run_id == '' then
+            -- Old random-token reservations and secret rotations cannot be
+            -- replayed safely: the original Trigger payload used another cap.
+            if not second or string.sub(existing, second + 1) ~= ARGV[11] then
+                return {'pending', ''}
+            end
+            local attempts = tonumber(redis.call('GET', KEYS[5]) or '0')
+            if attempts >= tonumber(ARGV[10]) then return {'pending', ''} end
+            if redis.call('EXISTS', KEYS[4]) == 0 then
+                redis.call('SET', KEYS[4], ARGV[8], 'EX', ARGV[9])
+            end
+            if attempts == 0 then
+                redis.call('SET', KEYS[5], 1, 'EX', ARGV[6])
+            else
+                redis.call('INCR', KEYS[5])
+            end
+            return {'resume', ''}
+        end
         return {'existing', run_id}
     end
     if ARGV[7] ~= '1' then return {'unprocessable', ''} end
@@ -136,7 +172,7 @@ class BatchTriggerAdmission:
     else
         redis.call('INCR', KEYS[2])
     end
-    redis.call('SET', KEYS[3], ARGV[1] .. '|', 'EX', ARGV[6])
+    redis.call('SET', KEYS[3], ARGV[1] .. '||' .. ARGV[11], 'EX', ARGV[6])
     redis.call('SET', KEYS[4], ARGV[8], 'EX', ARGV[9])
     return {'new', ''}
     """
@@ -144,12 +180,18 @@ class BatchTriggerAdmission:
     _COMPLETE = """
     local existing = redis.call('GET', KEYS[1])
     if not existing then return 'missing' end
-    if existing == ARGV[1] .. '|' then
-        redis.call('SET', KEYS[1], ARGV[1] .. '|' .. ARGV[2], 'KEEPTTL')
-        return 'complete'
+    local separator = string.find(existing, '|', 1, true)
+    if not separator or string.sub(existing, 1, separator - 1) ~= ARGV[1] then
+        return 'conflict'
     end
-    if existing == ARGV[1] .. '|' .. ARGV[2] then return 'complete' end
-    return 'conflict'
+    local second = string.find(existing, '|', separator + 1, true)
+    local run_id = second and string.sub(existing, separator + 1, second - 1)
+        or string.sub(existing, separator + 1)
+    if run_id == ARGV[2] then return 'complete' end
+    if run_id ~= '' then return 'conflict' end
+    local suffix = second and string.sub(existing, second) or ''
+    redis.call('SET', KEYS[1], ARGV[1] .. '|' .. ARGV[2] .. suffix, 'KEEPTTL')
+    return 'complete'
     """
 
     _CLAIM_DOCUMENT = """
@@ -164,7 +206,7 @@ class BatchTriggerAdmission:
     local ttl = redis.call('TTL', KEYS[1])
     if ttl <= 0 then return {'missing', ''} end
     if not redis.call('SET', KEYS[2], '1', 'NX', 'EX', ttl) then
-        return {'claimed', ''}
+        return {'claimed', encoded}
     end
     return {'ok', encoded}
     """
@@ -184,6 +226,16 @@ class BatchTriggerAdmission:
     local document_id = redis.call('GET', KEYS[2])
     if not encoded or not document_id then return {'missing', '', ''} end
     return {'ok', encoded, document_id}
+    """
+
+    _LOOKUP_DOCUMENT = """
+    local encoded = redis.call('GET', KEYS[1])
+    if not encoded then return {'missing', ''} end
+    local capability = cjson.decode(encoded)
+    for _, id in ipairs(capability.document_ids) do
+        if id == ARGV[1] then return {'ok', encoded} end
+    end
+    return {'missing', ''}
     """
 
     def __init__(self, redis_url: str):
@@ -224,7 +276,9 @@ class BatchTriggerAdmission:
     ) -> tuple[str, str, str | None]:
         """Reserve work only for new, processable batches; reuse known keys."""
         prefix = f"trigger_batch:{user_id}"
-        token = secrets.token_urlsafe(32)
+        token = _derive_capability(
+            user_id, organization_id, idempotency_key, fingerprint
+        )
         encoded = json.dumps(
             {
                 "user_id": str(user_id),
@@ -240,6 +294,7 @@ class BatchTriggerAdmission:
                 f"{prefix}:runs",
                 f"{prefix}:request:{idempotency_key}",
                 _capability_key(token),
+                f"{prefix}:request:{idempotency_key}:replays",
             ],
             [
                 fingerprint,
@@ -251,9 +306,11 @@ class BatchTriggerAdmission:
                 "1" if processable else "0",
                 encoded,
                 CAPABILITY_TTL_SECONDS,
+                MAX_PENDING_REPLAYS,
+                hashlib.sha256(token.encode()).hexdigest(),
             ],
         )
-        return str(state), str(run_id), token if state == "new" else None
+        return str(state), str(run_id), token if state in ("new", "resume") else None
 
     async def complete(
         self,
@@ -278,8 +335,14 @@ class BatchTriggerAdmission:
             [cap_key, f"{cap_key}:claimed:{document_id}"],
             [str(document_id)],
         )
-        if state == "claimed":
-            raise BatchAdmissionError(409, "Document already started by this batch")
+        if state not in ("ok", "claimed"):
+            raise BatchAdmissionError(404, "Batch work not found")
+        return _decode_capability(encoded)
+
+    async def lookup_document(self, token: str, document_id: UUID) -> BatchCapability:
+        state, encoded = await self._eval(
+            self._LOOKUP_DOCUMENT, [_capability_key(token)], [str(document_id)]
+        )
         if state != "ok":
             raise BatchAdmissionError(404, "Batch work not found")
         return _decode_capability(encoded)

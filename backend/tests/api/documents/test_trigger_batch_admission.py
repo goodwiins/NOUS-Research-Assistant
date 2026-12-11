@@ -1,5 +1,6 @@
 """GOO-986: no Trigger run before document scope and work admission."""
 
+import hashlib
 from types import SimpleNamespace
 from typing import Iterator
 from unittest.mock import AsyncMock, MagicMock
@@ -211,6 +212,7 @@ def test_worker_start_rechecks_active_user_and_binds_job(
         "user_id": str(scenario.user.id),
         "organization_id": str(scenario.org.id),
         "is_admin": False,
+        "trigger_batch_capability_hash": hashlib.sha256(b"c" * 43).hexdigest(),
     }
     scenario.bind.assert_awaited_once_with("c" * 43, document_id, job_id)
 
@@ -218,30 +220,30 @@ def test_worker_start_rechecks_active_user_and_binds_job(
 def test_worker_partial_start_cannot_create_second_job(
     scenario: SimpleNamespace,
 ) -> None:
-    """A failed Redis bind leaves an orphaned job, but never replays the start."""
+    """A failed Redis bind retries the same durable job, not a new publish."""
     document_id = scenario.document.id
     capability = BatchCapability(
         user_id=scenario.user.id,
         organization_id=scenario.org.id,
         document_ids=frozenset([document_id]),
     )
-    scenario.claim.side_effect = [
-        capability,
-        BatchAdmissionError(409, "Document already started by this batch"),
-    ]
+    scenario.claim.return_value = capability
     scenario.result.scalar_one_or_none.return_value = scenario.user
     job_id = uuid4()
     scenario.processing_service.process_document.return_value = SimpleNamespace(
         id=job_id, status=JobStatus.PENDING
     )
-    scenario.bind.side_effect = BatchAdmissionError(503, "Batch admission unavailable")
+    scenario.bind.side_effect = [
+        BatchAdmissionError(503, "Batch admission unavailable"),
+        None,
+    ]
     path = f"/processing/trigger-batch/documents/{document_id}/process"
     headers = {"X-Trigger-Batch-Capability": "c" * 43}
 
     assert scenario.client.post(path, headers=headers).status_code == 503
-    assert scenario.client.post(path, headers=headers).status_code == 409
-    scenario.processing_service.process_document.assert_awaited_once()
-    scenario.bind.assert_awaited_once_with("c" * 43, document_id, job_id)
+    assert scenario.client.post(path, headers=headers).status_code == 200
+    assert scenario.processing_service.process_document.await_count == 2
+    assert scenario.bind.await_count == 2
 
 
 def test_worker_capability_routes_pass_mounted_tenancy_middleware(

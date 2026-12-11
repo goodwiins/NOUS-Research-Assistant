@@ -236,9 +236,18 @@ TRIGGER_BATCH_POLL_BUCKET = BucketConfig(
 TRIGGER_BATCH_POLL_IP_BUCKET = BucketConfig(
     name="trigger_batch_poll_ip", requests=20000, window=300
 )
+TRIGGER_BATCH_START_BUCKET = BucketConfig(
+    name="trigger_batch_start", requests=100, window=300
+)
+TRIGGER_BATCH_START_IP_BUCKET = BucketConfig(
+    name="trigger_batch_start_ip", requests=20000, window=300
+)
 _UUID_PATH = r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}"
 _TRIGGER_BATCH_POLL_PATH = re.compile(
     rf"^/api/v1/processing/trigger-batch/jobs/({_UUID_PATH})$"
+)
+_TRIGGER_BATCH_START_PATH = re.compile(
+    rf"^/api/v1/processing/trigger-batch/documents/({_UUID_PATH})/process$"
 )
 _TRIGGER_BATCH_CAPABILITY = re.compile(r"^[A-Za-z0-9_-]{43}$")
 
@@ -448,6 +457,20 @@ class ApiRateLimitMiddleware(BaseHTTPMiddleware):
             return None
         return "cap:" + hashlib.sha256(token.encode()).hexdigest()
 
+    async def _verified_trigger_start_identity(
+        self, request: Request, document_id: UUID
+    ) -> Optional[str]:
+        token = request.headers.get("x-trigger-batch-capability", "")
+        if not _TRIGGER_BATCH_CAPABILITY.fullmatch(token):
+            return None
+        try:
+            await batch_trigger_admission.lookup_document(token, document_id)
+        except BatchAdmissionError as exc:
+            if exc.status_code == 503:
+                raise
+            return None
+        return "cap:" + hashlib.sha256(token.encode()).hexdigest()
+
     @staticmethod
     def _is_heavy_operation(request: Request) -> bool:
         """Determine if this is a heavy analytics operation (legacy)."""
@@ -532,14 +555,23 @@ class ApiRateLimitMiddleware(BaseHTTPMiddleware):
         if "analytics" in path:
             return await self._dispatch_analytics(request, call_next)
 
+        start_match = (
+            _TRIGGER_BATCH_START_PATH.fullmatch(path)
+            if request.method == "POST"
+            else None
+        )
         poll_match = (
             _TRIGGER_BATCH_POLL_PATH.fullmatch(path)
             if request.method == "GET"
             else None
         )
-        if poll_match is not None:
+        if start_match is not None or poll_match is not None:
             ip = request.client.host if request.client else "unknown"
-            ip_bucket = TRIGGER_BATCH_POLL_IP_BUCKET
+            ip_bucket = (
+                TRIGGER_BATCH_START_IP_BUCKET
+                if start_match is not None
+                else TRIGGER_BATCH_POLL_IP_BUCKET
+            )
             ip_allowed, ip_info = await self._check(
                 key=f"api:{ip_bucket.name}:{ip}",
                 limit=ip_bucket.requests,
@@ -551,14 +583,28 @@ class ApiRateLimitMiddleware(BaseHTTPMiddleware):
             if not ip_allowed:
                 return self._limited_response(ip_info)
             try:
-                verified_identity = await self._verified_trigger_poll_identity(
-                    request, UUID(poll_match.group(1))
-                )
+                if start_match is not None:
+                    verified_identity = await self._verified_trigger_start_identity(
+                        request, UUID(start_match.group(1))
+                    )
+                else:
+                    assert poll_match is not None
+                    verified_identity = await self._verified_trigger_poll_identity(
+                        request, UUID(poll_match.group(1))
+                    )
             except BatchAdmissionError:
                 return error_response(
                     503, "Batch capability unavailable", "service_unavailable"
                 )
-            bucket = TRIGGER_BATCH_POLL_BUCKET if verified_identity else DEFAULT_BUCKET
+            bucket = (
+                (
+                    TRIGGER_BATCH_START_BUCKET
+                    if start_match is not None
+                    else TRIGGER_BATCH_POLL_BUCKET
+                )
+                if verified_identity
+                else DEFAULT_BUCKET
+            )
             identity = verified_identity or ip
         else:
             bucket = resolve_bucket(path, request.method)

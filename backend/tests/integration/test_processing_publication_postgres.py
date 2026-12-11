@@ -51,7 +51,7 @@ import os
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, cast
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import pytest
@@ -153,6 +153,65 @@ def _pipeline(db: Any) -> ProcessingPipeline:
     pipeline = ProcessingPipeline.__new__(ProcessingPipeline)
     pipeline.db = db
     return pipeline
+
+
+async def test_trigger_batch_retry_recovers_committed_job_after_ambiguous_publish(
+    publication_db: Any,
+) -> None:
+    """The durable cap hash survives a producer timeout without a second job."""
+    actor_id = uuid4()
+    cap_hash = "a" * 64
+    async with publication_db.factory() as db:
+        await db.execute(text("INSERT INTO users VALUES (:id)"), {"id": actor_id})
+        await db.commit()
+        document = await db.get(Document, publication_db.doc_id)
+        assert document is not None
+        org_id = document.organization_id
+
+    publish = AsyncMock(side_effect=TimeoutError("broker outcome unknown"))
+    async with publication_db.factory() as db:
+        pipeline = _pipeline(db)
+        pipeline.queue_processing_job = publish
+        with pytest.raises(TimeoutError, match="broker outcome unknown"):
+            await pipeline.process_document(
+                document_id=str(publication_db.doc_id),
+                user_id=str(actor_id),
+                organization_id=str(org_id),
+                is_admin=True,
+                trigger_batch_capability_hash=cap_hash,
+            )
+
+    async with publication_db.factory() as db:
+        pipeline = _pipeline(db)
+        pipeline.queue_processing_job = publish
+        original = await pipeline.process_document(
+            document_id=str(publication_db.doc_id),
+            user_id=str(actor_id),
+            organization_id=str(org_id),
+            is_admin=True,
+            trigger_batch_capability_hash=cap_hash,
+        )
+        assert original.parameters["trigger_batch_capability_hash"] == cap_hash
+
+    async with publication_db.factory() as db:
+        rows = (
+            (
+                await db.execute(
+                    select(ProcessingJob).where(
+                        ProcessingJob.document_id == publication_db.doc_id,
+                        ProcessingJob.parameters[
+                            "trigger_batch_capability_hash"
+                        ].as_string()
+                        == cap_hash,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(rows) == 1
+        assert rows[0].id == original.id
+    publish.assert_awaited_once()
 
 
 def _worker_transition(fixture: Any, status: JobStatus, task_id: str) -> None:

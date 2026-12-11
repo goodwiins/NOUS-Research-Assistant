@@ -3,6 +3,7 @@ Processing pipeline API endpoints
 """
 
 import asyncio
+import hashlib
 import logging
 from datetime import datetime, timedelta
 from typing import List, Literal, Optional
@@ -89,7 +90,7 @@ class BatchTriggerAdmissionRequest(BaseModel):
 
 
 class BatchTriggerAdmissionResponse(BaseModel):
-    state: Literal["new", "existing"]
+    state: Literal["new", "resume", "existing"]
     run_id: Optional[str] = None
     capability: Optional[str] = None
 
@@ -137,7 +138,7 @@ async def admit_trigger_document_batch(
         raise HTTPException(
             status_code=409, detail="Batch submission already in progress"
         )
-    if state not in ("new", "existing"):
+    if state not in ("new", "resume", "existing"):
         raise HTTPException(status_code=503, detail="Batch admission unavailable")
     return BatchTriggerAdmissionResponse(
         state=state, run_id=run_id or None, capability=capability
@@ -175,6 +176,10 @@ async def _load_trigger_batch_user(
             Organization.is_active.is_(True),
             Organization.is_deleted.is_(False),
         )
+        # Keep current role, account state and organization state stable until
+        # process_document commits the durable job and capability binding.
+        .with_for_update(read=True, of=(User, Organization))
+        .execution_options(populate_existing=True)
     )
     user = result.scalar_one_or_none()
     if user is None:
@@ -204,6 +209,9 @@ async def start_trigger_batch_document(
             user_id=str(user.id),
             organization_id=str(capability.organization_id),
             is_admin=user.has_permission(UserRole.ADMIN),
+            trigger_batch_capability_hash=hashlib.sha256(
+                x_trigger_batch_capability.encode()
+            ).hexdigest(),
         )
         await batch_trigger_admission.bind_job(
             x_trigger_batch_capability, document_id, job.id

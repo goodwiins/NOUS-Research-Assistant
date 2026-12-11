@@ -12904,7 +12904,7 @@ export interface components {
              * State
              * @enum {string}
              */
-            state: "new" | "existing";
+            state: "new" | "resume" | "existing";
         };
         /** BatchTriggerCompletionRequest */
         BatchTriggerCompletionRequest: {

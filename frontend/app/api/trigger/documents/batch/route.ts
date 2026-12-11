@@ -150,7 +150,7 @@ export async function POST(request: NextRequest) {
   if (decision.state === 'existing' && typeof decision.run_id === 'string') {
     return NextResponse.json({ runId: decision.run_id });
   }
-  if (decision.state !== 'new') {
+  if (decision.state !== 'new' && decision.state !== 'resume') {
     return NextResponse.json(
       { error: 'Batch service unavailable' },
       { status: 503 }
@@ -181,6 +181,7 @@ export async function POST(request: NextRequest) {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${TRIGGER_SECRET_KEY}`,
           'idempotency-key': `batch:${user.id}:${body.idempotencyKey}`,
+          'idempotency-key-ttl': '24h',
         },
         body: JSON.stringify({ payload }),
         signal: AbortSignal.timeout(10000),
