@@ -36,6 +36,13 @@ from src.services.expensive_work_admission import (
 )
 from src.shared.schemas import UserResponse
 
+from .search_budget import (
+    ARXIV_REST_SEARCH_DEADLINE_SECONDS,
+    ARXIV_REST_SEARCH_MAX_GATE_WAIT_SECONDS,
+    ARXIV_REST_SEARCH_MAX_PAGES,
+    bounded_arxiv_search,
+)
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/arxiv", tags=["arxiv"])
@@ -44,9 +51,6 @@ settings = get_settings()
 MAX_ARXIV_INGEST_PAPERS = 50
 MAX_ARXIV_DATASET_WORK = 500
 ARXIV_BACKGROUND_DEADLINE_SECONDS = 5 * 60
-ARXIV_REST_SEARCH_MAX_PAGES = 10
-ARXIV_REST_SEARCH_MAX_GATE_WAIT_SECONDS = 5.0
-ARXIV_REST_SEARCH_DEADLINE_SECONDS = 45.0
 _ARXIV_ID_PATTERN = re.compile(
     r"^(?:arxiv:)?(?:\d{4}\.\d{4,5}(?:v\d+)?|[a-z][a-z0-9-]*(?:\.[a-z]{2})?/\d{7}(?:v\d+)?)$",
     re.IGNORECASE,
@@ -504,12 +508,21 @@ async def get_arxiv_statistics(
         search_query += f" AND submittedDate:[{date_from.strftime('%Y%m%d')}0000 TO {date_to.strftime('%Y%m%d')}2359]"
 
         async with ArXivIngestionService() as arxiv_service:
-            papers = await arxiv_service.search_papers(
+            # Ask for one beyond the statistics contract. The service's
+            # ten-page cap then rejects a population larger than 1,000 rather
+            # than reporting sample counts as complete statistics.
+            papers = await bounded_arxiv_search(
+                arxiv_service,
                 query=search_query,
-                max_results=1000,
+                max_results=1001,
                 date_from=date_from,
                 date_to=date_to,
             )
+            if len(papers) > 1000:
+                raise HTTPException(
+                    status_code=422,
+                    detail="ArXiv statistics exceed 1,000 papers; narrow the query or days",
+                )
 
             # Get category statistics
             stats = arxiv_service.get_category_statistics(papers)
@@ -524,6 +537,8 @@ async def get_arxiv_statistics(
 
             return stats
 
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail="Internal server error")
 
