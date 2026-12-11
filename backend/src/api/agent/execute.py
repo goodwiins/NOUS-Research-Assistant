@@ -182,14 +182,15 @@ logger = logging.getLogger(__name__)
 
 
 async def _enforce_rate_limit(limiter: Any, user_id: str, prefix: str) -> None:
-    """429 when *user_id* is over *prefix*'s budget, else record the attempt."""
-    allowed, retry_after = await limiter.check_rate_limit(user_id, prefix=prefix)
-    if not allowed:
-        raise HTTPException(
-            status_code=429,
-            detail=f"Rate limit exceeded. Retry after {retry_after}s.",
-        )
-    await limiter.record_attempt(user_id, prefix=prefix)
+    """Atomically reserve a quota slot, or return the current retry delay."""
+    if await limiter.is_allowed(user_id, prefix=prefix):
+        return
+    # This read is only for the response. It must never grant a second slot.
+    _, retry_after = await limiter.check_rate_limit(user_id, prefix=prefix)
+    raise HTTPException(
+        status_code=429,
+        detail=f"Rate limit exceeded. Retry after {max(1, retry_after)}s.",
+    )
 
 
 router = APIRouter(prefix="/api/v1/agent", tags=["agent"])
