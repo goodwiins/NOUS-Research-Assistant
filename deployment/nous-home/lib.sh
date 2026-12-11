@@ -1,0 +1,76 @@
+#!/bin/bash
+# shellcheck disable=SC2034  # settings are used by the scripts that source this
+# Shared settings and helpers for the nous-home deployer. deploy.sh, poll.sh
+# and install.sh source this file; never run it directly.
+# Keep it compatible with macOS /bin/bash 3.2: no associative arrays, no
+# mapfile, no ${var,,}.
+
+NOUS_ROOT="${NOUS_ROOT:-$HOME/nous}"
+NOUS_RELEASE_DIR="${NOUS_RELEASE_DIR:-$NOUS_ROOT/release}"
+NOUS_STATE_DIR="${NOUS_STATE_DIR:-$NOUS_ROOT/state}"
+NOUS_BACKUP_DIR="${NOUS_BACKUP_DIR:-$NOUS_ROOT/backups}"
+NOUS_LOG_FILE="${NOUS_LOG_FILE:-$NOUS_ROOT/logs/deployer.log}"
+NOUS_ENV_FILE="${NOUS_ENV_FILE:-$NOUS_ROOT/.env.nous-home}"
+NOUS_REPO="${NOUS_REPO:-goodwiins/NOUS-Research-Assistant}"
+NOUS_REMOTE_URL="${NOUS_REMOTE_URL:-https://github.com/${NOUS_REPO}.git}"
+NOUS_BRANCH="${NOUS_BRANCH:-develop}"
+NOUS_DOCKER_CONTEXT="${NOUS_DOCKER_CONTEXT:-colima-nous-home}"
+NOUS_IMAGE="${NOUS_IMAGE:-nous-home/backend}"
+NOUS_LOCAL_HEALTH_URL="${NOUS_LOCAL_HEALTH_URL:-http://127.0.0.1:8000/health}"
+NOUS_PUBLIC_HEALTH_URL="${NOUS_PUBLIC_HEALTH_URL:-https://dev-api.goodwiinz.tech/health}"
+NOUS_HEALTH_TIMEOUT="${NOUS_HEALTH_TIMEOUT:-180}"
+NOUS_HEALTH_INTERVAL="${NOUS_HEALTH_INTERVAL:-5}"
+NOUS_MAX_FAILURES="${NOUS_MAX_FAILURES:-2}"
+NOUS_KEEP_IMAGES="${NOUS_KEEP_IMAGES:-3}"
+NOUS_STATUS_CONTEXT="nous-home/deploy"
+NOUS_COMPOSE_FILE="config/docker-compose/docker-compose.nous-home.yml"
+# The compose file reads NOUS_ENV_FILE for its env_file entries.
+export NOUS_ENV_FILE
+# Scripts redirect command output into the log before their first log() call.
+mkdir -p "$(dirname "$NOUS_LOG_FILE")"
+
+log() {
+  local line
+  line="$(date -u +%Y-%m-%dT%H:%M:%SZ) [${NOUS_LOG_TAG:-deployer}] $*"
+  printf '%s\n' "$line" >>"$NOUS_LOG_FILE"
+  if [[ -t 2 ]]; then printf '%s\n' "$line" >&2; fi
+}
+
+is_sha() { [[ "$1" =~ ^[0-9a-f]{40}$ ]]; }
+
+dk() { docker --context "$NOUS_DOCKER_CONTEXT" "$@"; }
+
+compose() {
+  dk compose -f "$NOUS_RELEASE_DIR/$NOUS_COMPOSE_FILE" \
+    --project-directory "$NOUS_RELEASE_DIR" --env-file "$NOUS_ENV_FILE" "$@"
+}
+
+read_state() { cat "$NOUS_STATE_DIR/$1" 2>/dev/null || true; }
+
+write_state() {  # name value
+  mkdir -p "$(dirname "$NOUS_STATE_DIR/$1")"
+  printf '%s\n' "$2" >"$NOUS_STATE_DIR/$1.tmp"
+  mv "$NOUS_STATE_DIR/$1.tmp" "$NOUS_STATE_DIR/$1"
+}
+
+mark_failures() { write_state "failures/$1" "$2"; }
+
+ensure_release_clone() {
+  if [[ ! -d "$NOUS_RELEASE_DIR/.git" ]]; then
+    log "cloning $NOUS_REMOTE_URL into $NOUS_RELEASE_DIR"
+    git clone --quiet --no-checkout "$NOUS_REMOTE_URL" "$NOUS_RELEASE_DIR"
+  fi
+  git -C "$NOUS_RELEASE_DIR" fetch --quiet origin "$NOUS_BRANCH"
+}
+
+health_sha() {  # url -> the git_sha /health reports, or nothing
+  curl -fsS -m 10 "$1" 2>/dev/null |
+    python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("git_sha",""))' 2>/dev/null ||
+    true
+}
+
+post_status() {  # sha state description
+  gh api --silent -X POST "repos/$NOUS_REPO/statuses/$1" \
+    -f state="$2" -f context="$NOUS_STATUS_CONTEXT" -f description="${3:0:140}" \
+    >/dev/null 2>&1 || log "could not post the $2 status for ${1:0:12}"
+}
