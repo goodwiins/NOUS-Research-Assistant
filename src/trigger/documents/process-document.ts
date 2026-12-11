@@ -1,6 +1,5 @@
 import { logger, task, wait } from "@trigger.dev/sdk";
 import { backendClient, BackendApiError } from "../_lib/backend-client";
-import { cacheWarmAfterProcessing } from "./cache-warm";
 import {
   ProcessingJobResponseSchema,
   type ProcessingJobResponse,
@@ -18,8 +17,12 @@ export const orchestrateDocumentProcessing = task({
     maxTimeoutInMs: 30000,
     factor: 2,
   },
-  run: async (payload: { jobId: string; documentId: string }) => {
-    const { jobId, documentId } = payload;
+  run: async (payload: {
+    jobId: string;
+    documentId: string;
+    capability: string;
+  }) => {
+    const { jobId, documentId, capability } = payload;
 
     logger.info("Starting document processing orchestration", {
       jobId,
@@ -30,8 +33,10 @@ export const orchestrateDocumentProcessing = task({
       let job: ProcessingJobResponse;
       try {
         job = await backendClient.get(
-          `/api/v1/processing/jobs/${jobId}`,
+          `/api/v1/processing/trigger-batch/jobs/${jobId}`,
           ProcessingJobResponseSchema,
+          { "X-Trigger-Batch-Capability": capability },
+          { omitServiceAuth: true },
         );
       } catch (err) {
         if (err instanceof BackendApiError && err.status === 404) {
@@ -50,11 +55,6 @@ export const orchestrateDocumentProcessing = task({
 
       if (job.status === "completed") {
         logger.info("Document processing completed", { jobId, documentId });
-
-        await cacheWarmAfterProcessing.trigger({
-          documentId,
-          documentTitle: undefined,
-        });
 
         return {
           status: "completed",

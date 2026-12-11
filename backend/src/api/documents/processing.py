@@ -5,10 +5,18 @@ Processing pipeline API endpoints
 import asyncio
 import logging
 from datetime import datetime, timedelta
-from typing import List, Optional
+from typing import List, Literal, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    Header,
+    HTTPException,
+    Query,
+    status,
+)
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,6 +33,13 @@ from src.models.document import Document
 from src.models.organization import Organization
 from src.models.processing import JobStatus, ProcessingJob
 from src.models.user import User, UserRole
+from src.services.processing.batch_trigger_admission import (
+    MAX_BATCH_DOCUMENTS,
+    BatchAdmissionError,
+    authorize_batch_documents,
+    batch_fingerprint,
+    batch_trigger_admission,
+)
 from src.services.processing.processing_service import (
     ProcessingPipeline,
     get_processing_service,
@@ -65,6 +80,184 @@ class BatchProcessingRequest(BaseModel):
 class RetryProcessingRequest(BaseModel):
     job_ids: Optional[List[str]] = None
     organization_wide: bool = False
+
+
+class BatchTriggerAdmissionRequest(BaseModel):
+    document_ids: List[UUID] = Field(..., min_length=1, max_length=MAX_BATCH_DOCUMENTS)
+    idempotency_key: UUID
+    priority: Literal["low", "normal", "high"] = "normal"
+
+
+class BatchTriggerAdmissionResponse(BaseModel):
+    state: Literal["new", "existing"]
+    run_id: Optional[str] = None
+    capability: Optional[str] = None
+
+
+class BatchTriggerCompletionRequest(BatchTriggerAdmissionRequest):
+    run_id: str = Field(
+        ..., min_length=1, max_length=128, pattern=r"^run_[A-Za-z0-9_-]+$"
+    )
+
+
+@router.post("/trigger-batch-admission", response_model=BatchTriggerAdmissionResponse)
+async def admit_trigger_document_batch(
+    request: BatchTriggerAdmissionRequest,
+    current_user: User = Depends(get_current_user),
+    organization: Organization = Depends(get_current_organization),
+    db: AsyncSession = Depends(get_db),
+) -> BatchTriggerAdmissionResponse:
+    """Authorize every document and reserve shared work before Trigger enqueue."""
+    try:
+        processable = await authorize_batch_documents(
+            db,
+            document_ids=request.document_ids,
+            user_id=current_user.id,
+            organization_id=organization.id,
+            is_admin=current_user.has_permission(UserRole.ADMIN),
+        )
+        state, run_id, capability = await batch_trigger_admission.reserve(
+            user_id=current_user.id,
+            organization_id=organization.id,
+            document_ids=request.document_ids,
+            idempotency_key=request.idempotency_key,
+            fingerprint=batch_fingerprint(request.document_ids, request.priority),
+            document_count=len(request.document_ids),
+            processable=processable,
+        )
+    except BatchAdmissionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    if state == "limited":
+        raise HTTPException(status_code=429, detail="Batch work limit exceeded")
+    if state == "unprocessable":
+        raise HTTPException(
+            status_code=409, detail="Document is not ready for processing"
+        )
+    if state in ("pending", "conflict"):
+        raise HTTPException(
+            status_code=409, detail="Batch submission already in progress"
+        )
+    if state not in ("new", "existing"):
+        raise HTTPException(status_code=503, detail="Batch admission unavailable")
+    return BatchTriggerAdmissionResponse(
+        state=state, run_id=run_id or None, capability=capability
+    )
+
+
+@router.post("/trigger-batch-completion", status_code=204)
+async def complete_trigger_document_batch(
+    request: BatchTriggerCompletionRequest,
+    current_user: User = Depends(get_current_user),
+) -> None:
+    """Record the Trigger run so a repeated key returns its original run ID."""
+    try:
+        await batch_trigger_admission.complete(
+            user_id=current_user.id,
+            idempotency_key=request.idempotency_key,
+            fingerprint=batch_fingerprint(request.document_ids, request.priority),
+            run_id=request.run_id,
+        )
+    except BatchAdmissionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+async def _load_trigger_batch_user(
+    db: AsyncSession, user_id: UUID, organization_id: UUID
+) -> User:
+    result = await db.execute(
+        select(User)
+        .join(Organization, User.organization_id == Organization.id)
+        .where(
+            User.id == user_id,
+            User.organization_id == organization_id,
+            User.is_active.is_(True),
+            User.is_deleted.is_(False),
+            Organization.is_active.is_(True),
+            Organization.is_deleted.is_(False),
+        )
+    )
+    user = result.scalar_one_or_none()
+    if user is None:
+        raise HTTPException(status_code=404, detail="Batch work not found")
+    return user
+
+
+@router.post("/trigger-batch/documents/{document_id}/process")
+async def start_trigger_batch_document(
+    document_id: UUID,
+    x_trigger_batch_capability: str = Header(
+        ..., min_length=43, max_length=43, pattern=r"^[A-Za-z0-9_-]{43}$"
+    ),
+    db: AsyncSession = Depends(get_db),
+    processing_service: ProcessingPipeline = Depends(get_processing_service),
+):
+    """One-use start for an approved ID; the capability is never a user JWT."""
+    try:
+        capability = await batch_trigger_admission.claim_document(
+            x_trigger_batch_capability, document_id
+        )
+        user = await _load_trigger_batch_user(
+            db, capability.user_id, capability.organization_id
+        )
+        job = await processing_service.process_document(
+            document_id=str(document_id),
+            user_id=str(user.id),
+            organization_id=str(capability.organization_id),
+            is_admin=user.has_permission(UserRole.ADMIN),
+        )
+        await batch_trigger_admission.bind_job(
+            x_trigger_batch_capability, document_id, job.id
+        )
+    except BatchAdmissionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400, detail="Invalid processing request"
+        ) from exc
+    return {
+        "message": "Document processing started",
+        "job_id": str(job.id),
+        "status": job.status.value,
+    }
+
+
+@router.get("/trigger-batch/jobs/{job_id}", response_model=ProcessingJobResponse)
+async def get_trigger_batch_job_status(
+    job_id: UUID,
+    x_trigger_batch_capability: str = Header(
+        ..., min_length=43, max_length=43, pattern=r"^[A-Za-z0-9_-]{43}$"
+    ),
+    db: AsyncSession = Depends(get_db),
+) -> ProcessingJobResponse:
+    """Poll only a job started for one document by this capability."""
+    try:
+        capability, document_id = await batch_trigger_admission.lookup_job(
+            x_trigger_batch_capability, job_id
+        )
+    except BatchAdmissionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    user = await _load_trigger_batch_user(
+        db, capability.user_id, capability.organization_id
+    )
+    conditions = [
+        ProcessingJob.id == job_id,
+        ProcessingJob.document_id == document_id,
+        ProcessingJob.organization_id == capability.organization_id,
+        ProcessingJob.is_deleted.is_(False),
+        Document.organization_id == capability.organization_id,
+        Document.is_deleted.is_(False),
+    ]
+    if not user.has_permission(UserRole.ADMIN):
+        conditions.append(Document.uploaded_by_user_id == user.id)
+    result = await db.execute(
+        select(ProcessingJob)
+        .join(Document, ProcessingJob.document_id == Document.id)
+        .where(*conditions)
+    )
+    job = result.scalar_one_or_none()
+    if job is None:
+        raise HTTPException(status_code=404, detail="Batch work not found")
+    return ProcessingJobResponse(**job.to_dict())
 
 
 @router.post("/documents/{document_id}/process")

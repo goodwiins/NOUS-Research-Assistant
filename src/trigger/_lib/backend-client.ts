@@ -91,7 +91,8 @@ async function request<T>(
 
       // HTTP errors and schema mismatches are deterministic: retrying
       // repeats the same answer (GOO-678).
-      if (err instanceof BackendApiError || err instanceof z.ZodError) throw err;
+      if (err instanceof BackendApiError || err instanceof z.ZodError)
+        throw err;
 
       lastError = err instanceof Error ? err : new Error(String(err));
       if (attempt === maxRetries) break;
@@ -112,10 +113,14 @@ export const backendClient = {
     path: string,
     schema?: z.ZodType<T>,
     extraHeaders?: Record<string, string>,
+    options: { omitServiceAuth?: boolean } = {},
   ) {
     return request<T>("GET", path, {
       schema,
-      headers: { ...authHeaders(), ...extraHeaders },
+      headers: {
+        ...(options.omitServiceAuth ? {} : authHeaders()),
+        ...extraHeaders,
+      },
     });
   },
 
@@ -129,12 +134,19 @@ export const backendClient = {
     body: unknown,
     schema?: z.ZodType<T>,
     extraHeaders?: Record<string, string>,
-    options: { idempotent?: boolean; timeoutMs?: number } = {},
+    options: {
+      idempotent?: boolean;
+      timeoutMs?: number;
+      omitServiceAuth?: boolean;
+    } = {},
   ) {
     return request<T>("POST", path, {
       body,
       schema,
-      headers: { ...authHeaders(), ...extraHeaders },
+      headers: {
+        ...(options.omitServiceAuth ? {} : authHeaders()),
+        ...extraHeaders,
+      },
       idempotent: options.idempotent ?? false,
       timeoutMs: options.timeoutMs,
     });

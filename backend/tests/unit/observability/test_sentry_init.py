@@ -32,6 +32,28 @@ def _asgi(path: str) -> dict[str, Any]:
     return {"asgi_scope": {"type": "http", "path": path}}
 
 
+def test_trigger_batch_capability_is_scrubbed_before_sentry_send() -> None:
+    event = {
+        "request": {
+            "headers": {
+                "X-Trigger-Batch-Capability": "c" * 43,
+                "x-trigger-batch-capability": "d" * 43,
+                "x-custom": "visible",
+            }
+        }
+    }
+
+    scrubbed = sentry._scrub_sensitive(event, {})
+
+    assert scrubbed["request"]["headers"] == {
+        "X-Trigger-Batch-Capability": "[Filtered]",
+        "x-trigger-batch-capability": "[Filtered]",
+        "x-custom": "visible",
+    }
+    assert "c" * 43 not in repr(scrubbed)
+    assert "d" * 43 not in repr(scrubbed)
+
+
 @pytest.mark.parametrize(
     "path", ["/health", "/health/readiness", "/health/live", "/metrics"]
 )

@@ -3600,6 +3600,123 @@
         "title": "BatchProcessingRequest",
         "type": "object"
       },
+      "BatchTriggerAdmissionRequest": {
+        "properties": {
+          "document_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 25,
+            "minItems": 1,
+            "title": "Document Ids",
+            "type": "array"
+          },
+          "idempotency_key": {
+            "format": "uuid",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "priority": {
+            "default": "normal",
+            "enum": [
+              "low",
+              "normal",
+              "high"
+            ],
+            "title": "Priority",
+            "type": "string"
+          }
+        },
+        "required": [
+          "document_ids",
+          "idempotency_key"
+        ],
+        "title": "BatchTriggerAdmissionRequest",
+        "type": "object"
+      },
+      "BatchTriggerAdmissionResponse": {
+        "properties": {
+          "capability": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capability"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "state": {
+            "enum": [
+              "new",
+              "existing"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "BatchTriggerAdmissionResponse",
+        "type": "object"
+      },
+      "BatchTriggerCompletionRequest": {
+        "properties": {
+          "document_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 25,
+            "minItems": 1,
+            "title": "Document Ids",
+            "type": "array"
+          },
+          "idempotency_key": {
+            "format": "uuid",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "priority": {
+            "default": "normal",
+            "enum": [
+              "low",
+              "normal",
+              "high"
+            ],
+            "title": "Priority",
+            "type": "string"
+          },
+          "run_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^run_[A-Za-z0-9_-]+$",
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "document_ids",
+          "idempotency_key",
+          "run_id"
+        ],
+        "title": "BatchTriggerCompletionRequest",
+        "type": "object"
+      },
       "BehaviorReportRequest": {
         "description": "Body for POST /api/v1/analytics/behavior/reports/generate.\n\n``user_id`` (optional) adds a per-user section to the org report; the route\nrejects it unless the target user belongs to the caller's organization.\nUnknown keys are ignored (pydantic default) for backward compatibility with\nthe previous untyped ``Dict[str, Any]`` body.",
         "properties": {
@@ -49281,6 +49398,203 @@
           }
         ],
         "summary": "Retry Failed Jobs",
+        "tags": [
+          "processing"
+        ]
+      }
+    },
+    "/api/v1/processing/trigger-batch-admission": {
+      "post": {
+        "description": "Authorize every document and reserve shared work before Trigger enqueue.",
+        "operationId": "admit_trigger_document_batch_api_v1_processing_trigger_batch_admission_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchTriggerAdmissionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchTriggerAdmissionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Admit Trigger Document Batch",
+        "tags": [
+          "processing"
+        ]
+      }
+    },
+    "/api/v1/processing/trigger-batch-completion": {
+      "post": {
+        "description": "Record the Trigger run so a repeated key returns its original run ID.",
+        "operationId": "complete_trigger_document_batch_api_v1_processing_trigger_batch_completion_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchTriggerCompletionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Complete Trigger Document Batch",
+        "tags": [
+          "processing"
+        ]
+      }
+    },
+    "/api/v1/processing/trigger-batch/documents/{document_id}/process": {
+      "post": {
+        "description": "One-use start for an approved ID; the capability is never a user JWT.",
+        "operationId": "start_trigger_batch_document_api_v1_processing_trigger_batch_documents__document_id__process_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "document_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Document Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-trigger-batch-capability",
+            "required": true,
+            "schema": {
+              "maxLength": 43,
+              "minLength": 43,
+              "pattern": "^[A-Za-z0-9_-]{43}$",
+              "title": "X-Trigger-Batch-Capability",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Trigger Batch Document",
+        "tags": [
+          "processing"
+        ]
+      }
+    },
+    "/api/v1/processing/trigger-batch/jobs/{job_id}": {
+      "get": {
+        "description": "Poll only a job started for one document by this capability.",
+        "operationId": "get_trigger_batch_job_status_api_v1_processing_trigger_batch_jobs__job_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-trigger-batch-capability",
+            "required": true,
+            "schema": {
+              "maxLength": 43,
+              "minLength": 43,
+              "pattern": "^[A-Za-z0-9_-]{43}$",
+              "title": "X-Trigger-Batch-Capability",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProcessingJobResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Trigger Batch Job Status",
         "tags": [
           "processing"
         ]

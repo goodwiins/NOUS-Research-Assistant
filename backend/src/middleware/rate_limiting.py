@@ -21,12 +21,15 @@ fail-open. The transition into an outage is logged at ERROR once. Set
 degrading.
 """
 
+import hashlib
 import inspect
 import logging
+import re
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from typing import Dict, Optional, Tuple
+from uuid import UUID
 
 from fastapi import Request
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -37,6 +40,10 @@ from src.core.rate_limit import InMemoryRateLimiter as CoreInMemoryRateLimiter
 from src.core.rate_limit import RedisRateLimiter as CoreRedisRateLimiter
 from src.middleware.responses import error_response
 from src.models.user import UserRole
+from src.services.processing.batch_trigger_admission import (
+    BatchAdmissionError,
+    batch_trigger_admission,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -217,6 +224,23 @@ API_BUCKETS: Tuple[BucketConfig, ...] = (
 
 # Per-identity default for every other /api/ route: 600 requests / 5 min.
 DEFAULT_BUCKET = BucketConfig(name="default", requests=600, window=300)
+
+# One admitted batch can have 25 child polls every five seconds: 1,500 reads
+# per five minutes. Keep that traffic scoped to its verified capability rather
+# than charging every Trigger worker behind one egress IP to the default 600.
+TRIGGER_BATCH_POLL_BUCKET = BucketConfig(
+    name="trigger_batch_poll", requests=1800, window=300
+)
+# A rotating-header caller must still have a shared, bounded IP cost before
+# any capability lookup; about 13 full 25-document batches fit concurrently.
+TRIGGER_BATCH_POLL_IP_BUCKET = BucketConfig(
+    name="trigger_batch_poll_ip", requests=20000, window=300
+)
+_UUID_PATH = r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}"
+_TRIGGER_BATCH_POLL_PATH = re.compile(
+    rf"^/api/v1/processing/trigger-batch/jobs/({_UUID_PATH})$"
+)
+_TRIGGER_BATCH_CAPABILITY = re.compile(r"^[A-Za-z0-9_-]{43}$")
 
 # Infra paths only. Auth / CLI-auth routes are NOT skipped: apart from
 # /cli-auth/start they have no dedicated limiter, so they use the default
@@ -405,6 +429,25 @@ class ApiRateLimitMiddleware(BaseHTTPMiddleware):
             return str(user_id)
         return request.client.host if request.client else "unknown"
 
+    async def _verified_trigger_poll_identity(
+        self, request: Request, job_id: UUID
+    ) -> Optional[str]:
+        """Return only a verified capability hash as a separate poll identity.
+
+        A random caller-controlled header must never create its own quota key.
+        Route-level lookup repeats this binding check before returning data.
+        """
+        token = request.headers.get("x-trigger-batch-capability", "")
+        if not _TRIGGER_BATCH_CAPABILITY.fullmatch(token):
+            return None
+        try:
+            await batch_trigger_admission.lookup_job(token, job_id)
+        except BatchAdmissionError as exc:
+            if exc.status_code == 503:
+                raise
+            return None
+        return "cap:" + hashlib.sha256(token.encode()).hexdigest()
+
     @staticmethod
     def _is_heavy_operation(request: Request) -> bool:
         """Determine if this is a heavy analytics operation (legacy)."""
@@ -489,8 +532,37 @@ class ApiRateLimitMiddleware(BaseHTTPMiddleware):
         if "analytics" in path:
             return await self._dispatch_analytics(request, call_next)
 
-        bucket = resolve_bucket(path, request.method)
-        identity = self._identity(request)
+        poll_match = (
+            _TRIGGER_BATCH_POLL_PATH.fullmatch(path)
+            if request.method == "GET"
+            else None
+        )
+        if poll_match is not None:
+            ip = request.client.host if request.client else "unknown"
+            ip_bucket = TRIGGER_BATCH_POLL_IP_BUCKET
+            ip_allowed, ip_info = await self._check(
+                key=f"api:{ip_bucket.name}:{ip}",
+                limit=ip_bucket.requests,
+                window=ip_bucket.window,
+            )
+            degraded_response = self._degrade_check(ip_info, ip_bucket.window)
+            if degraded_response is not None:
+                return degraded_response
+            if not ip_allowed:
+                return self._limited_response(ip_info)
+            try:
+                verified_identity = await self._verified_trigger_poll_identity(
+                    request, UUID(poll_match.group(1))
+                )
+            except BatchAdmissionError:
+                return error_response(
+                    503, "Batch capability unavailable", "service_unavailable"
+                )
+            bucket = TRIGGER_BATCH_POLL_BUCKET if verified_identity else DEFAULT_BUCKET
+            identity = verified_identity or ip
+        else:
+            bucket = resolve_bucket(path, request.method)
+            identity = self._identity(request)
         rate_limit_key = f"api:{bucket.name}:{identity}"
 
         allowed, info = await self._check(

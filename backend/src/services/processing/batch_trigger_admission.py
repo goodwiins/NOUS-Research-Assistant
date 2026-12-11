@@ -1,0 +1,316 @@
+"""Shared, fail-closed admission for user-submitted Trigger document batches."""
+
+import asyncio
+import hashlib
+import json
+import secrets
+from dataclasses import dataclass
+from typing import Any
+from uuid import UUID
+
+import redis.asyncio as redis
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.core.config import settings
+from src.core.redis_url_policy import verified_rediss_url
+from src.models.document import Document, ProcessingStatus
+
+MAX_BATCH_DOCUMENTS = 25
+MAX_USER_DOCUMENTS_PER_MINUTE = 50
+MAX_USER_RUNS_PER_MINUTE = 5
+IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60
+CAPABILITY_TTL_SECONDS = 2 * 60 * 60
+
+
+class BatchAdmissionError(Exception):
+    """A safe, public admission failure with an HTTP status."""
+
+    def __init__(self, status_code: int, detail: str):
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+
+
+@dataclass(frozen=True)
+class BatchCapability:
+    user_id: UUID
+    organization_id: UUID
+    document_ids: frozenset[UUID]
+
+
+def _capability_key(token: str) -> str:
+    return "trigger_batch:capability:" + hashlib.sha256(token.encode()).hexdigest()
+
+
+def _decode_capability(value: str) -> BatchCapability:
+    try:
+        payload = json.loads(value)
+        return BatchCapability(
+            user_id=UUID(payload["user_id"]),
+            organization_id=UUID(payload["organization_id"]),
+            document_ids=frozenset(UUID(value) for value in payload["document_ids"]),
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise BatchAdmissionError(503, "Batch capability unavailable") from exc
+
+
+async def authorize_batch_documents(
+    db: AsyncSession,
+    *,
+    document_ids: list[UUID],
+    user_id: UUID,
+    organization_id: UUID,
+    is_admin: bool,
+) -> bool:
+    """Apply the same org/uploader predicates as process_document.
+
+    Return whether the documents remain processable. A finished keyed run must
+    still be readable after its documents move to PROCESSING or COMPLETED.
+    The processing endpoint rechecks status under its row lock at execution.
+    """
+    if len(set(document_ids)) != len(document_ids):
+        raise BatchAdmissionError(400, "Duplicate document IDs are not allowed")
+    result = await db.execute(
+        select(
+            Document.id,
+            Document.uploaded_by_user_id,
+            Document.processing_status,
+        ).where(
+            Document.id.in_(document_ids),
+            Document.organization_id == organization_id,
+            Document.is_deleted.is_(False),
+        )
+    )
+    documents = result.all()
+    if len(documents) != len(document_ids):
+        raise BatchAdmissionError(404, "Document not found")
+    if not is_admin and any(
+        document.uploaded_by_user_id != user_id for document in documents
+    ):
+        raise BatchAdmissionError(404, "Document not found")
+    return all(
+        document.processing_status
+        in (ProcessingStatus.PENDING, ProcessingStatus.FAILED)
+        for document in documents
+    )
+
+
+def batch_fingerprint(document_ids: list[UUID], priority: str) -> str:
+    payload = {
+        "document_ids": [str(value) for value in document_ids],
+        "priority": priority,
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+class BatchTriggerAdmission:
+    """Atomic Redis quota and idempotency record shared by backend replicas."""
+
+    _RESERVE = """
+    local existing = redis.call('GET', KEYS[3])
+    if existing then
+        local separator = string.find(existing, '|', 1, true)
+        if string.sub(existing, 1, separator - 1) ~= ARGV[1] then
+            return {'conflict', ''}
+        end
+        local run_id = string.sub(existing, separator + 1)
+        if run_id == '' then return {'pending', ''} end
+        return {'existing', run_id}
+    end
+    if ARGV[7] ~= '1' then return {'unprocessable', ''} end
+    local docs = tonumber(redis.call('GET', KEYS[1]) or '0')
+    local runs = tonumber(redis.call('GET', KEYS[2]) or '0')
+    if docs + tonumber(ARGV[2]) > tonumber(ARGV[3]) or runs >= tonumber(ARGV[4]) then
+        return {'limited', ''}
+    end
+    if docs == 0 then
+        redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[5])
+    else
+        redis.call('INCRBY', KEYS[1], ARGV[2])
+    end
+    if runs == 0 then
+        redis.call('SET', KEYS[2], 1, 'EX', ARGV[5])
+    else
+        redis.call('INCR', KEYS[2])
+    end
+    redis.call('SET', KEYS[3], ARGV[1] .. '|', 'EX', ARGV[6])
+    redis.call('SET', KEYS[4], ARGV[8], 'EX', ARGV[9])
+    return {'new', ''}
+    """
+
+    _COMPLETE = """
+    local existing = redis.call('GET', KEYS[1])
+    if not existing then return 'missing' end
+    if existing == ARGV[1] .. '|' then
+        redis.call('SET', KEYS[1], ARGV[1] .. '|' .. ARGV[2], 'KEEPTTL')
+        return 'complete'
+    end
+    if existing == ARGV[1] .. '|' .. ARGV[2] then return 'complete' end
+    return 'conflict'
+    """
+
+    _CLAIM_DOCUMENT = """
+    local encoded = redis.call('GET', KEYS[1])
+    if not encoded then return {'missing', ''} end
+    local capability = cjson.decode(encoded)
+    local approved = false
+    for _, id in ipairs(capability.document_ids) do
+        if id == ARGV[1] then approved = true; break end
+    end
+    if not approved then return {'missing', ''} end
+    local ttl = redis.call('TTL', KEYS[1])
+    if ttl <= 0 then return {'missing', ''} end
+    if not redis.call('SET', KEYS[2], '1', 'NX', 'EX', ttl) then
+        return {'claimed', ''}
+    end
+    return {'ok', encoded}
+    """
+
+    _BIND_JOB = """
+    if not redis.call('EXISTS', KEYS[1]) or not redis.call('EXISTS', KEYS[2]) then
+        return 'missing'
+    end
+    local ttl = redis.call('TTL', KEYS[1])
+    if ttl <= 0 then return 'missing' end
+    redis.call('SET', KEYS[3], ARGV[1], 'EX', ttl)
+    return 'ok'
+    """
+
+    _LOOKUP_JOB = """
+    local encoded = redis.call('GET', KEYS[1])
+    local document_id = redis.call('GET', KEYS[2])
+    if not encoded or not document_id then return {'missing', '', ''} end
+    return {'ok', encoded, document_id}
+    """
+
+    def __init__(self, redis_url: str):
+        self.redis_url = verified_rediss_url(redis_url)
+        self._redis: redis.Redis | None = None
+
+    async def _client(self) -> redis.Redis:
+        if self._redis is None:
+            self._redis = redis.from_url(
+                self.redis_url,
+                decode_responses=True,
+                socket_connect_timeout=0.25,
+                socket_timeout=0.25,
+                retry=Retry(NoBackoff(), 0),
+            )
+        return self._redis
+
+    async def _eval(self, script: str, keys: list[str], args: list[Any]) -> Any:
+        try:
+            async with asyncio.timeout(0.75):
+                # The pinned redis stubs model eval as sync/async and expose
+                # the wrong variadic argument shape; redis.asyncio is async.
+                client: Any = await self._client()
+                return await client.eval(script, len(keys), *keys, *args)
+        except Exception as exc:
+            raise BatchAdmissionError(503, "Batch admission unavailable") from exc
+
+    async def reserve(
+        self,
+        *,
+        user_id: UUID,
+        organization_id: UUID,
+        document_ids: list[UUID],
+        idempotency_key: UUID,
+        fingerprint: str,
+        document_count: int,
+        processable: bool,
+    ) -> tuple[str, str, str | None]:
+        """Reserve work only for new, processable batches; reuse known keys."""
+        prefix = f"trigger_batch:{user_id}"
+        token = secrets.token_urlsafe(32)
+        encoded = json.dumps(
+            {
+                "user_id": str(user_id),
+                "organization_id": str(organization_id),
+                "document_ids": [str(value) for value in document_ids],
+            },
+            separators=(",", ":"),
+        )
+        state, run_id = await self._eval(
+            self._RESERVE,
+            [
+                f"{prefix}:documents",
+                f"{prefix}:runs",
+                f"{prefix}:request:{idempotency_key}",
+                _capability_key(token),
+            ],
+            [
+                fingerprint,
+                document_count,
+                MAX_USER_DOCUMENTS_PER_MINUTE,
+                MAX_USER_RUNS_PER_MINUTE,
+                60,
+                IDEMPOTENCY_TTL_SECONDS,
+                "1" if processable else "0",
+                encoded,
+                CAPABILITY_TTL_SECONDS,
+            ],
+        )
+        return str(state), str(run_id), token if state == "new" else None
+
+    async def complete(
+        self,
+        *,
+        user_id: UUID,
+        idempotency_key: UUID,
+        fingerprint: str,
+        run_id: str,
+    ) -> None:
+        state = await self._eval(
+            self._COMPLETE,
+            [f"trigger_batch:{user_id}:request:{idempotency_key}"],
+            [fingerprint, run_id],
+        )
+        if state != "complete":
+            raise BatchAdmissionError(409, "Batch submission could not be confirmed")
+
+    async def claim_document(self, token: str, document_id: UUID) -> BatchCapability:
+        cap_key = _capability_key(token)
+        state, encoded = await self._eval(
+            self._CLAIM_DOCUMENT,
+            [cap_key, f"{cap_key}:claimed:{document_id}"],
+            [str(document_id)],
+        )
+        if state == "claimed":
+            raise BatchAdmissionError(409, "Document already started by this batch")
+        if state != "ok":
+            raise BatchAdmissionError(404, "Batch work not found")
+        return _decode_capability(encoded)
+
+    async def bind_job(self, token: str, document_id: UUID, job_id: UUID) -> None:
+        cap_key = _capability_key(token)
+        state = await self._eval(
+            self._BIND_JOB,
+            [cap_key, f"{cap_key}:claimed:{document_id}", f"{cap_key}:job:{job_id}"],
+            [str(document_id)],
+        )
+        if state != "ok":
+            raise BatchAdmissionError(404, "Batch work not found")
+
+    async def lookup_job(
+        self, token: str, job_id: UUID
+    ) -> tuple[BatchCapability, UUID]:
+        cap_key = _capability_key(token)
+        state, encoded, document_id = await self._eval(
+            self._LOOKUP_JOB, [cap_key, f"{cap_key}:job:{job_id}"], []
+        )
+        if state != "ok":
+            raise BatchAdmissionError(404, "Batch work not found")
+        capability = _decode_capability(encoded)
+        try:
+            document = UUID(document_id)
+        except ValueError as exc:
+            raise BatchAdmissionError(503, "Batch capability unavailable") from exc
+        if document not in capability.document_ids:
+            raise BatchAdmissionError(404, "Batch work not found")
+        return capability, document
+
+
+batch_trigger_admission = BatchTriggerAdmission(settings.REDIS_URL)
