@@ -1328,7 +1328,10 @@ jobs:
   # ==========================================================================
   e2e-tests:
     name: E2E Tests
-    runs-on: ubuntu-latest
+    # `playwright install --with-deps` needs Ubuntu's font packages; the
+    # rolling ubuntu-26.04 image (20261207) left apt with no usable sources
+    # (GOO-1032), so keep this job on 24.04 like the integration shards.
+    runs-on: ubuntu-24.04
     # Run on both push and PR, but use different test suites
     needs: [ci-plan, integration-tests, frontend-tests]
     if: >-
