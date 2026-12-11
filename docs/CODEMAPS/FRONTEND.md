@@ -87,7 +87,7 @@ Set `BACKEND_URL` in env for server-side rewrites. Vercel builds fail if neither
 
 ## Store slices (src/store/)
 
-State that comes from requests is owned by TanStack Query; the chat Zustand store is the single exception. See `docs/engineering/frontend.md` for the one-cache-owner rule and `frontend/src/store/README.md` for the slice list.
+State that comes from requests is owned by TanStack Query; the exceptions are the chat Zustand store, for the chat transcript, and `authStore`, for the session and the `/auth/me` profile. See `docs/engineering/frontend.md` for the one-cache-owner rule and `frontend/src/store/README.md` for the slice list.
 
 ## Known deduplication targets
 
