@@ -141,6 +141,14 @@ def test_maximum_bounded_evaluation_succeeds() -> None:
     payload = response.json()
     assert len(payload["results"]) == 100
     assert payload["metrics"]["recall"] == 0.0
+    assert set(payload["results"][0]) == {
+        "document_id",
+        "title",
+        "document_type",
+        "content_preview",
+        "relevance_score",
+        "metadata",
+    }
 
 
 async def test_evaluations_leave_event_loop_responsive_and_refuse_third_worker(
