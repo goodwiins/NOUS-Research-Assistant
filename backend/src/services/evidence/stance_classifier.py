@@ -86,7 +86,7 @@ class StanceClassifier:
         self.fallback_confidence_threshold = 0.85
         self.max_batch_sources = 100
         self.batch_timeout_seconds = 60.0
-        self.max_concurrent_classifications = 16
+        self.max_concurrent_classifications = 4
 
     @property
     def classifier_version(self) -> str:
@@ -154,7 +154,7 @@ Respond with ONLY a valid JSON object in this exact format:
                 logger.warning("OpenAI API key not configured")
                 return None
 
-            client = openai.AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
+            client = openai.AsyncOpenAI(api_key=settings.OPENAI_API_KEY, max_retries=0)
 
             prompt = self._build_classification_prompt(claim, source_excerpt)
 

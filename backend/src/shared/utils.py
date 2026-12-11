@@ -260,6 +260,20 @@ class AsyncCache:
 class RateLimiter:
     """Async rate limiter using Redis"""
 
+    _RESERVE_UNITS_SCRIPT = """
+local current = tonumber(redis.call('GET', KEYS[1]) or '0')
+local units = tonumber(ARGV[1])
+local limit = tonumber(ARGV[2])
+if current + units > limit then
+    return 0
+end
+redis.call('INCRBY', KEYS[1], units)
+if redis.call('TTL', KEYS[1]) < 0 then
+    redis.call('EXPIRE', KEYS[1], tonumber(ARGV[3]))
+end
+return 1
+"""
+
     def __init__(self, redis_url: str, *, fail_open: bool = True):
         self.redis_url = verified_rediss_url(redis_url)
         self.fail_open = fail_open
@@ -321,6 +335,33 @@ class RateLimiter:
                 "remaining": limit if self.fail_open else 0,
                 "reset_time": int(time.time()) + window,
             }
+
+    async def reserve_units(
+        self,
+        key: str,
+        limit: int,
+        window: int,
+        units: int,
+        identifier: Optional[str] = None,
+    ) -> bool:
+        """Atomically reserve multiple units in the same fixed-window key.
+
+        A denied reservation does not increment the shared counter. This is
+        used for paid batches whose cost is known before any provider call.
+        """
+        if type(units) is not int or units < 1 or units > limit:
+            return False
+        try:
+            redis_client = await self._get_redis()
+            bucket = int(time.time()) // window
+            full_key = f"rate_limit:{key}:{identifier or 'anonymous'}:{bucket}"
+            reserved = await redis_client.eval(
+                self._RESERVE_UNITS_SCRIPT, 1, full_key, units, limit, window
+            )
+            return bool(reserved)
+        except Exception as exc:
+            logger.error("Rate limiter reservation error: %s", type(exc).__name__)
+            return self.fail_open
 
     async def close(self):
         """Close Redis connection"""

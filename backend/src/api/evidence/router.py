@@ -5,6 +5,7 @@ Evidence Agreement Meter API endpoints
 import asyncio
 import logging
 import time
+from threading import BoundedSemaphore
 from typing import Annotated, Dict, List, Optional
 from uuid import UUID
 
@@ -34,6 +35,10 @@ from ...services.evidence import (
     StanceClassifier,
 )
 from ...services.evidence.source_loader import current_content_hash
+from ...services.expensive_work_admission import (
+    admit_expensive_work,
+    admit_expensive_work_units,
+)
 from .schemas import EvidenceBreakdown, EvidenceMeter, Stance, StanceBreakdownItem
 
 logger = logging.getLogger(__name__)
@@ -96,6 +101,80 @@ async def rate_limit_dependency(request: Request):
 
 
 router = APIRouter()
+PAID_CLASSIFICATION_MAX_SOURCES = 25
+PAID_CLASSIFICATION_SOURCES_PER_UNIT = 5
+METER_SOURCE_IDS_MAX_CHARS = 2048
+_paid_batch_slots = BoundedSemaphore(2)
+
+
+def _validate_paid_request(claim: str, source_count: int) -> None:
+    """Reject oversized paid inputs before loading documents or calling a model."""
+    if len(claim) < 10 or len(claim) > 1000:
+        raise HTTPException(
+            status_code=400, detail="Claim must be 10 to 1000 characters"
+        )
+    if source_count > PAID_CLASSIFICATION_MAX_SOURCES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Maximum {PAID_CLASSIFICATION_MAX_SOURCES} sources allowed for classification",
+        )
+
+
+async def _admit_paid_classification(user: object, source_count: int) -> None:
+    """Debit shared org budget in bounded groups of five active sources."""
+    user_id = getattr(user, "id", None)
+    organization_id = getattr(user, "organization_id", None)
+    if not user_id or not organization_id:
+        raise HTTPException(
+            status_code=403, detail="No organization associated with this account"
+        )
+
+    units = max(
+        1,
+        (source_count + PAID_CLASSIFICATION_SOURCES_PER_UNIT - 1)
+        // PAID_CLASSIFICATION_SOURCES_PER_UNIT,
+    )
+    try:
+        async with asyncio.timeout(5.0):
+            if units == 1:
+                allowed = await admit_expensive_work(
+                    user_id=user_id, organization_id=organization_id
+                )
+            else:
+                allowed = await admit_expensive_work_units(
+                    user_id=user_id, organization_id=organization_id, units=units
+                )
+            if not allowed:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Paid research budget exhausted; retry later",
+                    headers={"Retry-After": "60"},
+                )
+    except TimeoutError:
+        raise HTTPException(
+            status_code=503,
+            detail="Classification admission temporarily unavailable",
+            headers={"Retry-After": "5"},
+        ) from None
+
+
+async def _classify_with_budget(
+    *, user: object, claim: str, claim_hash: str, sources: List[Dict]
+) -> List[Optional[Dict]]:
+    """Bound concurrent batches and charge the org before provider fan-out."""
+    if not _paid_batch_slots.acquire(blocking=False):
+        raise HTTPException(
+            status_code=429,
+            detail="Classification capacity is busy; retry shortly",
+            headers={"Retry-After": "5"},
+        )
+    try:
+        await _admit_paid_classification(user, len(sources))
+        return await stance_classifier.classify_sources_batch(
+            claim=claim, claim_hash=claim_hash, sources=sources
+        )
+    finally:
+        _paid_batch_slots.release()
 
 
 # GOO-643 / API-5: these routes use a sync Session. Its queries and commits run
@@ -329,6 +408,11 @@ async def get_evidence_meter(
         # Parse source IDs if provided
         parsed_source_ids = []
         if source_ids:
+            if len(source_ids) > METER_SOURCE_IDS_MAX_CHARS:
+                raise HTTPException(
+                    status_code=400, detail="source_ids parameter too long"
+                )
+            _validate_paid_request(claim, source_ids.count(",") + 1)
             try:
                 parsed_source_ids = [UUID(s.strip()) for s in source_ids.split(",")]
             except ValueError:
@@ -384,7 +468,8 @@ async def get_evidence_meter(
 
         # Classify stances in parallel
         try:
-            classifications = await stance_classifier.classify_sources_batch(
+            classifications = await _classify_with_budget(
+                user=current_user,
                 claim=claim,
                 claim_hash=claim_hash,
                 sources=classifier_sources,
@@ -624,6 +709,7 @@ async def classify_sources_for_claim(
     """
 
     try:
+        _validate_paid_request(claim, len(source_ids))
         try:
             stance_classifier.validate_batch_size(len(source_ids))
         except BatchClassificationLimitError as e:
@@ -645,7 +731,8 @@ async def classify_sources_for_claim(
 
         # Classify stances
         try:
-            classifications = await stance_classifier.classify_sources_batch(
+            classifications = await _classify_with_budget(
+                user=current_user,
                 claim=claim,
                 claim_hash=claim_hash,
                 sources=classifier_sources,

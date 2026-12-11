@@ -22,6 +22,7 @@ from src.api.evidence.router import (
 from src.core.database import get_db_sync
 from src.core.dependencies import get_current_user
 from src.main import app
+from src.middleware.rate_limiting import ApiRateLimiter
 from src.models.document import Document, DocumentType, ProcessingStatus
 from src.models.evidence import StanceClassificationModel
 from tests.conftest import _patch_multi_tenancy_middleware, _test_auth_headers
@@ -96,6 +97,19 @@ def test_client():
     StanceClassificationModel.__table__.create(bind=engine, checkfirst=True)
     with pytest.MonkeyPatch.context() as monkeypatch:
         _patch_multi_tenancy_middleware(monkeypatch)
+
+        # These route-contract tests are not rate-limit tests. The shared app's
+        # middleware instance outlives individual tests, so its new 3/minute
+        # paid bucket would make later cases fail before reaching the route.
+        async def allow_route_contract(*_args, **_kwargs):
+            return True, {
+                "limit": 3,
+                "window": 60,
+                "current_requests": 1,
+                "reset_time": 0,
+            }
+
+        monkeypatch.setattr(ApiRateLimiter, "is_allowed", allow_route_contract)
         with TestClient(app, headers=_test_auth_headers()) as client:
             yield client
     StanceClassificationModel.__table__.drop(bind=engine, checkfirst=True)
@@ -106,6 +120,14 @@ def test_client():
 def mock_auth():
     """Mock authentication dependency (already set at app level)"""
     yield
+
+
+@pytest.fixture(autouse=True)
+def _admit_mocked_provider_work(monkeypatch: pytest.MonkeyPatch):
+    """Keep route-contract tests independent of a live Redis admission store."""
+    monkeypatch.setattr(
+        "src.api.evidence.router.admit_expensive_work", AsyncMock(return_value=True)
+    )
 
 
 @pytest.fixture
@@ -175,8 +197,8 @@ class TestEvidenceMeterEndpoint:
         self, mock_load, test_client, mock_auth
     ):
         """Oversized meter requests fail before touching the source loader."""
-        source_ids = [str(uuid4()) for _ in range(101)]
-        assert len(set(source_ids)) == 101
+        source_ids = [str(uuid4()) for _ in range(26)]
+        assert len(set(source_ids)) == 26
 
         response = test_client.get(
             "/api/v1/evidence/meter",
@@ -189,7 +211,7 @@ class TestEvidenceMeterEndpoint:
         assert response.status_code == 400
         assert (
             response_message(response)
-            == "Maximum 100 sources allowed per batch classification request"
+            == "Maximum 25 sources allowed for classification"
         )
         mock_load.assert_not_called()
 
@@ -1700,8 +1722,8 @@ class TestClassifyEndpoint:
         self, mock_load, test_client, mock_auth
     ):
         """Oversized classify requests fail before touching the source loader."""
-        source_ids = [str(uuid4()) for _ in range(101)]
-        assert len(set(source_ids)) == 101
+        source_ids = [str(uuid4()) for _ in range(26)]
+        assert len(set(source_ids)) == 26
 
         response = test_client.post(
             "/api/v1/evidence/classify",
@@ -1712,7 +1734,7 @@ class TestClassifyEndpoint:
         assert response.status_code == 400
         assert (
             response_message(response)
-            == "Maximum 100 sources allowed per batch classification request"
+            == "Maximum 25 sources allowed for classification"
         )
         mock_load.assert_not_called()
 

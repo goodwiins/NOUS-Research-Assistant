@@ -1,0 +1,239 @@
+"""Paid evidence classification must be admitted before provider fan-out."""
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
+
+import pytest
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.testclient import TestClient
+
+from src.api.evidence import router as evidence
+from src.middleware.rate_limiting import (
+    ApiRateLimiter,
+    ApiRateLimitMiddleware,
+    resolve_bucket,
+)
+
+pytestmark = pytest.mark.unit
+
+
+def _user() -> SimpleNamespace:
+    return SimpleNamespace(id=uuid4(), organization_id=uuid4())
+
+
+def _sources(count: int) -> list[dict]:
+    return [
+        {"source_id": uuid4(), "excerpt": "grounded evidence", "content_hash": "h"}
+        for _ in range(count)
+    ]
+
+
+def test_meter_and_classify_share_a_verified_user_bucket() -> None:
+    classify = resolve_bucket("/api/v1/evidence/classify", "POST")
+    meter = resolve_bucket("/api/v1/evidence/meter", "GET")
+    assert classify.name == meter.name == "evidence_paid"
+    assert (classify.requests, meter.requests) == (3, 3)
+    assert (classify.window, meter.window) == (60, 60)
+
+
+def test_user_bucket_blocks_fourth_call_across_both_paid_routes() -> None:
+    app = FastAPI()
+    admitted: list[str] = []
+
+    @app.post("/api/v1/evidence/classify")
+    async def classify(request: Request) -> dict[str, bool]:
+        admitted.append(request.state.user_id)
+        return {"ok": True}
+
+    @app.get("/api/v1/evidence/meter")
+    async def meter(request: Request) -> dict[str, bool]:
+        admitted.append(request.state.user_id)
+        return {"ok": True}
+
+    app.add_middleware(ApiRateLimitMiddleware, limiter=ApiRateLimiter(use_redis=False))
+
+    @app.middleware("http")
+    async def verified_user(request: Request, call_next):
+        request.state.user_id = request.headers["x-test-user"]
+        return await call_next(request)
+
+    client = TestClient(app)
+    first = {"x-test-user": "user-one"}
+    assert client.post("/api/v1/evidence/classify", headers=first).status_code == 200
+    assert client.get("/api/v1/evidence/meter", headers=first).status_code == 200
+    assert client.post("/api/v1/evidence/classify", headers=first).status_code == 200
+
+    denied = client.get("/api/v1/evidence/meter", headers=first)
+    assert denied.status_code == 429
+    assert denied.headers["Retry-After"]
+    assert admitted == ["user-one"] * 3
+
+    assert (
+        client.post(
+            "/api/v1/evidence/classify", headers={"x-test-user": "user-two"}
+        ).status_code
+        == 200
+    )
+    assert admitted[-1] == "user-two"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "source_ids",
+    [",".join(str(uuid4()) for _ in range(26)), "x" * 2049],
+)
+async def test_meter_rejects_raw_query_before_uuid_parsing_or_source_load(
+    monkeypatch: pytest.MonkeyPatch, source_ids: str
+) -> None:
+    parse_uuid = MagicMock(side_effect=AssertionError("UUID parsing should not run"))
+    loader = AsyncMock()
+    monkeypatch.setattr(evidence, "UUID", parse_uuid)
+    monkeypatch.setattr(evidence, "to_thread_finish_on_cancel", loader)
+
+    with pytest.raises(HTTPException) as rejected:
+        await evidence.get_evidence_meter(
+            claim="A grounded classification claim",
+            source_ids=source_ids,
+            query_id=None,
+            _rate_limit=True,
+            current_user=_user(),
+            db=MagicMock(),
+        )
+
+    assert rejected.value.status_code == 400
+    parse_uuid.assert_not_called()
+    loader.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_classify_rejects_exhausted_org_budget_before_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loaded = AsyncMock(return_value=(SimpleNamespace(), _sources(1)))
+    provider = AsyncMock()
+    admission = AsyncMock(return_value=False)
+    monkeypatch.setattr(evidence, "to_thread_finish_on_cancel", loaded)
+    monkeypatch.setattr(evidence, "admit_expensive_work", admission)
+    monkeypatch.setattr(evidence.stance_classifier, "classify_sources_batch", provider)
+    user = _user()
+
+    with pytest.raises(HTTPException) as denied:
+        await evidence.classify_sources_for_claim(
+            claim="A grounded classification claim",
+            source_ids=[uuid4()],
+            current_user=user,
+            db=MagicMock(),
+        )
+
+    assert denied.value.status_code == 429
+    admission.assert_awaited_once_with(
+        user_id=user.id, organization_id=user.organization_id
+    )
+    provider.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_meter_cache_miss_rejects_exhausted_org_budget_before_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loaded = SimpleNamespace(revisions=["revision"], withdrawn_source_ids=[])
+    provider = AsyncMock()
+    monkeypatch.setattr(
+        evidence,
+        "to_thread_finish_on_cancel",
+        AsyncMock(return_value=(loaded, _sources(1))),
+    )
+    monkeypatch.setattr(
+        evidence.cache_service, "get_evidence_meter", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(evidence, "admit_expensive_work", AsyncMock(return_value=False))
+    monkeypatch.setattr(evidence.stance_classifier, "classify_sources_batch", provider)
+
+    with pytest.raises(HTTPException) as denied:
+        await evidence.get_evidence_meter(
+            claim="A grounded classification claim",
+            source_ids=str(uuid4()),
+            query_id=None,
+            _rate_limit=True,
+            current_user=_user(),
+            db=MagicMock(),
+        )
+
+    assert denied.value.status_code == 429
+    provider.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_batch_size_and_claim_length_reject_before_source_load(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loader = AsyncMock()
+    monkeypatch.setattr(evidence, "to_thread_finish_on_cancel", loader)
+    for claim, count in (("A grounded classification claim", 26), ("x" * 1001, 1)):
+        with pytest.raises(HTTPException) as rejected:
+            await evidence.classify_sources_for_claim(
+                claim=claim,
+                source_ids=[uuid4() for _ in range(count)],
+                current_user=_user(),
+                db=MagicMock(),
+            )
+        assert rejected.value.status_code == 400
+    loader.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_source_count_reserves_five_shared_units_atomically(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    admission = AsyncMock(return_value=True)
+    single_unit = AsyncMock(return_value=True)
+    monkeypatch.setattr(evidence, "admit_expensive_work_units", admission)
+    monkeypatch.setattr(evidence, "admit_expensive_work", single_unit)
+    user = _user()
+
+    await evidence._admit_paid_classification(user, source_count=25)
+
+    admission.assert_awaited_once_with(
+        user_id=user.id, organization_id=user.organization_id, units=5
+    )
+    single_unit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_full_worker_capacity_rejects_without_debit_or_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Mutation-verified guard: api/evidence/router.py:165. Replacing the
+    # acquire condition with `if False:` failed with "saturated worker admitted
+    # and charged paid classification"; restoring it passed with:
+    # pytest -q tests/unit/api/test_evidence_classification_budget.py::test_full_worker_capacity_rejects_without_debit_or_provider
+    slots = SimpleNamespace(acquire=MagicMock(return_value=False), release=MagicMock())
+    admission = AsyncMock(return_value=True)
+    weighted = AsyncMock(return_value=True)
+    provider = AsyncMock()
+    monkeypatch.setattr(evidence, "_paid_batch_slots", slots)
+    monkeypatch.setattr(evidence, "admit_expensive_work", admission)
+    monkeypatch.setattr(evidence, "admit_expensive_work_units", weighted)
+    monkeypatch.setattr(evidence.stance_classifier, "classify_sources_batch", provider)
+
+    try:
+        await evidence._classify_with_budget(
+            user=_user(),
+            claim="A grounded classification claim",
+            claim_hash="hash",
+            sources=_sources(1),
+        )
+    except HTTPException as denied:
+        assert denied.status_code == 429
+    else:
+        pytest.fail("saturated worker admitted and charged paid classification")
+
+    admission.assert_not_awaited()
+    weighted.assert_not_awaited()
+    provider.assert_not_awaited()
+    slots.release.assert_not_called()
+
+
+def test_default_batch_concurrency_is_four() -> None:
+    assert evidence.stance_classifier.max_concurrent_classifications == 4
