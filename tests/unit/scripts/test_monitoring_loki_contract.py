@@ -50,3 +50,13 @@ def test_setup_does_not_advertise_or_preflight_loki_host_port() -> None:
     assert 'echo "  Grafana:' in setup
     env_example = (MONITORING_DIR / ".env.example").read_text(encoding="utf-8")
     assert "LOKI_PORT=" not in env_example
+
+
+def test_legacy_websocket_compose_does_not_publish_loki() -> None:
+    compose = _load_yaml(
+        REPO_ROOT / "config/docker-compose/docker-compose.websocket.yml"
+    )
+    loki = compose["services"]["loki"]
+
+    assert "ports" not in loki
+    assert "multimodal-rag-network" in loki["networks"]

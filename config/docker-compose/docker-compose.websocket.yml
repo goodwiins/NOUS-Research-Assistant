@@ -340,8 +340,6 @@ services:
   # Log Aggregation
   loki:
     image: grafana/loki:latest
-    ports:
-      - "3100:3100"
     volumes:
       - ./monitoring/loki.yml:/etc/loki/local-config.yaml:ro
       - loki_data:/loki
