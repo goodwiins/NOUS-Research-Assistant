@@ -16,6 +16,7 @@ import stat
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -27,7 +28,7 @@ BASH = "/bin/bash"
 IMAGE = "nous-home/backend"
 OLD_SHA = "a" * 40
 
-STUB_COMMON = r'''
+STUB_COMMON = r"""
 import json, os, sys
 IMAGE = "nous-home/backend"
 def load():
@@ -39,7 +40,7 @@ def save(state):
 def record(name, argv):
     with open(os.environ["STUB_CALLS"], "a") as fh:
         fh.write(name + " " + " ".join(argv) + "\n")
-'''
+"""
 
 DOCKER_STUB = r'''
 import subprocess
@@ -159,7 +160,7 @@ def main(argv):
 sys.exit(main(sys.argv[1:]))
 '''
 
-CURL_STUB = r'''
+CURL_STUB = r"""
 argv = sys.argv[1:]
 record("curl", argv)
 state = load()
@@ -170,9 +171,9 @@ if state.get("old_container_no_sha"):
     print(json.dumps({"status": "healthy"}))
     sys.exit(0)
 print(json.dumps({"status": "healthy", "git_sha": state["live"]}))
-'''
+"""
 
-GH_STUB = r'''
+GH_STUB = r"""
 argv = sys.argv[1:]
 record("gh", argv)
 state = load()
@@ -186,9 +187,9 @@ elif argv[:1] == ["api"]:
     fields["sha"] = sha
     state["statuses"].append(fields)
     save(state)
-'''
+"""
 
-LAUNCHCTL_STUB = r'''
+LAUNCHCTL_STUB = r"""
 # print_after_bootout: how many `print` calls still find the job after a
 # bootout. bootstrap_failures: how many bootstraps fail before one works.
 argv = sys.argv[1:]
@@ -206,7 +207,7 @@ elif argv[:1] == ["bootstrap"] and state.get("bootstrap_failures", 0) > 0:
     sys.stderr.write("Bootstrap failed: 5: Input/output error\n")
     sys.exit(5)
 save(state)
-'''
+"""
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -317,15 +318,18 @@ class Rig:
     def _save(self, state: dict) -> None:
         self.state_file.write_text(json.dumps(state))
 
-    def state(self) -> dict:
-        return json.loads(self.state_file.read_text())
+    def state(self) -> dict[str, Any]:
+        data: dict[str, Any] = json.loads(self.state_file.read_text())
+        return data
 
     def update(self, **changes: object) -> None:
         state = self.state()
         state.update(changes)
         self._save(state)
 
-    def run(self, script: str, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
+    def run(
+        self, script: str, *args: str, **env: str
+    ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [BASH, str(DEPLOYER / script), *args],
             env={**self.env, **env},
@@ -380,7 +384,9 @@ def test_deploy_switches_only_the_app_services(rig: Rig) -> None:
     assert state["images"][f"{IMAGE}:{rig.c2}"] == rig.c2
     ups = _ups(rig)
     assert len(ups) == 1
-    assert ups[0].endswith("up -d --no-build --no-deps backend celery-worker celery-beat")
+    assert ups[0].endswith(
+        "up -d --no-build --no-deps backend celery-worker celery-beat"
+    )
     assert rig.read_state("deployed_sha") == rig.c2
     assert rig.read_state("previous_sha") == OLD_SHA
     assert [s["state"] for s in state["statuses"]] == ["pending", "success"]
@@ -605,9 +611,7 @@ STALE = "b" * 40
         {"running": False, "current": ["rev1"], "fail_migrate": True},
     ],
 )
-def test_pre_switch_failure_leaves_previous_and_local(
-    rig: Rig, changes: dict
-) -> None:
+def test_pre_switch_failure_leaves_previous_and_local(rig: Rig, changes: dict) -> None:
     images = rig.state()["images"]
     images[f"{IMAGE}:previous"] = STALE
     rig.update(images=images, **changes)
@@ -740,7 +744,9 @@ def test_env_file_secrets_never_leak(rig: Rig, flag: str) -> None:
     )
     result = rig.run("deploy.sh", rig.c2)
     assert result.returncode == (0 if flag == "true" else 1)
-    seen = result.stdout + result.stderr + rig.log() + json.dumps(rig.state()["statuses"])
+    seen = (
+        result.stdout + result.stderr + rig.log() + json.dumps(rig.state()["statuses"])
+    )
     assert secret not in seen
 
 
@@ -838,7 +844,9 @@ def test_install_no_load_copies_scripts_and_writes_the_agent(rig: Rig) -> None:
 def test_install_loads_the_agent(rig: Rig) -> None:
     assert rig.run("install.sh").returncode == 0
     calls = rig.calls()
-    bootout = next(i for i, c in enumerate(calls) if c.startswith("launchctl bootout gui/"))
+    bootout = next(
+        i for i, c in enumerate(calls) if c.startswith("launchctl bootout gui/")
+    )
     bootstrap = next(
         i for i, c in enumerate(calls) if c.startswith("launchctl bootstrap gui/")
     )
@@ -888,7 +896,11 @@ def test_poll_and_install_never_print_env_file_contents(rig: Rig) -> None:
     )
     rig.update(green=rig.c2)
     seen = ""
-    for script, args in (("poll.sh", ()), ("install.sh", ("--no-load",)), ("install.sh", ())):
+    for script, args in (
+        ("poll.sh", ()),
+        ("install.sh", ("--no-load",)),
+        ("install.sh", ()),
+    ):
         result = rig.run(script, *args)
         assert result.returncode == 0, result.stderr
         seen += result.stdout + result.stderr
@@ -903,7 +915,10 @@ def test_poll_skips_a_candidate_that_diverged_from_develop(rig: Rig) -> None:
     rig.update(green=side)
     assert rig.run("poll.sh").returncode == 0
     assert not any(c.startswith("docker") and " build " in c for c in rig.calls())
-    assert f"skipping {side[:12]}: not a descendant of the deployed {rig.c2[:12]}" in rig.log()
+    assert (
+        f"skipping {side[:12]}: not a descendant of the deployed {rig.c2[:12]}"
+        in rig.log()
+    )
     assert rig.read_state(f"failures/{side}") == "2"
 
 
@@ -983,7 +998,11 @@ def test_redeploying_the_running_commit_keeps_the_rollback_target(rig: Rig) -> N
 
 def _interrupted_switch(rig: Rig, previous: bool, previous_sha: bool) -> None:
     """A deploy of c2 was killed after `compose up`: c2 runs, c1 is recorded."""
-    images = {f"{IMAGE}:local": rig.c2, f"{IMAGE}:{rig.c2}": rig.c2, f"{IMAGE}:{rig.c1}": rig.c1}
+    images = {
+        f"{IMAGE}:local": rig.c2,
+        f"{IMAGE}:{rig.c2}": rig.c2,
+        f"{IMAGE}:{rig.c1}": rig.c1,
+    }
     if previous:
         images[f"{IMAGE}:previous"] = OLD_SHA
     rig.update(images=images, live=rig.c2)
