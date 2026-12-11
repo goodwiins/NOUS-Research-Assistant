@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import cast
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -25,14 +26,17 @@ pytestmark = pytest.mark.unit
 
 def _settings_redis_url(raw: str) -> str:
     """Isolate the Redis policy check from the runner's database settings."""
-    return Settings.model_validate(
-        {
-            "ENVIRONMENT": "test",
-            "DATABASE_URL": "postgresql://test:test@localhost:5432/test",
-            "SUPABASE_DB_URL": "",
-            "REDIS_URL": raw,
-        }
-    ).REDIS_URL
+    return cast(
+        str,
+        Settings.model_validate(
+            {
+                "ENVIRONMENT": "test",
+                "DATABASE_URL": "postgresql://test:test@localhost:5432/test",
+                "SUPABASE_DB_URL": "",
+                "REDIS_URL": raw,
+            }
+        ).REDIS_URL,
+    )
 
 
 def test_settings_and_caller_urls_remove_insecure_overrides() -> None:
