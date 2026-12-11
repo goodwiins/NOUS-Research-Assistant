@@ -98,8 +98,12 @@ Verdicts:
   **Reconciliation contract:** the Query side is read-only (queries only,
   no Query mutations); every writer invalidates the Query keys — store
   mutations (`addDocument`/`removeDocument`/note CRUD) via
-  `src/lib/query-client.ts`'s registered client, agent tools via
-  `useChatStreaming` (/chat) and `agentChatStore` (global widget). The
+  `src/lib/query-client.ts`'s registered client, the project page's
+  upload-wizard linking (`handleUploadComplete` in
+  `app/(dashboard)/projects/[id]/page.tsx`, invalidates
+  `['project', id, 'documents']` once when at least one link succeeds) via
+  the same client, agent tools via `useChatStreaming` (/chat) and
+  `agentChatStore` (global widget). The
   store side refetches through its own actions (page effects +
   `projectDataVersion`). `currentProject`/`projects`/`bibliography` have no
   Query duplicate. New consumers of project documents/notes/drafts should
@@ -140,7 +144,11 @@ necessary, extend the contract here first.
 - **Blocking**: `pnpm --dir frontend lint:changed` (ESLint JSON +
   `scripts/ci/check_frontend_quality.mjs` against
   `frontend/quality-baseline.json` — no new errors in changed files, no
-  growth of the global error/warning totals) and
+  growth of the global error/warning totals, and no growth of the global
+  `@typescript-eslint/no-explicit-any`, `as unknown as` and
+  `eslint-disable` counts capped in its `rules` object; casts count only in
+  code, and `eslint-disable` or inline `/* eslint <rule>: ... */` config
+  comments count, never strings) and
   `pnpm --dir frontend quality:exclusions`
   (`scripts/ci/check_tsconfig_exclusions.py` — no new `tsconfig.json`
   production exclusion without an explicit, reviewed baseline update).
@@ -200,8 +208,10 @@ defaults are exempt. Endpoint and caller regression tests live in
   module evaluates, so the chunk downloads alongside the route's JavaScript.
 - Without features an `m.*` element keeps the `initial` style it mounted
   with, such as `opacity: 0`. `createFeatureLoader` retries a failed import
-  twice (after 250 ms and 1 s). If every attempt fails, it logs the error and
-  resolves with `staticFeatures` (`src/lib/motion-fallback.ts`). That renderer
+  twice (after 250 ms and 1 s). If every attempt fails, or none has succeeded
+  5 s after the load started (a request that stalls without failing), it logs
+  it and resolves with `staticFeatures` (`src/lib/motion-fallback.ts`). A
+  chunk that arrives after that deadline is not used. That renderer
   writes each element's `animate` target to the DOM in place, on mount and on
   every update, so content shows and follows its props without animating.
   Nothing remounts, and client state survives. Gestures do nothing, exits
@@ -236,6 +246,11 @@ defaults are exempt. Endpoint and caller regression tests live in
   `pnpm --dir frontend lint`, `pnpm --dir frontend type-check`,
   `pnpm --dir frontend test` are the exact commands CI's
   `lint-frontend`/`frontend-tests` jobs run.
+- The root `vercel.json` is the only Vercel config. The Vercel project Root
+  Directory is the repo root (confirmed by the owner on 2026-12-01), so the
+  deploy installs with `pnpm install --frozen-lockfile` from there; there is
+  no `vercel.json` under `frontend/`. Enforced by
+  `frontend/src/test/architecture/__tests__/vercelInstall.test.ts`.
 
 ## Commands
 

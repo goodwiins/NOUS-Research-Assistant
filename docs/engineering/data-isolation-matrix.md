@@ -122,9 +122,11 @@ once it has); **not covered** = no automated check yet.
 
 ### Search on PostgreSQL (`test_search_isolation_postgres.py`)
 
-Document search, its suggestions, reindex and the search analytics log are
-organization-scoped. Thread and message search follow workspace membership
-(owner, member or `is_public`), so A and C both see `b-pub` by design. Each
+Document search, its suggestions and reindex are organization-scoped. Search
+analytics counts are organization-scoped; raw query text additionally requires
+the analyst, content-manager or admin role, or an allowlisted platform operator.
+Thread and message search follow workspace membership (owner, member or
+`is_public`), so A and C both see `b-pub` by design. Each
 leak check looks for the canary, its 8-hex tag (which survives suggestion
 normalization and `ts_headline` highlighting) and the row id. Only external
 services are stubbed, never an access predicate: the Neo4j entity search
@@ -139,7 +141,7 @@ records the scope it was given; Cohere reranking is off.
 | S2c | A | `POST /api/v1/search/` `knowledge_graph` | Neo4j scope is A's organization and A's document ids | pending CI |
 | S2d | A; C after `b-doc` is soft-deleted | hybrid routes of S2a, with the graph stub returning an entity whose source is `b-doc` (a stale organization stamp) | a graph hit only corroborates a document the full-text arm returned: `b-doc` and the entity name never reach a result, total or suggestion | pending CI |
 | S2e | A; C | `GET /api/v1/search/suggestions` (incl. B's exact title) | A: no org-b title; C: gets it (positive control) | pending CI |
-| S2f | A; C | `GET /api/v1/search/analytics` after B searches | A: no B query, `total_searches == 0`; C: sees it | pending CI |
+| S2f | A; C (member, then analyst) | `GET /api/v1/search/analytics` after B searches | A: no B query, `total_searches == 0`; C as member: count 1 with no raw query; C as analyst: B's query and count 1 | pending CI (GOO-970) |
 | S2g | A → org-b documents; C → `b-doc` | `POST /api/v1/search/documents/{id}/reindex` | A: 404, no title; C: 200 with the title (positive control) | pending CI |
 | S2h | C → `b-doc` after soft delete | S2a routes, suggestions, reindex | absent / 404; `total_results == 2` | pending CI |
 | S2i | A (other org), C (same org, nonmember) → workspace `b` | `POST`/`GET /api/v2/search/threads` and `/messages`, `GET /combined`; one-result pages; filters `workspace_id`, `conversation_id`, `thread_id`, author `user_id` | no `b` title, snippet or id; totals count only own rows + `b-pub` | pending CI |
@@ -184,6 +186,7 @@ document of the caller's own organization.
 | PD2 | B, C → `b-doc` after soft delete | same route on `b-project` | 404, no link row | pass (GOO-410) |
 | PD3 | B → `b-project` holding `b-doc` and A's org-a `a-doc` (linked by A as an editor of `b`) | `GET /api/v1/projects/{id}/bibliography`, citation rows | `b-cit` only, `citation_count == 1`, no `a-cit`/`a-doc` text; A gets 404 | pass (GOO-410) |
 | PD4 | B → same project with `b-cit` soft-deleted, then with `b-doc` soft-deleted | same route, document-metadata fallback | `b-doc` metadata only, then nothing; never `a-doc` | pass (GOO-410) |
+| PD5 | A (cross-org editor) and B (owner) → `b-project` holding each org's document plus a soft-deleted document | nested and flat v2 collection detail GET/add/remove, collection list, create, and update responses | Each sees only their own live document and `document_count == 1`; no foreign or deleted title/id or hidden-link count | pending CI (GOO-792) |
 
 ### Chat and exports (`test_chat_isolation.py`)
 
@@ -191,15 +194,20 @@ Read surfaces checked per row: `GET /api/v2/workspaces/{ws}` (+ `/conversations`
 `/threads`, nested conversation, nested thread messages),
 `/api/v2/conversations/{id}` (+ `/threads`), `/api/v2/threads/{id}`
 (+ `/messages`, `/messages/{id}`, `/context`), `/api/v2/messages/{id}`, the
-workspace list, and the owner-only `GET /api/v1/agent/threads/{id}/messages`.
+workspace list, and `GET /api/v1/agent/threads/{id}/messages` (agent history).
+All of them are membership-scoped: owner, member, or any reader of a public
+workspace. On agent history, owner and members get the trusted tool-trace
+projection (redacted `args`, `result`, `error`); a reader whose only grant is
+a public workspace gets the activity-only projection (no `args`, `result` or
+`error` values; the response serializes those fields as null).
 
 | Row | Caller → target | Expected | Status |
 | --- | --- | --- | --- |
 | W1 | B → own workspace `b` | 200 with content | pass |
 | W2 | A (other org) → `b` | 404, no canary | pass |
 | W3 | C (same org, nonmember) → `b` | 404, no canary | pass |
-| W4 | C invited as member → `b` | 200 with content (agent history stays owner-only) | pass |
-| W5 | A → public workspace `b-pub` | 200 with content | pass |
+| W4 | C invited as member → `b` | 200 with content, including agent history with the trusted tool-trace projection | pass |
+| W5 | A → public workspace `b-pub` | 200 with content, including agent history with the activity-only tool-trace projection | pass |
 | W6 | C member, after soft-deleting workspace / conversation / thread | 404 on thread, message, context | pass |
 | W7 | A, member then removed by B via `DELETE .../members/{id}` | all reads denied, including a B-only message added after removal | pass |
 | X1 | A (other org) → B's thread | single, stream and batch export in markdown/json/html: 404 or absent from the ZIP | pass |

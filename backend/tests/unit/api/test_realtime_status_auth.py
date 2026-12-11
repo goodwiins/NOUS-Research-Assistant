@@ -51,5 +51,8 @@ def test_websocket_v2_channels_requires_auth() -> None:
 
 def test_websocket_v2_health_requires_auth() -> None:
     from src.api.realtime.websocket_v2 import websocket_health_check
+    from src.core.dependencies import require_platform_operator
 
-    assert _has_current_user_dependency(websocket_health_check)
+    param = inspect.signature(websocket_health_check).parameters["current_user"]
+    assert param.default.dependency is require_platform_operator
+    assert _has_current_user_dependency(require_platform_operator)

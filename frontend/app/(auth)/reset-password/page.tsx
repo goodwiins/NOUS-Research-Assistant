@@ -13,11 +13,18 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import React, { useEffect, useRef, useState } from 'react';
+import React, {
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 
 // Last-resort guard only: the recovery session is resolved from getSession()
 // below, so this fires only if that promise never settles at all.
 const SESSION_TIMEOUT_MS = 20000;
+
+const subscribeNothing = (): (() => void) => () => undefined;
 
 export default function ResetPasswordPage() {
   const router = useRouter();
@@ -27,16 +34,18 @@ export default function ResetPasswordPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [success, setSuccess] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
-  const [mounted, setMounted] = useState(false);
+  // False during SSR and hydration, true on the client afterwards, so the
+  // SSR skeleton is replaced without a mount-flag effect.
+  const mounted = useSyncExternalStore(
+    subscribeNothing,
+    () => true,
+    () => false
+  );
   const [sessionReady, setSessionReady] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
   const sessionDetected = useRef(false);
 
   useEffect(() => {
-    // Hydration guard: flip once after mount so the SSR skeleton is replaced.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setMounted(true);
-
     const supabase = createClient();
     let cancelled = false;
 

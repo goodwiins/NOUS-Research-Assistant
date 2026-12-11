@@ -101,13 +101,35 @@ create_env_file() {
     local env_file="$MONITORING_DIR/.env"
 
     if [[ -f "$env_file" ]]; then
+        # An older setup wrote a public default; do not start Grafana with it.
+        if ! grep -Eq '^GRAFANA_ADMIN_PASSWORD=.+$' "$env_file" || \
+            grep -Eiq '^GRAFANA_ADMIN_PASSWORD=(admin|admin123|password|CHANGE_ME_IMMEDIATELY)?$' "$env_file"; then
+            print_error "Set a private Grafana admin password in the existing .env before starting."
+            return 1
+        fi
         print_warning ".env file already exists. Skipping creation."
         return
     fi
 
-    print_status "Creating .env file with default configuration..."
+    if ! command -v openssl &> /dev/null; then
+        print_error "OpenSSL is required to generate monitoring credentials."
+        return 1
+    fi
 
-    cat > "$env_file" << 'EOF'
+    # --verbose enables xtrace in main(); disable it before any secret is made
+    # or written, and restore it only after the variables have been cleared.
+    local restore_xtrace=false
+    if [[ $- == *x* ]]; then
+        restore_xtrace=true
+        set +x
+    fi
+    local admin_password grafana_secret_key
+    admin_password="$(openssl rand -hex 32)" || return 1
+    grafana_secret_key="$(openssl rand -hex 32)" || return 1
+
+    print_status "Creating .env file with private Grafana credentials..."
+
+    if ! (umask 077; cat > "$env_file" << EOF
 # Environment Configuration
 ENVIRONMENT=development
 SERVICE_NAME=knowledge-graph-analytics
@@ -115,7 +137,9 @@ VERSION=1.0.0
 TZ=UTC
 
 # Grafana Configuration
-GRAFANA_ADMIN_PASSWORD=admin123
+GRAFANA_ADMIN_USER=admin
+GRAFANA_ADMIN_PASSWORD=$admin_password
+GRAFANA_SECRET_KEY=$grafana_secret_key
 GRAFANA_SMTP_ENABLED=false
 
 # Prometheus Configuration
@@ -147,6 +171,14 @@ OTEL_SERVICE_NAME=knowledge-graph-analytics
 OTEL_SERVICE_VERSION=1.0.0
 OTEL_DEPLOYMENT_ENVIRONMENT=development
 EOF
+    ); then
+        rm -f "$env_file"
+        return 1
+    fi
+    unset admin_password grafana_secret_key
+    if [[ $restore_xtrace == true ]]; then
+        set -x
+    fi
 
     print_success "Created .env file. Please review and update with your configuration."
 }
@@ -262,7 +294,7 @@ display_access_info() {
     print_success "Monitoring stack is now running!"
     echo
     echo "Access URLs:"
-    echo "  Grafana:       http://localhost:3001 (admin/admin123)"
+    echo "  Grafana:       http://localhost:3001 (credentials in monitoring/.env)"
     echo "  Prometheus:    http://localhost:9090"
     echo "  Jaeger:        http://localhost:16686"
     echo "  Loki:          http://localhost:3100"

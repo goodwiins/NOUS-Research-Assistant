@@ -269,6 +269,59 @@ describe('createFeatureLoader', () => {
     expect(error).not.toHaveBeenCalled();
   });
 
+  it('resolves with the fallback at the deadline and ignores a late chunk', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.useFakeTimers();
+    try {
+      // The chunk request stalls: it settles only after the deadline.
+      const load = vi
+        .fn<() => Promise<FeatureBundle>>()
+        .mockImplementation(
+          () =>
+            new Promise((resolve) => setTimeout(() => resolve(domAnimation), 9000))
+        );
+      const loader = createFeatureLoader(load, { deadlineMs: 5000 });
+      let features: FeatureBundle | undefined;
+      void loader().then((result) => {
+        features = result;
+      });
+
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(features).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(features).toBe(staticFeatures);
+      expect(error).toHaveBeenCalledWith(
+        expect.stringContaining('did not load within 5000 ms')
+      );
+
+      await vi.advanceTimersByTimeAsync(4000);
+      await expect(loader()).resolves.toBe(staticFeatures);
+      expect(load).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows content in place when the chunk request never settles', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const loader = createFeatureLoader(() => new Promise(() => {}), {
+      deadlineMs: 10,
+    });
+    render(
+      <LazyMotion features={loader} strict>
+        <m.p initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
+          Stalled
+        </m.p>
+      </LazyMotion>
+    );
+    const text = screen.getByText('Stalled');
+    expect(text.style.opacity).toBe('0');
+
+    await settled(loader);
+    expect(screen.getByText('Stalled')).toBe(text);
+    expect(text.style.opacity).toBe('1');
+  });
+
   describe('when the feature chunk never loads', () => {
     let mounts = 0;
 

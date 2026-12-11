@@ -32452,9 +32452,16 @@
             "title": "Organization Id"
           },
           "owner_id": {
-            "format": "uuid",
-            "title": "Owner Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id"
           },
           "updated_at": {
             "format": "date-time",
@@ -32673,9 +32680,16 @@
             "title": "Organization Id"
           },
           "owner_id": {
-            "format": "uuid",
-            "title": "Owner Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id"
           },
           "updated_at": {
             "format": "date-time",
@@ -35172,7 +35186,7 @@
     },
     "/api/v1/agent/threads/{thread_id}/messages": {
       "get": {
-        "description": "Get messages for a specific agent thread, verifying user ownership.\n\nWith no query params this returns the full history (ascending) — unchanged.\nPass ``limit`` to fetch the most recent N (and ``before`` to page older),\nwith ``has_more`` signalling whether older messages remain.",
+        "description": "Get messages for an agent thread the caller can read through the\nworkspace access funnel (owner, member, or public workspace).\n\nWith no query params this returns the full history (ascending) — unchanged.\nPass ``limit`` to fetch the most recent N (and ``before`` to page older),\nwith ``has_more`` signalling whether older messages remain.",
         "operationId": "get_thread_messages_api_v1_agent_threads__thread_id__messages_get",
         "parameters": [
           {
@@ -35253,6 +35267,46 @@
           }
         ],
         "summary": "Get Thread Messages",
+        "tags": [
+          "agent"
+        ]
+      }
+    },
+    "/api/v1/agent/trigger-admission": {
+      "post": {
+        "description": "Validate the agent request and reserve one external enqueue slot.",
+        "operationId": "admit_trigger_agent_run_api_v1_agent_trigger_admission_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentExecuteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Admit Trigger Agent Run",
         "tags": [
           "agent"
         ]
@@ -36316,7 +36370,7 @@
     },
     "/api/v1/analytics/performance/search-performance": {
       "get": {
-        "description": "Get search performance metrics",
+        "description": "Get search aggregates; include raw top queries only for analytics roles.",
         "operationId": "get_search_performance_metrics_api_v1_analytics_performance_search_performance_get",
         "parameters": [
           {
@@ -36453,6 +36507,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "403": {
+            "description": "Analytics role required for top query widgets"
           },
           "422": {
             "content": {
@@ -42068,24 +42125,6 @@
             }
           },
           {
-            "description": "Deprecated: send the X-CLI-Poll-Token header instead.",
-            "in": "query",
-            "name": "poll_token",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Deprecated: send the X-CLI-Poll-Token header instead.",
-              "title": "Poll Token"
-            }
-          },
-          {
             "in": "header",
             "name": "X-CLI-Poll-Token",
             "required": false,
@@ -43411,6 +43450,9 @@
             },
             "description": "Successful Response"
           },
+          "413": {
+            "description": "Document exceeds integrity analysis input limit"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -43423,6 +43465,9 @@
           },
           "429": {
             "description": "Rate limit exceeded"
+          },
+          "503": {
+            "description": "Integrity analysis is at capacity or timed out"
           }
         },
         "security": [
@@ -65238,7 +65283,7 @@
     },
     "/api/v2/realtime/system/metrics": {
       "get": {
-        "description": "Get real-time system-wide processing metrics\n\nReturns comprehensive system status including WebSocket connections,\nprocessing statistics, and performance metrics.",
+        "description": "Get real-time processing metrics for the current organization.\n\nReturns comprehensive system status including WebSocket connections,\nprocessing statistics, and performance metrics.",
         "operationId": "get_realtime_system_metrics_api_v2_realtime_system_metrics_get",
         "responses": {
           "200": {

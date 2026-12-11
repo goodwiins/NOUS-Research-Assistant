@@ -129,13 +129,14 @@ export const backendClient = {
     body: unknown,
     schema?: z.ZodType<T>,
     extraHeaders?: Record<string, string>,
-    options: { idempotent?: boolean } = {},
+    options: { idempotent?: boolean; timeoutMs?: number } = {},
   ) {
     return request<T>("POST", path, {
       body,
       schema,
       headers: { ...authHeaders(), ...extraHeaders },
       idempotent: options.idempotent ?? false,
+      timeoutMs: options.timeoutMs,
     });
   },
 

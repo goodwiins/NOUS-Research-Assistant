@@ -75,6 +75,28 @@ The legacy dev/staging overlays retain their API init path; the retired
 production overlay still opts out of automatic migration. Their rendering
 remains covered without declaring them active.
 
+### wait-for-postgres init container
+
+Every backend pod starts with the `wait-for-postgres` init container, which
+polls `pg_isready` until the database answers. Two values configure it:
+
+- `backend.postgresWait.image`: a full image reference that must end in
+  `@sha256:<64 lowercase hex>`. Rendering fails on a tag-only reference. To bump
+  it, resolve the multi-arch index digest with
+  `docker buildx imagetools inspect postgres:15-alpine` and replace the digest
+  in `values.yaml`.
+- `backend.postgresWait.timeoutSeconds` (default `300`, a positive integer, or
+  rendering fails): once this deadline passes without a ready database, the
+  container prints the host, port and timeout and exits non-zero. The pod then
+  shows `Init:Error` or `Init:CrashLoopBackOff` instead of hanging in
+  `Init:0/N`, and Kubernetes retries it with backoff.
+
+The container receives only `POSTGRES_HOST` (required) and `POSTGRES_PORT`
+(optional, default `5432`), each through a `secretKeyRef` to
+`backend.postgresSecretName` (default `database-credentials`). No other database
+secret value reaches it. `pg_isready` uses the fixed, non-secret role name
+`wait-for-postgres`, because the pod's UID has no passwd entry.
+
 Read-only rollout and environment checks (Helm 3.13.0, Python 3 + PyYAML):
 
 ```sh
@@ -102,17 +124,24 @@ broker:
   and the DB engine. Measured locally, one probe process took about 13 s and
   about 750 MB of resident memory.
 - Readiness (`celeryWorker.readinessProbe.*`, default 30 s ping timeout, 45 s
-  probe timeout, every 60 s, 3 failures) uses `-b "$REDIS_URL"` and imports no
-  application code: about 0.7 s and 70 MB for the same ping. It gates rollout
-  availability and the worker PDB. `REDIS_URL` is the variable the worker
+  probe timeout, every 60 s, 3 failures) uses the lightweight
+  `src.core.redis_tls` wrapper and imports no
+  application code: about 0.7 s and 70 MB for the same ping. The command runs
+  under `timeout 40`, so a hung ping ends after 40 s, before the 45 s probe
+  timeout. It gates rollout availability. `REDIS_URL` is the variable the worker
   itself reads its broker from (`backend.env`, or an `envFrom` secret on AWS).
-  For a `rediss://` URL Kombu applies the same no-verify TLS that `celery_app`
-  sets.
+  For a `rediss://` URL the wrapper forces certificate and hostname
+  verification, matching `celery_app`. The system CA store is used by default;
+  a managed service's private CA can be supplied through the URL's
+  `ssl_ca_certs` query option (URL-encoded path).
 
 Both probes go through the broker. During a broker outage every worker pod
-turns not ready at once (after 3 failed probes), Argo CD shows the app as
-Degraded, and the worker PDB blocks voluntary disruptions such as node drains
-until the broker is back.
+turns not ready at once (after 3 failed probes). Argo CD then shows the worker
+Deployment as `Progressing`, not `Healthy`; it shows `Degraded` only once the
+rollout's progress deadline passes. The worker PDB sets
+`unhealthyPodEvictionPolicy: AlwaysAllow`, so not-ready workers can still be
+evicted and node drains do not wait for the broker. The backend PDB keeps the
+default policy.
 
 Beat runs with `--schedule=/app/celerybeat-schedule`, the same path as Celery's
 implicit default. Its liveness probe fails when no `celerybeat-schedule*` file in

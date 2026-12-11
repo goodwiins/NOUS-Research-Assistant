@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
+import { useState, useMemo, useCallback, useEffect } from 'react';
 import {
   m,
   AnimatePresence,
@@ -322,28 +322,29 @@ export function EnhancedNewChatDialog({
   );
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const controls = useAnimation();
-  const autoSelectedRef = useRef(false);
+  const [autoSelected, setAutoSelected] = useState(false);
+  const [wasOpen, setWasOpen] = useState(open);
 
-  // Reset state when dialog opens/closes
-  useEffect(() => {
-    if (open) {
-      controls.start('visible');
-      // Auto-select first recently used assistant only once per open cycle.
-      // Using a ref instead of selectedAssistant in the dep array avoids a
-      // re-render loop (selectedAssistant set inside the effect ↔ dep change).
-      if (recentlyUsed.length > 0 && !autoSelectedRef.current) {
-        autoSelectedRef.current = true;
-        setSelectedAssistant(recentlyUsed[0].id);
-      }
-    } else {
-      controls.start('exit');
-      autoSelectedRef.current = false;
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+  // Reset state when the dialog closes, during render rather than in an
+  // effect, so a reopened dialog never shows the old selection.
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (!open) {
+      setAutoSelected(false);
       setSelectedAssistant(null);
       setSearchQuery('');
       setSelectedCategory(null);
     }
-  }, [open, controls, recentlyUsed]);
+  }
+  // Auto-select the first recently used assistant only once per open cycle.
+  if (open && !autoSelected && recentlyUsed.length > 0) {
+    setAutoSelected(true);
+    setSelectedAssistant(recentlyUsed[0].id);
+  }
+
+  useEffect(() => {
+    controls.start(open ? 'visible' : 'exit');
+  }, [open, controls]);
 
   const filteredAssistants = useMemo(() => {
     let filtered = assistants;

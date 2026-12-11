@@ -201,13 +201,13 @@ export default function SearchPage() {
 
   // Run an initial query passed via ?q= (e.g. from the dashboard quick search).
   // Read from window to avoid a useSearchParams Suspense boundary on this page.
+  // The search starts from a timer, not the effect body, so a StrictMode
+  // remount cancels the first run instead of sending the query twice.
   useEffect(() => {
     const q = new URLSearchParams(window.location.search).get('q');
-    if (q && q.trim()) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setInput(q);
-      void runSearch(q);
-    }
+    if (!q?.trim()) return;
+    const timer = setTimeout(() => void runSearch(q), 0);
+    return () => clearTimeout(timer);
     // Mount-only: consume the param once.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

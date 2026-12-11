@@ -652,6 +652,20 @@ def _is_es256_token(token: str) -> bool:
         return False
 
 
+def cli_token_exceeds_max_age(token_data: TokenData) -> bool:
+    """Apply the current CLI lifetime to both route and middleware auth."""
+    if getattr(token_data, "is_cli", False) is not True:
+        return False
+    if token_data.issued_at is None:
+        return True
+    issued_at = token_data.issued_at
+    if issued_at.tzinfo is not None:
+        issued_at = issued_at.astimezone(timezone.utc).replace(tzinfo=None)
+    return datetime.utcnow() - issued_at > timedelta(
+        days=settings.CLI_TOKEN_EXPIRE_DAYS
+    )
+
+
 def get_current_user_token(
     credentials: HTTPAuthorizationCredentials = Depends(security),
 ) -> TokenData:
@@ -680,13 +694,8 @@ def get_current_user_token(
         # revoked-before cutoff (e.g. a flush, which reads as a miss and so
         # allows): the token ages out within the cap instead of staying valid
         # to its original exp. (audit D7)
-        if token_data.is_cli and token_data.issued_at is not None:
-            issued_at = token_data.issued_at
-            if issued_at.tzinfo is not None:
-                issued_at = issued_at.astimezone(timezone.utc).replace(tzinfo=None)
-            max_age = timedelta(days=settings.CLI_TOKEN_EXPIRE_DAYS)
-            if datetime.utcnow() - issued_at > max_age:
-                raise credentials_exception
+        if cli_token_exceeds_max_age(token_data):
+            raise credentials_exception
 
         return token_data
 

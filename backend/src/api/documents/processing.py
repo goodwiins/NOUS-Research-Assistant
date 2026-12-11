@@ -80,6 +80,7 @@ async def start_document_processing(
             document_id=str(document_id),
             user_id=str(current_user.id),
             organization_id=str(organization.id),
+            is_admin=current_user.has_permission(UserRole.ADMIN),
         )
 
         return {
@@ -239,14 +240,15 @@ async def start_batch_processing(
     results = []
     errors = []
 
-    # Verify all documents belong to the organization
-    documents_result = await db.execute(
-        select(Document).where(
-            Document.id.in_(request.document_ids),
-            Document.organization_id == organization.id,
-            Document.is_deleted == False,
-        )
-    )
+    # Only expose processable documents owned by the caller (or an admin).
+    conditions = [
+        Document.id.in_(request.document_ids),
+        Document.organization_id == organization.id,
+        Document.is_deleted == False,
+    ]
+    if not current_user.has_permission(UserRole.ADMIN):
+        conditions.append(Document.uploaded_by_user_id == current_user.id)
+    documents_result = await db.execute(select(Document).where(*conditions))
     documents = documents_result.scalars().all()
 
     found_document_ids = {str(doc.id) for doc in documents}
@@ -271,6 +273,7 @@ async def start_batch_processing(
                 document_id=str(document.id),
                 user_id=str(current_user.id),
                 organization_id=str(organization.id),
+                is_admin=current_user.has_permission(UserRole.ADMIN),
             )
             results.append(
                 {

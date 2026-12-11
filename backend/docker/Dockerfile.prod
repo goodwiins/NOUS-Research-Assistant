@@ -62,7 +62,19 @@ COPY backend/requirements.txt backend/requirements-cpu-lock.txt ./
 # The CPU image and Linux CI use the same pinned runtime dependency set.
 RUN \
     pip install --upgrade pip wheel "setuptools<72" && \
-    if [ "$TORCH_CPU_ONLY" = "true" ]; then \
+    if [ "$TORCH_CPU_ONLY" = "true" ] && [ "$(uname -m)" = "aarch64" ]; then \
+        # requirements-cpu-lock.txt pins an x86_64 torch wheel. Install the same
+        # lock with that line swapped for the same torch version's aarch64 CPU
+        # wheel, so nous-home runs the dependency set CI tested.
+        TV="$(sed -n 's|^torch @ .*/torch-\([0-9.]*\)%2Bcpu-.*|\1|p' requirements-cpu-lock.txt)" && \
+        test -n "$TV" && \
+        grep -v '^torch @ ' requirements-cpu-lock.txt > /tmp/requirements-cpu-lock-aarch64.txt && \
+        echo "torch==${TV}+cpu" >> /tmp/requirements-cpu-lock-aarch64.txt && \
+        pip install --extra-index-url https://download.pytorch.org/whl/cpu \
+            -r /tmp/requirements-cpu-lock-aarch64.txt && \
+        rm /tmp/requirements-cpu-lock-aarch64.txt && \
+        python -c 'import torch; assert torch.version.cuda is None, torch.__version__'; \
+    elif [ "$TORCH_CPU_ONLY" = "true" ]; then \
         pip install -r requirements-cpu-lock.txt && \
         python -c 'import torch; assert torch.version.cuda is None, torch.__version__'; \
     else \

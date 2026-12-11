@@ -457,8 +457,10 @@ class StatusUpdateService(BaseService):
         except Exception as e:
             logger.error(f"Error broadcasting system notification: {e}")
 
-    async def get_system_status(self) -> SystemStatus:
-        """Get current system status"""
+    async def get_system_status(
+        self, organization_id: Optional[uuid.UUID] = None
+    ) -> SystemStatus:
+        """Get global or organization-scoped system status."""
         try:
             async with get_async_session() as session:
                 # Get job statistics
@@ -468,9 +470,15 @@ class StatusUpdateService(BaseService):
                 )
 
                 # Active jobs
+                org_filter = (
+                    (ProcessingJob.organization_id == organization_id,)
+                    if organization_id is not None
+                    else ()
+                )
                 active_jobs_result = await session.execute(
                     select(func.count(ProcessingJob.id)).where(
-                        ProcessingJob.status.in_([JobStatus.RUNNING, JobStatus.QUEUED])
+                        ProcessingJob.status.in_([JobStatus.RUNNING, JobStatus.QUEUED]),
+                        *org_filter,
                     )
                 )
                 active_jobs = active_jobs_result.scalar() or 0
@@ -478,7 +486,8 @@ class StatusUpdateService(BaseService):
                 # Queued jobs
                 queued_jobs_result = await session.execute(
                     select(func.count(ProcessingJob.id)).where(
-                        ProcessingJob.status == JobStatus.QUEUED
+                        ProcessingJob.status == JobStatus.QUEUED,
+                        *org_filter,
                     )
                 )
                 queued_jobs = queued_jobs_result.scalar() or 0
@@ -489,6 +498,7 @@ class StatusUpdateService(BaseService):
                         and_(
                             ProcessingJob.status == JobStatus.COMPLETED,
                             ProcessingJob.completed_at >= today_start,
+                            *org_filter,
                         )
                     )
                 )
@@ -500,6 +510,7 @@ class StatusUpdateService(BaseService):
                         and_(
                             ProcessingJob.status == JobStatus.FAILED,
                             ProcessingJob.completed_at >= today_start,
+                            *org_filter,
                         )
                     )
                 )
@@ -511,13 +522,18 @@ class StatusUpdateService(BaseService):
                         and_(
                             ProcessingJob.status == JobStatus.COMPLETED,
                             ProcessingJob.completed_at >= today_start,
+                            *org_filter,
                         )
                     )
                 )
                 avg_processing_time = avg_time_result.scalar() or 0.0
 
                 # Get WebSocket connection stats
-                ws_stats = connection_manager.get_connection_stats()
+                ws_stats = (
+                    connection_manager.get_connection_stats(str(organization_id))
+                    if organization_id is not None
+                    else connection_manager.get_connection_stats()
+                )
 
                 return SystemStatus(
                     active_jobs=active_jobs,

@@ -157,6 +157,8 @@ class TestJobOwnershipEndpoints:
                 "status": "running",
                 "tool_executions": [],
                 "user_id": str(mock_user_a.id),
+                "organization_id": str(mock_user_a.organization_id),
+                "thread_id": None,
             },
         )
 
@@ -340,6 +342,10 @@ class TestResumePersistence:
         monkeypatch.setattr(
             "src.services.threads.workspace_access.get_thread",
             editable_thread_getter(),
+        )
+        monkeypatch.setattr(
+            "src.services.agent.agent_execution_service.is_live_agent_actor",
+            AsyncMock(return_value=True),
         )
 
     async def test_resume_persists_assistant_only(self):

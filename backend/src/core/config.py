@@ -13,6 +13,8 @@ from uuid import UUID
 from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings
 
+from src.core.redis_url_policy import verified_rediss_url
+
 _LOCAL_SECRET_KEY = "local-development-secret-key-not-for-production"
 _LOCAL_JWT_SECRET_KEY = "local-development-jwt-secret-not-for-production"
 
@@ -363,6 +365,12 @@ class Settings(BaseSettings):
     SUPABASE_JWT_ISSUER: str = ""
 
     REDIS_URL: str = "redis://localhost:6379"
+
+    @field_validator("REDIS_URL")
+    @classmethod
+    def require_redis_tls_peer_verification(cls, value: str) -> str:
+        """Apply one peer policy to every consumer of the shared Redis URL."""
+        return verified_rediss_url(value)
 
     # Neo4j Configuration
     NEO4J_URI: str = "bolt://localhost:7687"

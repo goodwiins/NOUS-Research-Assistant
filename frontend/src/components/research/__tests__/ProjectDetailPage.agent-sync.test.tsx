@@ -1,8 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Mock } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Mock, MockInstance } from 'vitest';
+import { QueryClient } from '@tanstack/react-query';
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@/test/test-utils';
 import { resetAccountSession } from '@/lib/account-session';
+import { setAppQueryClient } from '@/lib/query-client';
 import { useAgentChatStore } from '@/store/agentChatStore';
 import ProjectDetailPage from '../../../../app/(dashboard)/projects/[id]/page';
 import { useProjectStore } from '@/store/projectStore';
@@ -429,6 +431,22 @@ describe('ProjectDetailPage agent sync', () => {
   });
 
   describe('linking wizard uploads to the project', () => {
+    let invalidateQueries: MockInstance<QueryClient['invalidateQueries']>;
+
+    beforeEach(() => {
+      // A fresh spied client per test so call counts never leak between cases.
+      const client = new QueryClient();
+      invalidateQueries = vi
+        .spyOn(client, 'invalidateQueries')
+        .mockResolvedValue(undefined);
+      setAppQueryClient(client);
+    });
+
+    afterEach(() => {
+      // Restore the "not mounted" state.
+      setAppQueryClient(null);
+    });
+
     const openWizardAndFinish = async (): Promise<void> => {
       const { user } = render(<ProjectDetailPage />);
       await screen.findByText('Project One');
@@ -469,6 +487,52 @@ describe('ProjectDetailPage agent sync', () => {
       });
       expect(mockProjectService.addDocumentToProject).toHaveBeenCalledTimes(2);
       expect(vi.mocked(toast.error)).not.toHaveBeenCalled();
+    });
+
+    it('invalidates the project documents query once when every link succeeds', async () => {
+      mockProjectService.addDocumentToProject.mockResolvedValue({} as never);
+
+      await openWizardAndFinish();
+
+      await waitFor(() => {
+        expect(mockFetchProjectDocuments).toHaveBeenCalledWith('proj-1');
+      });
+      expect(invalidateQueries).toHaveBeenCalledOnce();
+      expect(invalidateQueries).toHaveBeenCalledWith({
+        queryKey: ['project', 'proj-1', 'documents'],
+      });
+    });
+
+    it('invalidates the project documents query once when some links fail', async () => {
+      mockProjectService.addDocumentToProject
+        .mockResolvedValueOnce({} as never)
+        .mockRejectedValueOnce(new Error('403 Forbidden'));
+
+      await openWizardAndFinish();
+
+      await waitFor(() => {
+        expect(mockFetchProjectDocuments).toHaveBeenCalledWith('proj-1');
+      });
+      expect(invalidateQueries).toHaveBeenCalledOnce();
+      expect(invalidateQueries).toHaveBeenCalledWith({
+        queryKey: ['project', 'proj-1', 'documents'],
+      });
+    });
+
+    it('does not invalidate the project documents query when every link fails', async () => {
+      mockProjectService.addDocumentToProject.mockRejectedValue(
+        new Error('403 Forbidden')
+      );
+
+      await openWizardAndFinish();
+
+      await waitFor(() => {
+        expect(mockFetchProjectDocuments).toHaveBeenCalledWith('proj-1');
+      });
+      expect(vi.mocked(toast.error)).toHaveBeenCalledWith(
+        '2 of 2 documents could not be added to this project'
+      );
+      expect(invalidateQueries).not.toHaveBeenCalled();
     });
   });
 

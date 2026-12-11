@@ -376,6 +376,17 @@ def test_postgres_lane_selects_by_the_postgres_mark() -> None:
     assert _marker_expression(step["run"]) == "requires_postgres or integration"
 
 
+def test_unit_tests_deselect_postgres_tests() -> None:
+    """The Unit Tests job has no database, so a PostgreSQL test there could
+    only skip, and a skipped test is green (GOO-808). Its -m must deselect
+    requires_postgres, even on a test also marked unit; the PostgreSQL lane
+    runs those."""
+    expr = _marker_expression(_unit_tests_step()["run"])
+    assert not _selects(expr, frozenset({"requires_postgres"}))
+    assert not _selects(expr, frozenset({"unit", "requires_postgres"}))
+    assert _selects(expr, frozenset({"unit"}))
+
+
 def _collect(paths: list[str], marker: str) -> set[str]:
     result = _pytest(*paths, "--collect-only", "-qq", "-m", marker, env=_clean_env())
     assert result.returncode in (0, 5), result.stdout[-4000:] + result.stderr
@@ -468,14 +479,15 @@ def _pytest_step(steps: list[dict], where: str) -> dict:
 def ci_selections() -> list[CiSelection]:
     """Every CI pytest run over backend tests, derived from the workflows.
 
-    performance-tests is left out on purpose: it runs only on a push to
-    main, and the repository has no main branch (develop is the trunk), so
-    it never runs. The assertion below fails if that condition changes."""
+    The Performance Tests job, which gated on a push to main and so never
+    ran (develop is the trunk), was deleted. The assertion below fails if it
+    comes back: any new job that runs backend pytest must be counted here."""
     workflow = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
-    assert jobs["performance-tests"]["if"] == (
-        "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-    ), "performance-tests now runs; count its selection in ci_selections()"
+    assert "performance-tests" not in jobs, (
+        "performance-tests is back; a new job that runs backend pytest must be "
+        "counted in ci_selections()"
+    )
 
     unit = _unit_tests_step()["run"]
     assert "pytest backend/tests/ " in unit.replace("\\\n", " ")
@@ -612,7 +624,7 @@ _OUTSIDE_PLANTS = {
         "tests/services/test_goo780_planted.py::test_planted",
         frozenset({"integration"}),
     ),
-    "slow outside every lane (performance-tests never runs)": (
+    "slow outside every lane": (
         "tests/services/test_goo780_planted_slow.py::test_planted",
         frozenset({"slow"}),
     ),

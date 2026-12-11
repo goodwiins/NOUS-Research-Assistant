@@ -246,6 +246,30 @@ async def test_inactive_user_fails_job_without_running(session_factory):
 
 
 @pytest.mark.asyncio
+async def test_deleted_but_still_active_user_fails_queued_job(session_factory):
+    user_id = await _seed_user(session_factory)
+    job_id = str(uuid.uuid4())
+    await _seed_run(session_factory, job_id, user_id)
+    async with session_factory() as db:
+        user = await db.get(User, user_id)
+        assert user is not None and user.is_active is True
+        user.soft_delete()
+        await db.commit()
+
+    runner = AsyncMock()
+    with (
+        patch("src.core.database.AsyncSessionLocal", session_factory),
+        patch("src.services.agent.agent_execution_service._run_agent_graph", runner),
+        patch.object(tasks_mod, "_fail_job_record", AsyncMock()),
+    ):
+        result = await tasks_mod._execute_agent_job(
+            job_id, _payload(), str(user_id), lease_owner="celery:w1"
+        )
+    assert result["outcome"] == "user-unavailable"
+    runner.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_fail_job_record_preserves_owner_and_projects(session_factory):
     """_fail_job_record merges into the existing job record (ownership must
     survive) and writes the durable projection."""
@@ -276,10 +300,13 @@ async def test_fail_job_record_preserves_owner_and_projects(session_factory):
         assert run.error == "boom"
 
 
+@pytest.mark.parametrize("thread_id", [None, "11111111-1111-4111-8111-111111111111"])
 @pytest.mark.asyncio
-async def test_mark_job_running_updates_live_store_without_reprojection():
+async def test_mark_job_running_updates_live_store_without_reprojection(thread_id):
     user = SimpleNamespace(id=uuid.uuid4(), organization_id=uuid.uuid4())
     request_payload = _payload()
+    if thread_id is not None:
+        request_payload["thread_id"] = thread_id
     set_job = AsyncMock()
 
     with patch("src.services.agent.job_store.set_job", set_job):
@@ -290,6 +317,7 @@ async def test_mark_job_running_updates_live_store_without_reprojection():
         {
             "status": JobStatus.RUNNING,
             "tool_executions": [],
+            "thread_id": thread_id,
             "user_id": str(user.id),
             "organization_id": str(user.organization_id),
             "request": request_payload,
@@ -322,6 +350,82 @@ def test_agent_tasks_route_through_shared_run_async_one_loop():
     first = tasks_mod.run_async(_loop_id(), timeout=5)
     second = tasks_mod.run_async(_loop_id(), timeout=5)
     assert first == second
+
+
+def _shutdown_settings():
+    return SimpleNamespace(AGENT_INTENT_PROVIDER="typesafe")
+
+
+def test_worker_shutdown_drains_memory_writes_then_closes_typesafe():
+    """The worker_process_shutdown handler drains memory writes through
+    run_async (budget + margin), then closes the TypeSafe client."""
+    from src.services.agent._nodes_memory import (
+        _SHUTDOWN_CANCEL_GRACE_SECONDS,
+        _SHUTDOWN_DRAIN_TIMEOUT_SECONDS,
+    )
+
+    drain_budget = _SHUTDOWN_DRAIN_TIMEOUT_SECONDS + _SHUTDOWN_CANCEL_GRACE_SECONDS
+
+    calls: list[tuple[str, float]] = []
+
+    def fake_run_async(coro, timeout):
+        calls.append((coro.cr_code.co_name, timeout))
+        coro.close()
+
+    with (
+        patch.object(tasks_mod, "run_async", side_effect=fake_run_async),
+        patch.object(tasks_mod, "get_settings", return_value=_shutdown_settings()),
+    ):
+        tasks_mod._on_worker_process_shutdown()
+
+    assert calls == [
+        ("drain_memory_persist_tasks", drain_budget + 1),
+        ("close_typesafe_client", 5),
+    ]
+    # The future timeout outlasts the whole drain, which is kept to a few
+    # seconds because the 30 s pod grace is shared with in-flight work.
+    assert drain_budget <= 5
+
+
+def test_worker_shutdown_drain_failure_still_closes_typesafe(caplog):
+    """A drain that raises is logged and never stops the TypeSafe close."""
+    names: list[str] = []
+
+    def fake_run_async(coro, timeout):
+        names.append(coro.cr_code.co_name)
+        coro.close()
+        if coro.cr_code.co_name == "drain_memory_persist_tasks":
+            raise TimeoutError("drain stuck")
+
+    with (
+        patch.object(tasks_mod, "run_async", side_effect=fake_run_async),
+        patch.object(tasks_mod, "get_settings", return_value=_shutdown_settings()),
+        caplog.at_level("WARNING", logger=tasks_mod.logger.name),
+    ):
+        tasks_mod._on_worker_process_shutdown()
+
+    assert names == ["drain_memory_persist_tasks", "close_typesafe_client"]
+    assert any("Memory persist drain failed" in r.getMessage() for r in caplog.records)
+
+
+def test_worker_shutdown_typesafe_close_failure_is_logged(caplog):
+    """A TypeSafe close that times out is logged, never raised from the hook."""
+
+    def fake_run_async(coro, timeout):
+        coro.close()
+        if coro.cr_code.co_name == "close_typesafe_client":
+            raise TimeoutError("close stuck")
+
+    with (
+        patch.object(tasks_mod, "run_async", side_effect=fake_run_async),
+        patch.object(tasks_mod, "get_settings", return_value=_shutdown_settings()),
+        caplog.at_level("WARNING", logger=tasks_mod.logger.name),
+    ):
+        tasks_mod._on_worker_process_shutdown()
+
+    assert any(
+        "TypeSafe client shutdown failed" in r.getMessage() for r in caplog.records
+    )
 
 
 def test_run_agent_job_routed_to_dedicated_queue():

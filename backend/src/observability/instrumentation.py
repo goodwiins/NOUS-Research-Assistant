@@ -81,7 +81,9 @@ class ObservabilityMiddleware(BaseHTTPMiddleware):
                 span_name,
                 attributes={
                     "http.method": request.method,
-                    "http.url": str(request.url),
+                    # Query strings can contain CLI poll tokens and other
+                    # bearer capabilities; never export them in traces.
+                    "http.url": str(request.url.replace(query="")),
                     "http.scheme": request.url.scheme,
                     "http.host": request.url.hostname,
                     "http.target": request.url.path,
@@ -89,7 +91,6 @@ class ObservabilityMiddleware(BaseHTTPMiddleware):
                     "http.client_ip": (
                         request.client.host if request.client else "unknown"
                     ),
-                    "http.referer": request.headers.get("referer", ""),
                 },
             ) as span:
                 start_time = time.time()
@@ -349,7 +350,7 @@ class HTTPClientInstrumentation:
                 "http.client.request",
                 attributes={
                     "http.method": method.upper(),
-                    "http.url": str(url),
+                    "http.url": str(parsed_url.copy_with(query=None)),
                     "http.scheme": parsed_url.scheme,
                     "http.host": parsed_url.host,
                     "http.target": str(parsed_url.path),

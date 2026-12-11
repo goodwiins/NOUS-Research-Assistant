@@ -167,6 +167,8 @@ LEAF_TXN: Dict[str, Dict[str, FrozenSet[str]]] = {
         # user-turn persist applies the identical predicate. The caller owns
         # the transaction the attachment rows are added to.
         "filter_owned_document_ids": frozenset(),
+        "visible_message_document_ids": frozenset(),
+        "citation_visible_to_viewer": frozenset(),
     },
     "workspace_service": {
         # PR 3 Task 3.2 (workspaces + members flips): commit -> flush; the
@@ -216,6 +218,7 @@ LEAF_TXN: Dict[str, Dict[str, FrozenSet[str]]] = {
         "get_collection": frozenset(),
         "create_collection": frozenset({"flush"}),  # re-fetches, no refresh()
         "list_collections": frozenset(),
+        "count_visible_collection_documents": frozenset(),
         "update_collection": frozenset({"flush", "refresh"}),
         "delete_collection": frozenset({"flush"}),
         "add_documents_to_collection": frozenset({"flush"}),
@@ -227,6 +230,7 @@ LEAF_TXN: Dict[str, Dict[str, FrozenSet[str]]] = {
 # DELETES these flags as ownership moves up — when a flag is removed, delete
 # its row here in the same PR.
 LEAF_FLAG_DEFAULTS: Dict[Tuple[str, str, str], bool] = {
+    ("workspace_access", "filter_owned_document_ids", "log_dropped"): True,
     ("workspace_access", "get_thread", "authorize_bound_document"): False,
     ("workspace_access", "get_message", "authorize_bound_document"): False,
     ("workspace_service", "create_workspace", "enforce_org_match"): True,

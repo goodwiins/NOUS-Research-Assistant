@@ -7,10 +7,17 @@ type LoadFeatures = () => Promise<FeatureBundle>;
 /** Waits before the 2nd and 3rd attempt at a feature chunk. */
 const RETRY_DELAYS_MS = [250, 1000];
 
+/**
+ * How long `m.*` content may wait at its `initial` style for the chunk. A
+ * request that stalls without failing would otherwise keep it there.
+ */
+const DEADLINE_MS = 5000;
+
 interface FeatureLoaderOptions {
-  /** What to use when every attempt fails. */
+  /** What to use when every attempt fails or the deadline passes. */
   fallback?: LoadFeatures;
   retryDelaysMs?: readonly number[];
+  deadlineMs?: number;
 }
 
 /**
@@ -18,16 +25,18 @@ interface FeatureLoaderOptions {
  *
  * The load starts once and every call shares it, so `preloadFeatures` can
  * start it before React mounts. A failed import is retried after each delay
- * in `retryDelaysMs`. If every attempt fails, the loader logs the error and
- * resolves with `fallback`, by default `staticFeatures`, which shows every
- * `m.*` element at its `animate` state in place. It never rejects: LazyMotion
- * has no rejection handler.
+ * in `retryDelaysMs`. If every attempt fails, or no attempt has succeeded
+ * `deadlineMs` after the load started, the loader logs it and resolves with
+ * `fallback`, by default `staticFeatures`, which shows every `m.*` element at
+ * its `animate` state in place. A chunk that arrives after the deadline is
+ * not used. It never rejects: LazyMotion has no rejection handler.
  */
 export function createFeatureLoader(
   load: LoadFeatures,
   {
     fallback = () => Promise.resolve(staticFeatures),
     retryDelaysMs = RETRY_DELAYS_MS,
+    deadlineMs = DEADLINE_MS,
   }: FeatureLoaderOptions = {}
 ): LoadFeatures {
   let pending: Promise<FeatureBundle> | undefined;
@@ -48,8 +57,21 @@ export function createFeatureLoader(
     );
     return fallback();
   };
+  const attemptWithDeadline = (): Promise<FeatureBundle> =>
+    new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        console.error(
+          `Animation features did not load within ${deadlineMs} ms; using the fallback.`
+        );
+        resolve(fallback());
+      }, deadlineMs);
+      void attempt().then((features) => {
+        clearTimeout(timer);
+        resolve(features);
+      });
+    });
   return () => {
-    pending ??= attempt();
+    pending ??= attemptWithDeadline();
     return pending;
   };
 }

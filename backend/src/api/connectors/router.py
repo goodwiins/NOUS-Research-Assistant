@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from src.core.dependencies import get_current_user
 from src.services.connectors import connector_registry
 from src.services.connectors.base import ConnectorDomain
+from src.services.connectors.pubmed import is_valid_pubmed_id
 
 logger = structlog.get_logger(__name__)
 
@@ -205,6 +206,8 @@ async def search_connectors(body: SearchRequest):
 @router.get("/{connector_name}/{record_id}")
 async def fetch_record(connector_name: str, record_id: str):
     """Fetch a single record from a specific connector by ID."""
+    if connector_name == "pubmed" and not is_valid_pubmed_id(record_id):
+        raise HTTPException(status_code=422, detail="Expected one numeric PubMed ID")
     connector = connector_registry.get(connector_name)
     if connector is None:
         raise HTTPException(

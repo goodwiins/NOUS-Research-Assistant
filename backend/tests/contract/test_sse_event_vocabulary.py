@@ -49,6 +49,8 @@ _EXPECTED_WIRE_VALUES = [
     "done",
     "error",
     "artifact",
+    "context.usage",
+    "context.compacted",
 ]
 
 

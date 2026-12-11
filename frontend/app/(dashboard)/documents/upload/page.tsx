@@ -5,7 +5,7 @@
 
 'use client';
 
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useSyncExternalStore } from 'react';
 import { useDropzone } from 'react-dropzone';
 import { m, AnimatePresence, MotionConfig } from 'framer-motion';
 import { v4 as uuidv4 } from 'uuid';
@@ -66,6 +66,8 @@ interface UploadedFile {
   securityScan?: any;
 }
 
+const subscribeNothing = (): (() => void) => () => undefined;
+
 export default function DocumentUploadPage() {
   const { toast } = useToast();
   const {
@@ -75,16 +77,16 @@ export default function DocumentUploadPage() {
     isLoading: authLoading,
   } = useAuthStore();
 
-  const [mounted, setMounted] = useState(false);
+  // False during SSR and hydration, true on the client afterwards, so the
+  // SSR skeleton is replaced without a mount-flag effect.
+  const mounted = useSyncExternalStore(
+    subscribeNothing,
+    () => true,
+    () => false
+  );
   const [terminalText, setTerminalText] = useState('');
   const [uploadedFiles, setUploadedFiles] = useState<UploadedFile[]>([]);
   const [isUploading, setIsUploading] = useState(false);
-
-  useEffect(() => {
-    // Hydration guard: flip once after mount so the SSR skeleton is replaced.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setMounted(true);
-  }, []);
 
   const getDefaultRequest = (file: File): DocumentUploadRequest => ({
     title: file.name.replace(/\.[^/.]+$/, ''),

@@ -1,6 +1,6 @@
 # Observability
 
-Telemetry package for the NOUS backend. Three pillars — metrics, tracing, structured logging — wired together via `integration.py` and mounted on the FastAPI app at startup.
+Telemetry package for the NOUS backend. Three pillars — metrics, tracing, structured logging. At startup `backend/src/main.py` calls `configure_logging()`, `configure_tracing()` and `configure_metrics()` from this package, then `instrument_app(app)`, which adds `ObservabilityMiddleware` to the FastAPI app.
 
 ## What is instrumented
 
@@ -20,56 +20,46 @@ Telemetry package for the NOUS backend. Three pillars — metrics, tracing, stru
 | File                                   | Purpose                                                                                                                                                                                                                                                                  |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `config.py`                            | `ObservabilityConfig` (Pydantic settings) — OTEL endpoint, log level, Prometheus port, SLO targets                                                                                                                                                                       |
-| `integration.py`                       | `setup_observability(app)` entry point; mounts middleware, `/metrics`, `/health/observability`                                                                                                                                                                           |
 | `instrumentation.py`                   | `ObservabilityMiddleware`, `DatabaseInstrumentation`, `RedisInstrumentation`, `HTTPClientInstrumentation`; `instrument_app()` / `instrument_services()` helpers                                                                                                          |
 | `metrics.py`                           | OpenTelemetry `MeterProvider` with dual export: Prometheus scrape + OTLP push (15 s interval); `MetricsRegistry`, `PerformanceTracker`, `record_rag_metrics()`, `record_search_metrics()`                                                                                |
-| `prometheus_metrics.py`                | `PrometheusMetricsCollector` — full `prometheus_client` metric definitions for HTTP, documents, WebSocket, DB, cache, search, ML, system, and business dimensions                                                                                                        |
 | `tracer.py`                            | OpenTelemetry `TracerProvider` → OTLP gRPC exporter (Jaeger port 4317); B3 propagation; `trace_span`, `async_trace_span`, `@trace_function`, `@trace_async_function` decorators; correlation-ID helpers                                                                  |
 | `logging.py`                           | structlog pipeline with JSON output; `StructuredFormatter` injects `trace_id`, `span_id`, `correlation_id`, `user_id`, `tenant_id` into every record; `correlation_context()` context manager; `log_security_event()`, `log_performance_event()`, `log_business_event()` |
 | `sentry.py`                            | `init_sentry()` — gated on `SENTRY_DSN`; integrates FastAPI, SQLAlchemy, Redis, httpx, asyncio, stdlib logging; scrubs `Authorization`/`Cookie`/`x-api-key` before send                                                                                                  |
 | `slo_monitoring.py`                    | `SLOMonitor` with `SLOStatus` state machine (compliant → warning → violation → critical); feeds `record_slo_metrics()` called per request in middleware                                                                                                                  |
-| `structured_logging.py`                | Alternative structured logger with `LogCategory` enum and Prometheus counters for log-level cardinality                                                                                                                                                                  |
 | `performance_optimization.py`          | Connection pool manager, cache manager                                                                                                                                                                                                                                   |
 | `celery_queue_metrics.py`              | Prometheus collector exporting Celery broker (Redis) queue depths, the backlog signal for autoscaling                                                                                                                                                                    |
 | `performance_testing.py`               | In-process load-test runner; `RAGPerformanceTestSuite`                                                                                                                                                                                                                   |
 
 ## Prometheus metrics
 
-The `/metrics` endpoint (registered by `setup_observability`) serves all metrics from the default `REGISTRY`. Key metric names:
+`configure_metrics()` in `metrics.py` attaches an OpenTelemetry `PrometheusMetricReader`, which exposes the OTel instruments through the `prometheus_client` default `REGISTRY`. The agent metrics in `src/services/agent/observability.py` and the `celery_queue_depth` collector from `celery_queue_metrics.py` (registered by `main.py`) live on the same registry. `main.py` mounts no `/metrics` route, so the backend app does not serve this registry over HTTP.
+
+Instruments created by `initialize_default_metrics()` in `metrics.py`:
 
 **HTTP**
 
-- `http_requests_total` — labels: `method`, `endpoint`, `status_code`, `user_role`
-- `http_request_duration_seconds` — histogram, same labels
-- `http_request_size_bytes` / `http_response_size_bytes`
+- `http_requests_total` / `http_request_duration_seconds` — recorded per request by `ObservabilityMiddleware`
+- `http_requests_active`
 
-**Documents**
+**Database**
 
-- `document_processing_total` — labels: `file_type`, `status`, `user_role`
-- `document_processing_duration_seconds` — labels: `file_type`, `stage`, `status`
-- `document_processing_queue_size` / `document_processing_active_jobs` — gauges
-- `entities_extracted_total` / `embeddings_generated_total`
+- `database_connections_active` / `database_query_duration_seconds` / `database_queries_total`
 
-**Agent / RAG**
+**Search and RAG**
 
-- `agent_execution_duration_seconds` — recorded via `PerformanceTracker`
-- `agent_tool_calls_total`
-- `rag_answer_relevancy_score` / `rag_faithfulness_score` / `rag_contextual_relevancy_score` — histograms, SLO thresholds 0.7 / 0.9 / 0.7
+- `search_requests_total` / `search_duration_seconds` / `search_results_count` — via `record_search_metrics()`
+- `rag_answer_relevancy_score` / `rag_faithfulness_score` / `rag_contextual_relevancy_score` — histograms via `record_rag_metrics()`, SLO thresholds 0.7 / 0.9 / 0.7
+- `rag_do_kb_read_total` / `rag_do_kb_cohere_rerank_total` / `do_kb_ingest_total`
 
-**Search**
+**File processing**
 
-- `search_queries_total` / `search_query_duration_seconds` / `search_results_total`
-- `search_precision_score` / `search_recall_score`
+- `file_processing_duration_seconds` / `file_processing_total` / `file_processing_errors_total`
 
-**Infrastructure**
+**System**
 
-- `database_query_duration_seconds` / `database_query_total` / `database_connections_active`
-- `cache_operations_total` / `cache_hit_ratio`
-- `ml_inference_duration_seconds` / `ml_inference_requests_total`
-- `system_cpu_percent` / `system_memory_bytes` / `system_disk_bytes`
-- `websocket_connections_total` / `websocket_connections_active` / `websocket_messages_total`
+- `system_cpu_usage_percent` / `system_memory_usage_bytes` / `system_disk_usage_bytes`
 
-Prometheus scrapes `:8000/metrics` (or the `prometheus_port` configured in `config.py`, default 9090 for a standalone server). The OTLP exporter pushes to `OTEL_EXPORTER_OTLP_ENDPOINT` (default `http://jaeger:4317`) every 15 s.
+The agent registry metrics include `agent_execution_duration_seconds` and `agent_tool_calls_total`. When `OTEL_EXPORTER_OTLP_ENABLED=true`, `configure_metrics()` also pushes to `OTEL_EXPORTER_OTLP_ENDPOINT` (default `http://jaeger:4317`) every 15 s; it is off by default.
 
 ## Distributed tracing
 

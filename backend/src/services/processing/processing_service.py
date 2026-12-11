@@ -125,6 +125,7 @@ class ProcessingPipeline:
         document_id: str,
         user_id: str,
         organization_id: Optional[str] = None,
+        is_admin: bool = False,
     ) -> ProcessingJob:
         """Start processing for a document.
 
@@ -140,6 +141,9 @@ class ProcessingPipeline:
         document = result.scalar_one_or_none()
 
         if not document:
+            raise ValueError(f"Document {document_id} not found")
+
+        if str(document.uploaded_by_user_id) != user_id and not is_admin:
             raise ValueError(f"Document {document_id} not found")
 
         if document.processing_status not in [

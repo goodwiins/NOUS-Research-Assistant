@@ -105,6 +105,30 @@ export function redactValue(value, secrets = [], depth = 0) {
   return redactText(String(value), secrets);
 }
 
+/**
+ * redactValue for `report.run`, except that the selected feature ids and the
+ * per-feature list keep every entry and scenario id: the stop gate and the
+ * evidence README read them, so the array and depth bounds must not drop a
+ * NOT RUN feature.
+ */
+export function redactRun(run, secrets = []) {
+  const result = redactValue(run, secrets);
+  const coverage = run?.configuration?.featureCoverage;
+  const features = run?.configuration?.features;
+  if (result?.configuration && Array.isArray(features)) {
+    result.configuration.features = features.map((id) => redactText(id, secrets));
+  }
+  if (result?.configuration && Array.isArray(coverage)) {
+    result.configuration.featureCoverage = coverage.map((entry) => ({
+      id: redactText(entry.id, secrets),
+      status: entry.status === null || entry.status === undefined ? entry.status : redactText(entry.status, secrets),
+      scenarios: entry.scenarios.map((id) => redactText(id, secrets)),
+      notRun: entry.notRun,
+    }));
+  }
+  return result;
+}
+
 export function sanitizeError(error, secrets = []) {
   const message = error instanceof Error ? error.message : String(error);
   const name = error instanceof Error ? error.name : 'Error';
@@ -170,6 +194,9 @@ export function configForReport(config = {}) {
     storageState: config.storageState ? '[provided]' : null,
     credentialsConfigured: Boolean(config.credentials?.email && config.credentials?.password),
     features: Array.isArray(config.features) ? [...config.features] : [],
+    featureCoverage: Array.isArray(config.featureCoverage)
+      ? config.featureCoverage.map((entry) => ({ ...entry, scenarios: [...entry.scenarios] }))
+      : [],
     evidenceDir: config.evidenceDir ? '[provided]' : null,
   };
   return output;
@@ -177,6 +204,7 @@ export function configForReport(config = {}) {
 
 export function renderHtml(report) {
   const safeReport = redactValue(report, report?.run?.secrets ?? []);
+  if (safeReport?.run) safeReport.run = redactRun(report.run, report.run.secrets ?? []);
   const serialized = JSON.stringify(safeReport, null, 2);
   const cases = Array.isArray(safeReport?.cases) ? safeReport.cases : [];
   const rows = cases

@@ -280,7 +280,8 @@ export interface paths {
         };
         /**
          * Get Thread Messages
-         * @description Get messages for a specific agent thread, verifying user ownership.
+         * @description Get messages for an agent thread the caller can read through the
+         *     workspace access funnel (owner, member, or public workspace).
          *
          *     With no query params this returns the full history (ascending) — unchanged.
          *     Pass ``limit`` to fetch the most recent N (and ``before`` to page older),
@@ -289,6 +290,26 @@ export interface paths {
         get: operations["get_thread_messages_api_v1_agent_threads__thread_id__messages_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/trigger-admission": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Admit Trigger Agent Run
+         * @description Validate the agent request and reserve one external enqueue slot.
+         */
+        post: operations["admit_trigger_agent_run_api_v1_agent_trigger_admission_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -744,7 +765,7 @@ export interface paths {
         };
         /**
          * Get Search Performance Metrics
-         * @description Get search performance metrics
+         * @description Get search aggregates; include raw top queries only for analytics roles.
          */
         get: operations["get_search_performance_metrics_api_v1_analytics_performance_search_performance_get"];
         put?: never;
@@ -10200,7 +10221,7 @@ export interface paths {
         };
         /**
          * Get Realtime System Metrics
-         * @description Get real-time system-wide processing metrics
+         * @description Get real-time processing metrics for the current organization.
          *
          *     Returns comprehensive system status including WebSocket connections,
          *     processing statistics, and performance metrics.
@@ -25081,11 +25102,8 @@ export interface components {
             name: string;
             /** Organization Id */
             organization_id?: string | null;
-            /**
-             * Owner Id
-             * Format: uuid
-             */
-            owner_id: string;
+            /** Owner Id */
+            owner_id: string | null;
             /**
              * Updated At
              * Format: date-time
@@ -25193,11 +25211,8 @@ export interface components {
             name: string;
             /** Organization Id */
             organization_id?: string | null;
-            /**
-             * Owner Id
-             * Format: uuid
-             */
-            owner_id: string;
+            /** Owner Id */
+            owner_id: string | null;
             /**
              * Updated At
              * Format: date-time
@@ -26380,6 +26395,37 @@ export interface operations {
             };
         };
     };
+    admit_trigger_agent_run_api_v1_agent_trigger_admission_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentExecuteRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_content_usage_analytics_api_v1_analytics_behavior_content_usage_get: {
         parameters: {
             query?: {
@@ -27184,6 +27230,13 @@ export interface operations {
                 content: {
                     "application/json": unknown;
                 };
+            };
+            /** @description Analytics role required for top query widgets */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -30510,10 +30563,7 @@ export interface operations {
     };
     get_cli_auth_status_api_v1_cli_auth_status__session_id__get: {
         parameters: {
-            query?: {
-                /** @description Deprecated: send the X-CLI-Poll-Token header instead. */
-                poll_token?: string | null;
-            };
+            query?: never;
             header?: {
                 "X-CLI-Poll-Token"?: string | null;
             };
@@ -31234,6 +31284,13 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            /** @description Document exceeds integrity analysis input limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -31245,6 +31302,13 @@ export interface operations {
             };
             /** @description Rate limit exceeded */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Integrity analysis is at capacity or timed out */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

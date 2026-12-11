@@ -49,10 +49,9 @@ For how the application reaches the cluster see
 
 Terraform defines CloudWatch and SNS alerting for the AWS resources. The
 Prometheus, Alertmanager and Grafana files under
-[../../monitoring/](../../monitoring/README.md) are a local compose stack, and
-[../../deployment/monitoring/](../../deployment/monitoring/README.md) holds
-unconsumed legacy manifests. Whether `ContainerInsights` metrics actually
-exist for the cluster-level alarms is **not verified**.
+[../../monitoring/](../../monitoring/README.md) are a local compose stack.
+Whether `ContainerInsights` metrics actually exist for the cluster-level alarms
+is **not verified**.
 
 Set `database_connections_alarm_threshold` below the database's effective
 `max_connections` after accounting for reserved connections. For the ALB

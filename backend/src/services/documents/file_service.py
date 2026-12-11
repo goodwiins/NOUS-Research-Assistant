@@ -827,7 +827,6 @@ class FileService:
             logger.warning(
                 "Text extraction failed for document %s",
                 getattr(document, "id", "?"),
-                exc_info=True,
             )
             raise
 
@@ -871,13 +870,13 @@ class FileService:
                     else:
                         df = pd.read_excel(file_path)
                     return df.to_string()
-                except Exception as e:
+                except Exception:
                     # pandas IS available here (the missing-pandas capability
                     # gap returned "" above), so this is a real parse failure of
                     # an existing file. Raise — returning "" would index the
                     # corrupt file as empty and mark it COMPLETED/indexed, i.e.
                     # silently unqueryable. The pipeline catches this → FAILED.
-                    logger.error(f"Spreadsheet extraction failed for {file_path}: {e}")
+                    logger.error("Spreadsheet extraction failed")
                     raise
 
             elif document.document_type == DocumentType.PRESENTATION:
@@ -900,10 +899,10 @@ class FileService:
                         "python-pptx not available, skipping presentation processing"
                     )
                     return ""
-                except (ValueError, IOError) as e:
+                except (ValueError, IOError):
                     # Corrupt/unreadable presentation — raise so the document is
                     # marked FAILED rather than indexed empty + COMPLETED.
-                    logger.error(f"Presentation extraction failed for {file_path}: {e}")
+                    logger.error("Presentation extraction failed")
                     raise
 
             elif document.document_type == DocumentType.IMAGE:

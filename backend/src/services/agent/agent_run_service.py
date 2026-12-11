@@ -295,6 +295,8 @@ async def upsert_run(
         organization_id=org_uuid,
         user_id=user_uuid,
         thread_id=thread_uuid,
+        poll_thread_id=thread_uuid,
+        poll_binding_known=True,
         status=normalized.value,
         error=error,
         idempotency_key=idempotency_key,
@@ -363,6 +365,8 @@ async def upsert_run(
                 organization_id=org_uuid,
                 user_id=user_uuid,
                 thread_id=thread_uuid,
+                poll_thread_id=thread_uuid,
+                poll_binding_known=True,
                 status=normalized.value,
                 error=error,
                 idempotency_key=idempotency_key,
@@ -399,6 +403,8 @@ async def upsert_run(
             organization_id=org_uuid,
             user_id=user_uuid,
             thread_id=None,
+            poll_thread_id=thread_uuid,
+            poll_binding_known=True,
             status=normalized.value,
             error=error,
             idempotency_key=idempotency_key,
@@ -512,6 +518,8 @@ async def _transition_existing_run(
             values["user_id"] = func.coalesce(AgentRun.user_id, user_id)
         if thread_id is not None:
             values["thread_id"] = func.coalesce(AgentRun.thread_id, thread_id)
+            values["poll_thread_id"] = func.coalesce(AgentRun.poll_thread_id, thread_id)
+            values["poll_binding_known"] = True
         if idempotency_key:
             values["idempotency_key"] = func.coalesce(
                 AgentRun.idempotency_key, idempotency_key

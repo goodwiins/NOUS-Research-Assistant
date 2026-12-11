@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   CheckCircle2,
   Circle,
@@ -283,11 +283,13 @@ export default function Plan({
   }>({});
 
   // Re-sync internal state when the caller supplies new tasks (e.g. live plan
-  // updates). Expansion state is preserved across updates.
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+  // updates), during render so no stale frame shows. Expansion state is
+  // preserved across updates.
+  const [syncedTasksProp, setSyncedTasksProp] = useState(tasksProp);
+  if (tasksProp !== syncedTasksProp) {
+    setSyncedTasksProp(tasksProp);
     setTasks(tasksProp);
-  }, [tasksProp]);
+  }
 
   // Add support for reduced motion preference
   const prefersReducedMotion =
