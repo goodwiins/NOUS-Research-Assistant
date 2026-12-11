@@ -2,32 +2,30 @@
 
 ## Scope and sources of truth
 
-This directory holds only the legacy `deploy.sh` script, plus its README and
-this file. Its duplicate GitHub Actions workflows have been removed. Treat it
-as a retired surface, not as proof of what is deployed.
+`nous-home/` is the live deploy path. It auto-deploys green `develop` to the
+owner's Mac mini, which runs the Compose project `nous-home`; see
+[`nous-home/README.md`](nous-home/README.md). The rest of this directory (the
+top-level `deploy.sh`) is retired. Treat it as historical, not as proof of
+what is deployed. The AWS EKS path (Argo CD `nous-dev-aws`, `values-aws.yaml`)
+is retired too, because the account was suspended (GOO-1044, GOO-1048). Qdrant
+is removed; any Qdrant reference left in this tree is dead.
 
-The current status evidence is the deployment-source entry in
-[`docs/engineering/gotchas.md`](../docs/engineering/gotchas.md). Only `dev` is
-live, on AWS EKS (`nous-dev-cluster`, `us-east-1`). The live Argo CD source is
-[`infrastructure/argocd/applications/aws-dev.yaml`](../infrastructure/argocd/applications/aws-dev.yaml):
-application `nous-dev-aws`, tracking `develop`, rendering
-`infrastructure/helm/knowledge-graph-analytics` with `values.yaml` plus
-`values-aws.yaml` into namespace `multimodal-rag-system`. The EKS root app
-([`aws-dev-root.yaml`](../infrastructure/argocd/applications/aws-dev-root.yaml))
-excludes `root.yaml` and `dev.yaml`, so `dev.yaml` (`nous-dev`,
-`values-dev.yaml`, namespace `rag-dev` on the retired DOKS cluster) is frozen
-rollback material, not a live source. The `staging` and `production` Argo CD
-apps were retired 2026-04-29 (PR #442); their values files remain as render
-fixtures. Qdrant is removed; any Qdrant reference left in this tree is dead.
+Changing `nous-home/` changes how the live backend is deployed. Run its tests
+(`tests/unit/scripts/test_nous_home_deployer.py`) and
+`shellcheck -x -P SCRIPTDIR deployment/nous-home/*.sh`. Never run
+`deploy.sh`, `poll.sh` or `install.sh` against the Mac mini without the
+owner's approval; the tests run them only against stubbed `docker`, `gh`,
+`curl` and `launchctl`.
 
 The current CI ownership and retirement notes are in
 [`.github/workflows/README.md`](../.github/workflows/README.md).
-[`deployment/README.md`](README.md) is current: it marks this directory as
-legacy and points to the live path.
+[`deployment/README.md`](README.md) is current: it names `nous-home/` as the
+live path and marks the rest of this directory as legacy.
 
 ## Invalid patterns
 
-- Do not call the staging or production values files, `deploy.sh`, or the
+- Do not call the staging or production values files, the top-level
+  `deploy.sh`, or the
   old deployment workflow live without proving a current consumer. Do not revive retired Argo CD paths or infer reachability
   from a filename, a directory tree, or an old README.
 - Do not copy or synchronize same-named deployment and infrastructure

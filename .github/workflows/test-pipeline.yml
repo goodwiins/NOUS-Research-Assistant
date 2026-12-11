@@ -86,6 +86,8 @@ jobs:
         run: pip install pytest pytest-cov PyYAML
       - name: Directory docs lint
         run: python3 scripts/docs/check_dir_docs.py
+      - name: Shellcheck nous-home deployer
+        run: shellcheck -x -P SCRIPTDIR deployment/nous-home/*.sh
       # Syntax-checks fenced python/bash blocks in the living docs: only the
       # changed Markdown on PRs, every in-scope doc on pushes. The checker
       # drops out-of-scope paths itself; it falls back to a full run on an
