@@ -14,6 +14,7 @@ import plistlib
 import signal
 import stat
 import subprocess
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -108,6 +109,8 @@ def main(argv):
                 return 1
             sys.stdout.write("PGDMP-fake-dump")
         elif sub == "up":
+            if state.get("fail_up"):
+                return 1
             # up_heads: the release checkout each `up` ran with.
             state.setdefault("up_heads", []).append(release_head())
             new = images.get(IMAGE + ":local", "")
@@ -129,6 +132,8 @@ def main(argv):
         if state.get("fail_sha_tag") and len(dst.rsplit(":", 1)[1]) == 40:
             return 1
         if state.get("fail_local_tag") and dst == IMAGE + ":local":
+            return 1
+        if state.get("fail_previous_tag") and dst == IMAGE + ":previous":
             return 1
         value = resolve(images, src)
         if value is None:
@@ -195,6 +200,12 @@ LAUNCHCTL_STUB = r"""
 argv = sys.argv[1:]
 record("launchctl", argv)
 state = load()
+# record_marker: note each bootout/bootstrap that ran with install.sh's
+# state/installing marker in place.
+marker = os.path.join(os.environ["NOUS_ROOT"], "state", "installing")
+if state.get("record_marker") and argv[:1] in (["bootout"], ["bootstrap"]):
+    if os.path.exists(marker):
+        state.setdefault("marker_seen", []).append(argv[0])
 if argv[:1] == ["bootout"]:
     state["print_left"] = state.get("print_after_bootout", 0)
 elif argv[:1] == ["print"]:
@@ -294,15 +305,16 @@ class Rig:
 
         self.procs: list[subprocess.Popen[bytes]] = []
 
-    def fake_deploy(self) -> int:
+    def fake_deploy(self, seconds: float = 60) -> int:
         """Start a process that looks like a running deploy.sh; return its pid.
 
         It runs as `/bin/bash <tmp>/fake/deploy.sh`, the way poll.sh and the
-        rig run the real one. The fixture kills it at teardown.
+        rig run the real one, and ends after `seconds`. The fixture kills it
+        at teardown.
         """
         script = self.tmp / "fake" / "deploy.sh"
         script.parent.mkdir(exist_ok=True)
-        script.write_text("#!/bin/bash\nsleep 60 &\nwait\n")
+        script.write_text(f"#!/bin/bash\nsleep {seconds} &\nwait\n")
         # Its own session, so teardown can kill bash and sleep together.
         proc = subprocess.Popen([BASH, str(script)], start_new_session=True)
         self.procs.append(proc)
@@ -361,10 +373,11 @@ def rig(tmp_path: Path) -> Iterator[Rig]:
     yield rig
     for proc in rig.procs:
         # Kill the fake deploy's process group: bash and its sleep child.
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass  # already gone (macOS says EPERM for a zombie group)
         proc.wait(timeout=10)
 
 
@@ -1023,8 +1036,22 @@ def test_auto_rollback_after_an_interrupted_switch_keeps_the_old_pair(rig: Rig) 
     assert state["images"][f"{IMAGE}:previous"] == OLD_SHA
 
 
-def test_interrupted_switch_without_previous_sha_checks_health_only(rig: Rig) -> None:
+def test_interrupted_switch_without_previous_sha_uses_the_images_sha(
+    rig: Rig,
+) -> None:
     _interrupted_switch(rig, previous=True, previous_sha=False)
+    result = rig.run("deploy.sh", rig.c2, NOUS_DEPLOY_FAIL_HEALTH="1")
+    assert result.returncode == 1
+    assert rig.state()["live"] == OLD_SHA
+    desc = rig.state()["statuses"][-1]["description"]
+    assert desc.startswith("rolled back to " + OLD_SHA[:12])
+
+
+def test_interrupted_switch_with_no_known_previous_sha_checks_health_only(
+    rig: Rig,
+) -> None:
+    _interrupted_switch(rig, previous=True, previous_sha=False)
+    rig.update(image_git_sha="unknown")
     result = rig.run("deploy.sh", rig.c2, NOUS_DEPLOY_FAIL_HEALTH="1")
     assert result.returncode == 1
     assert rig.state()["live"] == OLD_SHA
@@ -1060,12 +1087,10 @@ def test_poll_and_install_ignore_a_lock_held_by_a_non_deploy_process(rig: Rig) -
 
 def test_pause_stops_the_poller_without_a_rollback(rig: Rig) -> None:
     rig.update(green=rig.c2)
-    rig.write_state("lock/pid", str(rig.fake_deploy()))  # needs no lock
     result = rig.run("deploy.sh", "--pause", "restoring a backup")
     assert result.returncode == 0, rig.log()
     assert "restoring a backup" in rig.read_state("paused")
     assert not any(c.startswith("docker") for c in rig.calls())
-    (rig.root / "state" / "lock" / "pid").unlink()
     assert rig.run("poll.sh").returncode == 0
     assert rig.state()["live"] == OLD_SHA
     assert rig.run("deploy.sh", "--resume").returncode == 0
@@ -1105,6 +1130,7 @@ def test_statuses_never_name_a_local_path(rig: Rig, setup: str) -> None:
     [
         {"paused": "rolled back by hand"},
         {"failures/__C2__": "2"},
+        {"installing": "install.sh is reloading the agent"},
     ],
 )
 def test_deploy_from_poll_rechecks_pause_and_failures_under_the_lock(
@@ -1120,8 +1146,10 @@ def test_deploy_from_poll_rechecks_pause_and_failures_under_the_lock(
     assert state["statuses"] == []
     assert not any(c.startswith("docker") and " build " in c for c in rig.calls())
     assert "skipping " + rig.c2[:12] in rig.log()
-    if "paused" not in on_info:
+    if f"failures/{rig.c2}" in on_info:
         assert rig.read_state(f"failures/{rig.c2}") == "2"
+    else:
+        assert rig.read_state(f"failures/{rig.c2}") == ""
 
 
 def test_deploy_from_poll_runs_normally_otherwise(rig: Rig) -> None:
@@ -1161,3 +1189,141 @@ def test_poll_never_rotates_the_log_during_a_deploy(rig: Rig) -> None:
 def test_compose_scan_allows_words_like_records(rig: Rig) -> None:
     rig.update(rendered="labels:\n  note: keep 30 days of records. ok")
     assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+
+
+# --- PR review fixes -------------------------------------------------------
+
+
+def _age(path: Path, seconds: float) -> None:
+    """Make a file or directory look `seconds` old."""
+    old = time.time() - seconds
+    os.utime(path, (old, old))
+
+
+def test_a_fresh_ownerless_lock_makes_a_deploy_wait(rig: Rig) -> None:
+    # Another deploy has created the lock but not yet written its pid.
+    (rig.root / "state" / "lock").mkdir(parents=True)
+    assert rig.run("deploy.sh", rig.c2).returncode == 75
+    assert (rig.root / "state" / "lock").is_dir()
+    assert rig.state()["live"] == OLD_SHA
+
+
+@pytest.mark.parametrize("content", [None, "not-a-pid"])
+def test_an_old_ownerless_lock_is_cleared(rig: Rig, content: str | None) -> None:
+    lock = rig.root / "state" / "lock"
+    lock.mkdir(parents=True)
+    if content is not None:
+        (lock / "pid").write_text(content + "\n")
+    _age(lock, 120)
+    assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+    assert "clearing a stale lock" in rig.log()
+    assert not lock.exists()
+    assert not list((rig.root / "state").glob("lock.stale.*"))
+
+
+def test_a_fresh_dead_pid_lock_is_still_cleared(rig: Rig) -> None:
+    rig.write_state("lock/pid", "999999")
+    assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+
+
+def test_pause_waits_for_a_running_deploy_and_times_out(rig: Rig) -> None:
+    rig.write_state("lock/pid", str(rig.fake_deploy()))
+    result = rig.run(
+        "deploy.sh",
+        "--pause",
+        "restore",
+        NOUS_PAUSE_WAIT="0.5",
+        NOUS_PAUSE_INTERVAL="0.1",
+    )
+    assert result.returncode == 75
+    assert (rig.root / "state" / "paused").exists()
+    assert "waiting for the running deploy" in rig.log()
+    assert "auto-deploy stays paused" in rig.log()
+
+
+def test_pause_returns_once_the_running_deploy_ends(rig: Rig) -> None:
+    rig.write_state("lock/pid", str(rig.fake_deploy(seconds=1)))
+    result = rig.run(
+        "deploy.sh",
+        "--pause",
+        "restore",
+        NOUS_PAUSE_WAIT="20",
+        NOUS_PAUSE_INTERVAL="0.1",
+    )
+    assert result.returncode == 0, rig.log()
+    assert (rig.root / "state" / "paused").exists()
+    assert "waiting for the running deploy" in rig.log()
+
+
+def test_poll_skips_while_install_reloads_the_agent(rig: Rig) -> None:
+    rig.update(green=rig.c2)
+    rig.write_state("installing", "install.sh pid 1")
+    assert rig.run("poll.sh").returncode == 0
+    assert not any(c.startswith(("gh", "docker")) for c in rig.calls())
+    assert "install.sh is reloading the agent" in rig.log()
+
+
+def test_poll_ignores_a_stale_install_marker(rig: Rig) -> None:
+    rig.update(green=rig.c2)
+    rig.write_state("installing", "install.sh pid 1")
+    _age(rig.root / "state" / "installing", 3600)
+    assert rig.run("poll.sh").returncode == 0
+    assert rig.state()["live"] == rig.c2, rig.log()
+    assert "stale install marker" in rig.log()
+
+
+def test_install_removes_its_marker_on_success_and_refusal(rig: Rig) -> None:
+    marker = rig.root / "state" / "installing"
+    assert rig.run("install.sh").returncode == 0
+    assert not marker.exists()
+    rig.write_state("lock/pid", str(rig.fake_deploy()))
+    assert rig.run("install.sh").returncode == 75
+    assert not marker.exists()
+
+
+def test_install_marks_itself_before_checking_the_lock(rig: Rig) -> None:
+    # The marker must exist while launchctl runs: a poll in between skips.
+    rig.update(record_marker=True)
+    assert rig.run("install.sh").returncode == 0
+    assert rig.state()["marker_seen"] == ["bootout", "bootstrap"]
+
+
+def test_failed_manual_rollback_stays_paused(rig: Rig) -> None:
+    assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+    rig.update(fail_up=True)
+    assert rig.run("deploy.sh", "--rollback").returncode == 1
+    assert (rig.root / "state" / "paused").exists()
+    assert rig.read_state(f"failures/{rig.c2}") == "2"
+    assert "ROLLBACK FAILED" in rig.log()
+
+
+def test_bookkeeping_failure_after_verification_is_not_a_failure(rig: Rig) -> None:
+    rig.update(fail_previous_tag=True)
+    result = rig.run("deploy.sh", rig.c2)
+    assert result.returncode == 0, rig.log()
+    status = rig.state()["statuses"][-1]
+    assert status["state"] == "success"
+    assert "rollback target may be stale" in status["description"]
+    assert rig.read_state("deployed_sha") == rig.c2
+    assert "WARNING" in rig.log() and "rollback target may be stale" in rig.log()
+
+
+def test_rollback_trusts_the_previous_images_own_sha(rig: Rig) -> None:
+    images = rig.state()["images"]
+    images[f"{IMAGE}:previous"] = rig.c1
+    rig.update(images=images)
+    rig.write_state("previous_sha", OLD_SHA)
+    result = rig.run("deploy.sh", "--rollback")
+    assert result.returncode == 0, rig.log()
+    assert rig.state()["live"] == rig.c1
+    assert rig.read_state("deployed_sha") == rig.c1
+    assert "disagree" in rig.log()
+
+
+def test_poll_skips_a_green_commit_that_is_not_on_develop(rig: Rig) -> None:
+    side = rig.side_commit()
+    rig.update(green=side)
+    assert rig.run("poll.sh").returncode == 0
+    assert not any(c.startswith("docker") and " build " in c for c in rig.calls())
+    assert f"skipping {side[:12]}: not on develop" in rig.log()
+    assert rig.read_state(f"failures/{side}") == "2"

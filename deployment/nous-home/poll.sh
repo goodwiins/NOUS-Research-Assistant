@@ -46,6 +46,15 @@ main() {
   local candidate deployed failures rc pid reason
   rotate_log
   if [[ -f "$NOUS_STATE_DIR/paused" ]]; then return 0; fi
+  if install_in_progress; then
+    log "install.sh is reloading the agent; skipping this poll"
+    return 0
+  fi
+  if [[ -f "$NOUS_INSTALL_MARKER" ]]; then
+    # Older than NOUS_INSTALL_STALE: an install.sh that crashed.
+    log "removing a stale install marker ($NOUS_INSTALL_MARKER)"
+    rm -f "$NOUS_INSTALL_MARKER"
+  fi
   # launchd never overlaps two polls, so this is a deploy started by hand.
   # Leave the release clone alone until it finishes.
   if pid="$(deploy_lock_pid)"; then
@@ -79,6 +88,13 @@ main() {
   reason="$(skip_reason "$candidate" "$deployed")"
   if [[ -n "$reason" ]]; then
     log "skipping ${candidate:0:12}: $reason the deployed ${deployed:0:12}"
+    mark_failures "$candidate" "$NOUS_MAX_FAILURES"
+    return 0
+  fi
+  # A green run can outlive its commit: a force-push or abandoned history
+  # leaves it off the branch. Deploy only what is on the fetched branch.
+  if ! in_clone merge-base --is-ancestor "$candidate" "refs/remotes/origin/$NOUS_BRANCH"; then
+    log "skipping ${candidate:0:12}: not on $NOUS_BRANCH"
     mark_failures "$candidate" "$NOUS_MAX_FAILURES"
     return 0
   fi

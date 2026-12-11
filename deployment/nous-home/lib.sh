@@ -10,6 +10,12 @@ NOUS_RELEASE_DIR="${NOUS_RELEASE_DIR:-$NOUS_ROOT/release}"
 NOUS_STATE_DIR="${NOUS_STATE_DIR:-$NOUS_ROOT/state}"
 # deploy.sh holds this directory, with its pid in "pid", while it runs.
 NOUS_LOCK_DIR="$NOUS_STATE_DIR/lock"
+NOUS_LOCK_STALE="${NOUS_LOCK_STALE:-30}"  # seconds before a lock without a pid is stale
+# install.sh writes this while it reloads the agent; poll.sh and
+# deploy.sh --from-poll stand back until it is gone or older than
+# NOUS_INSTALL_STALE seconds (a crashed install).
+NOUS_INSTALL_MARKER="$NOUS_STATE_DIR/installing"
+NOUS_INSTALL_STALE="${NOUS_INSTALL_STALE:-600}"
 NOUS_BACKUP_DIR="${NOUS_BACKUP_DIR:-$NOUS_ROOT/backups}"
 NOUS_LOG_FILE="${NOUS_LOG_FILE:-$NOUS_ROOT/logs/deployer.log}"
 NOUS_ENV_FILE="${NOUS_ENV_FILE:-$NOUS_ROOT/.env.nous-home}"
@@ -57,6 +63,23 @@ write_state() {  # name value
 }
 
 mark_failures() { write_state "failures/$1" "$2"; }
+
+age_seconds() {  # path -> whole seconds since its last change; fails if missing
+  # python3, not stat: stat's flags differ between macOS and Linux.
+  python3 -I -c 'import os, sys, time; print(int(time.time() - os.stat(sys.argv[1]).st_mtime))' \
+    "$1" 2>/dev/null
+}
+
+ceil_div() {  # a b -> ceil(a / b), at least 1; a and b may be fractions
+  awk -v a="$1" -v b="$2" 'BEGIN { n = a / b; c = int(n); if (c < n) c++; if (c < 1) c = 1; print c }'
+}
+
+install_in_progress() {  # true while a live install.sh marker exists
+  local age
+  [[ -f "$NOUS_INSTALL_MARKER" ]] || return 1
+  age="$(age_seconds "$NOUS_INSTALL_MARKER")" || return 1
+  ((age < NOUS_INSTALL_STALE))
+}
 
 is_deploy_pid() {  # pid -> true if it is a live bash running a deploy.sh
   # kill -0 alone is not enough: after a reboot or a SIGKILL, the pid in a

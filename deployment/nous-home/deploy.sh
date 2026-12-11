@@ -5,10 +5,13 @@
 #   deploy.sh <sha>            deploy a full 40-character commit SHA
 #   deploy.sh --dry-run <sha>  check out, scan, build and check migrations; change nothing
 #   deploy.sh --rollback       go back to the previous image and pause auto-deploy
-#   deploy.sh --pause [reason] pause auto-deploy without touching the stack
+#   deploy.sh --pause [reason] pause auto-deploy without touching the stack, then
+#                              wait for a running deploy (exit 75 if it outlasts
+#                              NOUS_PAUSE_WAIT, 1800 s; still paused)
 #   deploy.sh --resume         let poll.sh deploy again after a rollback or pause
-#   deploy.sh --from-poll <sha>  poll.sh only: like <sha>, but re-checks the pause
-#                              and the failure count once it holds the lock
+#   deploy.sh --from-poll <sha>  poll.sh only: like <sha>, but re-checks the pause,
+#                              the failure count and install.sh's marker once it
+#                              holds the lock
 #
 # Exit codes: 0 ok (or skipped by --from-poll), 1 failed (rolled back where
 # possible), 2 usage, 75 another deploy is running. An unexpected command
@@ -33,6 +36,7 @@ LOCAL_BEFORE=""  # image ID :local held before this run
 RUNNING_IMAGE="" # image ID to roll back to (the running one, else LOCAL_BEFORE)
 LOCK_HELD=0
 DEPLOYING=0      # 1 once a deploy or dry run holds the lock
+VERIFIED=0       # 1 once the new version is verified live: no failure after that
 FAILING=0        # 1 once fail() has taken over the exit
 ERR_LINE=""
 
@@ -41,19 +45,53 @@ usage() {
   exit 2
 }
 
+lock_is_stale() {  # lock-dir pid -> true if nobody holds that lock
+  # A pid is a running deploy.sh or it is not. A lock without a valid pid may
+  # belong to a deploy that has just made it, so it is stale only once old.
+  local age
+  if [[ "$2" =~ ^[0-9]+$ ]]; then
+    if is_deploy_pid "$2"; then return 1; fi
+    return 0
+  fi
+  age="$(age_seconds "$1")" || return 1
+  ((age >= NOUS_LOCK_STALE))
+}
+
 acquire_lock() {
+  local pid aside="$LOCK_DIR.stale.$$"
   mkdir -p "$NOUS_STATE_DIR"
   if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-    local pid
     pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
     if is_deploy_pid "$pid"; then
       log "another deploy (pid $pid) is running"
       exit 75
     fi
-    log "clearing a stale lock (pid ${pid:-unknown})"
-    rm -f "$LOCK_DIR/pid"
-    rmdir "$LOCK_DIR"
-    mkdir "$LOCK_DIR"
+    if ! lock_is_stale "$LOCK_DIR" "$pid"; then
+      log "another deploy is taking the lock (no pid yet); try again later"
+      exit 75
+    fi
+    # Rename it aside first: of two deploys clearing the same stale lock,
+    # only one rename can succeed.
+    if ! mv "$LOCK_DIR" "$aside" 2>/dev/null; then
+      log "lost a race for the lock"
+      exit 75
+    fi
+    # Between the check and the rename, another deploy may have cleared the
+    # stale lock and made its own. If what moved is not the stale lock, put
+    # it back.
+    if [[ "$(cat "$aside/pid" 2>/dev/null || true)" != "$pid" ]] || ! lock_is_stale "$aside" "$pid"; then
+      mv "$aside" "$LOCK_DIR" 2>/dev/null || log "WARNING: could not put back the lock moved to $aside"
+      log "lost a race for the lock"
+      exit 75
+    fi
+    log "clearing a stale lock (pid ${pid:-none})"
+    # A lock holds only its pid file.
+    rm -f "$aside/pid"
+    rmdir "$aside" 2>/dev/null || log "WARNING: could not remove $aside"
+    if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+      log "lost a race for the lock"
+      exit 75
+    fi
   fi
   printf '%s\n' "$$" >"$LOCK_DIR/pid"
   LOCK_HELD=1
@@ -73,7 +111,13 @@ on_exit() {
   local rc=$?
   trap - EXIT
   set +e
-  if [[ "$rc" != 0 && "$DEPLOYING" == 1 && "$FAILING" == 0 ]]; then
+  if [[ "$rc" != 0 && "$VERIFIED" == 1 ]]; then
+    # The new version is live and verified, and deployed_sha says so. A
+    # bookkeeping error after that is a warning, not a failed deploy.
+    log "WARNING: error after ${SHA:0:12} was verified live (exit $rc at ${ERR_LINE:-an unknown line}); rollback target may be stale"
+    post_status "$SHA" success "live; bookkeeping error after the switch (see log)"
+    rc=0
+  elif [[ "$rc" != 0 && "$DEPLOYING" == 1 && "$FAILING" == 0 ]]; then
     FAILING=1
     log "FAILED: unexpected error (exit $rc at ${ERR_LINE:-an unknown line})"
     if [[ "$TAG_MOVED" == 1 ]]; then restore_local || true; fi
@@ -149,6 +193,23 @@ image_git_sha() {  # image -> the GIT_SHA baked into it, or nothing
     sed -n 's/^GIT_SHA=//p' | head -n 1 || true
 }
 
+previous_target_sha() {  # -> the commit :previous was built from, or nothing
+  # The image's own GIT_SHA beats the previous_sha file: the tag and the
+  # file are written one after the other and can disagree after a crash.
+  local from_image from_file
+  from_image="$(image_git_sha "$NOUS_IMAGE:previous")"
+  from_file="$(read_state previous_sha)"
+  is_sha "$from_file" || from_file=""
+  if is_sha "$from_image"; then
+    if [[ -n "$from_file" && "$from_file" != "$from_image" ]]; then
+      log "previous_sha (${from_file:0:12}) and $NOUS_IMAGE:previous (${from_image:0:12}) disagree; using the image's"
+    fi
+    printf '%s\n' "$from_image"
+  else
+    printf '%s\n' "$from_file"
+  fi
+}
+
 inspect_current() {
   # Record what runs now: the image to roll back to and its commit. Tags are
   # not touched here; :previous moves only when the switch starts.
@@ -179,8 +240,8 @@ inspect_current() {
     # to $SHA would change nothing, so keep the existing rollback pair.
     KEEP_PREVIOUS=1
     RUNNING_IMAGE="$(dk image inspect --format '{{.Id}}' "$NOUS_IMAGE:previous" 2>/dev/null || true)"
-    PREVIOUS_SHA="$(read_state previous_sha)"
-    is_sha "$PREVIOUS_SHA" || PREVIOUS_SHA=""
+    PREVIOUS_SHA=""
+    if [[ -n "$RUNNING_IMAGE" ]]; then PREVIOUS_SHA="$(previous_target_sha)"; fi
     if [[ -z "$RUNNING_IMAGE" ]]; then
       log "the backend already runs ${SHA:0:12} and there is no $NOUS_IMAGE:previous; a failure cannot roll back"
     else
@@ -322,6 +383,7 @@ switch_and_verify() {
   wait_for_live_sha "$SHA" ||
     rollback_and_fail "backend did not report ${SHA:0:12} healthy within ${NOUS_HEALTH_TIMEOUT}s"
   TAG_MOVED=0
+  VERIFIED=1
 }
 
 prune_images() {
@@ -336,21 +398,29 @@ prune_images() {
 }
 
 finish() {
-  local public
+  # The new version is verified live. Record that first; every later step
+  # is best-effort and can only add a warning, never fail the deploy.
+  local public note=""
+  write_state deployed_sha "$SHA" || {
+    log "WARNING: could not write deployed_sha"
+    note="; deployed_sha not written"
+  }
   # :previous and previous_sha move together, and only after a verified
   # switch, so --rollback always gets a matching image and commit.
   if [[ "$KEEP_PREVIOUS" == 1 ]]; then
     log "left $NOUS_IMAGE:previous and previous_sha as they were"
   elif [[ -n "$RUNNING_IMAGE" ]]; then
-    dk tag "$RUNNING_IMAGE" "$NOUS_IMAGE:previous"
-    if [[ -n "$PREVIOUS_SHA" ]]; then
-      write_state previous_sha "$PREVIOUS_SHA"
+    if ! dk tag "$RUNNING_IMAGE" "$NOUS_IMAGE:previous"; then
+      log "WARNING: could not tag $NOUS_IMAGE:previous (rollback target may be stale)"
+      note="$note; rollback target may be stale"
+    elif [[ -n "$PREVIOUS_SHA" ]]; then
+      write_state previous_sha "$PREVIOUS_SHA" ||
+        log "WARNING: could not write previous_sha (rollback target may be stale)"
     else
-      rm -f "$NOUS_STATE_DIR/previous_sha"  # unknown: --rollback checks health only
+      rm -f "$NOUS_STATE_DIR/previous_sha" || true  # unknown: --rollback checks health only
     fi
   fi
-  write_state deployed_sha "$SHA"
-  prune_images
+  prune_images || log "WARNING: could not prune old images"
   dk image prune -f >/dev/null 2>&1 || true  # dangling layers only
   if [[ "$(health_sha "$NOUS_PUBLIC_HEALTH_URL")" == "$SHA" ]]; then
     public="live at $NOUS_PUBLIC_HEALTH_URL"
@@ -358,24 +428,32 @@ finish() {
     public="live locally; $NOUS_PUBLIC_HEALTH_URL did not confirm"
     log "WARNING: $public"
   fi
-  post_status "$SHA" success "$public"
-  log "deployed ${SHA:0:12} ($public)"
+  post_status "$SHA" success "$public$note"
+  log "deployed ${SHA:0:12} ($public$note)"
 }
 
 manual_rollback() {
   local current
   acquire_lock
-  PREVIOUS_SHA="$(read_state previous_sha)"
   current="$(read_state deployed_sha)"
   if ! dk image inspect "$NOUS_IMAGE:previous" >/dev/null 2>&1; then
     log "no previous image to roll back to"
     exit 1
   fi
-  dk tag "$NOUS_IMAGE:previous" "$NOUS_IMAGE:local"
-  checkout_rollback_commit "$PREVIOUS_SHA"
-  start_app_services || { log "compose up failed during rollback"; exit 1; }
+  PREVIOUS_SHA="$(previous_target_sha)"
+  # Pause and mark the current commit failed before touching anything, so a
+  # rollback that stops halfway is never deployed over by poll.sh.
   write_state paused "rolled back from ${current:-unknown} at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   if [[ -n "$current" ]]; then mark_failures "$current" "$NOUS_MAX_FAILURES"; fi
+  if ! dk tag "$NOUS_IMAGE:previous" "$NOUS_IMAGE:local"; then
+    log "ROLLBACK FAILED: could not tag $NOUS_IMAGE:previous as :local; auto-deploy stays paused"
+    exit 1
+  fi
+  checkout_rollback_commit "$PREVIOUS_SHA"
+  if ! start_app_services; then
+    log "ROLLBACK FAILED: compose up failed; auto-deploy stays paused"
+    exit 1
+  fi
   if wait_for_live_sha "$PREVIOUS_SHA"; then
     if [[ -n "$PREVIOUS_SHA" ]]; then
       write_state deployed_sha "$PREVIOUS_SHA"
@@ -386,8 +464,29 @@ manual_rollback() {
     fi
     exit 0
   fi
-  log "rollback started but the previous version did not report healthy"
+  log "ROLLBACK FAILED: the previous version did not report healthy; auto-deploy stays paused"
   exit 1
+}
+
+pause_and_wait() {  # reason
+  # No lock: a pause must land while a deploy runs. poll.sh checks it before
+  # each deploy, and deploy.sh --from-poll again under the lock. Then wait
+  # for a running deploy to finish, so a restore never races a migration.
+  local pid checks every i=0
+  write_state paused "paused by hand at $(date -u +%Y-%m-%dT%H:%M:%SZ): ${1:-no reason given}"
+  log "auto-deploy paused (deploy.sh --resume)"
+  checks="$(ceil_div "${NOUS_PAUSE_WAIT:-1800}" "${NOUS_PAUSE_INTERVAL:-1}")"
+  every="$(ceil_div 30 "${NOUS_PAUSE_INTERVAL:-1}")"
+  while pid="$(deploy_lock_pid)"; do
+    if ((i >= checks)); then
+      log "a deploy (pid $pid) still runs after ${NOUS_PAUSE_WAIT:-1800}s; auto-deploy stays paused"
+      exit 75
+    fi
+    if ((i % every == 0)); then log "waiting for the running deploy (pid $pid) to finish"; fi
+    i=$((i + 1))
+    sleep "${NOUS_PAUSE_INTERVAL:-1}"
+  done
+  exit 0
 }
 
 main() {
@@ -397,13 +496,7 @@ main() {
   trap on_exit EXIT
   case "${1:-}" in
     --rollback) manual_rollback ;;
-    --pause)
-      # No lock: a pause must work while a deploy runs. poll.sh checks it
-      # before each deploy, and deploy.sh --from-poll again under the lock.
-      write_state paused "paused by hand at $(date -u +%Y-%m-%dT%H:%M:%SZ): ${2:-no reason given}"
-      log "auto-deploy paused (deploy.sh --resume)"
-      exit 0
-      ;;
+    --pause) pause_and_wait "${2:-}" ;;
     --resume)
       rm -f "$NOUS_STATE_DIR/paused"
       log "auto-deploy resumed"
@@ -428,6 +521,10 @@ main() {
     [[ "$failures" =~ ^[0-9]+$ ]] || failures=0
     if [[ -f "$NOUS_STATE_DIR/paused" ]]; then
       log "skipping ${SHA:0:12}: auto-deploy is paused"
+      exit 0
+    fi
+    if install_in_progress; then
+      log "skipping ${SHA:0:12}: install.sh is reloading the agent"
       exit 0
     fi
     if ((failures >= NOUS_MAX_FAILURES)); then

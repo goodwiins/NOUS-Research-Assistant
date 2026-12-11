@@ -53,6 +53,15 @@ case "$NOUS_ROOT" in
   *[\&\<\>\|\\]*) die 1 "NOUS_ROOT must not contain & < > | or \\" ;;
 esac
 
+if ((LOAD)); then
+  # Mark the reload before checking the lock: from here on, poll.sh skips,
+  # and deploy.sh --from-poll re-checks the marker under the lock, so no new
+  # deploy starts between the check below and the bootout.
+  mkdir -p "$NOUS_STATE_DIR"
+  printf 'install.sh pid %s\n' "$$" >"$NOUS_INSTALL_MARKER"
+  trap 'rm -f "$NOUS_INSTALL_MARKER"' EXIT
+fi
+
 if ((LOAD)) && pid="$(deploy_lock_pid)"; then
   if ((FORCE)); then
     log "WARNING: --force: reloading $LABEL while deploy pid $pid runs; it will be killed"
@@ -75,8 +84,7 @@ if ((LOAD)); then
   # A bootstrap straight after a bootout can fail with "Bootstrap failed: 5:
   # Input/output error" while the old job is still unloading: wait for it.
   # Count checks, not SECONDS: SECONDS has whole-second steps.
-  checks="$(awk -v w="$LAUNCHD_WAIT" -v i="$LAUNCHD_INTERVAL" \
-    'BEGIN { n = w / i; c = int(n); if (c < n) c++; if (c < 1) c = 1; print c }')"
+  checks="$(ceil_div "$LAUNCHD_WAIT" "$LAUNCHD_INTERVAL")"
   checked=0
   while launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; do
     checked=$((checked + 1))
