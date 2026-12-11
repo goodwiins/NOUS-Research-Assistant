@@ -59,6 +59,8 @@ def main(argv):
     if argv[:1] == ["--context"]:
         argv = argv[2:]
     state = load()
+    if state.get("docker_down"):
+        return 1
     images = state["images"]
     if argv[0] == "compose":
         rest = argv[1:]
@@ -177,7 +179,23 @@ elif argv[:1] == ["api"]:
 '''
 
 LAUNCHCTL_STUB = r'''
-record("launchctl", sys.argv[1:])
+# print_after_bootout: how many `print` calls still find the job after a
+# bootout. bootstrap_failures: how many bootstraps fail before one works.
+argv = sys.argv[1:]
+record("launchctl", argv)
+state = load()
+if argv[:1] == ["bootout"]:
+    state["print_left"] = state.get("print_after_bootout", 0)
+elif argv[:1] == ["print"]:
+    if state.get("print_left", 0) <= 0:
+        sys.exit(113)
+    state["print_left"] -= 1
+elif argv[:1] == ["bootstrap"] and state.get("bootstrap_failures", 0) > 0:
+    state["bootstrap_failures"] -= 1
+    save(state)
+    sys.stderr.write("Bootstrap failed: 5: Input/output error\n")
+    sys.exit(5)
+save(state)
 '''
 
 
@@ -256,9 +274,19 @@ class Rig:
             "NOUS_HEALTH_TIMEOUT": "1",
             "NOUS_HEALTH_INTERVAL": "0.1",
             "NOUS_LAUNCH_AGENTS_DIR": str(tmp / "LaunchAgents"),
+            "NOUS_LAUNCHD_WAIT": "1",
+            "NOUS_LAUNCHD_INTERVAL": "0.05",
+            "NOUS_BOOTSTRAP_RETRY_DELAY": "0",
             "STUB_STATE": str(self.state_file),
             "STUB_CALLS": str(self.calls_file),
         }
+
+    def side_commit(self, branch: str = "side") -> str:
+        """A commit on c1 that is not on develop, on its own origin branch."""
+        tree = _git(self.origin, "rev-parse", f"{self.c1}^{{tree}}")
+        sha = _git(self.origin, "commit-tree", tree, "-p", self.c1, "-m", branch)
+        _git(self.origin, "update-ref", f"refs/heads/{branch}", sha)
+        return sha
 
     def _save(self, state: dict) -> None:
         self.state_file.write_text(json.dumps(state))
@@ -763,6 +791,8 @@ def test_install_no_load_copies_scripts_and_writes_the_agent(rig: Rig) -> None:
     assert plist["Label"] == "com.nous-home.deployer"
     assert plist["ProgramArguments"] == ["/bin/bash", str(dest / "poll.sh")]
     assert plist["StartInterval"] == 120
+    # Background would throttle the docker CLI's context upload and pg_dump.
+    assert plist["ProcessType"] == "Adaptive"
     env = plist["EnvironmentVariables"]
     assert "/opt/homebrew/bin" in env["PATH"]
     assert env["NOUS_ROOT"] == str(rig.root)
@@ -828,3 +858,72 @@ def test_poll_and_install_never_print_env_file_contents(rig: Rig) -> None:
     agent = rig.tmp / "LaunchAgents" / "com.nous-home.deployer.plist"
     seen += rig.log() + agent.read_text() + json.dumps(rig.state()["statuses"])
     assert secret not in seen
+
+
+def test_poll_skips_a_candidate_that_diverged_from_develop(rig: Rig) -> None:
+    rig.write_state("deployed_sha", rig.c2)  # on develop
+    side = rig.side_commit()
+    rig.update(green=side)
+    assert rig.run("poll.sh").returncode == 0
+    assert not any(c.startswith("docker") and " build " in c for c in rig.calls())
+    assert f"skipping {side[:12]}: not a descendant of the deployed {rig.c2[:12]}" in rig.log()
+    assert rig.read_state(f"failures/{side}") == "2"
+
+
+def test_poll_deploys_develop_over_an_off_develop_commit(rig: Rig) -> None:
+    # A PR-branch commit (later squash-merged) or a manual --rollback can put
+    # a commit that is not on develop into deployed_sha.
+    rig.write_state("deployed_sha", rig.side_commit())
+    rig.update(green=rig.c3)
+    assert rig.run("poll.sh").returncode == 0
+    assert rig.state()["live"] == rig.c3, rig.log()
+
+
+def test_poll_deploys_when_the_deployed_commit_is_unknown(rig: Rig) -> None:
+    rig.write_state("deployed_sha", "e" * 40)
+    rig.update(green=rig.c2)
+    assert rig.run("poll.sh").returncode == 0
+    assert rig.state()["live"] == rig.c2, rig.log()
+
+
+def test_poll_waits_for_docker_without_spending_a_failure(rig: Rig) -> None:
+    rig.update(green=rig.c2, docker_down=True)
+    assert rig.run("poll.sh").returncode == 0
+    state = rig.state()
+    assert state["live"] == OLD_SHA
+    assert state["statuses"] == []
+    assert rig.read_state(f"failures/{rig.c2}") == ""
+    assert "docker (colima-nous-home) unreachable; will retry next poll" in rig.log()
+    assert not any(c.startswith("docker") and " build " in c for c in rig.calls())
+
+
+def _launchctl(rig: Rig, verb: str) -> list[int]:
+    return [i for i, c in enumerate(rig.calls()) if c.startswith(f"launchctl {verb} ")]
+
+
+def test_install_waits_for_bootout_and_retries_bootstrap(rig: Rig) -> None:
+    rig.update(print_after_bootout=2, bootstrap_failures=1)
+    result = rig.run("install.sh")
+    assert result.returncode == 0, result.stderr
+    (bootout,) = _launchctl(rig, "bootout")
+    prints = _launchctl(rig, "print")
+    bootstraps = _launchctl(rig, "bootstrap")
+    assert len(prints) == 3  # loaded, loaded, gone
+    assert len(bootstraps) == 2
+    assert bootout < prints[0] and prints[-1] < bootstraps[0]
+    assert "retrying" in rig.log()
+
+
+def test_install_bootstrap_failing_twice_exits_1(rig: Rig) -> None:
+    rig.update(bootstrap_failures=2)
+    result = rig.run("install.sh")
+    assert result.returncode == 1
+    assert "launchctl bootstrap failed" in result.stderr
+    assert len(_launchctl(rig, "bootstrap")) == 2
+
+
+def test_install_bootstraps_after_the_bootout_wait_runs_out(rig: Rig) -> None:
+    rig.update(print_after_bootout=10_000)
+    assert rig.run("install.sh").returncode == 0
+    assert len(_launchctl(rig, "bootstrap")) == 1
+    assert "still loaded" in rig.log()

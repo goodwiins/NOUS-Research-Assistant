@@ -12,8 +12,27 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/lib.sh"
 NOUS_LOG_TAG=poll
 
+in_clone() { git -C "$NOUS_RELEASE_DIR" "$@" 2>/dev/null; }
+
+skip_reason() {  # candidate deployed -> why not to deploy candidate, or nothing
+  local candidate="$1" deployed="$2"
+  is_sha "$deployed" || return 0
+  # Never go backwards.
+  if in_clone merge-base --is-ancestor "$candidate" "$deployed"; then
+    printf 'older than'
+    return 0
+  fi
+  # Move forward only along develop. That rule needs a deployed commit that
+  # is on develop: a PR-branch commit (later squash-merged) or a --rollback
+  # target may not be, and develop must still be able to replace it.
+  if in_clone merge-base --is-ancestor "$deployed" "refs/remotes/origin/$NOUS_BRANCH" &&
+    ! in_clone merge-base --is-ancestor "$deployed" "$candidate"; then
+    printf 'not a descendant of'
+  fi
+}
+
 main() {
-  local candidate deployed failures rc pid
+  local candidate deployed failures rc pid reason
   if [[ -f "$NOUS_STATE_DIR/paused" ]]; then return 0; fi
   # launchd never overlaps two polls, so this is a deploy started by hand.
   # Leave the release clone alone until it finishes.
@@ -41,13 +60,22 @@ main() {
     log "git fetch failed"
     return 0
   }
-  # Never go backwards: skip a candidate that is already in the deployed history.
-  if [[ -n "$deployed" ]] &&
-    git -C "$NOUS_RELEASE_DIR" merge-base --is-ancestor "$candidate" "$deployed" 2>/dev/null; then
-    log "skipping ${candidate:0:12}: older than the deployed ${deployed:0:12}"
+  if ! git -C "$NOUS_RELEASE_DIR" cat-file -e "$candidate^{commit}" 2>/dev/null; then
+    log "${candidate:0:12} is not in the release clone after the fetch; will retry next poll"
+    return 0
+  fi
+  reason="$(skip_reason "$candidate" "$deployed")"
+  if [[ -n "$reason" ]]; then
+    log "skipping ${candidate:0:12}: $reason the deployed ${deployed:0:12}"
     mark_failures "$candidate" "$NOUS_MAX_FAILURES"
     return 0
   fi
+
+  # At login Colima may not be up yet: that is not the commit's fault.
+  dk info >/dev/null 2>&1 || {
+    log "docker ($NOUS_DOCKER_CONTEXT) unreachable; will retry next poll"
+    return 0
+  }
 
   log "new green commit ${candidate:0:12} (deployed: ${deployed:-none})"
   rc=0

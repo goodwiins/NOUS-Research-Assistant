@@ -15,8 +15,10 @@
   <integer>120</integer>
   <key>RunAtLoad</key>
   <true/>
+  <!-- Adaptive, not Background: Background throttles the docker CLI's
+       build-context upload and the pg_dump write. -->
   <key>ProcessType</key>
-  <string>Background</string>
+  <string>Adaptive</string>
   <key>LimitLoadToSessionType</key>
   <array>
     <string>Aqua</string>

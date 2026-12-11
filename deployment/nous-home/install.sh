@@ -23,6 +23,9 @@ NOUS_LOG_TAG=install
 LABEL=com.nous-home.deployer
 AGENT_DIR="${NOUS_LAUNCH_AGENTS_DIR:-$HOME/Library/LaunchAgents}"
 DEST="$NOUS_ROOT/deployer"
+LAUNCHD_WAIT="${NOUS_LAUNCHD_WAIT:-10}"                  # whole seconds to wait for bootout
+LAUNCHD_INTERVAL="${NOUS_LAUNCHD_INTERVAL:-0.5}"         # seconds between checks
+BOOTSTRAP_RETRY_DELAY="${NOUS_BOOTSTRAP_RETRY_DELAY:-2}" # seconds before the one retry
 LOAD=1
 FORCE=0
 
@@ -67,9 +70,24 @@ sed "s|__NOUS_ROOT__|$NOUS_ROOT|g" "$SCRIPT_DIR/$LABEL.plist" >"$AGENT_DIR/$LABE
 mv "$AGENT_DIR/$LABEL.plist.tmp" "$AGENT_DIR/$LABEL.plist"
 
 if ((LOAD)); then
-  launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
-  launchctl bootstrap "gui/$(id -u)" "$AGENT_DIR/$LABEL.plist" ||
-    die 1 "launchctl bootstrap failed for $AGENT_DIR/$LABEL.plist; $LABEL is not loaded"
+  DOMAIN="gui/$(id -u)"
+  launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+  # A bootstrap straight after a bootout can fail with "Bootstrap failed: 5:
+  # Input/output error" while the old job is still unloading: wait for it.
+  deadline=$((SECONDS + LAUNCHD_WAIT))
+  while launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; do
+    if ((SECONDS >= deadline)); then
+      log "WARNING: $LABEL still loaded ${LAUNCHD_WAIT}s after bootout; bootstrapping anyway"
+      break
+    fi
+    sleep "$LAUNCHD_INTERVAL"
+  done
+  if ! launchctl bootstrap "$DOMAIN" "$AGENT_DIR/$LABEL.plist"; then
+    log "launchctl bootstrap failed; retrying in ${BOOTSTRAP_RETRY_DELAY}s"
+    sleep "$BOOTSTRAP_RETRY_DELAY"
+    launchctl bootstrap "$DOMAIN" "$AGENT_DIR/$LABEL.plist" ||
+      die 1 "launchctl bootstrap failed twice for $AGENT_DIR/$LABEL.plist; $LABEL is not loaded"
+  fi
   log "installed $DEST and loaded $LABEL"
 else
   log "installed $DEST; $LABEL written but not loaded"
