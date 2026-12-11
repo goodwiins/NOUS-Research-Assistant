@@ -445,8 +445,63 @@ async def test_native_upload_http_errors_are_logged_and_mapped_safely(
     assert secret not in str(caught.value)
     records = [r for r in caplog.records if r.name == files.logger.name]
     assert [r.levelno for r in records] == [level]
-    assert records[0].exc_info is not None
+    assert records[0].exc_info is None
     assert str(native_status) in records[0].getMessage()
+    assert secret not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "failure,public_status,public_message,level",
+    [
+        (
+            files.FileValidationError("private-jordan-avery.txt: jordan@example.com"),
+            400,
+            "File validation failed",
+            logging.WARNING,
+        ),
+        (
+            files.FileStorageError("private-jordan-avery.txt: jordan@example.com"),
+            503,
+            "File upload failed",
+            logging.ERROR,
+        ),
+    ],
+)
+async def test_compat_upload_failures_do_not_log_private_metadata(
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    failure: Exception,
+    public_status: int,
+    public_message: str,
+    level: int,
+) -> None:
+    monkeypatch.setattr(settings, "UPLOAD_DIR", str(tmp_path))
+
+    async def failing_upload(*_args: Any, **_kwargs: Any) -> None:
+        raise failure
+
+    monkeypatch.setattr(files.FileService, "upload_file", failing_upload)
+    payload = b"Private upload evidence."
+    with caplog.at_level(logging.WARNING, logger=files.logger.name):
+        with pytest.raises(CompatibilityError) as caught:
+            await files.upload_file(
+                db,
+                actor_id=ACTOR,
+                encoded_filename="private-jordan-avery.txt",
+                content_type="text/plain",
+                content_length=len(payload),
+                chunks=_chunks(payload),
+            )
+
+    assert caught.value.status_code == public_status
+    assert str(caught.value) == public_message
+    records = [r for r in caplog.records if r.name == files.logger.name]
+    assert [r.levelno for r in records] == [level]
+    assert records[0].exc_info is None
+    assert "private-jordan-avery.txt" not in caplog.text
+    assert "jordan@example.com" not in caplog.text
 
 
 async def test_streamed_size_limit_applies_without_content_length(
