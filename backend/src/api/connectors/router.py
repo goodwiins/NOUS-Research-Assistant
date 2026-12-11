@@ -7,17 +7,20 @@ and fetch individual records.
 from __future__ import annotations
 
 import asyncio
+import threading
 from typing import Any, Dict, List, Optional
+from weakref import WeakKeyDictionary
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from src.core.dependencies import get_current_user
+from src.models.user import User
 from src.services.connectors import connector_registry
-from src.services.connectors.base import ConnectorDomain
+from src.services.connectors.base import ConnectorCapability, ConnectorDomain
 from src.services.connectors.pubmed import is_valid_pubmed_id
-from src.services.expensive_work_admission import metered_expensive_work
+from src.services.expensive_work_admission import require_expensive_work_admission
 
 logger = structlog.get_logger(__name__)
 
@@ -25,6 +28,25 @@ MAX_CONNECTOR_NAMES = 12
 MAX_CONCURRENT_SEARCHES = 3
 MAX_AGGREGATE_RESULTS = 100
 SEARCH_DEADLINE_SECONDS = 30
+
+# One outbound slot pool per API worker event loop, shared by concurrent
+# search and record-fetch requests. Redis admission bounds request starts
+# across workers, while this semaphore bounds active calls only in one loop.
+_connector_slots: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
+    WeakKeyDictionary()
+)
+_connector_slots_lock = threading.Lock()
+
+
+def _shared_connector_slots() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    with _connector_slots_lock:
+        slots = _connector_slots.get(loop)
+        if slots is None:
+            slots = asyncio.Semaphore(MAX_CONCURRENT_SEARCHES)
+            _connector_slots[loop] = slots
+    return slots
+
 
 # Authentication enforced at the router level: every connector endpoint drives
 # server-side external-database credentials, so all require an authenticated
@@ -93,7 +115,7 @@ class SearchResponse(BaseModel):
 async def list_connectors(
     domain: Optional[str] = Query(None, description="Filter by domain"),
     available_only: bool = Query(True, description="Only show available connectors"),
-):
+) -> List[ConnectorSummary]:
     """List all registered external database connectors."""
     if domain:
         try:
@@ -124,8 +146,9 @@ async def list_connectors(
 
 
 @router.post("/search", response_model=SearchResponse)
-@metered_expensive_work
-async def search_connectors(body: SearchRequest):
+async def search_connectors(
+    body: SearchRequest, current_user: User = Depends(get_current_user)
+) -> SearchResponse:
     """Search across one or more external database connectors."""
 
     # Determine which connectors to search
@@ -167,9 +190,14 @@ async def search_connectors(body: SearchRequest):
             connectors_searched=[],
         )
 
+    # Semantic validation must precede the shared debit: unknown/unavailable
+    # names and an oversized implicit selection perform no outbound work.
+    await require_expensive_work_admission(current_user)
+
     # Bound each request's concurrent outbound work, including the implicit
-    # all-available and domain selections. A timeout cancels unfinished calls.
-    semaphore = asyncio.Semaphore(MAX_CONCURRENT_SEARCHES)
+    # all-available and domain selections. Slots are shared by every request
+    # on this worker loop; a timeout includes slot wait and cancels work.
+    semaphore = _shared_connector_slots()
 
     async def search_one(connector: Any) -> Any:
         async with semaphore:
@@ -195,7 +223,9 @@ async def search_connectors(body: SearchRequest):
     for connector, result in zip(targets, all_results):
         searched.append(connector.info.name)
         reraise_if_cancelled(result)
-        if isinstance(result, Exception):
+        if isinstance(result, BaseException):
+            if not isinstance(result, Exception):
+                raise result
             # A connector raising must not vanish: log it and report it as a
             # failed connector so the caller knows the result set is partial.
             logger.warning(
@@ -231,7 +261,12 @@ async def search_connectors(body: SearchRequest):
 
 
 @router.get("/{connector_name}/{record_id}")
-async def fetch_record(connector_name: str, record_id: str):
+# Leave the return untyped to preserve this route's existing OpenAPI schema.
+async def fetch_record(  # type: ignore[no-untyped-def]
+    connector_name: str,
+    record_id: str,
+    current_user: User = Depends(get_current_user),
+):
     """Fetch a single record from a specific connector by ID."""
     if connector_name == "pubmed" and not is_valid_pubmed_id(record_id):
         raise HTTPException(status_code=422, detail="Expected one numeric PubMed ID")
@@ -245,8 +280,21 @@ async def fetch_record(connector_name: str, record_id: str):
             status_code=503,
             detail=f"Connector '{connector_name}' is not available",
         )
+    if ConnectorCapability.FETCH not in connector.info.capabilities:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Record '{record_id}' not found in {connector_name}",
+        )
 
-    result = await connector.fetch_by_id(record_id)
+    await require_expensive_work_admission(current_user)
+    try:
+        async with asyncio.timeout(SEARCH_DEADLINE_SECONDS):
+            async with _shared_connector_slots():
+                result = await connector.fetch_by_id(record_id)
+    except TimeoutError:
+        raise HTTPException(
+            status_code=503, detail="Connector fetch timed out"
+        ) from None
     if result is None:
         raise HTTPException(
             status_code=404,

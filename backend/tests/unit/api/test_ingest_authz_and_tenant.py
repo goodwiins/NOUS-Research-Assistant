@@ -239,7 +239,7 @@ def isolated_api(
         # This fixture checks authentication, not the shared organization
         # outbound-work budget added to the search route.
         monkeypatch.setattr(
-            "src.services.expensive_work_admission.require_expensive_work_admission",
+            "src.api.connectors.router.require_expensive_work_admission",
             AsyncMock(return_value=user),
         )
         record = ConnectorResult(
