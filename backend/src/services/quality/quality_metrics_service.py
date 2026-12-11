@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy import and_, func, or_, text
 from sqlalchemy.orm import Session
 
+from src.core.analytics_privacy import caller_bound_session_id
 from src.core.config import settings
 from src.core.database import get_db_sync
 from src.models.quality import QualityMetric
@@ -443,6 +444,7 @@ class QualityMetricsService:
         user_agent: str = None,
         ip_address: str = None,
         referrer: str = None,
+        caller_bound: bool = False,
     ) -> SearchSession:
         """
         Create or update a search session
@@ -470,14 +472,34 @@ class QualityMetricsService:
             # Look for an existing session OWNED BY THE CALLER'S ORG. session_id
             # is globally unique, so scoping the lookup prevents mutating another
             # tenant's session.
-            session = (
-                db.query(SearchSession)
-                .filter(
-                    SearchSession.session_id == session_id,
-                    SearchSession.organization_id == organization_id,
-                )
-                .first()
+            session_query = db.query(SearchSession).filter(
+                SearchSession.session_id == session_id,
+                SearchSession.organization_id == organization_id,
             )
+            if caller_bound:
+                if session_user_id is None:
+                    raise ValueError("caller-bound search session requires a user")
+                session_query = session_query.filter(
+                    SearchSession.user_id == session_user_id
+                )
+            session = session_query.first()
+
+            if session is None and caller_bound:
+                # A foreign, peer-owned, and unused raw token must all take
+                # the same path. Preserve a caller's existing returned ID,
+                # otherwise use the shared behavior-session namespace.
+                session_id = caller_bound_session_id(
+                    organization_id, session_user_id, session_id
+                )
+                session = (
+                    db.query(SearchSession)
+                    .filter(
+                        SearchSession.session_id == session_id,
+                        SearchSession.organization_id == organization_id,
+                        SearchSession.user_id == session_user_id,
+                    )
+                    .first()
+                )
 
             if session:
                 owner_id = str(session.user_id) if session.user_id is not None else None
@@ -490,15 +512,16 @@ class QualityMetricsService:
                 # globally unique, if a row exists under a DIFFERENT org the
                 # caller must neither adopt it (cross-tenant) nor INSERT (unique
                 # violation) — reject instead.
-                conflict = (
-                    db.query(SearchSession.id)
-                    .filter(SearchSession.session_id == session_id)
-                    .first()
-                )
-                if conflict is not None:
-                    raise ValueError(
-                        f"session_id {session_id} belongs to another organization"
+                if not caller_bound:
+                    conflict = (
+                        db.query(SearchSession.id)
+                        .filter(SearchSession.session_id == session_id)
+                        .first()
                     )
+                    if conflict is not None:
+                        raise ValueError(
+                            f"session_id {session_id} belongs to another organization"
+                        )
 
                 # Create new session
                 session = SearchSession(

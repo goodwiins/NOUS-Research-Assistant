@@ -4,8 +4,6 @@ User Behavior Analytics API endpoints
 
 import asyncio
 import csv
-import hashlib
-import hmac
 import io
 import logging
 import uuid
@@ -18,7 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src.core.config import settings
+from src.core.analytics_privacy import caller_bound_session_id
 from src.core.database import get_db, get_db_sync
 from src.core.dependencies import get_current_user
 from src.core.thread_offload import to_thread_finish_on_cancel
@@ -114,17 +112,7 @@ def _export_as_csv(data_type: str, export_data: Dict[str, Any]) -> Dict[str, str
 
 def _caller_session_id(user: User, token: str) -> str:
     """Derive a stable, caller-bound ID without exposing global token conflicts."""
-    material = "\0".join(
-        (
-            "behavior-session:v1",
-            str(user.organization_id),
-            str(user.id),
-            token,
-        )
-    ).encode("utf-8")
-    return hmac.new(
-        settings.SECRET_KEY.encode("utf-8"), material, hashlib.sha256
-    ).hexdigest()
+    return caller_bound_session_id(user.organization_id, user.id, token)
 
 
 @router.post("/sessions", response_model=dict)

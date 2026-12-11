@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from src.api.quality import quality_metrics as qm
 from src.api.quality import user_behavior as ub
+from src.core.analytics_privacy import caller_bound_session_id
 from src.models.organization import Organization
 from src.models.quality import QualityMetric
 from src.models.quality_metrics import SearchEvent, SearchSession
@@ -38,6 +39,9 @@ async def test_search_session_requires_member_and_preserves_owner(
     peer = await user_factory(organization=owner_org)
     session_id = f"attribution-{uuid4()}"
     route_session_id = f"quality-route-{uuid4()}"
+    stored_route_session_id = caller_bound_session_id(
+        str(owner.organization_id), str(owner.id), route_session_id
+    )
     route_query = f"self-query-{uuid4()}"
 
     sync_url = _engine.url.set(drivername="postgresql+psycopg2")
@@ -105,7 +109,9 @@ async def test_search_session_requires_member_and_preserves_owner(
         assert stored_event is not None
         assert stored_event.user_id == owner.id
         route_session = await db_session.scalar(
-            select(SearchSession).where(SearchSession.session_id == route_session_id)
+            select(SearchSession).where(
+                SearchSession.session_id == stored_route_session_id
+            )
         )
         assert route_session is not None
         assert route_session.user_id == owner.id
@@ -126,7 +132,7 @@ async def test_search_session_requires_member_and_preserves_owner(
         await db_session.execute(
             delete(QualityMetric).where(QualityMetric.query == route_query)
         )
-        for token in (session_id, route_session_id):
+        for token in (session_id, stored_route_session_id):
             session_pk = await db_session.scalar(
                 select(SearchSession.id).where(SearchSession.session_id == token)
             )
@@ -220,5 +226,120 @@ async def test_concurrent_caller_session_creates_one_row_and_both_requests_succe
                 SearchSession.session_id.in_([token, derived_id])
             )
         )
+        await db_session.commit()
+        sync_engine.dispose()
+
+
+async def test_quality_route_hides_foreign_and_peer_session_id_existence(
+    db_session: AsyncSession,
+    user_factory: Callable[..., Awaitable[User]],
+    organization_factory: Callable[..., Awaitable[Organization]],
+    _engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner_org = await organization_factory()
+    owner = await user_factory(organization=owner_org)
+    foreign_org = await organization_factory()
+    foreign_user = await user_factory(organization=foreign_org)
+    peer = await user_factory(organization=owner_org)
+    tokens = [f"foreign-{uuid4()}", f"peer-{uuid4()}", f"unused-{uuid4()}"]
+    query = f"oracle-query-{uuid4()}"
+    derived = [
+        caller_bound_session_id(str(owner_org.id), str(owner.id), token)
+        for token in tokens
+    ]
+    sync_engine = create_engine(_engine.url.set(drivername="postgresql+psycopg2"))
+    try:
+        with Session(sync_engine) as session:
+            session.add_all(
+                [
+                    SearchSession(
+                        session_id=tokens[0],
+                        organization_id=foreign_org.id,
+                        user_id=foreign_user.id,
+                    ),
+                    SearchSession(
+                        session_id=tokens[1],
+                        organization_id=owner_org.id,
+                        user_id=peer.id,
+                    ),
+                ]
+            )
+            session.commit()
+            monkeypatch.setattr(qms_mod, "get_db_sync", lambda: iter([session]))
+            monkeypatch.setattr(
+                qms_mod.quality_metrics_service,
+                "_process_metrics_background",
+                AsyncMock(),
+            )
+            results = [
+                await qm.record_search_metrics(
+                    search_response_data={"total_results": 1, "query_time_ms": 1},
+                    search_query=query,
+                    search_type="semantic",
+                    session_id=token,
+                    current_user=owner,
+                    db=session,
+                )
+                for token in tokens
+            ]
+            retry_results = [
+                await qm.record_search_metrics(
+                    search_response_data={"total_results": 1, "query_time_ms": 1},
+                    search_query=query,
+                    search_type="semantic",
+                    session_id=token,
+                    current_user=owner,
+                    db=session,
+                )
+                for token in tokens
+            ]
+
+        assert all(result for result in results)
+        assert all(result for result in retry_results)
+        for token, expected_org, expected_user in (
+            (tokens[0], foreign_org.id, foreign_user.id),
+            (tokens[1], owner_org.id, peer.id),
+        ):
+            original = await db_session.scalar(
+                select(SearchSession).where(SearchSession.session_id == token)
+            )
+            assert original is not None
+            assert original.organization_id == expected_org
+            assert original.user_id == expected_user
+            assert original.search_count == 0
+
+        for token in derived:
+            owned = await db_session.scalar(
+                select(SearchSession).where(SearchSession.session_id == token)
+            )
+            assert owned is not None
+            assert owned.organization_id == owner_org.id
+            assert owned.user_id == owner.id
+            assert owned.search_count == 2
+            events = (
+                await db_session.scalars(
+                    select(SearchEvent).where(SearchEvent.session_id == owned.id)
+                )
+            ).all()
+            assert len(events) == 2
+            assert all(event.user_id == owner.id for event in events)
+            assert all(event.organization_id == owner_org.id for event in events)
+    finally:
+        await db_session.rollback()
+        await db_session.execute(
+            delete(QualityMetric).where(QualityMetric.query == query)
+        )
+        for token in [*tokens[:2], *derived]:
+            session_pk = await db_session.scalar(
+                select(SearchSession.id).where(SearchSession.session_id == token)
+            )
+            if session_pk is not None:
+                await db_session.execute(
+                    delete(SearchEvent).where(SearchEvent.session_id == session_pk)
+                )
+                await db_session.execute(
+                    delete(SearchSession).where(SearchSession.id == session_pk)
+                )
         await db_session.commit()
         sync_engine.dispose()
