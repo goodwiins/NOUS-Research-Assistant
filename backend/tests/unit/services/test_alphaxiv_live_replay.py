@@ -305,18 +305,21 @@ async def test_detached_driver_records_real_replay_and_native_terminal(
             body, native, request, user, ready, time.monotonic()
         )
     )
+    # These waits detect a stuck driver, not a two-second performance contract.
+    # Parallel CI workers can delay the first SQLite-backed replay startup.
+    progress_timeout_s = 10
     try:
-        assert await asyncio.wait_for(asyncio.shield(ready), 2) == {
+        assert await asyncio.wait_for(asyncio.shield(ready), progress_timeout_s) == {
             "llmChatId": str(CHAT),
             "runId": str(harness.run_id),
         }
-        await asyncio.wait_for(source_paused.wait(), 2)
+        await asyncio.wait_for(source_paused.wait(), progress_timeout_s)
         accepted = await harness.snapshot()
         assert accepted["events"][0]["type"] == "run_start"
         assert accepted["events"][0]["userContent"] == PROMPT
         assert not producer.done()
         release_model.set()
-        await asyncio.wait_for(asyncio.shield(producer), 2)
+        await asyncio.wait_for(asyncio.shield(producer), progress_timeout_s)
     finally:
         release_model.set()
         if not producer.done():
