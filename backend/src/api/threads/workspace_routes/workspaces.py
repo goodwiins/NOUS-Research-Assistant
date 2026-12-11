@@ -90,7 +90,7 @@ async def get_workspace(
     """Get workspace details with members"""
     workspace = await _get_workspace_or_404(db, workspace_id, current_user)
 
-    return _workspace_to_detail_response(workspace, current_user.id)
+    return _workspace_to_detail_response(workspace, current_user)
 
 
 @router.patch("/{workspace_id}", response_model=WorkspaceResponse)
