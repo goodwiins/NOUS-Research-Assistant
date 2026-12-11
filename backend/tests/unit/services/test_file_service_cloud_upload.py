@@ -1,5 +1,7 @@
 """Regression coverage for lazy cloud upload helper initialization."""
 
+import asyncio
+import hashlib
 import io
 import sys
 import tempfile
@@ -37,6 +39,29 @@ class _ChunkedUpload:
 
     async def seek(self, offset: int) -> None:
         self._stream.seek(offset)
+
+
+class _GeneratedUpload:
+    """Large upload fixture that refuses an unbounded service read."""
+
+    def __init__(self, size: int, fill: bytes):
+        self.filename = "sample.txt"
+        self.size = size
+        self.fill = fill
+        self.remaining = size
+        self.read_sizes: list[int] = []
+
+    async def read(self, size: int = -1) -> bytes:
+        assert 0 < size <= 1024 * 1024
+        self.read_sizes.append(size)
+        await asyncio.sleep(0)
+        count = min(size, self.remaining)
+        self.remaining -= count
+        return self.fill * count
+
+    async def seek(self, offset: int) -> None:
+        assert offset == 0
+        self.remaining = self.size
 
 
 class _UploadDB:
@@ -119,6 +144,115 @@ def _make_service(
 
     setattr(service, "validate_file", _validate_file)
     return service
+
+
+@pytest.mark.asyncio
+async def test_concurrent_large_local_saves_use_bounded_reads(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    service = _make_service(monkeypatch, tmp_path, "local")
+    uploads = [_GeneratedUpload(8 * 1024 * 1024, bytes([65 + i])) for i in range(6)]
+    paths = [tmp_path / f"upload_{i}.txt" for i in range(len(uploads))]
+
+    await asyncio.gather(
+        *(
+            service.save_file(cast(Any, upload), str(path))
+            for upload, path in zip(uploads, paths)
+        )
+    )
+
+    for upload, path in zip(uploads, paths):
+        assert path.stat().st_size == upload.size
+        assert (
+            service.calculate_file_hash(str(path))
+            == hashlib.sha256(upload.fill * upload.size).hexdigest()
+        )
+        assert len(upload.read_sizes) == 9  # eight chunks and EOF
+        assert max(upload.read_sizes) == 1024 * 1024
+
+
+@pytest.mark.asyncio
+async def test_local_save_removes_partial_file_on_cancel(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    service = _make_service(monkeypatch, tmp_path, "local")
+    started = asyncio.Event()
+
+    class CancelledUpload:
+        async def read(self, size: int) -> bytes:
+            assert size == 1024 * 1024
+            if not started.is_set():
+                started.set()
+                return b"x" * size
+            await asyncio.Event().wait()
+            return b""
+
+    path = tmp_path / "cancelled.txt"
+    task = asyncio.create_task(
+        service.save_file(cast(Any, CancelledUpload()), str(path))
+    )
+    await started.wait()
+    # The second read can block before the first aiofiles write finishes.
+    for _ in range(100):
+        if path.exists() and path.stat().st_size:
+            break
+        await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not path.exists()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_cloud_spool_removes_partial_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    service = _make_service(monkeypatch, tmp_path, "supabase")
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    started = asyncio.Event()
+
+    class CancelledUpload:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def read(self, size: int) -> bytes:
+            assert size == 1024 * 1024
+            self.calls += 1
+            if self.calls == 1:
+                return b"x" * size
+            started.set()
+            await asyncio.Event().wait()
+            return b""
+
+        async def seek(self, offset: int) -> None:
+            assert offset == 0
+
+    task = asyncio.create_task(service._spool_and_hash(cast(Any, CancelledUpload())))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not list(tmp_path.glob("upload_*.bin"))
+
+
+@pytest.mark.asyncio
+async def test_local_hash_failure_removes_saved_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    service = _make_service(monkeypatch, tmp_path, "local")
+
+    def fail_hash(_path: str) -> str:
+        raise OSError("hash failed")
+
+    monkeypatch.setattr(service, "calculate_file_hash", fail_hash)
+    with pytest.raises(FileStorageError):
+        await service.upload_file(
+            cast(Any, _ChunkedUpload(b"large payload")),
+            "Sample",
+            cast(Any, SimpleNamespace(id=uuid.uuid4())),
+            cast(Any, SimpleNamespace(id=uuid.uuid4())),
+        )
+    assert not [p for p in (tmp_path / "uploads").rglob("*") if p.is_file()]
 
 
 def _patch_supabase_helper(monkeypatch: pytest.MonkeyPatch, helper_cls: Any) -> None:

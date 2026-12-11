@@ -186,9 +186,22 @@ class FileService:
         self, file: UploadFile, bucket: str, key: str, mime_type: str
     ) -> str:
         """Upload file content to Supabase Storage. Returns the full storage key."""
-        content = await file.read()
-        file.file.seek(0)
-        return self.storage_helper.upload_file(bucket, key, content, mime_type)
+        spool_path, _ = await self._spool_and_hash(file)
+        try:
+            return await self._upload_off_loop(
+                lambda stored_key: (
+                    "supabase",
+                    stored_key,
+                    f"supabase://{stored_key}",
+                ),
+                spool_path,
+                self.storage_helper.upload_fileobj,
+                bucket,
+                key,
+                mime_type,
+            )
+        finally:
+            Path(spool_path).unlink(missing_ok=True)
 
     @staticmethod
     def calculate_file_hash_from_bytes(data: bytes) -> str:
@@ -231,24 +244,12 @@ class FileService:
 
         fd, spool_path = tempfile.mkstemp(prefix="upload_", suffix=".bin")
         hash_sha = hashlib.sha256()
-        # Some collaborators (and tests) expose a zero-arg read(); Starlette's
-        # UploadFile takes a size. Detect once and stream accordingly.
-        try:
-            await file.read(0)
-            sized_read = True
-        except TypeError:
-            sized_read = False
         try:
             with os.fdopen(fd, "wb") as out:
-                if sized_read:
-                    while chunk := await file.read(1024 * 1024):
-                        out.write(chunk)
-                        hash_sha.update(chunk)
-                else:
-                    data = await file.read()
-                    out.write(data)
-                    hash_sha.update(data)
-        except Exception:
+                while chunk := await file.read(1024 * 1024):
+                    out.write(chunk)
+                    hash_sha.update(chunk)
+        except (Exception, asyncio.CancelledError):
             try:
                 os.unlink(spool_path)
             except OSError:
@@ -466,18 +467,21 @@ class FileService:
         return str(self.upload_dir / directory / f"{organization_id}" / filename)
 
     async def save_file(self, file: UploadFile, file_path: str) -> str:
-        """Save uploaded file to disk"""
+        """Save uploaded file to disk with bounded per-request memory."""
         try:
             # Ensure directory exists
             Path(file_path).parent.mkdir(parents=True, exist_ok=True)
 
             # Save file asynchronously
             async with aiofiles.open(file_path, "wb") as f:
-                content = await file.read()
-                await f.write(content)
+                while chunk := await file.read(1024 * 1024):
+                    await f.write(chunk)
 
             return file_path
 
+        except asyncio.CancelledError:
+            Path(file_path).unlink(missing_ok=True)
+            raise
         except Exception as e:
             # Clean up on failure
             if os.path.exists(file_path):
@@ -628,12 +632,12 @@ class FileService:
                 )
                 file_path_with_ext = f"{file_path}{original_ext}"
                 saved_path = await self.save_file(file, file_path_with_ext)
-                file_hash = await asyncio.to_thread(
-                    self.calculate_file_hash, saved_path
-                )
                 try:
+                    file_hash = await asyncio.to_thread(
+                        self.calculate_file_hash, saved_path
+                    )
                     await self._assert_not_duplicate(file_hash, str(organization.id))
-                except Exception:
+                except (Exception, asyncio.CancelledError):
                     # Nothing references the saved file yet; don't orphan it.
                     Path(saved_path).unlink(missing_ok=True)
                     raise
