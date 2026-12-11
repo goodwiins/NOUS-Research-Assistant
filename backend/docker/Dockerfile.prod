@@ -63,12 +63,16 @@ COPY backend/requirements.txt backend/requirements-cpu-lock.txt ./
 RUN \
     pip install --upgrade pip wheel "setuptools<72" && \
     if [ "$TORCH_CPU_ONLY" = "true" ] && [ "$(uname -m)" = "aarch64" ]; then \
-        # requirements-cpu-lock.txt pins an x86_64 torch wheel; PyPI's aarch64
-        # torch pulls CUDA deps. Take torch from the CPU index, then the rest.
-        pip install -r requirements.txt && \
-        TV="$(python -c 'import torch; print(torch.__version__.split("+")[0])')" && \
-        pip install --force-reinstall --no-deps --index-url https://download.pytorch.org/whl/cpu "torch==${TV}" && \
-        pip freeze | grep -iE '^(nvidia-|cuda-|triton)' | cut -d= -f1 | xargs -r pip uninstall -y && \
+        # requirements-cpu-lock.txt pins an x86_64 torch wheel. Install the same
+        # lock with that line swapped for the same torch version's aarch64 CPU
+        # wheel, so nous-home runs the dependency set CI tested.
+        TV="$(sed -n 's|^torch @ .*/torch-\([0-9.]*\)%2Bcpu-.*|\1|p' requirements-cpu-lock.txt)" && \
+        test -n "$TV" && \
+        grep -v '^torch @ ' requirements-cpu-lock.txt > /tmp/requirements-cpu-lock-aarch64.txt && \
+        echo "torch==${TV}+cpu" >> /tmp/requirements-cpu-lock-aarch64.txt && \
+        pip install --extra-index-url https://download.pytorch.org/whl/cpu \
+            -r /tmp/requirements-cpu-lock-aarch64.txt && \
+        rm /tmp/requirements-cpu-lock-aarch64.txt && \
         python -c 'import torch; assert torch.version.cuda is None, torch.__version__'; \
     elif [ "$TORCH_CPU_ONLY" = "true" ]; then \
         pip install -r requirements-cpu-lock.txt && \
