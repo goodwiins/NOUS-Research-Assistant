@@ -1293,9 +1293,11 @@ None of these steps run without the owner saying yes. Each one changes the live 
    * Expect a `pg_dump` in `~/nous/backups/`, because 1 migration is pending.
    * `/health` should show the new `git_sha` locally and at `https://dev-api.goodwiinz.tech/health`.
    * The commit should get a ✓ `nous-home/deploy` status.
-5. **Rollback drill:** `NOUS_DEPLOY_FAIL_HEALTH=1 ~/nous/deployer/deploy.sh <same sha>`.
-   * The deploy must roll back, so that `/health` shows the previous `git_sha`.
-   * Then deploy the commit again for real.
+5. **Rollback drill:** `NOUS_DEPLOY_FAIL_HEALTH=1 ~/nous/deployer/deploy.sh <newer develop sha>`.
+   * Use a `develop` commit newer than the one step 4 deployed, ideally one with no pending migration. Redeploying the commit that is already running proves nothing, because the rollback target would be that same commit.
+   * The deploy must roll back, so that `/health` shows step 4's `git_sha`, and the commit status must read "rolled back to …".
+   * Then deploy the newer commit for real.
+   * If `develop` has no newer commit yet, wait for one before step 6, or run the drill later with the agent unloaded (`launchctl bootout gui/$(id -u)/com.nous-home.deployer`) so the poller cannot deploy the commit first. Reload the agent afterwards.
 6. **Start the agent:** `deployment/nous-home/install.sh`.
    * Check that `launchctl print gui/$(id -u)/com.nous-home.deployer` shows the job.
    * Check that `~/nous/logs/deployer.launchd.log` has no errors after 2 minutes.
