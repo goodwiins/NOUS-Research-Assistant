@@ -25,7 +25,7 @@ Tests: `tests/unit/scripts/test_nous_home_deployer.py`.
 
 | Requirement | Check |
 | --- | --- |
-| The env file `~/nous/.env.nous-home` exists (`chmod 600`) and sets `HEALTH_EXPOSE_BUILD_SHA=true`. Without it, `deploy.sh` fails before switching. | `grep -c '^HEALTH_EXPOSE_BUILD_SHA=true' ~/nous/.env.nous-home` (should print `1`; prints a count, never a value) |
+| The env file `~/nous/.env.nous-home` exists (`chmod 600`) and turns on `HEALTH_EXPOSE_BUILD_SHA`. The last assignment wins; `true`, `1` or `yes` in any case, optionally quoted or after `export`. Without it, `deploy.sh` fails before switching. | `deploy.sh --dry-run <sha>`: its first check is this flag, and it never prints the file. |
 | `gh` is logged in with the `repo` scope, which posting commit statuses needs. | `gh auth status` |
 | Colima is running and has the `colima-nous-home` context. | `docker --context colima-nous-home info` |
 | The compose file from #2436 is on `develop`. | `git ls-tree origin/develop config/docker-compose/docker-compose.nous-home.yml` |
@@ -37,6 +37,7 @@ deployment/nous-home/install.sh --no-load                   # install only; neve
 ~/nous/deployer/deploy.sh --dry-run "$(git rev-parse origin/develop)"
 ~/nous/deployer/deploy.sh "$(git rev-parse origin/develop)"  # deploy by hand (full 40-char sha)
 ~/nous/deployer/deploy.sh --rollback                         # previous image; pauses auto-deploy
+~/nous/deployer/deploy.sh --pause "restoring a backup"       # pause only; the stack is untouched
 ~/nous/deployer/deploy.sh --resume                           # let poll.sh deploy again
 deployment/nous-home/install.sh                              # install and (re)load the agent
 launchctl print "gui/$(id -u)/com.nous-home.deployer"        # is the agent loaded?
@@ -52,9 +53,15 @@ then `success` or `failure`.
 
 | Script | 0 | 1 | 2 | 75 |
 | --- | --- | --- | --- | --- |
-| `deploy.sh` | deployed, dry run passed, rolled back by hand, or resumed | failed (rolled back where possible) | usage, including a SHA that is not 40 hex characters | another deploy holds the lock |
-| `install.sh` | installed (and loaded) | `launchctl bootstrap` failed twice, so the agent is not loaded | usage | a deploy holds the lock, so it refused to reload and changed nothing |
+| `deploy.sh` | deployed, dry run passed, rolled back by hand, paused, resumed, or skipped by `--from-poll` | failed (rolled back where possible) | usage, including a SHA that is not 40 hex characters | another deploy holds the lock |
+| `install.sh` | installed (and loaded) | `launchctl bootstrap` failed twice, so the agent is not loaded; or `NOUS_ROOT` contains `& < > \| \` | usage | a deploy holds the lock, so it refused to reload and changed nothing |
 | `poll.sh` | always | | | |
+
+An unexpected command failure inside `deploy.sh` exits with that command's
+code, not only 1; the log names the failing line. `poll.sh` counts every exit
+code except 0 and 75 as a failure. `--from-poll` is for `poll.sh` only: under
+the lock, it re-checks the pause and the failure count, which a `--rollback`
+may have changed since `poll.sh` looked.
 
 Reloading the agent kills a running `poll.sh` and its `deploy.sh`, even in
 the middle of the switch. Without `--force`, `install.sh` therefore refuses to
@@ -66,10 +73,13 @@ deploy is killed. `--no-load` is always safe.
 | Situation | What the deployer does | What you do |
 | --- | --- | --- |
 | A step fails before the switch: the env flag, fetch, compose scan, build, `pg_dump` or migration | The old containers keep running and the status is `failure`. If a migration failed, the status and the log name the pre-migration dump. | Read the log. |
-| The new version fails after the switch | Auto-rollback: the running image is tagged back and the previous commit's compose file is started. The status reads `rolled back to <sha>` or `ROLLBACK NOT VERIFIED`. If the database was migrated, it stays migrated, and the status names the dump. Auto-deploy is not paused. | Check `/health`. Restore the dump only if the old version cannot run on the new schema. |
+| The new version fails after the switch | Auto-rollback: the running image is tagged back and the previous commit's compose file is started. The status reads `rolled back to <sha>` or `ROLLBACK NOT VERIFIED`. If the database was migrated, it stays migrated, and the status names the dump. Auto-deploy is not paused. | Check `/health`. Restore the dump only if the old version cannot run on the new schema, and pause first (see below). |
 | `deploy.sh` exits with anything but 0 or 75 | `poll.sh` logs `deploy.sh <sha> exited <rc>; failure N/2` and writes `~/nous/state/failures/<sha>`. It tries the commit once more, then logs `giving up on <sha>`. A newer green commit is still deployed. | To retry a commit it gave up on: `rm ~/nous/state/failures/<sha>`. |
 | `deploy.sh --rollback` | Starts the `:previous` image, writes `~/nous/state/paused`, and marks the rolled-back commit failed twice. | `deploy.sh --resume` once a fix is on `develop`. |
+| `deploy.sh --pause [reason]` | Writes `~/nous/state/paused`. It takes no lock and changes nothing else. | `deploy.sh --resume`. |
 | Paused | `poll.sh` does nothing. | `deploy.sh --resume`. |
+| The backend already runs the commit being deployed (a redeploy, or a deploy killed after the switch) | `deploy.sh` keeps `:previous` and `previous_sha` as they are, so a rollback never "returns" to the same commit. | Nothing. |
+| A power loss or SIGKILL during a deploy | The deploy stops where it was. `:local` may point at an untested build; the next deploy clears a stale lock. | Before any manual `compose up`, run `deploy.sh <deployed_sha>` or `deploy.sh --rollback`. |
 | Docker or Colima is unreachable (for example, at login) | `poll.sh` logs `docker (colima-nous-home) unreachable; will retry next poll`. No failure is counted. | Start Colima if it does not come up. |
 | GitHub is unreachable, or a deploy is already running | `poll.sh` logs it and tries again next poll. No failure is counted. | Nothing. |
 | The green commit is older than the deployed one, or not a descendant of it | `poll.sh` skips it for good. When the deployed commit is not on `develop` (a PR branch, or a rollback target), any newer green `develop` commit replaces it. | Nothing. |
@@ -85,19 +95,27 @@ All paths sit under `NOUS_ROOT`, which defaults to `~/nous`.
 | `~/nous/release/` | The deployer's own clone of the repository. |
 | `~/nous/state/deployed_sha`, `previous_sha` | The live commit, and the commit `--rollback` returns to. |
 | `~/nous/state/failures/<sha>` | Failed deploys of that commit; `2` means it is skipped. |
-| `~/nous/state/paused` | Present after `--rollback`; `poll.sh` does nothing until `--resume`. |
-| `~/nous/state/lock/pid` | The pid of the running `deploy.sh`. A lock whose pid is dead is cleared. |
+| `~/nous/state/paused` | Present after `--rollback` or `--pause`; `poll.sh` does nothing until `--resume`. |
+| `~/nous/state/lock/pid` | The pid of the running `deploy.sh`. A lock whose pid is not a running `deploy.sh` is stale and cleared. |
 | `~/nous/backups/` | `pre-<sha12>-<time>.dump` files (`pg_dump -Fc`) taken before each migration. |
-| `~/nous/logs/deployer.log` | The deployer's log. |
+| `~/nous/logs/deployer.log` | The deployer's log. `poll.sh` moves it to `deployer.log.1` past 20 MB (`NOUS_LOG_MAX_BYTES`). |
 | `~/nous/logs/deployer.launchd.log` | The agent's stdout and stderr. |
 
 ## Restoring a pre-migration backup
 
-The restore replaces the database's contents. Stop the backend and Celery
-containers first. Confirm the postgres container's name with
-`docker --context colima-nous-home ps` (it is usually `nous-home-postgres-1`),
-then run:
+The restore replaces the database's contents.
 
-```bash
-docker --context colima-nous-home exec -i nous-home-postgres-1 sh -c 'pg_restore --clean --if-exists -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < ~/nous/backups/pre-SHA12-TIME.dump
-```
+1. Pause first, or the poller retries the commit and migrates again:
+   `~/nous/deployer/deploy.sh --pause "restoring a backup"`.
+2. Confirm the container names with `docker --context colima-nous-home ps`.
+   The postgres one is usually `nous-home-postgres-1`.
+3. Stop the backend and Celery containers with
+   `docker --context colima-nous-home stop <names>`.
+4. Restore the dump:
+
+   ```bash
+   docker --context colima-nous-home exec -i nous-home-postgres-1 sh -c 'pg_restore --clean --if-exists -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < ~/nous/backups/pre-SHA12-TIME.dump
+   ```
+
+5. Start them again with `docker --context colima-nous-home start <names>`.
+   Run `deploy.sh --resume` once a fix is on `develop`.
