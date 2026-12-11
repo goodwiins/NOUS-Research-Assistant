@@ -5,10 +5,14 @@
 #   deploy.sh <sha>            deploy a full 40-character commit SHA
 #   deploy.sh --dry-run <sha>  check out, scan, build and check migrations; change nothing
 #   deploy.sh --rollback       go back to the previous image and pause auto-deploy
-#   deploy.sh --resume         let poll.sh deploy again after a rollback
+#   deploy.sh --pause [reason] pause auto-deploy without touching the stack
+#   deploy.sh --resume         let poll.sh deploy again after a rollback or pause
+#   deploy.sh --from-poll <sha>  poll.sh only: like <sha>, but re-checks the pause
+#                              and the failure count once it holds the lock
 #
-# Exit codes: 0 ok, 1 failed (rolled back where possible), 2 usage,
-# 75 another deploy is running.
+# Exit codes: 0 ok (or skipped by --from-poll), 1 failed (rolled back where
+# possible), 2 usage, 75 another deploy is running. An unexpected command
+# failure exits with that command's code.
 set -Eeuo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib.sh
@@ -18,6 +22,8 @@ NOUS_LOG_TAG=deploy
 APP_SERVICES=(backend celery-worker celery-beat)
 LOCK_DIR="$NOUS_LOCK_DIR"
 DRY_RUN=0
+FROM_POLL=0
+KEEP_PREVIOUS=0  # 1 when the backend already runs $SHA: keep :previous as it is
 SHA=""
 PREVIOUS_SHA=""
 BACKUP_FILE=""
@@ -31,7 +37,7 @@ FAILING=0        # 1 once fail() has taken over the exit
 ERR_LINE=""
 
 usage() {
-  printf 'usage: deploy.sh [--dry-run] <40-char sha> | --rollback | --resume\n' >&2
+  printf 'usage: deploy.sh [--dry-run] <40-char sha> | --rollback | --pause [reason] | --resume\n' >&2
   exit 2
 }
 
@@ -40,7 +46,7 @@ acquire_lock() {
   if ! mkdir "$LOCK_DIR" 2>/dev/null; then
     local pid
     pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
-    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+    if is_deploy_pid "$pid"; then
       log "another deploy (pid $pid) is running"
       exit 75
     fi
@@ -102,10 +108,14 @@ checkout() {
 scan_compose() {
   # The rendered config holds secrets: keep it in memory and never log it.
   local rendered
-  rendered="$(GIT_SHA="$SHA" compose config 2>/dev/null)" ||
-    fail "compose config failed (check $NOUS_ENV_FILE)"
+  # Statuses are public: they name the env file, never its local path.
+  rendered="$(GIT_SHA="$SHA" compose config 2>/dev/null)" || {
+    log "compose config failed with the env file $NOUS_ENV_FILE"
+    fail "compose config failed (check ${NOUS_ENV_FILE##*/})"
+  }
+  # amazonaws covers RDS too; a bare "rds." matched words like "records.".
   # Not <<<: bash 3.2 writes a here-string to a temp file.
-  if grep -Eiq 'amazonaws|rds\.|elasticache|digitalocean' < <(printf '%s\n' "$rendered"); then
+  if grep -Eiq 'amazonaws|elasticache|digitalocean' < <(printf '%s\n' "$rendered"); then
     fail "the rendered compose config names an AWS or DigitalOcean endpoint"
   fi
 }
@@ -162,6 +172,22 @@ inspect_current() {
   if ! is_sha "$sha" && [[ -n "$RUNNING_IMAGE" ]]; then sha="$(image_git_sha "$RUNNING_IMAGE")"; fi
   # No fallback to deployed_sha: /health could never confirm a commit that
   # neither /health nor the image reports.
+  local sha_image=""
+  sha_image="$(dk image inspect --format '{{.Id}}' "$NOUS_IMAGE:$SHA" 2>/dev/null || true)"
+  if [[ "$sha" == "$SHA" ]] || { [[ -n "$sha_image" ]] && [[ "$RUNNING_IMAGE" == "$sha_image" ]]; }; then
+    # A redeploy, or a deploy that was killed after the switch: rolling back
+    # to $SHA would change nothing, so keep the existing rollback pair.
+    KEEP_PREVIOUS=1
+    RUNNING_IMAGE="$(dk image inspect --format '{{.Id}}' "$NOUS_IMAGE:previous" 2>/dev/null || true)"
+    PREVIOUS_SHA="$(read_state previous_sha)"
+    is_sha "$PREVIOUS_SHA" || PREVIOUS_SHA=""
+    if [[ -z "$RUNNING_IMAGE" ]]; then
+      log "the backend already runs ${SHA:0:12} and there is no $NOUS_IMAGE:previous; a failure cannot roll back"
+    else
+      log "the backend already runs ${SHA:0:12}; keeping the rollback target $NOUS_IMAGE:previous (${PREVIOUS_SHA:-commit unknown, health only})"
+    fi
+    return 0
+  fi
   if is_sha "$sha"; then
     PREVIOUS_SHA="$sha"
   else
@@ -313,7 +339,9 @@ finish() {
   local public
   # :previous and previous_sha move together, and only after a verified
   # switch, so --rollback always gets a matching image and commit.
-  if [[ -n "$RUNNING_IMAGE" ]]; then
+  if [[ "$KEEP_PREVIOUS" == 1 ]]; then
+    log "left $NOUS_IMAGE:previous and previous_sha as they were"
+  elif [[ -n "$RUNNING_IMAGE" ]]; then
     dk tag "$RUNNING_IMAGE" "$NOUS_IMAGE:previous"
     if [[ -n "$PREVIOUS_SHA" ]]; then
       write_state previous_sha "$PREVIOUS_SHA"
@@ -323,6 +351,7 @@ finish() {
   fi
   write_state deployed_sha "$SHA"
   prune_images
+  dk image prune -f >/dev/null 2>&1 || true  # dangling layers only
   if [[ "$(health_sha "$NOUS_PUBLIC_HEALTH_URL")" == "$SHA" ]]; then
     public="live at $NOUS_PUBLIC_HEALTH_URL"
   else
@@ -368,6 +397,13 @@ main() {
   trap on_exit EXIT
   case "${1:-}" in
     --rollback) manual_rollback ;;
+    --pause)
+      # No lock: a pause must work while a deploy runs. poll.sh checks it
+      # before each deploy, and deploy.sh --from-poll again under the lock.
+      write_state paused "paused by hand at $(date -u +%Y-%m-%dT%H:%M:%SZ): ${2:-no reason given}"
+      log "auto-deploy paused (deploy.sh --resume)"
+      exit 0
+      ;;
     --resume)
       rm -f "$NOUS_STATE_DIR/paused"
       log "auto-deploy resumed"
@@ -377,12 +413,33 @@ main() {
       DRY_RUN=1
       SHA="${2:-}"
       ;;
+    --from-poll)
+      FROM_POLL=1
+      SHA="${2:-}"
+      ;;
     *) SHA="${1:-}" ;;
   esac
   is_sha "$SHA" || usage
   acquire_lock
+  if [[ "$FROM_POLL" == 1 ]]; then
+    # A --rollback or --pause may have landed since poll.sh checked.
+    local failures
+    failures="$(read_state "failures/$SHA")"
+    [[ "$failures" =~ ^[0-9]+$ ]] || failures=0
+    if [[ -f "$NOUS_STATE_DIR/paused" ]]; then
+      log "skipping ${SHA:0:12}: auto-deploy is paused"
+      exit 0
+    fi
+    if ((failures >= NOUS_MAX_FAILURES)); then
+      log "skipping ${SHA:0:12}: it failed $failures times"
+      exit 0
+    fi
+  fi
   DEPLOYING=1
-  [[ -f "$NOUS_ENV_FILE" ]] || fail "missing $NOUS_ENV_FILE"
+  if [[ ! -f "$NOUS_ENV_FILE" ]]; then
+    log "missing env file $NOUS_ENV_FILE"
+    fail "missing env file ${NOUS_ENV_FILE##*/}"
+  fi
   if [[ "$DRY_RUN" == 1 ]]; then
     log "dry run for ${SHA:0:12}"
   else

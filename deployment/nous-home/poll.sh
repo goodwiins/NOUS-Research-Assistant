@@ -31,8 +31,20 @@ skip_reason() {  # candidate deployed -> why not to deploy candidate, or nothing
   fi
 }
 
+rotate_log() {
+  # One old generation, deployer.log.1. Never while a deploy writes the log.
+  local size
+  [[ -f "$NOUS_LOG_FILE" ]] || return 0
+  size="$(wc -c <"$NOUS_LOG_FILE")"
+  ((size > NOUS_LOG_MAX_BYTES)) || return 0
+  if deploy_lock_pid >/dev/null; then return 0; fi
+  mv -f "$NOUS_LOG_FILE" "$NOUS_LOG_FILE.1"
+  log "rotated the log ($size bytes) to ${NOUS_LOG_FILE##*/}.1"
+}
+
 main() {
   local candidate deployed failures rc pid reason
+  rotate_log
   if [[ -f "$NOUS_STATE_DIR/paused" ]]; then return 0; fi
   # launchd never overlaps two polls, so this is a deploy started by hand.
   # Leave the release clone alone until it finishes.
@@ -79,9 +91,15 @@ main() {
 
   log "new green commit ${candidate:0:12} (deployed: ${deployed:-none})"
   rc=0
-  "$SCRIPT_DIR/deploy.sh" "$candidate" || rc=$?
+  # --from-poll: deploy.sh re-checks the pause and the failure count under
+  # the lock, and exits 0 without deploying if either changed meanwhile.
+  "$SCRIPT_DIR/deploy.sh" --from-poll "$candidate" || rc=$?
   case "$rc" in
-    0) rm -f "$NOUS_STATE_DIR/failures/$candidate" ;;
+    0)
+      if [[ "$(read_state deployed_sha)" == "$candidate" ]]; then
+        rm -f "$NOUS_STATE_DIR/failures/$candidate"
+      fi
+      ;;
     75) log "another deploy is running; will try ${candidate:0:12} again next poll" ;;
     *)
       failures=$((failures + 1))

@@ -24,6 +24,7 @@ NOUS_HEALTH_TIMEOUT="${NOUS_HEALTH_TIMEOUT:-180}"
 NOUS_HEALTH_INTERVAL="${NOUS_HEALTH_INTERVAL:-5}"
 NOUS_MAX_FAILURES="${NOUS_MAX_FAILURES:-2}"
 NOUS_KEEP_IMAGES="${NOUS_KEEP_IMAGES:-3}"
+NOUS_LOG_MAX_BYTES="${NOUS_LOG_MAX_BYTES:-20971520}"  # poll.sh rotates the log past this
 NOUS_STATUS_CONTEXT="nous-home/deploy"
 NOUS_COMPOSE_FILE="config/docker-compose/docker-compose.nous-home.yml"
 # The compose file reads NOUS_ENV_FILE for its env_file entries.
@@ -57,10 +58,23 @@ write_state() {  # name value
 
 mark_failures() { write_state "failures/$1" "$2"; }
 
-deploy_lock_pid() {  # -> the pid of a live deploy.sh holding the lock; fails if none
+is_deploy_pid() {  # pid -> true if it is a live bash running a deploy.sh
+  # kill -0 alone is not enough: after a reboot or a SIGKILL, the pid in a
+  # stale lock can belong to any other process of this user.
+  local cmd
+  [[ "$1" =~ ^[0-9]+$ ]] || return 1
+  # -ww: never cut the command line, however long the path is.
+  cmd="$(ps -ww -p "$1" -o command= 2>/dev/null)" || return 1
+  case "$cmd" in
+    *bash*/deploy.sh | *bash*/deploy.sh\ * | *bash\ deploy.sh | *bash\ deploy.sh\ *) return 0 ;;
+  esac
+  return 1
+}
+
+deploy_lock_pid() {  # -> the pid of the deploy.sh holding the lock; fails if none
   local pid
   pid="$(cat "$NOUS_LOCK_DIR/pid" 2>/dev/null || true)"
-  if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+  if is_deploy_pid "$pid"; then
     printf '%s\n' "$pid"
     return 0
   fi

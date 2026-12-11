@@ -23,7 +23,7 @@ NOUS_LOG_TAG=install
 LABEL=com.nous-home.deployer
 AGENT_DIR="${NOUS_LAUNCH_AGENTS_DIR:-$HOME/Library/LaunchAgents}"
 DEST="$NOUS_ROOT/deployer"
-LAUNCHD_WAIT="${NOUS_LAUNCHD_WAIT:-10}"                  # whole seconds to wait for bootout
+LAUNCHD_WAIT="${NOUS_LAUNCHD_WAIT:-10}"                  # seconds to wait for bootout
 LAUNCHD_INTERVAL="${NOUS_LAUNCHD_INTERVAL:-0.5}"         # seconds between checks
 BOOTSTRAP_RETRY_DELAY="${NOUS_BOOTSTRAP_RETRY_DELAY:-2}" # seconds before the one retry
 LOAD=1
@@ -74,9 +74,13 @@ if ((LOAD)); then
   launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
   # A bootstrap straight after a bootout can fail with "Bootstrap failed: 5:
   # Input/output error" while the old job is still unloading: wait for it.
-  deadline=$((SECONDS + LAUNCHD_WAIT))
+  # Count checks, not SECONDS: SECONDS has whole-second steps.
+  checks="$(awk -v w="$LAUNCHD_WAIT" -v i="$LAUNCHD_INTERVAL" \
+    'BEGIN { n = w / i; c = int(n); if (c < n) c++; if (c < 1) c = 1; print c }')"
+  checked=0
   while launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; do
-    if ((SECONDS >= deadline)); then
+    checked=$((checked + 1))
+    if ((checked >= checks)); then
       log "WARNING: $LABEL still loaded ${LAUNCHD_WAIT}s after bootout; bootstrapping anyway"
       break
     fi

@@ -11,8 +11,10 @@ from __future__ import annotations
 import json
 import os
 import plistlib
+import signal
 import stat
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -61,6 +63,14 @@ def main(argv):
     state = load()
     if state.get("docker_down"):
         return 1
+    if argv[:1] == ["info"]:
+        # on_info: state files that another process writes at this moment.
+        for name, value in state.get("on_info", {}).items():
+            path = os.path.join(os.environ["NOUS_ROOT"], "state", name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as fh:
+                fh.write(value + "\n")
+        return 0
     images = state["images"]
     if argv[0] == "compose":
         rest = argv[1:]
@@ -281,6 +291,22 @@ class Rig:
             "STUB_CALLS": str(self.calls_file),
         }
 
+        self.procs: list[subprocess.Popen[bytes]] = []
+
+    def fake_deploy(self) -> int:
+        """Start a process that looks like a running deploy.sh; return its pid.
+
+        It runs as `/bin/bash <tmp>/fake/deploy.sh`, the way poll.sh and the
+        rig run the real one. The fixture kills it at teardown.
+        """
+        script = self.tmp / "fake" / "deploy.sh"
+        script.parent.mkdir(exist_ok=True)
+        script.write_text("#!/bin/bash\nsleep 60 &\nwait\n")
+        # Its own session, so teardown can kill bash and sleep together.
+        proc = subprocess.Popen([BASH, str(script)], start_new_session=True)
+        self.procs.append(proc)
+        return proc.pid
+
     def side_commit(self, branch: str = "side") -> str:
         """A commit on c1 that is not on develop, on its own origin branch."""
         tree = _git(self.origin, "rev-parse", f"{self.c1}^{{tree}}")
@@ -326,8 +352,16 @@ class Rig:
 
 
 @pytest.fixture
-def rig(tmp_path: Path) -> Rig:
-    return Rig(tmp_path)
+def rig(tmp_path: Path) -> Iterator[Rig]:
+    rig = Rig(tmp_path)
+    yield rig
+    for proc in rig.procs:
+        # Kill the fake deploy's process group: bash and its sleep child.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait(timeout=10)
 
 
 def _ups(rig: Rig) -> list[str]:
@@ -435,10 +469,11 @@ def test_rejects_anything_but_a_full_sha(rig: Rig, args: list[str]) -> None:
 
 
 def test_live_lock_makes_a_second_deploy_wait(rig: Rig) -> None:
-    rig.write_state("lock/pid", str(os.getpid()))
+    pid = str(rig.fake_deploy())
+    rig.write_state("lock/pid", pid)
     assert rig.run("deploy.sh", rig.c2).returncode == 75
     assert rig.state()["live"] == OLD_SHA
-    assert rig.read_state("lock/pid") == str(os.getpid())
+    assert rig.read_state("lock/pid") == pid
 
 
 def test_stale_lock_is_cleared(rig: Rig) -> None:
@@ -759,13 +794,14 @@ def test_poll_survives_github_being_unreachable(rig: Rig) -> None:
 
 def test_poll_leaves_a_running_deploy_alone(rig: Rig) -> None:
     rig.update(green=rig.c2)
-    rig.write_state("lock/pid", str(os.getpid()))
+    pid = str(rig.fake_deploy())
+    rig.write_state("lock/pid", pid)
     assert rig.run("poll.sh").returncode == 0
     assert rig.state()["live"] == OLD_SHA
     assert not any(c.startswith(("docker", "gh")) for c in rig.calls())
     assert not (rig.root / "release").exists()
     assert rig.read_state(f"failures/{rig.c2}") == ""
-    assert rig.read_state("lock/pid") == str(os.getpid())
+    assert rig.read_state("lock/pid") == pid
 
 
 def test_poll_ignores_a_corrupt_failure_count(rig: Rig) -> None:
@@ -810,24 +846,25 @@ def test_install_loads_the_agent(rig: Rig) -> None:
 
 
 def test_install_refuses_to_reload_during_a_deploy(rig: Rig) -> None:
-    rig.write_state("lock/pid", str(os.getpid()))
+    pid = str(rig.fake_deploy())
+    rig.write_state("lock/pid", pid)
     result = rig.run("install.sh")
     assert result.returncode == 75
-    assert "deploy" in result.stderr and str(os.getpid()) in result.stderr
+    assert "deploy" in result.stderr and pid in result.stderr
     assert not any(c.startswith("launchctl") for c in rig.calls())
     assert not (rig.root / "deployer").exists()
-    assert rig.read_state("lock/pid") == str(os.getpid())
+    assert rig.read_state("lock/pid") == pid
 
 
 def test_install_no_load_runs_during_a_deploy(rig: Rig) -> None:
-    rig.write_state("lock/pid", str(os.getpid()))
+    rig.write_state("lock/pid", str(rig.fake_deploy()))
     assert rig.run("install.sh", "--no-load").returncode == 0
     assert (rig.root / "deployer" / "poll.sh").exists()
     assert not any(c.startswith("launchctl") for c in rig.calls())
 
 
 def test_install_force_reloads_during_a_deploy(rig: Rig) -> None:
-    rig.write_state("lock/pid", str(os.getpid()))
+    rig.write_state("lock/pid", str(rig.fake_deploy()))
     assert rig.run("install.sh", "--force").returncode == 0
     assert any(c.startswith("launchctl bootstrap gui/") for c in rig.calls())
     assert "--force" in rig.log()
@@ -903,7 +940,7 @@ def _launchctl(rig: Rig, verb: str) -> list[int]:
 
 def test_install_waits_for_bootout_and_retries_bootstrap(rig: Rig) -> None:
     rig.update(print_after_bootout=2, bootstrap_failures=1)
-    result = rig.run("install.sh")
+    result = rig.run("install.sh", NOUS_LAUNCHD_WAIT="5")
     assert result.returncode == 0, result.stderr
     (bootout,) = _launchctl(rig, "bootout")
     prints = _launchctl(rig, "print")
@@ -924,6 +961,184 @@ def test_install_bootstrap_failing_twice_exits_1(rig: Rig) -> None:
 
 def test_install_bootstraps_after_the_bootout_wait_runs_out(rig: Rig) -> None:
     rig.update(print_after_bootout=10_000)
-    assert rig.run("install.sh").returncode == 0
+    assert rig.run("install.sh", NOUS_LAUNCHD_WAIT="0.2").returncode == 0
     assert len(_launchctl(rig, "bootstrap")) == 1
     assert "still loaded" in rig.log()
+
+
+# --- final review fixes ----------------------------------------------------
+
+
+def test_redeploying_the_running_commit_keeps_the_rollback_target(rig: Rig) -> None:
+    assert rig.run("deploy.sh", rig.c1).returncode == 0, rig.log()
+    assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+    assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+    assert rig.state()["images"][f"{IMAGE}:previous"] == rig.c1
+    assert rig.read_state("previous_sha") == rig.c1
+    assert "already runs " + rig.c2[:12] in rig.log()
+    assert rig.run("deploy.sh", "--rollback").returncode == 0, rig.log()
+    assert rig.state()["live"] == rig.c1
+    assert rig.read_state("deployed_sha") == rig.c1
+
+
+def _interrupted_switch(rig: Rig, previous: bool, previous_sha: bool) -> None:
+    """A deploy of c2 was killed after `compose up`: c2 runs, c1 is recorded."""
+    images = {f"{IMAGE}:local": rig.c2, f"{IMAGE}:{rig.c2}": rig.c2, f"{IMAGE}:{rig.c1}": rig.c1}
+    if previous:
+        images[f"{IMAGE}:previous"] = OLD_SHA
+    rig.update(images=images, live=rig.c2)
+    rig.write_state("deployed_sha", rig.c1)
+    if previous_sha:
+        rig.write_state("previous_sha", OLD_SHA)
+
+
+def test_auto_rollback_after_an_interrupted_switch_keeps_the_old_pair(rig: Rig) -> None:
+    _interrupted_switch(rig, previous=True, previous_sha=True)
+    result = rig.run("deploy.sh", rig.c2, NOUS_DEPLOY_FAIL_HEALTH="1")
+    assert result.returncode == 1
+    state = rig.state()
+    assert state["live"] == OLD_SHA
+    desc = state["statuses"][-1]["description"]
+    assert "rolled back to " + OLD_SHA[:12] in desc
+    assert rig.c2[:12] not in desc.split(";")[0]
+    assert state["images"][f"{IMAGE}:previous"] == OLD_SHA
+
+
+def test_interrupted_switch_without_previous_sha_checks_health_only(rig: Rig) -> None:
+    _interrupted_switch(rig, previous=True, previous_sha=False)
+    result = rig.run("deploy.sh", rig.c2, NOUS_DEPLOY_FAIL_HEALTH="1")
+    assert result.returncode == 1
+    assert rig.state()["live"] == OLD_SHA
+    desc = rig.state()["statuses"][-1]["description"]
+    assert desc.startswith("rolled back, previous commit unknown")
+
+
+def test_interrupted_switch_without_previous_image_does_not_claim_a_rollback(
+    rig: Rig,
+) -> None:
+    _interrupted_switch(rig, previous=False, previous_sha=False)
+    result = rig.run("deploy.sh", rig.c2, NOUS_DEPLOY_FAIL_HEALTH="1")
+    assert result.returncode == 1
+    desc = rig.state()["statuses"][-1]["description"]
+    assert desc.startswith("no previous image to roll back to")
+
+
+def test_lock_held_by_a_non_deploy_process_is_stale(rig: Rig) -> None:
+    rig.write_state("lock/pid", str(os.getpid()))  # alive, but pytest
+    assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+    assert "clearing a stale lock" in rig.log()
+
+
+def test_poll_and_install_ignore_a_lock_held_by_a_non_deploy_process(rig: Rig) -> None:
+    rig.update(green=rig.c2)
+    rig.write_state("lock/pid", str(os.getpid()))
+    assert rig.run("poll.sh").returncode == 0
+    assert rig.state()["live"] == rig.c2, rig.log()
+    rig.write_state("lock/pid", str(os.getpid()))
+    assert rig.run("install.sh").returncode == 0
+    assert any(c.startswith("launchctl bootstrap gui/") for c in rig.calls())
+
+
+def test_pause_stops_the_poller_without_a_rollback(rig: Rig) -> None:
+    rig.update(green=rig.c2)
+    rig.write_state("lock/pid", str(rig.fake_deploy()))  # needs no lock
+    result = rig.run("deploy.sh", "--pause", "restoring a backup")
+    assert result.returncode == 0, rig.log()
+    assert "restoring a backup" in rig.read_state("paused")
+    assert not any(c.startswith("docker") for c in rig.calls())
+    (rig.root / "state" / "lock" / "pid").unlink()
+    assert rig.run("poll.sh").returncode == 0
+    assert rig.state()["live"] == OLD_SHA
+    assert rig.run("deploy.sh", "--resume").returncode == 0
+    assert rig.run("poll.sh").returncode == 0
+    assert rig.state()["live"] == rig.c2, rig.log()
+
+
+@pytest.mark.parametrize(
+    "setup",
+    ["missing_env", "fail_config", "fail_migrate", "fail_health"],
+)
+def test_statuses_never_name_a_local_path(rig: Rig, setup: str) -> None:
+    extra = {}
+    if setup == "missing_env":
+        (rig.root / ".env.nous-home").unlink()
+    elif setup == "fail_config":
+        rig.update(fail_config=True)
+    elif setup == "fail_migrate":
+        rig.update(current=["rev1"], fail_migrate=True)
+    else:
+        rig.update(current=["rev1"])
+        extra = {"NOUS_DEPLOY_FAIL_HEALTH": "1"}
+    assert rig.run("deploy.sh", rig.c2, **extra).returncode == 1
+    # Statuses are cut to 140 characters, so look for path prefixes too.
+    descriptions = [s["description"] for s in rig.state()["statuses"]]
+    prefixes = {str(rig.tmp)[:20], str(rig.tmp.resolve())[:20], "/Users/", "/home/"}
+    for desc in descriptions:
+        assert "/.env.nous-home" not in desc
+        for prefix in prefixes:
+            assert prefix not in desc, desc
+    if setup in ("missing_env", "fail_config"):
+        assert str(rig.root / ".env.nous-home") in rig.log()
+
+
+@pytest.mark.parametrize(
+    "on_info",
+    [
+        {"paused": "rolled back by hand"},
+        {"failures/__C2__": "2"},
+    ],
+)
+def test_deploy_from_poll_rechecks_pause_and_failures_under_the_lock(
+    rig: Rig, on_info: dict
+) -> None:
+    # Another process (deploy.sh --rollback) changes the state between
+    # poll.sh's checks and deploy.sh taking the lock.
+    on_info = {k.replace("__C2__", rig.c2): v for k, v in on_info.items()}
+    rig.update(green=rig.c2, on_info=on_info)
+    assert rig.run("poll.sh").returncode == 0
+    state = rig.state()
+    assert state["live"] == OLD_SHA
+    assert state["statuses"] == []
+    assert not any(c.startswith("docker") and " build " in c for c in rig.calls())
+    assert "skipping " + rig.c2[:12] in rig.log()
+    if "paused" not in on_info:
+        assert rig.read_state(f"failures/{rig.c2}") == "2"
+
+
+def test_deploy_from_poll_runs_normally_otherwise(rig: Rig) -> None:
+    assert rig.run("deploy.sh", "--from-poll", rig.c2).returncode == 0, rig.log()
+    assert rig.state()["live"] == rig.c2
+
+
+def test_success_prunes_dangling_images_and_failure_does_not(rig: Rig) -> None:
+    rig.update(fail_build=True)
+    assert rig.run("deploy.sh", rig.c2).returncode == 1
+    assert not any("image prune" in c for c in rig.calls())
+    rig.update(fail_build=False)
+    assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+    assert any(c.endswith("image prune -f") for c in rig.calls())
+
+
+def test_poll_rotates_a_large_log(rig: Rig) -> None:
+    log = rig.root / "logs" / "deployer.log"
+    log.parent.mkdir(parents=True)
+    log.write_text("old line\n" * 50)
+    rig.update(gh_down=True)
+    assert rig.run("poll.sh", NOUS_LOG_MAX_BYTES="100").returncode == 0
+    assert (log.parent / "deployer.log.1").read_text() == "old line\n" * 50
+    assert "old line" not in log.read_text()
+
+
+def test_poll_never_rotates_the_log_during_a_deploy(rig: Rig) -> None:
+    log = rig.root / "logs" / "deployer.log"
+    log.parent.mkdir(parents=True)
+    log.write_text("old line\n" * 50)
+    rig.write_state("lock/pid", str(rig.fake_deploy()))
+    assert rig.run("poll.sh", NOUS_LOG_MAX_BYTES="100").returncode == 0
+    assert not (log.parent / "deployer.log.1").exists()
+    assert log.read_text().startswith("old line\n" * 50)
+
+
+def test_compose_scan_allows_words_like_records(rig: Rig) -> None:
+    rig.update(rendered="labels:\n  note: keep 30 days of records. ok")
+    assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
