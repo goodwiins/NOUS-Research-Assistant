@@ -58,6 +58,8 @@ _SAFE_FILE_VALIDATION_DETAILS = frozenset(
         "Archive uploads are not supported; extract and upload the files",
         "File type is not allowed",
         "Document exceeds the text processing size limit",
+        "Legacy XLS files are unsupported; save as XLSX or CSV",
+        "Spreadsheet exceeds the processing size limit",
     }
 )
 
