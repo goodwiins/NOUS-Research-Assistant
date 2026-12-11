@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import json
 import re
+import secrets
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -426,10 +427,9 @@ class DraftGenerationService:
                     project_id, user_id=user_id, active_only=True
                 )
                 if active is None:
-                    # Use MD5 for non-security task ID generation (usedforsecurity=False)
-                    task_id = hashlib.md5(
-                        f"{project_id}:{time.time()}".encode(), usedforsecurity=False
-                    ).hexdigest()[:12]
+                    task_id = secrets.token_hex(6)
+                    while task_id in _generation_status:
+                        task_id = secrets.token_hex(6)
                     _generation_status[task_id] = {
                         "status": DraftGenerationStatus.PENDING,
                         "progress": 0,

@@ -93,6 +93,43 @@ async def test_shared_theme_cap_accepts_rest_upper_bound(
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_draft_task_ids_remain_distinct_with_static_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.services.research import draft_generation_service as service_module
+
+    db, _ = _snapshot_db(1)
+    _make_service_observable(monkeypatch)
+    monkeypatch.setattr(
+        DraftGenerationService,
+        "_init_openai_client",
+        staticmethod(lambda: (None, "")),
+    )
+    monkeypatch.setattr(
+        service_module,
+        "time",
+        SimpleNamespace(time=lambda: 1.0, monotonic=lambda: 1.0),
+    )
+    service = DraftGenerationService(db)
+    project_id, user_id = uuid4(), uuid4()
+
+    first = await service.generate_draft(
+        project_id=project_id, user_id=user_id, themes=["topic"]
+    )
+    first_id = first["task_id"]
+    service_module._generation_status[first_id]["status"] = "completed"
+    second = await service.generate_draft(
+        project_id=project_id, user_id=user_id, themes=["topic"]
+    )
+    second_id = second["task_id"]
+
+    assert first_id != second_id
+    assert len(first_id) == len(second_id) == 12
+    assert len(bytes.fromhex(first_id)) == len(bytes.fromhex(second_id)) == 6
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 @pytest.mark.parametrize("source_count", [50, 51])
 async def test_project_snapshot_limit_is_checked_before_service_publication(
     monkeypatch: pytest.MonkeyPatch, source_count: int
