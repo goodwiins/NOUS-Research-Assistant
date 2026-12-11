@@ -9,7 +9,7 @@
 #
 # Exit codes: 0 ok, 1 failed (rolled back where possible), 2 usage,
 # 75 another deploy is running.
-set -euo pipefail
+set -Eeuo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib.sh
 . "$SCRIPT_DIR/lib.sh"
@@ -22,7 +22,13 @@ SHA=""
 PREVIOUS_SHA=""
 BACKUP_FILE=""
 MIGRATED=""
-TAG_MOVED=0
+TAG_MOVED=0      # 1 while :local may point at the new build
+LOCAL_BEFORE=""  # image ID :local held before this run
+RUNNING_IMAGE="" # image ID to roll back to (the running one, else LOCAL_BEFORE)
+LOCK_HELD=0
+DEPLOYING=0      # 1 once a deploy or dry run holds the lock
+FAILING=0        # 1 once fail() has taken over the exit
+ERR_LINE=""
 
 usage() {
   printf 'usage: deploy.sh [--dry-run] <40-char sha> | --rollback | --resume\n' >&2
@@ -44,19 +50,42 @@ acquire_lock() {
     mkdir "$LOCK_DIR"
   fi
   printf '%s\n' "$$" >"$LOCK_DIR/pid"
-  trap 'rm -f "$LOCK_DIR/pid"; rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
+  LOCK_HELD=1
 }
 
-restore_previous_tag() {
-  if dk image inspect "$NOUS_IMAGE:previous" >/dev/null 2>&1; then
-    dk tag "$NOUS_IMAGE:previous" "$NOUS_IMAGE:local"
+release_lock() {
+  if [[ "$LOCK_HELD" == 1 ]]; then
+    rm -f "$LOCK_DIR/pid"
+    rmdir "$LOCK_DIR" 2>/dev/null || true
+    LOCK_HELD=0
   fi
+}
+
+on_exit() {
+  # Runs on every exit. A non-zero exit that fail() did not handle is an
+  # unexpected command failure under set -e: undo the tag and report it.
+  local rc=$?
+  trap - EXIT
+  set +e
+  if [[ "$rc" != 0 && "$DEPLOYING" == 1 && "$FAILING" == 0 ]]; then
+    FAILING=1
+    log "FAILED: unexpected error (exit $rc at ${ERR_LINE:-an unknown line})"
+    if [[ "$TAG_MOVED" == 1 ]]; then restore_local || true; fi
+    if [[ "$DRY_RUN" == 0 ]]; then post_status "$SHA" failure "unexpected error (see log)"; fi
+  fi
+  release_lock
+  exit "$rc"
+}
+
+restore_local() {  # put :local back where it was before the build
+  if [[ -n "$LOCAL_BEFORE" ]]; then dk tag "$LOCAL_BEFORE" "$NOUS_IMAGE:local"; fi
   TAG_MOVED=0
 }
 
 fail() {
+  FAILING=1
   log "FAILED: $*"
-  if [[ "$TAG_MOVED" == 1 ]]; then restore_previous_tag; fi
+  if [[ "$TAG_MOVED" == 1 ]]; then restore_local || log "could not restore $NOUS_IMAGE:local"; fi
   if [[ "$DRY_RUN" == 0 && -n "$SHA" ]]; then post_status "$SHA" failure "$*"; fi
   exit 1
 }
@@ -75,41 +104,56 @@ scan_compose() {
   local rendered
   rendered="$(GIT_SHA="$SHA" compose config 2>/dev/null)" ||
     fail "compose config failed (check $NOUS_ENV_FILE)"
-  if grep -Eiq 'amazonaws|rds\.|elasticache|digitalocean' <<<"$rendered"; then
+  # Not <<<: bash 3.2 writes a here-string to a temp file.
+  if grep -Eiq 'amazonaws|rds\.|elasticache|digitalocean' < <(printf '%s\n' "$rendered"); then
     fail "the rendered compose config names an AWS or DigitalOcean endpoint"
   fi
 }
 
-check_health_reports_sha() {
-  # Health verification and rollback compare /health's git_sha, which the
-  # backend returns only with HEALTH_EXPOSE_BUILD_SHA=true. Without it every
-  # deploy would roll back, so stop before building. A backend that does not
-  # answer at all is not this case: a deploy may be the fix for it.
-  local cid body
+check_env_flag() {
+  # The new build is verified by the git_sha /health reports, which needs
+  # this flag. Match only; never print the env file.
+  grep -Eq '^HEALTH_EXPOSE_BUILD_SHA=(true|1|True|"(true|1|True)"|'"'"'(true|1|True)'"'"')$' \
+    "$NOUS_ENV_FILE" ||
+    fail "set HEALTH_EXPOSE_BUILD_SHA=true in the env file; without it the new build cannot be verified"
+}
+
+image_git_sha() {  # image -> the GIT_SHA baked into it, or nothing
+  dk image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$1" 2>/dev/null |
+    sed -n 's/^GIT_SHA=//p' | head -n 1 || true
+}
+
+inspect_current() {
+  # Record what runs now: the image to roll back to and its commit. Tags are
+  # not touched here; :previous moves only when the switch starts.
+  local cid body sha=""
+  LOCAL_BEFORE="$(dk image inspect --format '{{.Id}}' "$NOUS_IMAGE:local" 2>/dev/null || true)"
   cid="$(compose ps -q backend 2>/dev/null || true)"
-  [[ -n "$cid" ]] || return 0
-  body="$(curl -fsS -m 10 "$NOUS_LOCAL_HEALTH_URL" 2>/dev/null || true)"
-  if [[ -z "$body" ]]; then
-    log "WARNING: the running backend did not answer $NOUS_LOCAL_HEALTH_URL"
-    return 0
+  if [[ -n "$cid" ]]; then
+    RUNNING_IMAGE="$(dk inspect --format '{{.Image}}' "$cid")"
+    body="$(curl -fsS -m 10 "$NOUS_LOCAL_HEALTH_URL" 2>/dev/null || true)"
+    if [[ -z "$body" ]]; then
+      log "WARNING: the running backend did not answer $NOUS_LOCAL_HEALTH_URL"
+    else
+      sha="$(sha_from_health_body <<<"$body")"
+      if [[ -z "$sha" ]]; then
+        log "WARNING: the running backend's /health has no git_sha (HEALTH_EXPOSE_BUILD_SHA was off when it started, or its image was built without GIT_SHA)"
+      fi
+    fi
+  else
+    RUNNING_IMAGE="$LOCAL_BEFORE"
   fi
-  [[ -n "$(sha_from_health_body <<<"$body")" ]] ||
-    fail "/health reports no git_sha; set HEALTH_EXPOSE_BUILD_SHA=true in the env file"
+  if ! is_sha "$sha" && [[ -n "$RUNNING_IMAGE" ]]; then sha="$(image_git_sha "$RUNNING_IMAGE")"; fi
+  if ! is_sha "$sha"; then sha="$(read_state deployed_sha)"; fi
+  if is_sha "$sha"; then
+    PREVIOUS_SHA="$sha"
+  else
+    PREVIOUS_SHA=""
+    log "WARNING: the running commit is unknown; a rollback will check container health only"
+  fi
 }
 
 build_image() {
-  local cid running
-  PREVIOUS_SHA="$(read_state deployed_sha)"
-  if [[ -z "$PREVIOUS_SHA" ]]; then PREVIOUS_SHA="$(health_sha "$NOUS_LOCAL_HEALTH_URL")"; fi
-  cid="$(compose ps -q backend 2>/dev/null || true)"
-  if [[ -n "$cid" ]]; then
-    running="$(dk inspect --format '{{.Image}}' "$cid")"
-    dk tag "$running" "$NOUS_IMAGE:previous"
-  elif dk image inspect "$NOUS_IMAGE:local" >/dev/null 2>&1; then
-    # Nothing runs: :local is the newest known-good image, and an older
-    # :previous must never be restored over it.
-    dk tag "$NOUS_IMAGE:local" "$NOUS_IMAGE:previous"
-  fi
   TAG_MOVED=1  # from here on, :local may point at the new build
   log "building $NOUS_IMAGE:${SHA:0:12}"
   GIT_SHA="$SHA" compose build backend >>"$NOUS_LOG_FILE" 2>&1 || fail "image build failed"
@@ -154,8 +198,12 @@ migrate() {
   fi
   backup_database
   log "running alembic upgrade heads"
-  compose run --rm --no-deps -T --entrypoint alembic backend upgrade heads \
-    >>"$NOUS_LOG_FILE" 2>&1 || fail "alembic upgrade failed; database backup: $BACKUP_FILE"
+  if ! compose run --rm --no-deps -T --entrypoint alembic backend upgrade heads \
+    >>"$NOUS_LOG_FILE" 2>&1; then
+    log "database backup: $BACKUP_FILE"
+    # Statuses hold 140 characters: name the dump, the log has its path.
+    fail "alembic upgrade failed; database backup ${BACKUP_FILE##*/}"
+  fi
   MIGRATED="$BACKUP_FILE"
 }
 
@@ -166,10 +214,11 @@ backend_healthy() {
     [[ "$(dk inspect --format '{{.State.Health.Status}}' "$cid" 2>/dev/null)" == healthy ]]
 }
 
-wait_for_live_sha() {  # sha
+wait_for_live_sha() {  # sha, or "" to check container health only
   local deadline=$((SECONDS + NOUS_HEALTH_TIMEOUT))
   while ((SECONDS <= deadline)); do
-    if [[ "$(health_sha "$NOUS_LOCAL_HEALTH_URL")" == "$1" ]] && backend_healthy; then
+    if { [[ -z "$1" ]] || [[ "$(health_sha "$NOUS_LOCAL_HEALTH_URL")" == "$1" ]]; } &&
+      backend_healthy; then
       return 0
     fi
     sleep "$NOUS_HEALTH_INTERVAL"
@@ -177,27 +226,52 @@ wait_for_live_sha() {  # sha
   return 1
 }
 
+checkout_rollback_commit() {  # sha
+  # Start the old image with its own compose file, not the failed commit's.
+  local sha="$1"
+  if is_sha "$sha" &&
+    git -C "$NOUS_RELEASE_DIR" cat-file -e "$sha^{commit}" 2>/dev/null &&
+    git -C "$NOUS_RELEASE_DIR" cat-file -e "$sha:$NOUS_COMPOSE_FILE" 2>/dev/null &&
+    git -C "$NOUS_RELEASE_DIR" checkout --quiet --force --detach "$sha" >>"$NOUS_LOG_FILE" 2>&1; then
+    log "checked out ${sha:0:12} for the rollback"
+  else
+    log "WARNING: cannot check out ${sha:-the previous commit} with its compose file; the rollback uses the current checkout"
+  fi
+}
+
 start_app_services() {
   compose up -d --no-build --no-deps "${APP_SERVICES[@]}" >>"$NOUS_LOG_FILE" 2>&1
 }
 
 rollback_and_fail() {
+  # Statuses hold 140 characters, so the outcome and the dump name come
+  # first and the reason last; the log keeps everything.
   local note=""
   log "rolling back: $*"
-  if [[ -n "$MIGRATED" ]]; then note="; database was migrated, backup $MIGRATED"; fi
-  if ! dk image inspect "$NOUS_IMAGE:previous" >/dev/null 2>&1; then
+  if [[ -n "$MIGRATED" ]]; then
+    log "the database was migrated; backup $MIGRATED"
+    note="; db migrated, backup ${MIGRATED##*/}"
+  fi
+  if [[ -z "$RUNNING_IMAGE" ]]; then
     TAG_MOVED=0
-    fail "$*; no previous image to roll back to$note"
+    fail "no previous image to roll back to$note; $*"
   fi
-  restore_previous_tag
+  dk tag "$RUNNING_IMAGE" "$NOUS_IMAGE:local"
+  TAG_MOVED=0
+  checkout_rollback_commit "$PREVIOUS_SHA"
   start_app_services || true
-  if [[ -n "$PREVIOUS_SHA" ]] && wait_for_live_sha "$PREVIOUS_SHA"; then
-    fail "$*; rolled back to ${PREVIOUS_SHA:0:12}$note"
+  if wait_for_live_sha "$PREVIOUS_SHA"; then
+    if [[ -n "$PREVIOUS_SHA" ]]; then
+      fail "rolled back to ${PREVIOUS_SHA:0:12}$note; $*"
+    fi
+    log "rollback checked by container health only (the previous commit is unknown)"
+    fail "rolled back, previous commit unknown$note; $*"
   fi
-  fail "$*; ROLLBACK NOT VERIFIED$note"
+  fail "ROLLBACK NOT VERIFIED$note; $*"
 }
 
 switch_and_verify() {
+  if [[ -n "$RUNNING_IMAGE" ]]; then dk tag "$RUNNING_IMAGE" "$NOUS_IMAGE:previous"; fi
   log "starting ${SHA:0:12} for ${APP_SERVICES[*]}"
   start_app_services || rollback_and_fail "compose up failed"
   if [[ "${NOUS_DEPLOY_FAIL_HEALTH:-0}" == 1 ]]; then
@@ -243,7 +317,8 @@ manual_rollback() {
     log "no previous image to roll back to"
     exit 1
   fi
-  restore_previous_tag
+  dk tag "$NOUS_IMAGE:previous" "$NOUS_IMAGE:local"
+  checkout_rollback_commit "$PREVIOUS_SHA"
   start_app_services || { log "compose up failed during rollback"; exit 1; }
   write_state paused "rolled back from ${current:-unknown} at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   if [[ -n "$current" ]]; then mark_failures "$current" "$NOUS_MAX_FAILURES"; fi
@@ -257,6 +332,10 @@ manual_rollback() {
 }
 
 main() {
+  # Where a command failed: file:line, then the function stack and the lines
+  # each function was called from (deploy.sh lines, for lib.sh helpers).
+  trap 'ERR_LINE="${BASH_SOURCE[0]##*/}:$LINENO in ${FUNCNAME[*]:-main}, called from ${BASH_LINENO[*]:-}"' ERR
+  trap on_exit EXIT
   case "${1:-}" in
     --rollback) manual_rollback ;;
     --resume)
@@ -272,6 +351,7 @@ main() {
   esac
   is_sha "$SHA" || usage
   acquire_lock
+  DEPLOYING=1
   [[ -f "$NOUS_ENV_FILE" ]] || fail "missing $NOUS_ENV_FILE"
   if [[ "$DRY_RUN" == 1 ]]; then
     log "dry run for ${SHA:0:12}"
@@ -279,13 +359,14 @@ main() {
     log "deploying ${SHA:0:12}"
     post_status "$SHA" pending "deploying to nous-home"
   fi
+  check_env_flag
   checkout
   scan_compose
-  check_health_reports_sha
+  inspect_current
   build_image
   migrate
   if [[ "$DRY_RUN" == 1 ]]; then
-    restore_previous_tag
+    restore_local
     log "dry run ok for ${SHA:0:12}"
     exit 0
   fi

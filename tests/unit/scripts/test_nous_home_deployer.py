@@ -40,6 +40,20 @@ def record(name, argv):
 '''
 
 DOCKER_STUB = r'''
+import subprocess
+
+def resolve(images, ref):
+    """An image reference -> the commit it was built from, or None."""
+    if ref.startswith("img-"):
+        return ref[4:]
+    return images.get(ref)
+
+def release_head():
+    release = os.path.join(os.environ["NOUS_ROOT"], "release")
+    out = subprocess.run(["git", "-C", release, "rev-parse", "HEAD"],
+                         capture_output=True, text=True)
+    return out.stdout.strip()
+
 def main(argv):
     record("docker", argv)
     if argv[:1] == ["--context"]:
@@ -81,9 +95,13 @@ def main(argv):
                 return 1
             sys.stdout.write("PGDMP-fake-dump")
         elif sub == "up":
+            # up_heads: the release checkout each `up` ran with.
+            state.setdefault("up_heads", []).append(release_head())
             new = images.get(IMAGE + ":local", "")
             state["live"] = "crashed" if state.get("crash_sha") == new else new
             state["running"] = True
+            # A recreated container reads the env file's current settings.
+            state["old_container_no_sha"] = False
         save(state)
         return 0
     if argv[0] == "inspect":
@@ -95,14 +113,26 @@ def main(argv):
         return 0
     if argv[0] == "tag":
         src, dst = argv[1], argv[2]
-        value = src[4:] if src.startswith("img-") else images.get(src)
+        if state.get("fail_sha_tag") and len(dst.rsplit(":", 1)[1]) == 40:
+            return 1
+        value = resolve(images, src)
         if value is None:
             return 1
         images[dst] = value
         save(state)
         return 0
     if argv[:2] == ["image", "inspect"]:
-        return 0 if argv[-1] in images else 1
+        value = resolve(images, argv[-1])
+        if value is None:
+            return 1
+        if "--format" in argv:
+            fmt = argv[argv.index("--format") + 1]
+            if fmt == "{{.Id}}":
+                print("img-" + value)
+            elif "Config.Env" in fmt:
+                print("PATH=/usr/local/bin")
+                print("GIT_SHA=" + state.get("image_git_sha", value))
+        return 0
     if argv[:2] == ["image", "ls"]:
         tags = [k.split(":", 1)[1] for k in images if k.startswith(IMAGE + ":")]
         print("\n".join(reversed(tags)))
@@ -122,7 +152,7 @@ state = load()
 url = argv[-1]
 if state["live"] == "crashed" or (state.get("public_down") and "127.0.0.1" not in url):
     sys.exit(22)
-if state.get("no_sha"):
+if state.get("old_container_no_sha"):
     print(json.dumps({"status": "healthy"}))
     sys.exit(0)
 print(json.dumps({"status": "healthy", "git_sha": state["live"]}))
@@ -191,13 +221,16 @@ class Rig:
         _git(self.origin, "commit", "-q", "-m", "c1")
         self.c1 = _git(self.origin, "rev-parse", "HEAD")
         (self.origin / "README.md").write_text("two\n")
+        compose.write_text("name: nous-home\n# c2\n")
         _git(self.origin, "add", ".")
         _git(self.origin, "commit", "-q", "-m", "c2")
         self.c2 = _git(self.origin, "rev-parse", "HEAD")
 
         self.root = tmp / "nous"
         self.root.mkdir()
-        (self.root / ".env.nous-home").write_text("POSTGRES_PASSWORD=test\n")
+        (self.root / ".env.nous-home").write_text(
+            "POSTGRES_PASSWORD=test\nHEALTH_EXPOSE_BUILD_SHA=true\n"
+        )
         (tmp / "home").mkdir()
         self._save(
             {
@@ -371,6 +404,7 @@ def test_live_lock_makes_a_second_deploy_wait(rig: Rig) -> None:
     rig.write_state("lock/pid", str(os.getpid()))
     assert rig.run("deploy.sh", rig.c2).returncode == 75
     assert rig.state()["live"] == OLD_SHA
+    assert rig.read_state("lock/pid") == str(os.getpid())
 
 
 def test_stale_lock_is_cleared(rig: Rig) -> None:
@@ -395,21 +429,47 @@ def test_rollback_without_a_previous_image_fails(rig: Rig) -> None:
     assert rig.run("deploy.sh", "--rollback").returncode == 1
 
 
-def test_health_without_git_sha_fails_before_building(rig: Rig) -> None:
-    rig.update(no_sha=True)
+def test_health_without_git_sha_only_warns(rig: Rig) -> None:
+    # The running container predates HEALTH_EXPOSE_BUILD_SHA; the env file
+    # has it, so the new build can be verified.
+    rig.update(old_container_no_sha=True)
+    assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+    assert rig.state()["live"] == rig.c2
+    assert "no git_sha" in rig.log()
+    # The rollback target came from the running image's GIT_SHA.
+    assert rig.read_state("previous_sha") == OLD_SHA
+
+
+@pytest.mark.parametrize("line", ["", "HEALTH_EXPOSE_BUILD_SHA=false\n"])
+def test_env_file_without_the_health_flag_fails_before_switching(
+    rig: Rig, line: str
+) -> None:
+    (rig.root / ".env.nous-home").write_text("POSTGRES_PASSWORD=test\n" + line)
     assert rig.run("deploy.sh", rig.c2).returncode == 1
-    assert not any(" build " in c for c in rig.calls())
     state = rig.state()
-    assert state["live"] == OLD_SHA
+    assert state["images"][f"{IMAGE}:local"] == OLD_SHA
+    assert _ups(rig) == []
     assert state["statuses"][-1]["state"] == "failure"
     assert "HEALTH_EXPOSE_BUILD_SHA" in state["statuses"][-1]["description"]
 
 
-def test_dry_run_also_catches_health_without_git_sha(rig: Rig) -> None:
-    rig.update(no_sha=True)
-    assert rig.run("deploy.sh", "--dry-run", rig.c2).returncode == 1
-    assert not any(" build " in c for c in rig.calls())
-    assert "HEALTH_EXPOSE_BUILD_SHA" in rig.log()
+def test_rollback_target_comes_from_image_env(rig: Rig) -> None:
+    rig.update(old_container_no_sha=True)
+    result = rig.run("deploy.sh", rig.c2, NOUS_DEPLOY_FAIL_HEALTH="1")
+    assert result.returncode == 1
+    assert rig.state()["live"] == OLD_SHA
+    desc = rig.state()["statuses"][-1]["description"]
+    assert "rolled back to " + OLD_SHA[:12] in desc
+
+
+def test_unknown_previous_sha_rollback_checks_container_health(rig: Rig) -> None:
+    rig.update(old_container_no_sha=True, image_git_sha="unknown")
+    result = rig.run("deploy.sh", rig.c2, NOUS_DEPLOY_FAIL_HEALTH="1")
+    assert result.returncode == 1
+    assert rig.state()["live"] == OLD_SHA
+    desc = rig.state()["statuses"][-1]["description"]
+    assert "rolled back" in desc and "NOT VERIFIED" not in desc
+    assert "container health only" in rig.log()
 
 
 def test_unreachable_health_does_not_block_a_fix(rig: Rig) -> None:
@@ -446,13 +506,96 @@ def test_prune_keeps_the_newest_sha_tags(rig: Rig) -> None:
     assert {"local", "previous"} <= tags
 
 
-def test_stopped_backend_refreshes_previous_from_local(rig: Rig) -> None:
-    # :previous is stale (older than :local) and no backend container runs.
-    stale = "b" * 40
+def test_stopped_backend_uses_local_as_previous(rig: Rig) -> None:
+    rig.update(running=False)
+    assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+    assert rig.state()["images"][f"{IMAGE}:previous"] == OLD_SHA
+
+
+STALE = "b" * 40
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"fail_build": True},
+        {"current": ["rev1"], "fail_migrate": True},
+        {"running": False, "current": ["rev1"], "fail_migrate": True},
+    ],
+)
+def test_pre_switch_failure_leaves_previous_and_local(
+    rig: Rig, changes: dict
+) -> None:
     images = rig.state()["images"]
-    images[f"{IMAGE}:previous"] = stale
-    rig.update(images=images, running=False, current=["rev1"], fail_migrate=True)
+    images[f"{IMAGE}:previous"] = STALE
+    rig.update(images=images, **changes)
     assert rig.run("deploy.sh", rig.c2).returncode == 1
     images = rig.state()["images"]
+    assert images[f"{IMAGE}:previous"] == STALE
     assert images[f"{IMAGE}:local"] == OLD_SHA
-    assert images[f"{IMAGE}:previous"] == OLD_SHA
+
+
+def test_dry_run_leaves_previous(rig: Rig) -> None:
+    images = rig.state()["images"]
+    images[f"{IMAGE}:previous"] = STALE
+    rig.update(images=images)
+    assert rig.run("deploy.sh", "--dry-run", rig.c2).returncode == 0, rig.log()
+    images = rig.state()["images"]
+    assert images[f"{IMAGE}:previous"] == STALE
+    assert images[f"{IMAGE}:local"] == OLD_SHA
+
+
+def test_rollback_after_a_dry_run_restores_the_right_sha(rig: Rig) -> None:
+    assert rig.run("deploy.sh", rig.c1).returncode == 0, rig.log()
+    assert rig.run("deploy.sh", "--dry-run", rig.c2).returncode == 0, rig.log()
+    result = rig.run("deploy.sh", "--rollback")
+    assert result.returncode == 0, rig.log()
+    assert rig.state()["live"] == OLD_SHA
+    assert rig.read_state("deployed_sha") == OLD_SHA
+
+
+def test_auto_rollback_uses_the_previous_commits_compose_file(rig: Rig) -> None:
+    assert rig.run("deploy.sh", rig.c1).returncode == 0, rig.log()
+    result = rig.run("deploy.sh", rig.c2, NOUS_DEPLOY_FAIL_HEALTH="1")
+    assert result.returncode == 1
+    state = rig.state()
+    assert state["live"] == rig.c1
+    assert state["up_heads"] == [rig.c1, rig.c2, rig.c1]
+
+
+def test_manual_rollback_uses_the_previous_commits_compose_file(rig: Rig) -> None:
+    assert rig.run("deploy.sh", rig.c1).returncode == 0, rig.log()
+    assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+    assert rig.run("deploy.sh", "--rollback").returncode == 0, rig.log()
+    state = rig.state()
+    assert state["live"] == rig.c1
+    assert state["up_heads"][-1] == rig.c1
+
+
+def test_unexpected_error_restores_local_and_reports(rig: Rig) -> None:
+    rig.update(fail_sha_tag=True)
+    assert rig.run("deploy.sh", rig.c2).returncode != 0
+    state = rig.state()
+    assert state["images"][f"{IMAGE}:local"] == OLD_SHA
+    assert state["statuses"][-1]["state"] == "failure"
+    assert "unexpected error" in state["statuses"][-1]["description"]
+    assert not (rig.root / "state" / "lock").exists()
+
+
+def _backup_name(rig: Rig) -> str:
+    (backup,) = (rig.root / "backups").glob("*.dump")
+    return backup.name
+
+
+def test_failed_migration_status_names_the_dump(rig: Rig) -> None:
+    rig.update(current=["rev1"], fail_migrate=True)
+    assert rig.run("deploy.sh", rig.c2).returncode == 1
+    assert _backup_name(rig) in rig.state()["statuses"][-1]["description"]
+    assert str(rig.root / "backups") in rig.log()
+
+
+def test_rollback_after_migration_status_names_the_dump(rig: Rig) -> None:
+    rig.update(current=["rev1"])
+    result = rig.run("deploy.sh", rig.c2, NOUS_DEPLOY_FAIL_HEALTH="1")
+    assert result.returncode == 1
+    assert _backup_name(rig) in rig.state()["statuses"][-1]["description"]
