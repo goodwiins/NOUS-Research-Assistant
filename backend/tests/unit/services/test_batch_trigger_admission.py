@@ -123,20 +123,23 @@ async def test_pending_replay_fails_closed_after_secret_rotation(
 ) -> None:
     admission = BatchTriggerAdmission(redis_url)
     user_id, organization_id, key, document_id = (uuid4() for _ in range(4))
-    arguments = dict(
-        user_id=user_id,
-        organization_id=organization_id,
-        document_ids=[document_id],
-        idempotency_key=key,
-        fingerprint="a" * 64,
-        document_count=1,
-        processable=True,
-    )
+
+    async def reserve() -> tuple[str, str, str | None]:
+        return await admission.reserve(
+            user_id=user_id,
+            organization_id=organization_id,
+            document_ids=[document_id],
+            idempotency_key=key,
+            fingerprint="a" * 64,
+            document_count=1,
+            processable=True,
+        )
+
     try:
-        state, _, old_token = await admission.reserve(**arguments)
+        state, _, old_token = await reserve()
         assert state == "new" and old_token
         monkeypatch.setattr(settings, "SECRET_KEY", settings.SECRET_KEY + "rotated")
-        assert await admission.reserve(**arguments) == ("pending", "", None)
+        assert await reserve() == ("pending", "", None)
         assert admission._redis is not None
         assert (
             await admission._redis.get(
