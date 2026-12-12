@@ -111,6 +111,7 @@ describe('useRealTimeMetrics', () => {
   it('writes socket messages to the query cache and never to the store', async () => {
     const { result } = renderRealTimeMetrics(queryClient);
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(result.current.data).toEqual(fetchedMetrics);
     expectNoRemovedStoreKeys();
 
     const [socket] = FakeWebSocket.instances;
@@ -123,8 +124,43 @@ describe('useRealTimeMetrics', () => {
       );
     });
 
-    expect(queryClient.getQueryData(['real-time-metrics'])).toEqual(pushedMetrics);
+    expect(queryClient.getQueryData(['real-time-metrics'])).toEqual({
+      metrics: pushedMetrics,
+    });
+    await waitFor(() => expect(result.current.data).toEqual(pushedMetrics));
     expectNoRemovedStoreKeys();
+  });
+
+  it('pauses polling while the socket is open and resumes it on close', async () => {
+    vi.useFakeTimers();
+    try {
+      renderRealTimeMetrics(queryClient);
+      const fetchCount = (): number =>
+        (analyticsService.getRealTimeMetrics as Mock).mock.calls.length;
+      const advance = async (ms: number): Promise<void> => {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+      };
+
+      await advance(0);
+      expect(fetchCount()).toBe(1);
+
+      const [socket] = FakeWebSocket.instances;
+      act(() => {
+        socket.onopen?.(new Event('open'));
+      });
+      await advance(60_000);
+      expect(fetchCount()).toBe(1);
+
+      act(() => {
+        socket.onclose?.(new CloseEvent('close'));
+      });
+      await advance(30_000);
+      expect(fetchCount()).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('closes the socket on unmount', async () => {
