@@ -335,9 +335,12 @@ async def test_shared_admission_key_is_organization_aggregate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     limiter = AsyncMock()
-    limiter.is_allowed.return_value = (True, {})
+    limiter.reserve_units.return_value = True
     monkeypatch.setattr("src.services.expensive_work_admission._limiter", limiter)
+    monkeypatch.setattr("src.services.expensive_work_admission._local_buckets", {})
 
     assert await admit_expensive_work(user_id="user-1", organization_id="org-1")
 
-    assert limiter.is_allowed.await_args.kwargs["identifier"] == "org:org-1"
+    assert limiter.reserve_units.await_args.args[3] == 1
+    assert limiter.reserve_units.await_args.kwargs["identifier"] == "org:org-1"
+    limiter.is_allowed.assert_not_awaited()

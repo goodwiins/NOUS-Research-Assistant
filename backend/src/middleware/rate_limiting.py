@@ -171,6 +171,20 @@ API_BUCKETS: Tuple[BucketConfig, ...] = (
         prefix="/api/v1/agent/stream/cancel/",
     ),
     BucketConfig(name="chat", requests=60, window=60, prefix="/api/v1/chat"),
+    BucketConfig(
+        name="evidence_paid",
+        requests=3,
+        window=60,
+        prefix="/api/v1/evidence/classify",
+        methods=frozenset({"POST"}),
+    ),
+    BucketConfig(
+        name="evidence_paid",
+        requests=3,
+        window=60,
+        prefix="/api/v1/evidence/meter",
+        methods=frozenset({"GET"}),
+    ),
     BucketConfig(name="research", requests=60, window=60, prefix="/api/v1/research"),
     BucketConfig(name="search", requests=60, window=60, prefix="/api/v1/search"),
     BucketConfig(

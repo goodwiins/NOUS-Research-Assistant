@@ -35,7 +35,47 @@ def _db_with_documents(*documents: SimpleNamespace) -> Mock:
     db = Mock(spec=Session)
     query = db.query.return_value
     query.filter.return_value = query
-    query.all.return_value = list(documents)
+    query.with_for_update.return_value = query
+    query_count = 0
+
+    def query_rows():
+        nonlocal query_count
+        query_count += 1
+        if query_count % 2:
+            return [
+                (
+                    document.id,
+                    document.organization_id,
+                    document.is_deleted,
+                    document.processing_status,
+                    (
+                        min(
+                            len(document.content_text),
+                            source_loader.MAX_EVIDENCE_SOURCE_CHARS + 1,
+                        )
+                        if not document.is_deleted and document.content_text is not None
+                        else None
+                    ),
+                )
+                for document in documents
+            ]
+        return [
+            (
+                document.id,
+                document.title,
+                document.processing_status,
+                (
+                    len(document.content_text)
+                    if document.content_text is not None
+                    else None
+                ),
+                document.content_text,
+            )
+            for document in documents
+            if not document.is_deleted
+        ]
+
+    query.all.side_effect = query_rows
     return db
 
 
@@ -103,7 +143,8 @@ def test_loader_scopes_query_and_preserves_requested_order() -> None:
     )
 
     assert [source.source_id for source in loaded.sources] == [second.id, first.id]
-    filters = db.query.return_value.filter.call_args.args
+    db.query.return_value.with_for_update.assert_called_once_with(read=True)
+    filters = db.query.return_value.filter.call_args_list[0].args
     assert any(argument.left.key == "organization_id" for argument in filters)
     assert all(argument.left.key != "is_deleted" for argument in filters)
 
@@ -218,6 +259,31 @@ def test_loader_rejects_incomplete_or_blank_content_before_payloads(
             source_ids=[source_id],
             claim="claim",
         )
+
+
+def test_loader_rechecks_status_after_nonlocking_preflight() -> None:
+    organization_id = uuid4()
+    document = _document(uuid4(), organization_id=organization_id)
+    db = _db_with_documents(document)
+    original_rows = db.query.return_value.all.side_effect
+
+    def flip_status_after_preflight():
+        rows = original_rows()
+        if db.query.return_value.all.call_count == 1:
+            document.processing_status = ProcessingStatus.PROCESSING
+        return rows
+
+    db.query.return_value.all.side_effect = flip_status_after_preflight
+
+    with pytest.raises(source_loader.SourceNotReadyError):
+        source_loader.EvidenceSourceLoader().load(
+            db,
+            organization_id=organization_id,
+            source_ids=[document.id],
+            claim="claim",
+        )
+
+    assert db.query.return_value.all.call_count == 2
 
 
 def test_loader_hashes_current_content_even_when_uploaded_checksum_is_stale() -> None:

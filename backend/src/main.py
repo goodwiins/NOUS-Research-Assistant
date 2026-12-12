@@ -128,6 +128,7 @@ from src.exceptions.error_handlers import (
 )
 from src.health.endpoints import router as health_router
 from src.middleware.disconnect_signal import AgentDisconnectSignalMiddleware
+from src.middleware.evidence_body_limit import EvidenceClassifyBodyLimitMiddleware
 from src.middleware.multi_tenancy import MultiTenancyMiddleware
 from src.middleware.rate_limiting import ApiRateLimitMiddleware
 from src.middleware.security_headers import SecurityHeadersMiddleware
@@ -529,6 +530,11 @@ if OBSERVABILITY_ENABLED:
 # Compress JSON/text responses (list_messages/list_threads/thread-detail/
 # search) — SSE + export routes are excluded so token streaming isn't buffered.
 app.add_middleware(SelectiveGZipMiddleware, minimum_size=1024)
+
+# Reject oversized evidence classification JSON before Pydantic builds an
+# unbounded UUID list. The API limiter and tenancy gate are registered after
+# this middleware, so they still run before its body read.
+app.add_middleware(EvidenceClassifyBodyLimitMiddleware)
 
 # Add global API rate limiting middleware (audit I2/I3): every /api/ route is
 # limited — heavy prefixes via the bucket table, wide default bucket for the
