@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -41,8 +41,11 @@ def _rows(values: list[Any]) -> MagicMock:
 
 
 def _matrix_request() -> CreateMatrixRequest:
-    return CreateMatrixRequest.model_validate(
-        {"name": "Evidence", "columns": [{"name": "Method"}]}
+    return cast(
+        CreateMatrixRequest,
+        CreateMatrixRequest.model_validate(
+            {"name": "Evidence", "columns": [{"name": "Method"}]}
+        ),
     )
 
 
