@@ -114,7 +114,7 @@ ignore = [
 [dependency-groups]
 dev = [
     "bcrypt>=5.0.0",
-    "cryptography>=50.0.2",
+    "cryptography>=51.0.1",
     "fastapi>=0.143.3",
     "httpx>=0.28.1",
     "pydantic>=2.14.1",
