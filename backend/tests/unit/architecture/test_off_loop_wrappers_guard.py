@@ -69,7 +69,7 @@ SITES: List[Site] = [
     Site(
         "services/documents/file_service.py",
         "_upload_off_loop",
-        "_upload_spool",
+        "_transfer",
         _FINISH,
     ),
     # Celery broker publishes (GOO-643)
@@ -296,6 +296,29 @@ def test_blocking_call_stays_off_the_loop(site: Site) -> None:
             and id(n) not in lambdas
         ]
     assert not direct, f"{site.target} called directly on the loop at lines {direct}"
+
+
+def test_upload_spool_stays_inside_offloaded_transfer() -> None:
+    """The permit-aware wrapper must contain the blocking spool upload."""
+    fn = _function(_tree("services/documents/file_service.py"), "_upload_off_loop")
+    transfers = [
+        node
+        for node in fn.body
+        if isinstance(node, ast.FunctionDef) and node.name == "_transfer"
+    ]
+    assert len(transfers) == 1
+    assert any(
+        name == "to_thread_finish_on_cancel" and _matches(arg, "_transfer")
+        for name, arg, _ in _offload_calls(fn)
+    )
+    transfer_nodes = {id(node) for node in ast.walk(transfers[0])}
+    spool_calls = [
+        node
+        for node in ast.walk(fn)
+        if isinstance(node, ast.Call) and _tail(node.func) == "_upload_spool"
+    ]
+    assert len(spool_calls) == 1
+    assert id(spool_calls[0]) in transfer_nodes
 
 
 def test_dataset_evaluation_broker_calls_stay_in_offloaded_sync_helper() -> None:

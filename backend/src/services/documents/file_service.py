@@ -10,9 +10,11 @@ import os
 import time
 import uuid
 import uuid as uuid_module
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, BinaryIO, Callable, Dict, List, Optional, Tuple
+from threading import BoundedSemaphore, Lock
+from typing import Any, BinaryIO, Callable, Dict, Iterator, List, Optional, Tuple
 
 import aiofiles
 import magic
@@ -52,6 +54,57 @@ logger = logging.getLogger(__name__)
 # Partial unique index on documents(organization_id, checksum_sha256) WHERE live;
 # see alembic/versions/uq_documents_org_checksum.py (INDEX_NAME).
 _CHECKSUM_UNIQUE_INDEX = "uq_documents_org_checksum_live"
+
+
+class UploadTransferPermit:
+    """Keep one upload slot with its cloud worker after request cancellation.
+
+    The route owns the permit through validation and spooling. Once the
+    blocking transfer starts, the worker owns it until transfer and any
+    cancellation cleanup finish, even if the request stops waiting.
+    """
+
+    def __init__(self, semaphore: BoundedSemaphore) -> None:
+        self._semaphore = semaphore
+        self._lock = Lock()
+        self._owner = "request"
+
+    def hand_to_worker(self) -> None:
+        with self._lock:
+            if self._owner != "request":
+                raise RuntimeError("upload permit is no longer request-owned")
+            self._owner = "worker"
+
+    def _release(self, owner: str) -> None:
+        with self._lock:
+            if self._owner == owner:
+                self._owner = "released"
+                self._semaphore.release()
+
+    def release_request(self) -> None:
+        self._release("request")
+
+    def release_worker(self) -> None:
+        self._release("worker")
+
+
+# Native and alphaXiv uploads use the same process-wide storage-transfer pool.
+_UPLOAD_SLOTS = BoundedSemaphore(4)
+
+
+@contextmanager
+def admit_upload_transfer() -> Iterator[UploadTransferPermit]:
+    if not _UPLOAD_SLOTS.acquire(blocking=False):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many concurrent uploads",
+            headers={"Retry-After": "1"},
+        )
+    permit = UploadTransferPermit(_UPLOAD_SLOTS)
+    try:
+        yield permit
+    finally:
+        permit.release_request()
 
 
 def _duplicate_conflict() -> HTTPException:
@@ -186,9 +239,22 @@ class FileService:
         self, file: UploadFile, bucket: str, key: str, mime_type: str
     ) -> str:
         """Upload file content to Supabase Storage. Returns the full storage key."""
-        content = await file.read()
-        file.file.seek(0)
-        return self.storage_helper.upload_file(bucket, key, content, mime_type)
+        spool_path, _ = await self._spool_and_hash(file)
+        try:
+            return await self._upload_off_loop(
+                lambda stored_key: (
+                    "supabase",
+                    stored_key,
+                    f"supabase://{stored_key}",
+                ),
+                spool_path,
+                self.storage_helper.upload_fileobj,
+                bucket,
+                key,
+                mime_type,
+            )
+        finally:
+            Path(spool_path).unlink(missing_ok=True)
 
     @staticmethod
     def calculate_file_hash_from_bytes(data: bytes) -> str:
@@ -231,24 +297,12 @@ class FileService:
 
         fd, spool_path = tempfile.mkstemp(prefix="upload_", suffix=".bin")
         hash_sha = hashlib.sha256()
-        # Some collaborators (and tests) expose a zero-arg read(); Starlette's
-        # UploadFile takes a size. Detect once and stream accordingly.
-        try:
-            await file.read(0)
-            sized_read = True
-        except TypeError:
-            sized_read = False
         try:
             with os.fdopen(fd, "wb") as out:
-                if sized_read:
-                    while chunk := await file.read(1024 * 1024):
-                        out.write(chunk)
-                        hash_sha.update(chunk)
-                else:
-                    data = await file.read()
-                    out.write(data)
-                    hash_sha.update(data)
-        except Exception:
+                while chunk := await file.read(1024 * 1024):
+                    out.write(chunk)
+                    hash_sha.update(chunk)
+        except (Exception, asyncio.CancelledError):
             try:
                 os.unlink(spool_path)
             except OSError:
@@ -466,18 +520,21 @@ class FileService:
         return str(self.upload_dir / directory / f"{organization_id}" / filename)
 
     async def save_file(self, file: UploadFile, file_path: str) -> str:
-        """Save uploaded file to disk"""
+        """Save uploaded file to disk with bounded per-request memory."""
         try:
             # Ensure directory exists
             Path(file_path).parent.mkdir(parents=True, exist_ok=True)
 
             # Save file asynchronously
             async with aiofiles.open(file_path, "wb") as f:
-                content = await file.read()
-                await f.write(content)
+                while chunk := await file.read(1024 * 1024):
+                    await f.write(chunk)
 
             return file_path
 
+        except asyncio.CancelledError:
+            Path(file_path).unlink(missing_ok=True)
+            raise
         except Exception as e:
             # Clean up on failure
             if os.path.exists(file_path):
@@ -500,6 +557,7 @@ class FileService:
         organization: Organization,
         tags: List[str] = None,
         is_public: bool = False,
+        upload_permit: Optional[UploadTransferPermit] = None,
     ) -> Document:
         """Process and store uploaded file"""
         # Track what durably landed so a mid-upload failure can be compensated.
@@ -548,6 +606,7 @@ class FileService:
                         self.s3_helper.upload_fileobj,
                         s3_key,
                         mime_type,
+                        upload_permit=upload_permit,
                     )
                 finally:
                     try:
@@ -597,6 +656,7 @@ class FileService:
                         bucket,
                         key,
                         mime_type,
+                        upload_permit=upload_permit,
                     )
                 finally:
                     try:
@@ -628,12 +688,12 @@ class FileService:
                 )
                 file_path_with_ext = f"{file_path}{original_ext}"
                 saved_path = await self.save_file(file, file_path_with_ext)
-                file_hash = await asyncio.to_thread(
-                    self.calculate_file_hash, saved_path
-                )
                 try:
+                    file_hash = await asyncio.to_thread(
+                        self.calculate_file_hash, saved_path
+                    )
                     await self._assert_not_duplicate(file_hash, str(organization.id))
-                except Exception:
+                except (Exception, asyncio.CancelledError):
                     # Nothing references the saved file yet; don't orphan it.
                     Path(saved_path).unlink(missing_ok=True)
                     raise
@@ -1031,6 +1091,7 @@ class FileService:
         spool_path: str,
         upload: Any,
         *args: Any,
+        upload_permit: Optional[UploadTransferPermit] = None,
     ) -> Any:
         """Run a blocking ``upload_fileobj`` in a worker thread.
 
@@ -1043,14 +1104,40 @@ class FileService:
         """
 
         def _delete_landed(result: Any) -> None:
-            self._delete_stored_object(*identity(result))
+            try:
+                self._delete_stored_object(*identity(result))
+            finally:
+                if upload_permit is not None:
+                    upload_permit.release_worker()
+
+        def _transfer() -> Any:
+            try:
+                return self._upload_spool(spool_path, upload, *args)
+            except BaseException:
+                if upload_permit is not None:
+                    upload_permit.release_worker()
+                raise
 
         # Waits through any number of cancellations (a second one used to
         # skip the delete, GOO-693) and logs a failed delete: the object is
         # then recoverable by a later sweep.
-        return await to_thread_finish_on_cancel(
-            self._upload_spool, spool_path, upload, *args, on_cancel=_delete_landed
-        )
+        if upload_permit is not None:
+            upload_permit.hand_to_worker()
+        try:
+            result = await to_thread_finish_on_cancel(
+                _transfer, on_cancel=_delete_landed
+            )
+        except asyncio.CancelledError:
+            # An abandoned transfer or cleanup owns the slot until its worker
+            # exits. The request's context manager must not release it here.
+            raise
+        except Exception:
+            if upload_permit is not None:
+                upload_permit.release_worker()
+            raise
+        if upload_permit is not None:
+            upload_permit.release_worker()
+        return result
 
     @staticmethod
     def _upload_spool(spool_path: str, upload: Any, *args: Any) -> Any:

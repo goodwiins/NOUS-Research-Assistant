@@ -33,6 +33,7 @@ from src.services.documents.file_service import (
     FileService,
     FileStorageError,
     FileValidationError,
+    admit_upload_transfer,
     get_file_service,
 )
 from src.shared.enums import ApiDocumentStatus
@@ -220,14 +221,16 @@ async def upload_file(
             tag_list = [tag.strip() for tag in tags.split(",") if tag.strip()]
 
         # Upload file
-        document = await file_service.upload_file(
-            file=file,
-            title=title,
-            user=current_user,
-            organization=organization,
-            tags=tag_list,
-            is_public=is_public,
-        )
+        with admit_upload_transfer() as upload_permit:
+            document = await file_service.upload_file(
+                file=file,
+                title=title,
+                user=current_user,
+                organization=organization,
+                tags=tag_list,
+                is_public=is_public,
+                upload_permit=upload_permit,
+            )
         logger.info(
             "file_upload_stored",
             extra={
