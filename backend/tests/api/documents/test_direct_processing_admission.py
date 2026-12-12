@@ -21,6 +21,7 @@ from src.middleware.path_body_limit import (
 )
 from src.models.document import Document, DocumentType, ProcessingStatus
 from src.models.organization import Organization
+from src.models.processing import ProcessingJob
 from src.models.user import User
 from src.services.processing.batch_trigger_admission import BatchAdmissionError
 from src.services.processing.processing_service import (
@@ -43,7 +44,11 @@ def scenario(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
     )
     result = MagicMock()
     result.all.return_value = [document]
-    db = SimpleNamespace(execute=AsyncMock(return_value=result))
+    db = SimpleNamespace(
+        execute=AsyncMock(return_value=result),
+        scalar=AsyncMock(return_value=None),
+        scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [])),
+    )
     job = SimpleNamespace(id=uuid4(), status=SimpleNamespace(value="queued"))
     service = SimpleNamespace(process_document=AsyncMock(return_value=job))
     reserve_direct = AsyncMock(return_value=True)
@@ -169,6 +174,18 @@ def test_single_redis_outage_denies_before_job(scenario: SimpleNamespace) -> Non
     scenario.service.process_document.assert_not_awaited()
 
 
+def test_single_active_ingestion_job_denies_before_quota(
+    scenario: SimpleNamespace,
+) -> None:
+    scenario.db.scalar.return_value = uuid4()
+    response = scenario.client.post(
+        f"/processing/documents/{scenario.document.id}/process"
+    )
+    assert response.status_code == 400
+    scenario.reserve_direct.assert_not_awaited()
+    scenario.service.process_document.assert_not_awaited()
+
+
 def test_batch_preserves_partial_errors_and_charges_only_processable_work(
     scenario: SimpleNamespace,
 ) -> None:
@@ -206,6 +223,52 @@ def test_batch_preserves_partial_errors_and_charges_only_processable_work(
         document_count=1,
     )
     scenario.service.process_document.assert_awaited_once()
+
+
+def test_batch_all_active_jobs_skip_quota_and_enqueue(
+    scenario: SimpleNamespace,
+) -> None:
+    scenario.db.scalars.return_value = SimpleNamespace(
+        all=lambda: [scenario.document.id]
+    )
+    response = scenario.client.post(
+        "/processing/batch", json={"document_ids": [str(scenario.document.id)]}
+    )
+    assert response.status_code == 200
+    assert response.json()["successful_count"] == 0
+    assert response.json()["errors"] == [
+        {"document_id": str(scenario.document.id), "error": "Failed to queue document"}
+    ]
+    scenario.reserve_direct.assert_not_awaited()
+    scenario.service.process_document.assert_not_awaited()
+
+
+def test_batch_mixed_active_and_free_jobs_charges_only_free(
+    scenario: SimpleNamespace,
+) -> None:
+    free = _authorized_documents(scenario, 1)[0]
+    scenario.result.all.return_value = [scenario.document, free]
+    scenario.db.scalars.return_value = SimpleNamespace(
+        all=lambda: [scenario.document.id]
+    )
+    response = scenario.client.post(
+        "/processing/batch",
+        json={"document_ids": [str(scenario.document.id), str(free.id)]},
+    )
+    assert response.status_code == 200
+    assert response.json()["successful_count"] == 1
+    assert response.json()["errors"] == [
+        {"document_id": str(scenario.document.id), "error": "Failed to queue document"}
+    ]
+    scenario.reserve_direct.assert_awaited_once_with(
+        user_id=scenario.user.id,
+        organization_id=scenario.organization.id,
+        document_count=1,
+    )
+    scenario.service.process_document.assert_awaited_once()
+    assert scenario.service.process_document.await_args.kwargs["document_id"] == str(
+        free.id
+    )
 
 
 @pytest.mark.parametrize("count", [26, 50])
@@ -541,6 +604,7 @@ async def test_large_text_batch_preflight_transfers_only_id_and_status(
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as connection:
         await connection.run_sync(Document.__table__.create)
+        await connection.run_sync(ProcessingJob.__table__.create)
     factory = async_sessionmaker(engine, expire_on_commit=False)
     user_id, organization_id = uuid4(), uuid4()
     statements: list[str] = []
@@ -606,11 +670,14 @@ async def test_large_text_batch_preflight_transfers_only_id_and_status(
                 user_id=user_id, organization_id=organization_id, document_count=25
             )
             service.process_document.assert_not_awaited()
-        assert len(statements) == 1
+        assert len(statements) == 2
         selected_columns = statements[0].split("FROM documents", 1)[0]
         assert "documents.id" in selected_columns
         assert "documents.processing_status" in selected_columns
         assert "content_text" not in selected_columns
         assert "document_metadata" not in selected_columns
+        active_columns = statements[1].split("FROM processing_jobs", 1)[0]
+        assert "processing_jobs.document_id" in active_columns
+        assert "processing_jobs.parameters" not in active_columns
     finally:
         await engine.dispose()
