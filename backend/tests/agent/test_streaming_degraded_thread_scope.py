@@ -13,7 +13,9 @@ exact miss (``execute.py``); these tests pin the same contract for ``/stream``,
 and the control case pins that an owned thread still reaches the config.
 """
 
+import asyncio
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any, Callable
 from unittest.mock import AsyncMock, Mock, patch
@@ -231,3 +233,52 @@ async def test_no_workspace_slot_is_released_before_done_frame() -> None:
         on_frame=on_frame,
     )
     assert seen_done
+
+
+@pytest.mark.asyncio
+async def test_no_workspace_cancellation_during_reservation_releases_committed_slot() -> (
+    None
+):
+    """A cancelled request still learns the id committed by its shielded task."""
+    reservation_started = asyncio.Event()
+    commit_finished = asyncio.Event()
+    finish = AsyncMock()
+    run_id = "55555555-5555-5555-5555-555555555556"
+
+    async def reserve(*_args: Any, **_kwargs: Any) -> str:
+        reservation_started.set()
+        await commit_finished.wait()
+        return run_id
+
+    stream_task = asyncio.create_task(
+        _run_stream(None, started_streams=[], reserve=reserve, finish=finish)
+    )
+    await reservation_started.wait()
+    stream_task.cancel()
+    commit_finished.set()
+    with pytest.raises(asyncio.CancelledError):
+        await stream_task
+
+    finish.assert_awaited_once()
+    assert finish.await_args.kwargs["job_id"] == run_id
+    assert finish.await_args.kwargs["status"] == streaming.JobStatus.CANCELLED
+
+
+@pytest.mark.asyncio
+async def test_no_workspace_graph_heartbeats_its_ephemeral_slot() -> None:
+    run_id = "55555555-5555-5555-5555-555555555556"
+    heartbeats: list[str] = []
+
+    @asynccontextmanager
+    async def record_heartbeat(job_id: str) -> AsyncIterator[None]:
+        heartbeats.append(job_id)
+        yield
+
+    with patch.object(streaming._jobs_mod, "_run_heartbeat", record_heartbeat):
+        await _run_stream(
+            None,
+            started_streams=[],
+            reserve=AsyncMock(return_value=run_id),
+        )
+
+    assert heartbeats == [run_id]

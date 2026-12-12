@@ -2314,10 +2314,19 @@ async def stream_event_generator(
             # A no-workspace stream still runs the paid graph. Reserve a
             # committed user slot even though it has no durable Thread or
             # accepted run/event/outbox transaction.
-            ephemeral_run_id = await start_ephemeral_stream_run(
-                db,
-                organization_id=org_id,
-                user_id=current_user.id,
+            async def reserve_ephemeral_run() -> None:
+                nonlocal ephemeral_run_id
+                # Keep the commit and local ownership assignment together.
+                # Cancellation after commit must reach the existing terminal
+                # cleanup with the reserved id still known to this stream.
+                ephemeral_run_id = await start_ephemeral_stream_run(
+                    db,
+                    organization_id=org_id,
+                    user_id=current_user.id,
+                )
+
+            await _run_interrupted_cleanup(
+                reserve_ephemeral_run, propagate_cancellation=True
             )
             logger.info(
                 "Agent stream accepted without a durable run: no ownership-"
@@ -2922,9 +2931,12 @@ async def stream_event_generator(
         # R8-C5: heartbeat agent_runs.updated_at (own short sessions) while the
         # graph runs, so the stale-run sweeper never mistakes a live stream for
         # a dead one and frees its single-writer slot mid-turn.
+        heartbeat_run_id = (
+            acceptance.run_id if acceptance is not None else ephemeral_run_id
+        )
         heartbeat = (
-            _jobs_mod._run_heartbeat(acceptance.run_id)
-            if acceptance is not None
+            _jobs_mod._run_heartbeat(heartbeat_run_id)
+            if heartbeat_run_id is not None
             else contextlib.nullcontext()
         )
         async with heartbeat, asyncio.timeout(300):  # 5 minutes
@@ -4199,10 +4211,16 @@ async def stream_confirm_event_generator(
         if checkpoint_is_ephemeral:
             # This resume has no parent AgentRun row, but can run another
             # paid graph. Claim a new user slot before issuing Command(resume).
-            ephemeral_confirm_run_id = await start_ephemeral_stream_run(
-                db,
-                organization_id=getattr(current_user, "organization_id", None),
-                user_id=current_user.id,
+            async def reserve_ephemeral_confirm_run() -> None:
+                nonlocal ephemeral_confirm_run_id
+                ephemeral_confirm_run_id = await start_ephemeral_stream_run(
+                    db,
+                    organization_id=getattr(current_user, "organization_id", None),
+                    user_id=current_user.id,
+                )
+
+            await _run_interrupted_cleanup(
+                reserve_ephemeral_confirm_run, propagate_cancellation=True
             )
 
         async def _resume_assistant_cmid() -> Optional[str]:
@@ -4498,9 +4516,10 @@ async def stream_confirm_event_generator(
         # done/error. The helper also owns the disconnect check + sentinel.
         stream_started_at = time.monotonic()
         # R8-C5: the resumed run is live; heartbeat it like /stream does.
+        heartbeat_run_id = confirm_run_id or ephemeral_confirm_run_id
         heartbeat = (
-            _jobs_mod._run_heartbeat(confirm_run_id)
-            if confirm_run_id is not None
+            _jobs_mod._run_heartbeat(heartbeat_run_id)
+            if heartbeat_run_id is not None
             else contextlib.nullcontext()
         )
         async with heartbeat, asyncio.timeout(300):

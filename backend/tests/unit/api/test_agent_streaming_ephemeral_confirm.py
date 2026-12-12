@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any, Callable
 from unittest.mock import AsyncMock, Mock, patch
@@ -232,6 +234,59 @@ async def test_ephemeral_confirmation_slot_is_released_before_done_frame() -> No
     )
     await _run_confirm(graph, finish=finish, on_frame=on_frame)
     assert seen_done
+
+
+@pytest.mark.asyncio
+async def test_ephemeral_confirmation_cancellation_during_reservation_releases_slot() -> (
+    None
+):
+    """The committed reservation id survives cancellation during its ACK."""
+    reservation_started = asyncio.Event()
+    commit_finished = asyncio.Event()
+    finish = AsyncMock()
+    run_id = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+
+    async def reserve(*_args: Any, **_kwargs: Any) -> str:
+        reservation_started.set()
+        await commit_finished.wait()
+        return run_id
+
+    graph = _EphemeralConfirmGraph(
+        _snapshot(), _snapshot(pending=False, answer="should not run")
+    )
+    confirm_task = asyncio.create_task(
+        _run_confirm(graph, reserve=reserve, finish=finish)
+    )
+    await reservation_started.wait()
+    confirm_task.cancel()
+    commit_finished.set()
+    with pytest.raises(asyncio.CancelledError):
+        await confirm_task
+
+    assert graph.resumed is False
+    finish.assert_awaited_once()
+    assert finish.await_args.kwargs["job_id"] == run_id
+    assert finish.await_args.kwargs["status"] == streaming.JobStatus.CANCELLED
+
+
+@pytest.mark.asyncio
+async def test_ephemeral_confirmation_graph_heartbeats_its_reserved_slot() -> None:
+    run_id = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+    heartbeats: list[str] = []
+
+    @asynccontextmanager
+    async def record_heartbeat(job_id: str) -> AsyncIterator[None]:
+        heartbeats.append(job_id)
+        yield
+
+    graph = _EphemeralConfirmGraph(
+        _snapshot(), _snapshot(pending=False, answer="confirmed")
+    )
+    with patch.object(streaming._jobs_mod, "_run_heartbeat", record_heartbeat):
+        await _run_confirm(graph, reserve=AsyncMock(return_value=run_id))
+
+    assert graph.resumed is True
+    assert heartbeats == [run_id]
 
 
 @pytest.mark.asyncio
