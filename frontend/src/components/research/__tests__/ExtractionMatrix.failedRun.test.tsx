@@ -82,9 +82,10 @@ async function createAndPoll(
     id: 'm-1',
     project_id: 'p-1',
     name: 'Outcomes',
-    columns: [{ name: 'Sample size' }],
+    columns: [{ name: 'Sample size', type: 'text' }],
     created_at: '2026-10-16T00:00:00Z',
     extraction_task_id: 'task-1',
+    extraction_skipped_reason: null,
   });
   if (typeof status === 'function') {
     vi.mocked(getExtractionTaskStatus).mockImplementation(status);
@@ -112,6 +113,39 @@ async function createAndPoll(
 }
 
 describe('ExtractionMatrix polled task outcome', () => {
+  it('shows when automatic extraction was skipped by the hourly budget', async () => {
+    vi.mocked(listMatrices).mockResolvedValue({ matrices: [] });
+    vi.mocked(getMatrix).mockResolvedValue(matrix);
+    vi.mocked(createMatrix).mockResolvedValue({
+      id: 'm-1',
+      project_id: 'p-1',
+      name: 'Outcomes',
+      columns: [{ name: 'Sample size', type: 'text' }],
+      created_at: '2026-10-16T00:00:00Z',
+      extraction_task_id: null,
+      extraction_skipped_reason: 'paid_work_budget',
+    });
+
+    const { user } = render(
+      <ExtractionMatrix
+        projectId="p-1"
+        documents={[{ id: 'doc-1', title: 'Paper A' }]}
+      />
+    );
+    await user.type(
+      await screen.findByPlaceholderText('e.g. Literature Review 2024'),
+      'Outcomes'
+    );
+    await user.type(screen.getByPlaceholderText('Column name'), 'Sample size');
+    await user.click(screen.getByRole('button', { name: 'Create matrix' }));
+
+    expect(await screen.findByText('Outcomes')).toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'hourly budget is full'
+    );
+    expect(getExtractionTaskStatus).not.toHaveBeenCalled();
+  });
+
   it('shows the error when every document failed', async () => {
     await createAndPoll(
       taskStatus({
@@ -158,9 +192,10 @@ describe('ExtractionMatrix polled task outcome', () => {
       id: 'm-2',
       project_id: 'p-1',
       name: 'Second',
-      columns: [{ name: 'Sample size' }],
+      columns: [{ name: 'Sample size', type: 'text' }],
       created_at: '2026-10-16T00:00:00Z',
       extraction_task_id: null,
+      extraction_skipped_reason: null,
     });
     vi.mocked(getMatrix).mockResolvedValue({
       ...matrix,

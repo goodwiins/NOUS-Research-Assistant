@@ -24,6 +24,7 @@ from src.models.document import Document
 from src.models.extraction_matrix import ExtractionCell, ExtractionMatrix
 from src.models.user import User
 from src.services.research import draft_release_service, extraction_forms_service
+from src.services.research import matrix_extraction_admission as admission
 from src.services.research.extraction_matrix_service import ExtractionMatrixService
 from src.services.research_engine.project_access import (
     ProjectContext,
@@ -33,6 +34,7 @@ from src.services.research_engine.project_access import (
 )
 from src.shared.scispace_schemas import (
     CreateMatrixRequest,
+    CreateMatrixResult,
     ExtractionAcceptCreate,
     ExtractionAcceptedValueResponse,
     ExtractionCellObservationsResponse,
@@ -43,7 +45,6 @@ from src.shared.scispace_schemas import (
     TriggerExtractionRequest,
     UpdateMatrixRequest,
 )
-from src.tasks.research_tasks import run_extraction_matrix
 
 logger = get_logger()
 
@@ -126,7 +127,11 @@ async def list_matrices(
 # ============================================================================
 
 
-@router.post("/projects/{project_id}/matrices", status_code=201)
+@router.post(
+    "/projects/{project_id}/matrices",
+    status_code=201,
+    response_model=CreateMatrixResult,
+)
 async def create_matrix(
     project_id: UUID,
     request: CreateMatrixRequest,
@@ -160,8 +165,8 @@ async def create_matrix(
         )
 
     # Include deleted matrices to prevent delete/recreate from evading this
-    # rolling project cap. A durable organization-wide model-cost meter is
-    # tracked separately in GOO-1056.
+    # rolling project cap. The shared paid-work ledger below separately
+    # controls automatic and manual extraction spend across the organization.
     recent_count = (
         await db.execute(
             select(func.count(ExtractionMatrix.id)).where(
@@ -207,22 +212,40 @@ async def create_matrix(
     )
 
     extraction_task_id = None
+    extraction_skipped_reason = None
     if document_ids:
-        extraction_task_id = f"auto-create-{uuid.uuid4().hex[:12]}"
+        proposed_task_id = f"auto-create-{uuid.uuid4().hex[:12]}"
         kwargs = await extraction_forms_service.extraction_task_kwargs(
-            db, matrix, document_ids, current_user.id, extraction_task_id
+            db, matrix, document_ids, current_user.id, proposed_task_id
         )
-        run_extraction_matrix.apply_async(
-            kwargs=kwargs,
-            task_id=extraction_task_id,
-            queue="low_priority",
-        )
-        logger.info(
-            "auto_extraction_started",
-            matrix_id=str(matrix.id),
-            task_id=extraction_task_id,
-            document_count=len(document_ids),
-        )
+        try:
+            reservation = await admission.reserve(
+                db,
+                matrix=matrix,
+                organization_id=current_user.organization_id,
+                user_id=current_user.id,
+                task_kwargs=kwargs,
+            )
+        except HTTPException as error:
+            if error.status_code != status.HTTP_404_NOT_FOUND:
+                raise
+            extraction_skipped_reason = "document_unavailable"
+        else:
+            extraction_task_id = reservation.task_id
+            if reservation.status != "accepted":
+                extraction_skipped_reason = (
+                    "paid_work_budget"
+                    if reservation.status == "budget_exceeded"
+                    else "already_pending"
+                )
+            if extraction_task_id:
+                await admission.dispatch(extraction_task_id)
+                logger.info(
+                    "auto_extraction_admitted",
+                    matrix_id=str(matrix.id),
+                    task_id=extraction_task_id,
+                    document_count=reservation.document_count,
+                )
 
     return {
         "id": str(matrix.id),
@@ -231,6 +254,7 @@ async def create_matrix(
         "columns": matrix.columns,
         "created_at": matrix.created_at.isoformat() if matrix.created_at else None,
         "extraction_task_id": extraction_task_id,
+        "extraction_skipped_reason": extraction_skipped_reason,
     }
 
 
@@ -452,35 +476,47 @@ async def trigger_extraction(
         )
 
     task_id = str(uuid.uuid4())
-    await ExtractionMatrixService.set_extraction_status(
-        task_id,
-        {
-            "matrix_id": str(matrix_id),
-            "status": "running",
-            # Counters the UI renders ("Extracting completed/total") so a
-            # poll before the worker's first write shows 0/N, not "/N".
-            # ``extracted`` is the pre-existing key, kept for compatibility.
-            "extracted": 0,
-            "completed": 0,
-            "failed": 0,
-            "skipped": 0,
-            "total": len(request.document_ids),
-        },
-    )
     kwargs = await extraction_forms_service.extraction_task_kwargs(
         db, matrix, request.document_ids, current_user.id, task_id
     )
-    run_extraction_matrix.apply_async(
-        kwargs=kwargs,
-        task_id=task_id,
-        queue="low_priority",
+    reservation = await admission.reserve(
+        db,
+        matrix=matrix,
+        organization_id=current_user.organization_id,
+        user_id=current_user.id,
+        task_kwargs=kwargs,
     )
+    if reservation.status == "budget_exceeded":
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Extraction budget exceeded; try again later",
+        )
+    if reservation.task_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Extraction already pending for selected documents",
+        )
+    task_id = reservation.task_id
+    if reservation.status == "accepted":
+        await ExtractionMatrixService.set_extraction_status(
+            task_id,
+            {
+                "matrix_id": str(matrix_id),
+                "status": "pending",
+                "extracted": 0,
+                "completed": 0,
+                "failed": 0,
+                "skipped": 0,
+                "total": reservation.document_count,
+            },
+        )
+    await admission.dispatch(task_id)
 
     return {
         "task_id": task_id,
         "matrix_id": str(matrix_id),
         "status": "accepted",
-        "message": f"Extraction started for {len(request.document_ids)} document(s)",
+        "message": f"Extraction accepted for {len(request.document_ids)} document(s)",
     }
 
 
@@ -496,7 +532,9 @@ async def get_extraction_task_status(
     db: AsyncSession = Depends(get_db),
 ):
     """Get a task only through its authorized, retained matrix."""
-    task_status = await ExtractionMatrixService.get_extraction_status(task_id)
+    task_status = await admission.durable_status(db, task_id)
+    if task_status is None:
+        task_status = await ExtractionMatrixService.get_extraction_status(task_id)
 
     if not task_status:
         raise HTTPException(
@@ -561,6 +599,7 @@ async def delete_matrix(
     )
 
     matrix.soft_delete()
+    await admission.cancel_unstarted_for_matrix(db, matrix_id)
     await db.commit()
 
     logger.info(

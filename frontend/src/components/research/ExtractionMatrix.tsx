@@ -209,6 +209,7 @@ export function ExtractionMatrix({
 
     setCreating(true);
     setError(null);
+    setAutoExtractionTaskId(null);
     // A previous matrix's terminal (failed) status must not outlive it: the
     // new matrix may never poll (no extraction_task_id) to replace it.
     setAutoExtractionStatus(null);
@@ -225,6 +226,14 @@ export function ExtractionMatrix({
 
       if (result.extraction_task_id) {
         setAutoExtractionTaskId(result.extraction_task_id);
+      } else if (result.extraction_skipped_reason === 'paid_work_budget') {
+        setAutoExtractionPollError(
+          'Matrix created. Automatic extraction is paused because the hourly budget is full. Try again later.'
+        );
+      } else if (result.extraction_skipped_reason === 'document_unavailable') {
+        setAutoExtractionPollError(
+          'Matrix created. A document changed before extraction started. Try extracting again.'
+        );
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create matrix');
