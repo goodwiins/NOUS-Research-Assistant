@@ -840,6 +840,10 @@ class Settings(BaseSettings):
     # in values must not crash the pod at boot).
     AGENT_DISPATCH_BACKEND: str = "background"
 
+    # A committed, nonterminal top-level agent_runs row occupies one slot.
+    # All API workers use the same PostgreSQL admission lock and count.
+    AGENT_MAX_ACTIVE_RUNS_PER_USER: int = Field(default=4, ge=1, le=32)
+
     # Execution-lease TTL the Celery runner stamps on the agent_runs row when
     # it claims a job. Must exceed the graph's own 360s hard timeout so a live
     # run can never look lease-expired to the sweeper.

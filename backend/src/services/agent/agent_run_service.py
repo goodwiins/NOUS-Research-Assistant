@@ -29,8 +29,9 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
-from uuid import UUID
+from hashlib import sha256
+from typing import Any, Optional, cast
+from uuid import UUID, uuid4
 
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -57,6 +58,15 @@ _PRE_STOP_RUN_STATUSES = tuple(
 
 class ActiveRunConflict(RuntimeError):
     """A non-terminal run already owns the thread's single-writer slot."""
+
+
+class ActiveUserRunLimit(RuntimeError):
+    """The caller already owns the configured number of live agent runs."""
+
+    client_message = "Too many agent runs in progress. Try again when one finishes."
+
+    def __init__(self) -> None:
+        super().__init__(self.client_message)
 
 
 class HandoffInProgress(ActiveRunConflict):
@@ -210,6 +220,78 @@ def top_level_run() -> Any:
     return AgentRun.parent_run_id.is_(None)
 
 
+async def lock_user_run_admission(db: AsyncSession, user_id: UUID) -> None:
+    """Serialize admission for one user until this transaction commits.
+
+    The caller must keep this transaction open through the new row's INSERT
+    and COMMIT. A transaction advisory lock, rather than an expiring lease,
+    means another worker cannot admit against an uncommitted reservation.
+    SQLite exercises the count in unit tests; the real cross-worker race is
+    tested on PostgreSQL.
+    """
+    if db.get_bind().dialect.name == "postgresql":
+        # A fixed namespace keeps this lock separate from unrelated advisory
+        # locks. sha256 gives a stable signed bigint across API workers.
+        lock_key = int.from_bytes(
+            sha256(b"agent-active-user-v1:" + user_id.bytes).digest()[:8],
+            byteorder="big",
+            signed=True,
+        )
+        await db.execute(select(func.pg_advisory_xact_lock(lock_key)))
+
+
+async def ensure_user_run_capacity(db: AsyncSession, user_id: UUID) -> None:
+    """Reject an admission when the user's committed top-level slots are full.
+
+    Call while holding :func:`lock_user_run_admission` and insert the new row
+    in the same transaction. Terminal transitions and the stale-run sweeper
+    free a slot by changing its row status.
+    """
+    from src.core.config import settings
+
+    active = await db.scalar(
+        select(func.count())
+        .select_from(AgentRun)
+        .where(
+            AgentRun.user_id == user_id,
+            top_level_run(),
+            AgentRun.status.in_(_ACTIVE_RUN_STATUSES),
+        )
+    )
+    if int(active or 0) >= settings.AGENT_MAX_ACTIVE_RUNS_PER_USER:
+        raise ActiveUserRunLimit()
+
+
+async def _admit_new_run(
+    db: AsyncSession,
+    *,
+    user_id: UUID,
+    organization_id: Optional[UUID],
+    idempotency_key: Optional[str],
+    status: JobStatus,
+) -> bool:
+    """Hold the user lock through insert; return False for an idem replay."""
+    if status.is_terminal:
+        return True
+    await lock_user_run_admission(db, user_id)
+    if idempotency_key is not None:
+        duplicate = await get_run_by_idempotency_key(
+            db,
+            idempotency_key,
+            organization_id=organization_id,
+            user_id=user_id,
+        )
+        if duplicate is not None:
+            await db.rollback()
+            return False
+    try:
+        await ensure_user_run_capacity(db, user_id)
+    except ActiveUserRunLimit:
+        await db.rollback()
+        raise
+    return True
+
+
 # ---------------------------------------------------------------------------
 # Core API (explicit session — unit-testable against sqlite)
 # ---------------------------------------------------------------------------
@@ -290,6 +372,15 @@ async def upsert_run(
         )
         return None
 
+    if not await _admit_new_run(
+        db,
+        user_id=user_uuid,
+        organization_id=org_uuid,
+        idempotency_key=idempotency_key,
+        status=normalized,
+    ):
+        return None
+
     run = AgentRun(
         job_id=job_id,
         organization_id=org_uuid,
@@ -360,6 +451,14 @@ async def upsert_run(
             # transaction rolled back. Retry once with the original, valid
             # correlation; never use absence from the active-row lookup as
             # evidence that its FK is dangling.
+            if not await _admit_new_run(
+                db,
+                user_id=user_uuid,
+                organization_id=org_uuid,
+                idempotency_key=idempotency_key,
+                status=normalized,
+            ):
+                return None
             run = AgentRun(
                 job_id=job_id,
                 organization_id=org_uuid,
@@ -398,6 +497,14 @@ async def upsert_run(
         if thread_uuid is None:
             return None
         # Compatibility path for a positively identified dangling-thread FK.
+        if not await _admit_new_run(
+            db,
+            user_id=user_uuid,
+            organization_id=org_uuid,
+            idempotency_key=idempotency_key,
+            status=normalized,
+        ):
+            return None
         run = AgentRun(
             job_id=job_id,
             organization_id=org_uuid,
@@ -429,6 +536,49 @@ async def upsert_run(
             return existing
         return run
     return run
+
+
+async def start_ephemeral_stream_run(
+    db: AsyncSession, *, organization_id: Any, user_id: Any
+) -> str:
+    """Reserve a user slot for a no-workspace stream with no durable thread.
+
+    These legacy streams have no user-message or outbox transaction. They
+    still run a paid graph, so they need the same committed active-run slot as
+    durable submissions. Their checkpoint and accepted wire frame remain
+    ephemeral; this row exists only for shared admission and crash recovery.
+    """
+    job_id = str(uuid4())
+    run = await upsert_run(
+        db,
+        job_id=job_id,
+        status=JobStatus.RUNNING,
+        organization_id=organization_id,
+        user_id=user_id,
+    )
+    if run is None:
+        raise RunStatusProjectionRejected("Unable to reserve ephemeral agent run")
+    return job_id
+
+
+async def finish_ephemeral_stream_run(
+    *, job_id: str, status: JobStatus, organization_id: Any, user_id: Any
+) -> None:
+    """Release an ephemeral run's slot through the normal terminal update."""
+    if not status.is_terminal:
+        raise ValueError("finish_ephemeral_stream_run requires a terminal status")
+    from src.core.database import AsyncSessionLocal
+
+    async with AsyncSessionLocal() as db:
+        run = await upsert_run(
+            db,
+            job_id=job_id,
+            status=status,
+            organization_id=organization_id,
+            user_id=user_id,
+        )
+        if run is None or not JobStatus(cast(str, run.status)).is_terminal:
+            raise RunStatusProjectionRejected("Unable to finish ephemeral agent run")
 
 
 def _transition_predicate(status: JobStatus):

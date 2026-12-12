@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Callable
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
 from src.api.agent import streaming
 from src.services.agent.agent_execution_service import AgentThreadResolutionError
+from src.services.agent.agent_run_service import ActiveUserRunLimit
 from src.services.agent.confirmation_service import ApprovalExpired, pending_approval
-from tests.utils.agent_stream import frames_of_type
+from tests.utils.agent_stream import frames_of_type, sse_data, sse_event_name
 
 pytestmark = pytest.mark.unit
 
@@ -79,7 +82,12 @@ class _EphemeralConfirmGraph:
 
 
 async def _run_confirm(
-    graph: _EphemeralConfirmGraph, *, claim_winner: bool = True
+    graph: _EphemeralConfirmGraph,
+    *,
+    claim_winner: bool = True,
+    reserve: Any = None,
+    finish: Any = None,
+    on_frame: Callable[[str], None] | None = None,
 ) -> list[str]:
     try:
         approval = pending_approval(
@@ -123,9 +131,17 @@ async def _run_confirm(
             return_value=graph,
         ),
         patch.object(streaming, "AsyncSessionLocal", return_value=fake_db),
-        # A proven ephemeral checkpoint has no durable Thread or AgentRun. Any
-        # attempt to use either boundary must fail this flow, not be hidden by
-        # a permissive double.
+        patch.object(
+            streaming,
+            "start_ephemeral_stream_run",
+            new=reserve
+            or AsyncMock(return_value="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"),
+        ),
+        patch.object(
+            streaming, "finish_ephemeral_stream_run", new=finish or AsyncMock()
+        ),
+        # A proven ephemeral checkpoint has no durable Thread or checkpoint-
+        # owned AgentRun. Its separate capacity row never authorizes a resume.
         patch.object(
             streaming,
             "_resolve_thread",
@@ -174,12 +190,14 @@ async def _run_confirm(
             new=AsyncMock(return_value=None),
         ),
     ):
-        return [
-            frame
-            async for frame in streaming.stream_confirm_event_generator(
-                body, request, current_user
-            )
-        ]
+        frames = []
+        async for frame in streaming.stream_confirm_event_generator(
+            body, request, current_user
+        ):
+            frames.append(frame)
+            if on_frame is not None:
+                on_frame(frame)
+        return frames
 
 
 @pytest.mark.asyncio
@@ -198,6 +216,77 @@ async def test_owned_pending_ephemeral_checkpoint_can_resume_without_db_thread()
     assert frames_of_type(frames, "token")
     assert frames_of_type(frames, "done")
     assert not frames_of_type(frames, "error")
+
+
+@pytest.mark.asyncio
+async def test_ephemeral_confirmation_slot_is_released_before_done_frame() -> None:
+    finish = AsyncMock()
+    seen_done = False
+
+    def on_frame(frame: str) -> None:
+        nonlocal seen_done
+        if sse_event_name(frame) == "done":
+            seen_done = True
+            finish.assert_awaited_once()
+
+    graph = _EphemeralConfirmGraph(
+        _snapshot(), _snapshot(pending=False, answer="confirmed")
+    )
+    await _run_confirm(graph, finish=finish, on_frame=on_frame)
+    assert seen_done
+
+
+@pytest.mark.asyncio
+async def test_ephemeral_confirmation_cancellation_during_reservation_releases_slot() -> (
+    None
+):
+    """The committed reservation id survives cancellation during its ACK."""
+    reservation_started = asyncio.Event()
+    commit_finished = asyncio.Event()
+    finish = AsyncMock()
+    run_id = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+
+    async def reserve(*_args: Any, **_kwargs: Any) -> str:
+        reservation_started.set()
+        await commit_finished.wait()
+        return run_id
+
+    graph = _EphemeralConfirmGraph(
+        _snapshot(), _snapshot(pending=False, answer="should not run")
+    )
+    confirm_task = asyncio.create_task(
+        _run_confirm(graph, reserve=reserve, finish=finish)
+    )
+    await reservation_started.wait()
+    confirm_task.cancel()
+    commit_finished.set()
+    with pytest.raises(asyncio.CancelledError):
+        await confirm_task
+
+    assert graph.resumed is False
+    finish.assert_awaited_once()
+    assert finish.await_args.kwargs["job_id"] == run_id
+    assert finish.await_args.kwargs["status"] == streaming.JobStatus.CANCELLED
+
+
+@pytest.mark.asyncio
+async def test_ephemeral_confirmation_graph_heartbeats_its_reserved_slot() -> None:
+    run_id = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+    heartbeats: list[str] = []
+
+    @asynccontextmanager
+    async def record_heartbeat(job_id: str) -> AsyncIterator[None]:
+        heartbeats.append(job_id)
+        yield
+
+    graph = _EphemeralConfirmGraph(
+        _snapshot(), _snapshot(pending=False, answer="confirmed")
+    )
+    with patch.object(streaming._jobs_mod, "_run_heartbeat", record_heartbeat):
+        await _run_confirm(graph, reserve=AsyncMock(return_value=run_id))
+
+    assert graph.resumed is True
+    assert heartbeats == [run_id]
 
 
 @pytest.mark.asyncio
@@ -222,6 +311,22 @@ async def test_ephemeral_confirmation_loser_cannot_double_resume() -> None:
     errors = frames_of_type(frames, "error")
     assert len(errors) == 1
     assert "already in progress" in errors[0]
+
+
+@pytest.mark.asyncio
+async def test_ephemeral_confirmation_at_user_capacity_is_rate_limited() -> None:
+    graph = _EphemeralConfirmGraph(
+        _snapshot(), _snapshot(pending=False, answer="should not run")
+    )
+    frames = await _run_confirm(
+        graph, reserve=AsyncMock(side_effect=ActiveUserRunLimit())
+    )
+    assert graph.resumed is False
+    errors = frames_of_type(frames, "error")
+    assert len(errors) == 1
+    payload = sse_data(errors[0])
+    assert payload["category"] == "rate_limited"
+    assert payload["error"] == ActiveUserRunLimit.client_message
 
 
 @pytest.mark.asyncio

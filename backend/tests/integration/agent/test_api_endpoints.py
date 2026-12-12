@@ -1,6 +1,7 @@
 """Integration tests for agent API endpoints."""
 
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 from uuid import uuid4
 
@@ -41,6 +42,10 @@ def _make_mock_user(user_id: str = USER_ID):
 
 def _make_mock_db():
     db = AsyncMock()
+    db.get_bind = Mock(
+        return_value=SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
+    )
+    db.scalar = AsyncMock(return_value=0)
     db.execute = AsyncMock(
         return_value=MagicMock(scalar_one_or_none=Mock(return_value=None))
     )

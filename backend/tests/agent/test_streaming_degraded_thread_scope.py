@@ -13,16 +13,24 @@ exact miss (``execute.py``); these tests pin the same contract for ``/stream``,
 and the control case pins that an owned thread still reaches the config.
 """
 
+import asyncio
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Callable
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import UUID
 
 import pytest
 
 from src.api.agent import streaming
-from tests.utils.agent_stream import make_stream_request
+from src.services.agent.agent_run_service import ActiveUserRunLimit
+from tests.utils.agent_stream import (
+    frames_of_type,
+    make_stream_request,
+    sse_data,
+    sse_event_name,
+)
 
 # A thread id the streaming user does NOT own.
 VICTIM_THREAD_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
@@ -59,10 +67,16 @@ class _ConfigCapturingGraph:
 
 
 async def _run_stream(
-    thread_obj: Any, *, started_streams: list[str]
+    thread_obj: Any,
+    *,
+    started_streams: list[str],
+    reserve: Any = None,
+    finish: Any = None,
+    on_frame: Callable[[str], None] | None = None,
 ) -> tuple[_ConfigCapturingGraph, Any]:
     """Drive the generator with ``_resolve_thread`` returning ``thread_obj``."""
     graph = _ConfigCapturingGraph()
+    graph.frames = []
     request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
     body = make_stream_request(thread_id=VICTIM_THREAD_ID, use_rag=False)
     current_user = Mock(id="user-1", organization_id="org-1")
@@ -108,6 +122,15 @@ async def _run_stream(
             ),
         ),
         patch(
+            "src.api.agent.streaming.start_ephemeral_stream_run",
+            new=reserve
+            or AsyncMock(return_value="55555555-5555-5555-5555-555555555556"),
+        ),
+        patch(
+            "src.api.agent.streaming.finish_ephemeral_stream_run",
+            new=finish or AsyncMock(),
+        ),
+        patch(
             "src.api.agent.streaming.mark_submission_dispatched",
             new=AsyncMock(return_value=None),
         ),
@@ -127,10 +150,12 @@ async def _run_stream(
         patch.object(streaming._stream_buffer, "append", AsyncMock()),
         patch.object(streaming._stream_buffer, "finish_stream", AsyncMock()),
     ):
-        async for _frame in streaming.stream_event_generator(
+        async for frame in streaming.stream_event_generator(
             body, request, current_user
         ):
-            pass
+            graph.frames.append(frame)
+            if on_frame is not None:
+                on_frame(frame)
 
     return graph, body
 
@@ -171,3 +196,89 @@ async def test_owned_thread_id_still_reaches_the_graph_config() -> None:
     assert graph.initial_state["thread_id"] == VICTIM_THREAD_ID
     assert graph.initial_state["thread_persistence"] == "durable"
     assert VICTIM_THREAD_ID in started_streams
+
+
+@pytest.mark.asyncio
+async def test_no_workspace_stream_at_capacity_emits_rate_limited_without_graph() -> (
+    None
+):
+    graph, _body = await _run_stream(
+        None,
+        started_streams=[],
+        reserve=AsyncMock(side_effect=ActiveUserRunLimit()),
+    )
+    errors = frames_of_type(graph.frames, "error")
+    assert len(errors) == 1
+    payload = sse_data(errors[0])
+    assert payload["category"] == "rate_limited"
+    assert payload["error"] == ActiveUserRunLimit.client_message
+    assert graph.config is None
+
+
+@pytest.mark.asyncio
+async def test_no_workspace_slot_is_released_before_done_frame() -> None:
+    finish = AsyncMock()
+    seen_done = False
+
+    def on_frame(frame: str) -> None:
+        nonlocal seen_done
+        if sse_event_name(frame) == "done":
+            seen_done = True
+            finish.assert_awaited_once()
+
+    await _run_stream(
+        None,
+        started_streams=[],
+        finish=finish,
+        on_frame=on_frame,
+    )
+    assert seen_done
+
+
+@pytest.mark.asyncio
+async def test_no_workspace_cancellation_during_reservation_releases_committed_slot() -> (
+    None
+):
+    """A cancelled request still learns the id committed by its shielded task."""
+    reservation_started = asyncio.Event()
+    commit_finished = asyncio.Event()
+    finish = AsyncMock()
+    run_id = "55555555-5555-5555-5555-555555555556"
+
+    async def reserve(*_args: Any, **_kwargs: Any) -> str:
+        reservation_started.set()
+        await commit_finished.wait()
+        return run_id
+
+    stream_task = asyncio.create_task(
+        _run_stream(None, started_streams=[], reserve=reserve, finish=finish)
+    )
+    await reservation_started.wait()
+    stream_task.cancel()
+    commit_finished.set()
+    with pytest.raises(asyncio.CancelledError):
+        await stream_task
+
+    finish.assert_awaited_once()
+    assert finish.await_args.kwargs["job_id"] == run_id
+    assert finish.await_args.kwargs["status"] == streaming.JobStatus.CANCELLED
+
+
+@pytest.mark.asyncio
+async def test_no_workspace_graph_heartbeats_its_ephemeral_slot() -> None:
+    run_id = "55555555-5555-5555-5555-555555555556"
+    heartbeats: list[str] = []
+
+    @asynccontextmanager
+    async def record_heartbeat(job_id: str) -> AsyncIterator[None]:
+        heartbeats.append(job_id)
+        yield
+
+    with patch.object(streaming._jobs_mod, "_run_heartbeat", record_heartbeat):
+        await _run_stream(
+            None,
+            started_streams=[],
+            reserve=AsyncMock(return_value=run_id),
+        )
+
+    assert heartbeats == [run_id]
