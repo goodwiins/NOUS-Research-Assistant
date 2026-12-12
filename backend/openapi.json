@@ -36516,6 +36516,7 @@
                   "additionalProperties": true,
                   "type": "object"
                 },
+                "maxItems": 12,
                 "title": "Widget Configs",
                 "type": "array"
               }

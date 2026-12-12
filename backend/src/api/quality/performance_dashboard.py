@@ -4,10 +4,17 @@ Performance Metrics Dashboard API endpoints
 
 import logging
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
+from pydantic import (
+    BaseModel,
+    Field,
+    StringConstraints,
+    ValidationError,
+    field_validator,
+)
 from sqlalchemy.orm import Session
 
 from src.core.analytics_privacy import can_read_raw_search_queries, scope_quality_alerts
@@ -38,6 +45,35 @@ router = APIRouter()
 # Stable, safe body for "the metrics store is down": the client shows
 # "unavailable" instead of an empty chart (GOO-732).
 _METRICS_UNAVAILABLE = "Metrics are temporarily unavailable"
+_MAX_WIDGETS_PER_REQUEST = 12
+_MAX_METRICS_PER_WIDGET = 8
+_MAX_METRICS_PER_REQUEST = 24
+_MAX_METRIC_NAME_LENGTH = 128
+
+
+class WidgetRequest(BaseModel):
+    """Bounded widget shape accepted before any analytics query is issued."""
+
+    title: str
+    widget_type: DashboardWidgetType
+    metrics: List[
+        Annotated[
+            str,
+            StringConstraints(
+                strip_whitespace=True, min_length=1, max_length=_MAX_METRIC_NAME_LENGTH
+            ),
+        ]
+    ] = Field(min_length=1, max_length=_MAX_METRICS_PER_WIDGET)
+    time_range: MetricTimeRange
+    position: Dict[str, Any]
+    size: Dict[str, Any]
+    id: Optional[str] = None
+    refresh_interval: int = 300
+
+    @field_validator("metrics")
+    @classmethod
+    def deduplicate_metrics(cls, metrics: List[str]) -> List[str]:
+        return list(dict.fromkeys(metrics))
 
 
 def _is_org_admin(user: User) -> bool:
@@ -384,54 +420,46 @@ async def get_metric_chart_data(
     responses={403: {"description": "Analytics role required for top query widgets"}},
 )
 async def create_dashboard_widgets(
-    widget_configs: List[Dict[str, Any]], current_user: User = Depends(get_current_user)
+    widget_configs: Annotated[
+        List[Dict[str, Any]], Body(max_length=_MAX_WIDGETS_PER_REQUEST)
+    ],
+    current_user: User = Depends(get_current_user),
 ):
     """Create dashboard widgets with data"""
     try:
-        # Validate widget configurations
-        for config in widget_configs:
-            required_fields = [
-                "title",
-                "widget_type",
-                "metrics",
-                "time_range",
-                "position",
-                "size",
-            ]
-            for field in required_fields:
-                if field not in config:
-                    raise HTTPException(
-                        status_code=400, detail=f"Missing required field: {field}"
-                    )
-
-            if (
-                isinstance(config["metrics"], list)
-                and "top_queries" in config["metrics"]
-                and not can_read_raw_search_queries(current_user)
-            ):
-                raise HTTPException(
-                    status_code=403, detail="Analytics role required for top queries"
-                )
-
-            # Validate widget type
-            valid_types = [t.value for t in DashboardWidgetType]
-            if config["widget_type"] not in valid_types:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Invalid widget type: {config['widget_type']}",
-                )
-
-            # Validate time range
-            valid_ranges = [r.value for r in MetricTimeRange]
-            if config["time_range"] not in valid_ranges:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Invalid time range: {config['time_range']}",
-                )
+        # FastAPI bounds the HTTP list length. Validate each object here so
+        # the published request shape stays compatible with existing clients.
+        configs = [
+            (
+                config
+                if isinstance(config, WidgetRequest)
+                else WidgetRequest.model_validate(config)
+            )
+            for config in widget_configs
+        ]
+        if len(configs) > _MAX_WIDGETS_PER_REQUEST:
+            raise HTTPException(
+                status_code=422,
+                detail=f"At most {_MAX_WIDGETS_PER_REQUEST} widgets per request",
+            )
+        if sum(len(config.metrics) for config in configs) > _MAX_METRICS_PER_REQUEST:
+            raise HTTPException(
+                status_code=422,
+                detail=f"At most {_MAX_METRICS_PER_REQUEST} widget metrics per request",
+            )
+        if any("top_queries" in config.metrics for config in configs) and not (
+            can_read_raw_search_queries(current_user)
+        ):
+            raise HTTPException(
+                status_code=403, detail="Analytics role required for top queries"
+            )
+        config_dicts = [
+            config.model_dump(mode="json", exclude_none=True) for config in configs
+        ]
 
         widgets = await performance_dashboard_service.create_dashboard_widgets(
             organization_id=str(current_user.organization_id),
-            widget_configs=widget_configs,
+            widget_configs=config_dicts,
         )
 
         return {
@@ -454,6 +482,8 @@ async def create_dashboard_widgets(
 
     except HTTPException:
         raise
+    except ValidationError:
+        raise HTTPException(status_code=422, detail="Invalid widget configuration")
     except MetricsUnavailable:
         raise HTTPException(status_code=503, detail=_METRICS_UNAVAILABLE)
     except Exception:
