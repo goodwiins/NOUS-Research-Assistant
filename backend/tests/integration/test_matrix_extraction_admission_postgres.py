@@ -55,7 +55,10 @@ async def sessions() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
         "MATRIX_EXTRACTION_ADMISSION_TEST_DATABASE_URL"
     ) or os.getenv("RESEARCH_DECISION_DATABASE_URL")
     if not configured:
-        pytest.skip("RESEARCH_DECISION_DATABASE_URL is required")
+        pytest.skip(
+            "MATRIX_EXTRACTION_ADMISSION_TEST_DATABASE_URL or "
+            "RESEARCH_DECISION_DATABASE_URL is required"
+        )
     url = make_url(configured).set(drivername="postgresql+asyncpg")
     schema = f"matrix_admission_{uuid4().hex}"
     admin = create_async_engine(url, poolclass=NullPool)
