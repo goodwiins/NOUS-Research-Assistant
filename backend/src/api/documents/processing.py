@@ -37,6 +37,7 @@ from src.models.user import User, UserRole
 from src.services.processing.batch_trigger_admission import (
     CAPABILITY_TTL_SECONDS,
     MAX_BATCH_DOCUMENTS,
+    MAX_USER_DOCUMENTS_PER_MINUTE,
     BatchAdmissionError,
     authorize_batch_documents,
     batch_fingerprint,
@@ -49,6 +50,7 @@ from src.services.processing.processing_service import (
 )
 
 router = APIRouter(prefix="/processing", tags=["processing"])
+MAX_DIRECT_REQUEST_IDS = 100
 
 
 # Request/Response Models
@@ -76,12 +78,12 @@ class ProcessingStatusResponse(BaseModel):
 
 
 class BatchProcessingRequest(BaseModel):
-    document_ids: List[str] = Field(..., max_length=MAX_BATCH_DOCUMENTS)
+    document_ids: List[str] = Field(..., max_length=MAX_DIRECT_REQUEST_IDS)
     priority: Optional[str] = "normal"
 
 
 class RetryProcessingRequest(BaseModel):
-    job_ids: Optional[List[str]] = Field(None, max_length=MAX_BATCH_DOCUMENTS)
+    job_ids: Optional[List[str]] = Field(None, max_length=MAX_DIRECT_REQUEST_IDS)
     organization_wide: bool = False
 
 
@@ -527,6 +529,9 @@ async def start_batch_processing(
                 {"document_id": str(document.id), "error": "Failed to queue document"}
             )
 
+    if len(processable_documents) > MAX_USER_DOCUMENTS_PER_MINUTE:
+        raise HTTPException(status_code=429, detail="Processing work limit exceeded")
+
     if processable_documents:
         try:
             admitted = await batch_trigger_admission.reserve_direct(
@@ -626,13 +631,13 @@ async def retry_failed_jobs(
                 await db.execute(
                     candidates.order_by(
                         ProcessingJob.created_at, ProcessingJob.id
-                    ).limit(MAX_BATCH_DOCUMENTS + 1)
+                    ).limit(MAX_USER_DOCUMENTS_PER_MINUTE + 1)
                 )
             )
             .scalars()
             .all()
         )
-        if len(selected) > MAX_BATCH_DOCUMENTS:
+        if len(selected) > MAX_USER_DOCUMENTS_PER_MINUTE:
             raise HTTPException(
                 status_code=429, detail="Retry batch exceeds work limit"
             )

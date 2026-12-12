@@ -444,6 +444,39 @@ async def test_concurrent_trigger_and_direct_routes_share_one_atomic_quota(
             await admission._redis.aclose()
 
 
+@pytest.mark.parametrize("first_count", [26, 50])
+@pytest.mark.asyncio
+async def test_direct_reservation_accepts_26_to_50_and_debits_atomically(
+    redis_url: str, first_count: int
+) -> None:
+    admission = BatchTriggerAdmission(redis_url)
+    user_id, organization_id = uuid4(), uuid4()
+    try:
+        assert await admission.reserve_direct(
+            user_id=user_id,
+            organization_id=organization_id,
+            document_count=first_count,
+        )
+        if first_count < 50:
+            assert await admission.reserve_direct(
+                user_id=user_id,
+                organization_id=organization_id,
+                document_count=50 - first_count,
+            )
+        assert not await admission.reserve_direct(
+            user_id=user_id, organization_id=organization_id, document_count=1
+        )
+        with pytest.raises(ValueError):
+            await admission.reserve_direct(
+                user_id=user_id, organization_id=organization_id, document_count=51
+            )
+        assert admission._redis is not None
+        assert await admission._redis.get(f"trigger_batch:{user_id}:documents") == "50"
+    finally:
+        if admission._redis is not None:
+            await admission._redis.aclose()
+
+
 @pytest.mark.asyncio
 async def test_single_direct_starts_share_the_trigger_run_limit(redis_url: str) -> None:
     admission = BatchTriggerAdmission(redis_url)

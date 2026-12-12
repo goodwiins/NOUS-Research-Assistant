@@ -3577,7 +3577,7 @@
             "items": {
               "type": "string"
             },
-            "maxItems": 25,
+            "maxItems": 100,
             "title": "Document Ids",
             "type": "array"
           },
@@ -23782,7 +23782,7 @@
                 "items": {
                   "type": "string"
                 },
-                "maxItems": 25,
+                "maxItems": 100,
                 "type": "array"
               },
               {
