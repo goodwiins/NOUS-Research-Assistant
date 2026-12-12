@@ -32,7 +32,7 @@ from src.core.dependencies import (
 )
 from src.models.document import Document, ProcessingStatus
 from src.models.organization import Organization
-from src.models.processing import JobStatus, ProcessingJob
+from src.models.processing import JobStatus, JobType, ProcessingJob
 from src.models.user import User, UserRole
 from src.services.processing.batch_trigger_admission import (
     CAPABILITY_TTL_SECONDS,
@@ -545,11 +545,44 @@ async def start_batch_processing(
             ]
         )
 
+    candidate_documents = [
+        document
+        for document in documents
+        if document.processing_status
+        in (ProcessingStatus.PENDING, ProcessingStatus.FAILED)
+    ]
+    active_document_ids: set[str] = set()
+    if candidate_documents:
+        active_document_ids = {
+            str(document_id)
+            for document_id in (
+                await db.scalars(
+                    select(ProcessingJob.document_id).where(
+                        ProcessingJob.document_id.in_(
+                            [document.id for document in candidate_documents]
+                        ),
+                        ProcessingJob.organization_id == organization.id,
+                        ProcessingJob.job_type == JobType.DOCUMENT_INGESTION,
+                        ProcessingJob.is_deleted.is_(False),
+                        ProcessingJob.status.in_(
+                            (
+                                JobStatus.PENDING,
+                                JobStatus.QUEUED,
+                                JobStatus.RUNNING,
+                                JobStatus.RETRYING,
+                            )
+                        ),
+                    )
+                )
+            ).all()
+        }
+
     processable_documents = []
     for document in documents:
-        if document.processing_status in (
-            ProcessingStatus.PENDING,
-            ProcessingStatus.FAILED,
+        if (
+            document.processing_status
+            in (ProcessingStatus.PENDING, ProcessingStatus.FAILED)
+            and str(document.id) not in active_document_ids
         ):
             processable_documents.append(document)
         else:

@@ -278,6 +278,9 @@ def test_batch_processing_admin_can_select_coworker_document(
     result = MagicMock()
     result.all.return_value = [document]
     db.execute = AsyncMock(return_value=result)
+    active = MagicMock()
+    active.all.return_value = []
+    db.scalars = AsyncMock(return_value=active)
     service = MagicMock()
     service.process_document = AsyncMock(return_value=MagicMock(id=uuid.uuid4()))
     reserve_direct = AsyncMock(return_value=True)
@@ -417,7 +420,10 @@ def test_start_processing_uses_dependency_organization_not_raw_user_field(
     )
     db_result = MagicMock()
     db_result.all.return_value = [document]
-    db = MagicMock(execute=AsyncMock(return_value=db_result))
+    db = MagicMock(
+        execute=AsyncMock(return_value=db_result),
+        scalar=AsyncMock(return_value=None),
+    )
     monkeypatch.setattr(
         processing_mod.batch_trigger_admission,
         "reserve_direct",
