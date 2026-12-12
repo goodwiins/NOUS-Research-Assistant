@@ -209,7 +209,10 @@ def test_unused_shared_strings_in_manifest_rejected_before_parser(
     parser.assert_not_called()
 
 
-def test_fifty_thousand_shared_strings_fit_data_part_budget(tmp_path: Path) -> None:
+@pytest.mark.parametrize("part", ["xl/custom/strings.xml", "custom/strings.xml"])
+def test_fifty_thousand_shared_strings_fit_data_part_budget(
+    tmp_path: Path, part: str
+) -> None:
     base = tmp_path / "base.xlsx"
     path = tmp_path / "boundary-strings.xlsx"
     _workbook(base, [[1]])
@@ -226,13 +229,15 @@ def test_fifty_thousand_shared_strings_fit_data_part_budget(tmp_path: Path) -> N
             if name == "[Content_Types].xml":
                 content = content.replace(
                     b"</Types>",
-                    b'<Override PartName="/xl/custom/strings.xml" ContentType="'
+                    b'<Override PartName="/'
+                    + part.encode()
+                    + b'" ContentType="'
                     + budget.SHARED_STRINGS_CONTENT_TYPE.encode()
                     + b'"/></Types>',
                 )
             archive.writestr(name, content)
         archive.writestr(
-            "xl/custom/strings.xml",
+            part,
             b'<sst xmlns="http://schemas.openxmlformats.org/'
             b'spreadsheetml/2006/main">' + strings + b"</sst>",
         )
@@ -482,9 +487,16 @@ def test_xml_element_budget_bounds_one_rich_shared_string(
     parser.assert_not_called()
 
 
-@pytest.mark.parametrize("relocated", [False, True])
+@pytest.mark.parametrize(
+    "part",
+    [
+        "xl/worksheets/sheet1.xml",
+        "xl/custom/actual-sheet.xml",
+        "custom/actual-sheet.xml",
+    ],
+)
 def test_fifty_thousand_regular_cells_fit_xml_element_budget(
-    tmp_path: Path, relocated: bool
+    tmp_path: Path, part: str
 ) -> None:
     base = tmp_path / "base.xlsx"
     path = tmp_path / "fifty-thousand.xlsx"
@@ -516,11 +528,13 @@ def test_fifty_thousand_regular_cells_fit_xml_element_budget(
                 _, separator, after = remaining.partition(b"</sheetData>")
                 assert separator
                 content = before + b"<sheetData>" + rows + b"</sheetData>" + after
-                if relocated:
-                    target = "xl/custom/actual-sheet.xml"
-            elif name == "xl/_rels/workbook.xml.rels" and relocated:
+                target = part
+            elif (
+                name == "xl/_rels/workbook.xml.rels"
+                and part != "xl/worksheets/sheet1.xml"
+            ):
                 content = content.replace(
-                    b"/xl/worksheets/sheet1.xml", b"/xl/custom/actual-sheet.xml"
+                    b"/xl/worksheets/sheet1.xml", b"/" + part.encode()
                 )
             archive.writestr(target, content)
 

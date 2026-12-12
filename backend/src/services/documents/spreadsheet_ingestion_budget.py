@@ -86,20 +86,38 @@ class _AllXmlNodes(ContentHandler):
             )
 
 
+def _is_object_metadata_part(name: str) -> bool:
+    """Keep parts parsed as workbook metadata on the small SAX budget."""
+    return (
+        name == "[Content_Types].xml"
+        or name in {"xl/workbook.xml", "xl/styles.xml"}
+        or name.endswith(".rels")
+        or name.startswith(
+            (
+                "docProps/",
+                "xl/theme/",
+                "xl/charts/",
+                "xl/drawings/",
+                "xl/tables/",
+                "xl/externalLinks/",
+                "xl/comments/",
+            )
+        )
+    )
+
+
 def _scan_xml_nodes(archive: zipfile.ZipFile, data_parts: set[str]) -> None:
     """Bound all XML; metadata gets a tighter per-member object budget."""
     nodes = _XmlNodeBudget()
     for info in archive.infolist():
         if info.is_dir() or not info.filename.lower().endswith((".xml", ".rels")):
             continue
-        # A workbook can label a metadata part as a worksheet or string table.
-        # Keep canonical metadata paths on the small budget even if aliased.
-        data_path = info.filename.startswith(("xl/worksheets/", "xl/custom/")) or (
-            info.filename == "xl/sharedStrings.xml"
-        )
+        # Resolved data may live outside xl/. An attacker can also alias a
+        # canonical metadata part as data, so that path keeps the small cap.
         member_limit = (
             MAX_XLSX_XML_ELEMENTS
-            if data_path and info.filename in data_parts
+            if info.filename in data_parts
+            and not _is_object_metadata_part(info.filename)
             else MAX_XLSX_METADATA_ELEMENTS_PER_MEMBER
         )
         with archive.open(info) as xml:
