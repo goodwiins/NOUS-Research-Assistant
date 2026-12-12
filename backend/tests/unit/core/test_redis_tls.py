@@ -4,12 +4,8 @@ from __future__ import annotations
 
 import importlib.util
 import os
-import socket
 import ssl
 import sys
-import threading
-from collections.abc import Iterator
-from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -22,6 +18,8 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
 from src.core.redis_tls import main, redis_tls_options, verified_redis_url
+
+from .redis_tls_peer import redis_tls_peer
 
 # The observability package eagerly imports optional OTLP exporters. Loading
 # the collector file directly exercises its Redis client without that package.
@@ -159,33 +157,6 @@ def tls_certificate(
     return ca_path, cert_path, key_path
 
 
-@contextmanager
-def _one_connection_tls_server(cert_path: Path, key_path: Path) -> Iterator[int]:
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(cert_path, key_path)
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        listener.listen(1)
-        listener.settimeout(3)
-
-        def accept_once() -> None:
-            try:
-                with listener.accept()[0] as client:
-                    with context.wrap_socket(client, server_side=True):
-                        pass
-            except (OSError, ssl.SSLError):
-                # An invalid peer certificate makes the client abort handshake.
-                pass
-
-        server = threading.Thread(target=accept_once, daemon=True)
-        server.start()
-        try:
-            yield listener.getsockname()[1]
-        finally:
-            server.join(timeout=4)
-            assert not server.is_alive()
-
-
 @pytest.mark.parametrize(
     ("hostname", "trust_ca", "should_connect"),
     [
@@ -201,16 +172,16 @@ def test_real_tls_handshake_rejects_untrusted_and_wrong_host(
     should_connect: bool,
 ) -> None:
     ca_path, cert_path, key_path = tls_certificate
-    with _one_connection_tls_server(cert_path, key_path) as port:
-        url = f"rediss://{hostname}:{port}/0"
+    with redis_tls_peer(cert_path, key_path):
+        url = f"rediss://{hostname}:6379/0"
         if trust_ca:
             url += f"?ssl_ca_certs={ca_path}"
         client = _build_redis_client(url)
         connection = client.connection_pool.make_connection()
         try:
             if should_connect:
-                with connection._connect():
-                    pass
+                with connection._connect() as connected:
+                    assert isinstance(connected, ssl.SSLSocket)
             else:
                 with pytest.raises(ssl.SSLCertVerificationError):
                     connection._connect()
