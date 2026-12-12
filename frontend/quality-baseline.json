@@ -6,7 +6,7 @@
   ],
   "eslint": {
     "errors": 35,
-    "warnings": 1554,
+    "warnings": 1552,
     "rules": {
       "noExplicitAny": 438,
       "asUnknownAs": 258,
@@ -1283,7 +1283,7 @@
       },
       "src/stores/analyticsStore.ts": {
         "errors": 0,
-        "warnings": 8
+        "warnings": 6
       },
       "src/stores/graphStore.ts": {
         "errors": 0,

@@ -36,8 +36,6 @@ const mockAnalyticsService = analyticsService as Mocked<typeof analyticsService>
 const storeActions = {
   setTimeRange: vi.fn(),
   setFilters: vi.fn(),
-  setRealTimeMetrics: vi.fn(),
-  setRealTimeConnection: vi.fn(),
 };
 
 describe('useAnalytics', () => {
