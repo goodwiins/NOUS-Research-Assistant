@@ -42,8 +42,13 @@ def public_processing_event_data(data: Mapping[str, Any]) -> dict[str, Any]:
         if key == "errors":
             if isinstance(value, list):
                 return [public_processing_error(item) for item in value]
+            # A stored object may use arbitrary keys such as ``detail``; do
+            # not recurse into it and risk echoing an unrecognized diagnostic.
+            if type(value) in (int, float) or value is None:
+                return value
             if isinstance(value, str):
                 return public_processing_error(value)
+            return PUBLIC_PROCESSING_ERROR
         if isinstance(value, dict):
             return {
                 str(child_key): project(child, str(child_key))

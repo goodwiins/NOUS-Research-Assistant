@@ -4,15 +4,18 @@ from __future__ import annotations
 
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from types import SimpleNamespace
-from typing import AsyncIterator, Callable
+from typing import Any, AsyncIterator, Callable
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
 
-from src.core.processing_error_policy import PUBLIC_PROCESSING_ERROR
+from src.core.processing_error_policy import (
+    PUBLIC_PROCESSING_ERROR,
+    public_processing_event_data,
+)
 from src.models.document import ProcessingStatus
-from src.models.processing import JobStatus
+from src.models.processing import JobPriority, JobStatus, JobType, ProcessingJob
 from src.services.documents import document_realtime_service as drs
 from src.services.infrastructure import status_update_service as sus
 from src.services.processing import processing_integration as pis
@@ -20,6 +23,48 @@ from src.services.processing import processing_integration as pis
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 SECRET = "synthetic-storage-secret-do-not-send"
+
+
+async def test_structured_errors_fail_closed_without_changing_counters() -> None:
+    stored: dict[str, Any] = {
+        "errors": {"detail": SECRET, "unknown_key": SECRET},
+        "nested": {"errors": {"opaque": SECRET}},
+        "numeric": {"errors": 2},
+        "boolean": {"errors": True},
+        "empty_object": {"errors": {}},
+        "empty_list": {"errors": []},
+    }
+
+    public = public_processing_event_data(stored)
+
+    assert public["errors"] == PUBLIC_PROCESSING_ERROR
+    assert public["nested"]["errors"] == PUBLIC_PROCESSING_ERROR
+    assert public["numeric"]["errors"] == 2
+    assert public["boolean"]["errors"] == PUBLIC_PROCESSING_ERROR
+    assert public["empty_object"]["errors"] == PUBLIC_PROCESSING_ERROR
+    assert public["empty_list"]["errors"] == []
+    assert SECRET not in repr(public)
+    assert stored["errors"]["detail"] == SECRET
+
+
+async def test_job_public_serializer_hides_structured_result_errors() -> None:
+    job = ProcessingJob(
+        id=uuid4(),
+        organization_id=uuid4(),
+        job_type=JobType.DOCUMENT_INGESTION,
+        status=JobStatus.FAILED,
+        priority=JobPriority.NORMAL,
+        retry_count=0,
+        max_retries=3,
+        result={"errors": {"detail": SECRET}, "processed_count": 3},
+    )
+
+    public = job.to_dict()
+
+    assert public["result"]["errors"] == PUBLIC_PROCESSING_ERROR
+    assert public["result"]["processed_count"] == 3
+    assert SECRET not in repr(public)
+    assert job.result["errors"]["detail"] == SECRET
 
 
 def _session_for(
@@ -143,8 +188,9 @@ async def test_event_broadcast_and_history_project_old_error_fields() -> None:
             "error": SECRET,
             "errors": [SECRET],
             "step_details": {"error": SECRET},
+            "nested": {"errors": {"detail": SECRET}},
         },
-        metadata={"error_message": SECRET},
+        metadata={"error_message": SECRET, "errors": {"unknown_key": SECRET}},
     )
     service = drs.DocumentRealtimeService()
 
@@ -163,10 +209,13 @@ async def test_event_broadcast_and_history_project_old_error_fields() -> None:
     assert SECRET not in repr(message.data)
     assert message.data["event"]["data"]["error"] == PUBLIC_PROCESSING_ERROR
     assert message.data["event"]["data"]["errors"] == [PUBLIC_PROCESSING_ERROR]
+    assert message.data["event"]["data"]["nested"]["errors"] == PUBLIC_PROCESSING_ERROR
     assert message.data["event"]["metadata"]["error_message"] == PUBLIC_PROCESSING_ERROR
+    assert message.data["event"]["metadata"]["errors"] == PUBLIC_PROCESSING_ERROR
     history = await service.get_document_event_history(event.document_id)
     assert SECRET not in repr(history)
     assert event.data["error"] == SECRET
+    assert event.data["nested"]["errors"]["detail"] == SECRET
 
 
 async def test_processing_notifications_are_tenant_scoped_and_safe() -> None:
