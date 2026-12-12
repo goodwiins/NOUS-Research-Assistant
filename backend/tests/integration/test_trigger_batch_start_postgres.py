@@ -53,6 +53,7 @@ async def test_actor_and_org_state_stays_locked_until_job_create_commit(
     dsn = os.getenv("ORCHESTRATION_TEST_DATABASE_URL")
     if not dsn:
         pytest.skip("ORCHESTRATION_TEST_DATABASE_URL is not configured")
+    assert dsn is not None
     field = _fixture_encryption()
     async_url = dsn.replace("postgresql://", "postgresql+asyncpg://", 1)
     admin = create_async_engine(async_url)
