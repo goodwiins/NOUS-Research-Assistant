@@ -48978,6 +48978,9 @@
             },
             "description": "Successful Response"
           },
+          "413": {
+            "description": "Processing request body too large"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -49382,6 +49385,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "413": {
+            "description": "Processing request body too large"
           },
           "422": {
             "content": {
