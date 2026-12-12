@@ -10,13 +10,11 @@
 
 ## Workflows using a self-hosted runner
 
-Checked 2026-10-17: the only workflow with a self-hosted label is
-`.github/workflows/agent-eval.yml` (`runs-on: [self-hosted, linux]`). The older
-claims that `docker-build.yml` and `test-runner.yml` used this runner are stale:
-`test-runner.yml` no longer exists, and `docker-build.yml` is not self-hosted.
-If the runner is gone, `agent-eval.yml` jobs wait for a runner that never
-arrives, so confirm runner status in **Settings -> Actions -> Runners** before
-relying on that workflow.
+None. Since GOO-611, no workflow targets this runner. The last one,
+`.github/workflows/agent-eval.yml`, formerly ran on `[self-hosted, linux]` and
+now runs on `ubuntu-latest`. The older claims that `docker-build.yml` and
+`test-runner.yml` used this runner are stale as well. Decommissioning the
+droplet and deregistering `do-droplet-runner` is tracked in GOO-525.
 
 ## Original host profile (historical)
 

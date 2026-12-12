@@ -20,7 +20,7 @@ is.
 | `SUPABASE_DB_URL` | `supabase-migrations.yml` | Connection string for `supabase db push` against the hosted Supabase project. |
 | `OPENCODE_API_KEY` | `opencode.yml` | Key for the `/oc` and `/opencode` comment bot, restricted to owner, member and collaborator comments. |
 | `CODECOV_TOKEN` | `test-pipeline.yml` | Coverage upload. |
-| `LANGSMITH_API_KEY`, `AZURE_OPENAI_*`, `EVAL_DATABASE_URL`, `EVAL_NEO4J_*`, `EVAL_REDIS_URL` | `agent-eval.yml` | Weekly agent regression eval. It runs on a `[self-hosted, linux]` runner; see [../infrastructure/runner/README.md](../infrastructure/runner/README.md) for the unverified runner status. |
+| `LANGSMITH_API_KEY`, `AZURE_OPENAI_*`, `EVAL_DATABASE_URL`, `EVAL_NEO4J_*`, `EVAL_REDIS_URL` | `agent-eval.yml` | Weekly agent regression eval. It runs on a GitHub-hosted runner (`ubuntu-latest`). |
 
 No workflow reads `INFISICAL_CLIENT_ID` or `INFISICAL_CLIENT_SECRET` since
 `trigger-deploy.yml` was retired, so the owner may delete them from the
