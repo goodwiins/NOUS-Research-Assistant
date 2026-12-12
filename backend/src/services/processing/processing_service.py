@@ -187,6 +187,30 @@ class ProcessingPipeline:
         if document.processing_status == ProcessingStatus.PROCESSING:
             raise ValueError(f"Document {document_id} is already being processed")
 
+        # The document row lock serializes starts across distinct Trigger
+        # capabilities and direct requests. A queued job may exist while the
+        # document still says PENDING or FAILED, before a worker claims it.
+        active_job_id = await self.db.scalar(
+            select(ProcessingJob.id)
+            .where(
+                ProcessingJob.document_id == document.id,
+                ProcessingJob.organization_id == document.organization_id,
+                ProcessingJob.job_type == JobType.DOCUMENT_INGESTION,
+                ProcessingJob.is_deleted == False,
+                ProcessingJob.status.in_(
+                    (
+                        JobStatus.PENDING,
+                        JobStatus.QUEUED,
+                        JobStatus.RUNNING,
+                        JobStatus.RETRYING,
+                    )
+                ),
+            )
+            .limit(1)
+        )
+        if active_job_id is not None:
+            raise ValueError(f"Document {document_id} already has an active job")
+
         # Create processing job
         job = ProcessingJob(
             job_type=JobType.DOCUMENT_INGESTION,

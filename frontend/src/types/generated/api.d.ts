@@ -34873,6 +34873,13 @@ export interface operations {
                     "application/json": components["schemas"]["BatchTriggerAdmissionResponse"];
                 };
             };
+            /** @description Processing request body too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -34899,6 +34906,13 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Processing request body too large */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };

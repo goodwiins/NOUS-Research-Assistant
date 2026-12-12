@@ -103,7 +103,11 @@ class BatchTriggerCompletionRequest(BatchTriggerAdmissionRequest):
     )
 
 
-@router.post("/trigger-batch-admission", response_model=BatchTriggerAdmissionResponse)
+@router.post(
+    "/trigger-batch-admission",
+    response_model=BatchTriggerAdmissionResponse,
+    responses={413: {"description": "Processing request body too large"}},
+)
 async def admit_trigger_document_batch(
     request: BatchTriggerAdmissionRequest,
     current_user: User = Depends(get_current_user),
@@ -147,7 +151,11 @@ async def admit_trigger_document_batch(
     )
 
 
-@router.post("/trigger-batch-completion", status_code=204)
+@router.post(
+    "/trigger-batch-completion",
+    status_code=204,
+    responses={413: {"description": "Processing request body too large"}},
+)
 async def complete_trigger_document_batch(
     request: BatchTriggerCompletionRequest,
     current_user: User = Depends(get_current_user),
