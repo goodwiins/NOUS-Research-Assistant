@@ -663,11 +663,14 @@ async def retry_failed_jobs(
                 break
             job = (
                 await db.execute(
-                    select(ProcessingJob).where(
+                    select(ProcessingJob)
+                    .where(
                         ProcessingJob.id == job_id,
                         ProcessingJob.organization_id == organization.id,
                         ProcessingJob.is_deleted.is_(False),
                     )
+                    .with_for_update(of=ProcessingJob)
+                    .execution_options(populate_existing=True)
                 )
             ).scalar_one_or_none()
             if job is None or not job.can_retry:
