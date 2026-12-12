@@ -9,6 +9,7 @@ also covers rows written before this policy was introduced.
 from typing import Any, Mapping, cast
 
 PUBLIC_PROCESSING_ERROR = "Document processing failed. Please retry or contact support."
+PUBLIC_PROCESSING_WARNING = "Document processing encountered a warning."
 
 
 def public_processing_error(error: Any) -> str | None:
@@ -19,7 +20,7 @@ def public_processing_error(error: Any) -> str | None:
 def public_processing_event_data(data: Mapping[str, Any]) -> dict[str, Any]:
     """Copy event/result data and replace known diagnostic fields recursively.
 
-    Error counters are numbers and remain useful; text, lists, and structured
+    Error and warning counters are numbers and remain useful; text and structured
     diagnostics are not safe to echo. The same projection covers old job result
     JSON and in-memory event history without altering stored diagnostics.
     """
@@ -49,6 +50,12 @@ def public_processing_event_data(data: Mapping[str, Any]) -> dict[str, Any]:
             if isinstance(value, str):
                 return public_processing_error(value)
             return PUBLIC_PROCESSING_ERROR
+        if key in {"warning", "warnings"}:
+            if isinstance(value, list):
+                return [PUBLIC_PROCESSING_WARNING for _ in value]
+            if type(value) in (int, float) or value is None:
+                return value
+            return PUBLIC_PROCESSING_WARNING
         if isinstance(value, dict):
             return {
                 str(child_key): project(child, str(child_key))

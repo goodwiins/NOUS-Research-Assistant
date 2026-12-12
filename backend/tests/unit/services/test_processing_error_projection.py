@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Callable
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -10,6 +11,7 @@ from uuid import uuid4
 
 import pytest
 
+from src.api.documents.processing import ProcessingJobResponse
 from src.core.processing_error_policy import (
     PUBLIC_PROCESSING_ERROR,
     public_processing_event_data,
@@ -23,6 +25,7 @@ from src.services.processing import processing_integration as pis
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 SECRET = "synthetic-storage-secret-do-not-send"
+SAFE_WARNING = "Document processing encountered a warning."
 
 
 async def test_structured_errors_fail_closed_without_changing_counters() -> None:
@@ -56,15 +59,66 @@ async def test_job_public_serializer_hides_structured_result_errors() -> None:
         priority=JobPriority.NORMAL,
         retry_count=0,
         max_retries=3,
-        result={"errors": {"detail": SECRET}, "processed_count": 3},
+        result={
+            "errors": {"detail": SECRET},
+            "warnings": [SECRET],
+            "processed_count": 3,
+        },
     )
 
     public = job.to_dict()
 
     assert public["result"]["errors"] == PUBLIC_PROCESSING_ERROR
+    assert public["result"]["warnings"] == [SAFE_WARNING]
     assert public["result"]["processed_count"] == 3
     assert SECRET not in repr(public)
     assert job.result["errors"]["detail"] == SECRET
+
+
+async def test_warning_fields_fail_closed_without_changing_counters() -> None:
+    stored: dict[str, Any] = {
+        "warning": SECRET,
+        "warnings": [SECRET, {"detail": SECRET}],
+        "nested": {"warnings": {"opaque": SECRET}},
+        "numeric": {"warnings": 2},
+        "boolean": {"warnings": True},
+    }
+
+    public = public_processing_event_data(stored)
+
+    assert public["warning"] == SAFE_WARNING
+    assert public["warnings"] == [SAFE_WARNING, SAFE_WARNING]
+    assert public["nested"]["warnings"] == SAFE_WARNING
+    assert public["numeric"]["warnings"] == 2
+    assert public["boolean"]["warnings"] == SAFE_WARNING
+    assert SECRET not in repr(public)
+    assert stored["nested"]["warnings"]["opaque"] == SECRET
+
+
+@pytest.mark.parametrize("stored_result", [[{"error": SECRET}], SECRET])
+async def test_job_public_serializer_hides_non_dict_result(
+    stored_result: Any,
+) -> None:
+    job = ProcessingJob(
+        id=uuid4(),
+        organization_id=uuid4(),
+        job_type=JobType.DOCUMENT_INGESTION,
+        status=JobStatus.FAILED,
+        priority=JobPriority.NORMAL,
+        retry_count=0,
+        max_retries=3,
+        result=stored_result,
+        created_at=datetime.now(timezone.utc),
+        progress_percentage=0.0,
+    )
+
+    public = job.to_dict()
+    response = ProcessingJobResponse(**public)
+
+    assert public["result"] == {"error": PUBLIC_PROCESSING_ERROR}
+    assert response.result == {"error": PUBLIC_PROCESSING_ERROR}
+    assert SECRET not in repr(public)
+    assert job.result == stored_result
 
 
 def _session_for(
@@ -103,7 +157,7 @@ async def test_document_broadcast_projects_stored_and_progress_errors() -> None:
         estimated_remaining_seconds=None,
         current_operation="text extraction",
         step_details={"error": SECRET},
-        warnings=[],
+        warnings=[SECRET],
         errors=[SECRET],
     )
     service = sus.StatusUpdateService()
@@ -125,6 +179,7 @@ async def test_document_broadcast_projects_stored_and_progress_errors() -> None:
     assert broadcast_call is not None
     message = broadcast_call.args[1]
     assert message.data["processing_error"] == PUBLIC_PROCESSING_ERROR
+    assert message.data["warnings"] == [SAFE_WARNING]
     assert message.data["errors"] == [PUBLIC_PROCESSING_ERROR]
     assert message.data["step_details"]["error"] == PUBLIC_PROCESSING_ERROR
     assert SECRET not in repr(message.data)
@@ -135,6 +190,7 @@ async def test_document_broadcast_projects_stored_and_progress_errors() -> None:
     assert log_call is not None
     assert SECRET not in repr(log_call.kwargs["update_data"])
     assert document.processing_error == SECRET
+    assert progress.warnings == [SECRET]
 
 
 async def test_job_broadcast_projects_explicit_and_stored_errors() -> None:
@@ -189,8 +245,14 @@ async def test_event_broadcast_and_history_project_old_error_fields() -> None:
             "errors": [SECRET],
             "step_details": {"error": SECRET},
             "nested": {"errors": {"detail": SECRET}},
+            "warning": SECRET,
+            "warnings": [SECRET, {"detail": SECRET}],
         },
-        metadata={"error_message": SECRET, "errors": {"unknown_key": SECRET}},
+        metadata={
+            "error_message": SECRET,
+            "errors": {"unknown_key": SECRET},
+            "warnings": {"unknown_key": SECRET},
+        },
     )
     service = drs.DocumentRealtimeService()
 
@@ -212,10 +274,14 @@ async def test_event_broadcast_and_history_project_old_error_fields() -> None:
     assert message.data["event"]["data"]["nested"]["errors"] == PUBLIC_PROCESSING_ERROR
     assert message.data["event"]["metadata"]["error_message"] == PUBLIC_PROCESSING_ERROR
     assert message.data["event"]["metadata"]["errors"] == PUBLIC_PROCESSING_ERROR
+    assert message.data["event"]["data"]["warning"] == SAFE_WARNING
+    assert message.data["event"]["data"]["warnings"] == [SAFE_WARNING, SAFE_WARNING]
+    assert message.data["event"]["metadata"]["warnings"] == SAFE_WARNING
     history = await service.get_document_event_history(event.document_id)
     assert SECRET not in repr(history)
     assert event.data["error"] == SECRET
     assert event.data["nested"]["errors"]["detail"] == SECRET
+    assert event.data["warnings"][0] == SECRET
 
 
 async def test_processing_notifications_are_tenant_scoped_and_safe() -> None:

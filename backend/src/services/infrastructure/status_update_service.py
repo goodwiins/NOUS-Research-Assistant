@@ -239,7 +239,9 @@ class StatusUpdateService(BaseService):
                             "step_details": public_processing_event_data(
                                 progress.step_details or {}
                             ),
-                            "warnings": progress.warnings,
+                            "warnings": public_processing_event_data(
+                                {"warnings": progress.warnings or []}
+                            )["warnings"],
                             "errors": [
                                 public_processing_error(item)
                                 for item in (progress.errors or [])

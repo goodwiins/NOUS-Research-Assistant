@@ -24,6 +24,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import relationship
 
 from src.core.processing_error_policy import (
+    PUBLIC_PROCESSING_ERROR,
     public_processing_error,
     public_processing_event_data,
 )
@@ -321,6 +322,10 @@ class ProcessingJob(BaseModel):
         data["error_message"] = public_processing_error(self.error_message)
         if isinstance(self.result, dict):
             data["result"] = public_processing_event_data(self.result)
+        elif self.result is not None:
+            # Historical JSON rows may contain a list or scalar even though
+            # public job responses require an object. Never echo that payload.
+            data["result"] = {"error": PUBLIC_PROCESSING_ERROR}
 
         # Add computed fields
         data["is_finished"] = self.is_finished
