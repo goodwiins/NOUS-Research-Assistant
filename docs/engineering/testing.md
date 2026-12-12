@@ -157,10 +157,12 @@ CI=true pnpm exec playwright test --config=playwright.a11y-smoke.config.ts --ret
 These spec groups stay out of the PR lane:
 
 - Live keys or a live deployment: `nous-flows/chat-terminal-reconciliation.spec.ts`,
-  `nous-flows/research-journey.live.spec.ts`, `agent-qa/live-agent-qa*.spec.ts`,
-  `smoke/agent-chat-smoke.spec.ts` and
-  `research-engine/daily-research-brief.spec.ts`. Each self-skips when its
-  credentials are absent.
+  `nous-flows/research-journey.live.spec.ts`, `agent-qa/live-agent-qa*.spec.ts`
+  and `smoke/agent-chat-smoke.spec.ts`. Each self-skips when its credentials
+  are absent.
+- PostgreSQL fixture backend: `research-engine/daily-research-brief.spec.ts`
+  runs through `playwright.daily-brief.config.ts` in its own workflow (see
+  [Daily Research Brief browser lifecycle](#daily-research-brief-browser-lifecycle)).
 - Seeded backend stack: `nous-flows/nous-critical-flows.spec.ts` and the
   `tests/e2e` `accessibility` project log in as seeded users.
 - Separate mock proxy: `nous-flows/research-project-identity.spec.ts` needs
@@ -178,3 +180,29 @@ These spec groups stay out of the PR lane:
 A spec joins the PR lane only after the same local proof: its command passes 5
 separate runs with `--retries=0` and 0 failures, and the only skips come from
 the spec's own `test.skip`.
+
+## Daily Research Brief browser lifecycle
+
+`frontend/playwright.daily-brief.config.ts` runs only
+`frontend/e2e/research-engine/daily-research-brief.spec.ts` on Chromium. It
+starts Next with `dev:offline` on its own port (`DAILY_BRIEF_NEXT_PORT`,
+default 3110, `reuseExistingServer: false`); the spec starts the
+`create_e2e_app` fixture backend with the repository's `.venv` Python on
+`DAILY_BRIEF_E2E_PORT` (default 8765). The fixture uses the real research
+routers on a throwaway PostgreSQL schema with controlled connectors and model,
+and signs in the `@example.test` owner, supervisor and intruder users. Each
+scenario opens its seeded project from `/projects`, saves the brief in the
+`?tab=workflow` tab, has the supervisor approve the protocol draft in a second
+browser context, and starts the run.
+
+`.github/workflows/daily-brief-e2e.yml` runs it on pull requests that touch
+research-engine frontend or backend code. It is not a required check
+(GOO-806) and is not part of `test-pipeline.yml`, the CI planner or the
+Release Gate. Run it locally against a disposable PostgreSQL database:
+
+```sh
+cd frontend
+ORCHESTRATION_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/daily_brief_e2e \
+DAILY_RESEARCH_BRIEF_ENABLED=true CI=true \
+pnpm exec playwright test --config=playwright.daily-brief.config.ts --retries=0
+```
