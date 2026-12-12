@@ -7,12 +7,14 @@ from dataclasses import dataclass
 from typing import TypedDict, cast
 from uuid import UUID
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from src.models.document import Document, ProcessingStatus
 
 MAX_EXCERPT_CHARS = 12_000
 WINDOW_STEP_CHARS = MAX_EXCERPT_CHARS // 2
+MAX_EVIDENCE_SOURCE_CHARS = 256 * 1024
 
 _CLAIM_TERM_PATTERN = re.compile(r"\w{3,}", re.UNICODE)
 
@@ -102,6 +104,10 @@ class NoActiveSourcesError(EvidenceSourceError):
     """Raised when every requested source has been withdrawn."""
 
 
+class SourceTooLargeError(EvidenceSourceError):
+    """Raised before materializing extracted text too large for classification."""
+
+
 class EvidenceSourceLoader:
     """Load caller-selected documents within one organization boundary."""
 
@@ -122,6 +128,29 @@ class EvidenceSourceLoader:
         requested_ids = tuple(source_ids)
         if len(set(requested_ids)) != len(requested_ids):
             raise DuplicateSourceIdsError("Source IDs must be unique")
+
+        # Read only bounded lengths before selecting full Document rows. Keep
+        # the rows locked through the load so a concurrent update cannot grow
+        # content_text between the size check and full-row materialization.
+        preflight_rows = (
+            db.query(
+                Document.id,
+                func.length(
+                    func.substr(Document.content_text, 1, MAX_EVIDENCE_SOURCE_CHARS + 1)
+                ),
+            )
+            .filter(
+                Document.id.in_(requested_ids),
+                Document.organization_id == organization_id,
+            )
+            .with_for_update(read=True)
+            .all()
+        )
+        if any(
+            bounded_length is not None and bounded_length > MAX_EVIDENCE_SOURCE_CHARS
+            for _, bounded_length in preflight_rows
+        ):
+            raise SourceTooLargeError("Evidence source text exceeds analysis limit")
 
         documents = (
             db.query(Document)

@@ -1,5 +1,6 @@
 """Paid evidence classification must be admitted before provider fan-out."""
 
+import asyncio
 from types import SimpleNamespace
 from typing import Awaitable, Callable
 from unittest.mock import AsyncMock, MagicMock
@@ -16,6 +17,7 @@ from src.middleware.rate_limiting import (
     ApiRateLimitMiddleware,
     resolve_bucket,
 )
+from src.services.evidence.source_loader import SourceTooLargeError
 
 pytestmark = pytest.mark.unit
 
@@ -241,3 +243,93 @@ async def test_full_worker_capacity_rejects_without_debit_or_provider(
 
 def test_default_batch_concurrency_is_four() -> None:
     assert evidence.stance_classifier.max_concurrent_classifications == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["meter", "classify"])
+async def test_full_capacity_rejects_before_source_loading(
+    monkeypatch: pytest.MonkeyPatch, endpoint: str
+) -> None:
+    slots = SimpleNamespace(acquire=MagicMock(return_value=False), release=MagicMock())
+    loader = AsyncMock(side_effect=AssertionError("source loading must not start"))
+    monkeypatch.setattr(evidence, "_paid_batch_slots", slots)
+    monkeypatch.setattr(evidence, "to_thread_finish_on_cancel", loader)
+    source_id = uuid4()
+
+    with pytest.raises(HTTPException) as denied:
+        if endpoint == "meter":
+            await evidence.get_evidence_meter(
+                claim="A grounded classification claim",
+                source_ids=str(source_id),
+                query_id=None,
+                _rate_limit=True,
+                current_user=_user(),
+                db=MagicMock(),
+            )
+        else:
+            await evidence.classify_sources_for_claim(
+                claim="A grounded classification claim",
+                source_ids=[source_id],
+                current_user=_user(),
+                db=MagicMock(),
+            )
+
+    assert denied.value.status_code == 429
+    assert denied.value.headers == {"Retry-After": "5"}
+    loader.assert_not_awaited()
+    slots.release.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["meter", "classify"])
+async def test_cancelled_source_loading_releases_capacity(
+    monkeypatch: pytest.MonkeyPatch, endpoint: str
+) -> None:
+    slots = SimpleNamespace(acquire=MagicMock(return_value=True), release=MagicMock())
+    loader = AsyncMock(side_effect=asyncio.CancelledError)
+    monkeypatch.setattr(evidence, "_paid_batch_slots", slots)
+    monkeypatch.setattr(evidence, "to_thread_finish_on_cancel", loader)
+    source_id = uuid4()
+
+    with pytest.raises(asyncio.CancelledError):
+        if endpoint == "meter":
+            await evidence.get_evidence_meter(
+                claim="A grounded classification claim",
+                source_ids=str(source_id),
+                query_id=None,
+                _rate_limit=True,
+                current_user=_user(),
+                db=MagicMock(),
+            )
+        else:
+            await evidence.classify_sources_for_claim(
+                claim="A grounded classification claim",
+                source_ids=[source_id],
+                current_user=_user(),
+                db=MagicMock(),
+            )
+
+    loader.assert_awaited_once()
+    slots.release.assert_called_once_with()
+
+
+def test_oversized_source_error_releases_loader_transaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = MagicMock()
+    monkeypatch.setattr(
+        evidence.source_loader,
+        "load",
+        MagicMock(side_effect=SourceTooLargeError("source too large")),
+    )
+
+    with pytest.raises(HTTPException) as denied:
+        evidence._load_sources_and_release(
+            db,
+            organization_id=uuid4(),
+            source_ids=[uuid4()],
+            claim="A grounded classification claim",
+        )
+
+    assert denied.value.status_code == 413
+    db.rollback.assert_called_once_with()

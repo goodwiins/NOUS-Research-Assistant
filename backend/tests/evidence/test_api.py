@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 
 from src.api.evidence.router import (
@@ -25,6 +25,7 @@ from src.main import app
 from src.middleware.rate_limiting import ApiRateLimiter
 from src.models.document import Document, DocumentType, ProcessingStatus
 from src.models.evidence import StanceClassificationModel
+from src.services.evidence.source_loader import MAX_EVIDENCE_SOURCE_CHARS
 from tests.conftest import _patch_multi_tenancy_middleware, _test_auth_headers
 
 # Test database setup
@@ -187,6 +188,56 @@ def response_message(response):
     """Read either the FastAPI detail or this app's normalized error envelope."""
     data = response.json()
     return data.get("detail") or data.get("error", {}).get("message", "")
+
+
+@pytest.mark.parametrize("endpoint", ["meter", "classify"])
+@pytest.mark.parametrize("is_deleted", [False, True])
+def test_oversized_source_is_rejected_before_full_document_fetch(
+    test_client, monkeypatch: pytest.MonkeyPatch, endpoint: str, is_deleted: bool
+) -> None:
+    db = TestingSessionLocal()
+    document = seed_document(
+        db,
+        title="Oversized source",
+        content_text="x" * MAX_EVIDENCE_SOURCE_CHARS + endpoint + str(is_deleted),
+        is_deleted=is_deleted,
+    )
+    db.close()
+    provider = AsyncMock(side_effect=AssertionError("provider must not run"))
+    monkeypatch.setattr(stance_classifier, "classify_sources_batch", provider)
+    document_selects: list[str] = []
+
+    def capture_document_sql(
+        _conn, _cursor, statement, _parameters, _context, _executemany
+    ):
+        if "FROM documents" in statement:
+            document_selects.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture_document_sql)
+    try:
+        if endpoint == "meter":
+            response = test_client.get(
+                "/api/v1/evidence/meter",
+                params={
+                    "claim": "A grounded classification claim",
+                    "source_ids": str(document.id),
+                },
+            )
+        else:
+            response = test_client.post(
+                "/api/v1/evidence/classify",
+                params={"claim": "A grounded classification claim"},
+                json=[str(document.id)],
+            )
+    finally:
+        event.remove(engine, "before_cursor_execute", capture_document_sql)
+
+    assert response.status_code == 413
+    assert response_message(response) == "Evidence source text exceeds analysis limit"
+    assert len(document_selects) == 1
+    assert "documents.title" not in document_selects[0].split("FROM", 1)[0]
+    assert "substr" in document_selects[0]
+    provider.assert_not_awaited()
 
 
 class TestEvidenceMeterEndpoint:
