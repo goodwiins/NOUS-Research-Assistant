@@ -598,3 +598,29 @@ async def test_batch_classification_bounds_concurrent_provider_calls(
     assert len(results) == 10
     assert all(result is not None for result in results)
     assert peak == 3
+
+
+async def test_batch_deadline_covers_25_sources_at_four_concurrent_calls(
+    stance_classifier,
+):
+    """Seven waves must fit a primary plus fallback deadline per source."""
+    observed_deadlines = []
+
+    async def capture_deadline(awaitable, *, timeout):
+        observed_deadlines.append(timeout)
+        return await awaitable
+
+    stance_classifier.classify_stance = AsyncMock(return_value=None)
+    sources = [
+        {"source_id": uuid4(), "excerpt": "excerpt", "content_hash": "hash"}
+        for _ in range(25)
+    ]
+
+    with patch(
+        "src.services.evidence.stance_classifier.asyncio.wait_for",
+        side_effect=capture_deadline,
+    ):
+        await stance_classifier.classify_sources_batch("claim", "hash", sources)
+
+    assert len(observed_deadlines) == 1
+    assert 245 <= observed_deadlines[0] <= 300

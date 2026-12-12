@@ -16,7 +16,7 @@ from fastapi import Depends, HTTPException, status
 from src.core.config import get_settings
 from src.core.dependencies import get_current_user
 from src.models.user import User
-from src.shared.utils import RateLimiter
+from src.shared.utils import RateLimiter, RateLimiterUnavailable
 
 EXPENSIVE_WORK_RATE_KEY = "research_expensive_work"
 EXPENSIVE_WORK_LIMIT = 5
@@ -63,31 +63,13 @@ def _local_refund(identifier: str, now: int, units: int) -> None:
 
 async def admit_expensive_work(*, user_id: Any, organization_id: Any) -> bool:
     """Admit one expensive operation for a verified actor and organization."""
-    organization = _identity_part(organization_id)
-    user = _identity_part(user_id)
-    if not organization or not user:
-        return False
-
-    # Keep the shared bucket organization-keyed so multiple users cannot
-    # multiply the paid-work allowance by distributing requests across actors.
-    identifier = f"org:{organization}"
-    now = int(time.time())
-    if not _local_admission(identifier, now):
-        return False
-
     try:
-        allowed, _info = await _limiter.is_allowed(
-            EXPENSIVE_WORK_RATE_KEY,
-            EXPENSIVE_WORK_LIMIT,
-            EXPENSIVE_WORK_WINDOW_SECONDS,
-            identifier=identifier,
+        return await admit_expensive_work_units(
+            user_id=user_id, organization_id=organization_id, units=1
         )
-    except BaseException:
-        _local_refund(identifier, now, 1)
-        raise
-    if not allowed:
-        _local_refund(identifier, now, 1)
-    return bool(allowed)
+    except RateLimiterUnavailable:
+        # Legacy callers have a boolean contract; they still fail closed.
+        return False
 
 
 async def admit_expensive_work_units(
@@ -96,11 +78,6 @@ async def admit_expensive_work_units(
     """Reserve a paid batch atomically or leave the shared budget unchanged."""
     if type(units) is not int or units < 1 or units > EXPENSIVE_WORK_LIMIT:
         return False
-    if units == 1:
-        return await admit_expensive_work(
-            user_id=user_id, organization_id=organization_id
-        )
-
     organization = _identity_part(organization_id)
     user = _identity_part(user_id)
     if not organization or not user:

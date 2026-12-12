@@ -37,9 +37,10 @@ from ...services.evidence import (
 )
 from ...services.evidence.source_loader import SourceTooLargeError, current_content_hash
 from ...services.expensive_work_admission import (
-    admit_expensive_work,
+    EXPENSIVE_WORK_WINDOW_SECONDS,
     admit_expensive_work_units,
 )
+from ...shared.utils import RateLimiterUnavailable
 from .schemas import EvidenceBreakdown, EvidenceMeter, Stance, StanceBreakdownItem
 
 logger = logging.getLogger(__name__)
@@ -189,25 +190,26 @@ async def _admit_paid_classification(user: object, source_count: int) -> None:
     )
     try:
         async with asyncio.timeout(5.0):
-            if units == 1:
-                allowed = await admit_expensive_work(
-                    user_id=user_id, organization_id=organization_id
-                )
-            else:
-                allowed = await admit_expensive_work_units(
-                    user_id=user_id, organization_id=organization_id, units=units
-                )
+            allowed = await admit_expensive_work_units(
+                user_id=user_id, organization_id=organization_id, units=units
+            )
             if not allowed:
                 raise HTTPException(
                     status_code=429,
                     detail="Paid research budget exhausted; retry later",
                     headers={"Retry-After": "60"},
                 )
-    except TimeoutError:
+    except (TimeoutError, RateLimiterUnavailable):
+        # A timed-out Redis script may have committed before its reply was
+        # lost. Keep admission closed and cover the remaining budget window.
+        now = int(time.time())
+        retry_after = max(
+            1, EXPENSIVE_WORK_WINDOW_SECONDS - now % EXPENSIVE_WORK_WINDOW_SECONDS
+        )
         raise HTTPException(
             status_code=503,
             detail="Classification admission temporarily unavailable",
-            headers={"Retry-After": "5"},
+            headers={"Retry-After": str(retry_after)},
         ) from None
 
 

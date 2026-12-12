@@ -9,6 +9,7 @@ from uuid import UUID
 
 from sqlalchemy import case, func
 from sqlalchemy.orm import Session
+from sqlalchemy.sql.elements import ColumnElement
 
 from src.models.document import Document, ProcessingStatus
 
@@ -137,9 +138,20 @@ class EvidenceSourceLoader:
         if len(set(requested_ids)) != len(requested_ids):
             raise DuplicateSourceIdsError("Source IDs must be unique")
 
-        bounded_length = func.length(
+        bounded_length: ColumnElement[int] = func.length(
             func.substr(Document.content_text, 1, MAX_EVIDENCE_SOURCE_CHARS + 1)
         )
+        if db.get_bind().dialect.name == "sqlite":
+            # SQLite length() stops at an embedded NUL, even when the text
+            # after it is much larger than the limit. Reject NUL-containing
+            # text before either projection can return the full value.
+            bounded_length = case(
+                (
+                    func.instr(Document.content_text, func.char(0)) > 0,
+                    MAX_EVIDENCE_SOURCE_CHARS + 1,
+                ),
+                else_=bounded_length,
+            )
         # Select only metadata and a bounded length for active rows. Withdrawn
         # rows remain usable as retractions without reading their old text.
         # PostgreSQL holds these rows through the text projection below.
@@ -201,6 +213,7 @@ class EvidenceSourceLoader:
             db.query(
                 Document.id,
                 Document.title,
+                Document.processing_status,
                 bounded_length.label("bounded_length"),
                 case(
                     (
@@ -218,14 +231,21 @@ class EvidenceSourceLoader:
             .all()
         )
         active_by_id = {
-            cast(UUID, source_id): (cast(str, title), size, cast(str | None, content))
-            for source_id, title, size, content in active_rows
+            cast(UUID, source_id): (
+                cast(str, title),
+                cast(ProcessingStatus, processing_status),
+                size,
+                cast(str | None, content),
+            )
+            for source_id, title, processing_status, size, content in active_rows
         }
         if set(active_by_id) != set(active_ids):
             raise SourceSetNotFoundError("Requested source set was not found")
         sources = []
         for source_id in active_ids:
-            title, size, content = active_by_id[source_id]
+            title, processing_status, size, content = active_by_id[source_id]
+            if processing_status != ProcessingStatus.COMPLETED:
+                raise SourceNotReadyError("One or more sources are not ready")
             if size is not None and size > MAX_EVIDENCE_SOURCE_CHARS:
                 raise SourceTooLargeError("Evidence source text exceeds analysis limit")
             sources.append(self._build_source(source_id, title, content, claim))

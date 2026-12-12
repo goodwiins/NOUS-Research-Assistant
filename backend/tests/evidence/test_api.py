@@ -127,7 +127,8 @@ def mock_auth():
 def _admit_mocked_provider_work(monkeypatch: pytest.MonkeyPatch):
     """Keep route-contract tests independent of a live Redis admission store."""
     monkeypatch.setattr(
-        "src.api.evidence.router.admit_expensive_work", AsyncMock(return_value=True)
+        "src.api.evidence.router.admit_expensive_work_units",
+        AsyncMock(return_value=True),
     )
 
 
@@ -192,14 +193,23 @@ def response_message(response):
 
 @pytest.mark.parametrize("endpoint", ["meter", "classify"])
 @pytest.mark.parametrize("is_deleted", [False, True])
+@pytest.mark.parametrize("embedded_nul", [False, True])
 def test_oversized_source_is_rejected_before_full_document_fetch(
-    test_client, monkeypatch: pytest.MonkeyPatch, endpoint: str, is_deleted: bool
+    test_client,
+    monkeypatch: pytest.MonkeyPatch,
+    endpoint: str,
+    is_deleted: bool,
+    embedded_nul: bool,
 ) -> None:
     db = TestingSessionLocal()
     document = seed_document(
         db,
         title="Oversized source",
-        content_text="x" * MAX_EVIDENCE_SOURCE_CHARS + endpoint + str(is_deleted),
+        content_text=(
+            "x\x00" + endpoint + str(is_deleted) + "y" * MAX_EVIDENCE_SOURCE_CHARS
+            if embedded_nul
+            else "x" * MAX_EVIDENCE_SOURCE_CHARS + endpoint + str(is_deleted)
+        ),
         is_deleted=is_deleted,
     )
     db.close()

@@ -63,6 +63,7 @@ def _db_with_documents(*documents: SimpleNamespace) -> Mock:
             (
                 document.id,
                 document.title,
+                document.processing_status,
                 (
                     len(document.content_text)
                     if document.content_text is not None
@@ -258,6 +259,31 @@ def test_loader_rejects_incomplete_or_blank_content_before_payloads(
             source_ids=[source_id],
             claim="claim",
         )
+
+
+def test_loader_rechecks_status_after_nonlocking_preflight() -> None:
+    organization_id = uuid4()
+    document = _document(uuid4(), organization_id=organization_id)
+    db = _db_with_documents(document)
+    original_rows = db.query.return_value.all.side_effect
+
+    def flip_status_after_preflight():
+        rows = original_rows()
+        if db.query.return_value.all.call_count == 1:
+            document.processing_status = ProcessingStatus.PROCESSING
+        return rows
+
+    db.query.return_value.all.side_effect = flip_status_after_preflight
+
+    with pytest.raises(source_loader.SourceNotReadyError):
+        source_loader.EvidenceSourceLoader().load(
+            db,
+            organization_id=organization_id,
+            source_ids=[document.id],
+            claim="claim",
+        )
+
+    assert db.query.return_value.all.call_count == 2
 
 
 def test_loader_hashes_current_content_even_when_uploaded_checksum_is_stale() -> None:

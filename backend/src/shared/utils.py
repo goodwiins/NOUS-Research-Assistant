@@ -257,6 +257,10 @@ class AsyncCache:
             await self._redis.close()
 
 
+class RateLimiterUnavailable(RuntimeError):
+    """The shared budget store did not confirm an admission decision."""
+
+
 class RateLimiter:
     """Async rate limiter using Redis"""
 
@@ -361,7 +365,9 @@ return 1
             return bool(reserved)
         except Exception as exc:
             logger.error("Rate limiter reservation error: %s", type(exc).__name__)
-            return self.fail_open
+            if not self.fail_open:
+                raise RateLimiterUnavailable("Shared budget store unavailable") from exc
+            return True
 
     async def close(self):
         """Close Redis connection"""

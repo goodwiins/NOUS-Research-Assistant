@@ -548,7 +548,9 @@ async def test_evidence_batch_limit_detail_is_curated(
     )
     # This test exercises sanitized classifier-limit errors after paid-work
     # admission; it must not depend on an external Redis budget decision.
-    monkeypatch.setattr(evidence, "admit_expensive_work", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        evidence, "admit_expensive_work_units", AsyncMock(return_value=True)
+    )
     source_id = uuid4()
     user, db = MagicMock(organization_id=uuid4()), MagicMock()
 

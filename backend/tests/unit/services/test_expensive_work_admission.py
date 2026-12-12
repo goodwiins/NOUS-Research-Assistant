@@ -6,11 +6,14 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.services import expensive_work_admission as admission
-from src.shared.utils import RateLimiter
+from src.shared.utils import RateLimiter, RateLimiterUnavailable
 
 
 class _UnavailableRedis:
     async def incr(self, _key: str) -> int:
+        raise ConnectionError("redis unavailable")
+
+    async def eval(self, *_args: object) -> int:
         raise ConnectionError("redis unavailable")
 
 
@@ -40,6 +43,48 @@ async def test_expensive_work_denies_when_shared_redis_is_unavailable(
     )
 
     assert allowed is False
+
+
+@pytest.mark.asyncio
+async def test_paid_batch_reports_unavailable_store_and_refunds_local_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(admission, "_local_buckets", {})
+    monkeypatch.setattr(admission.time, "time", lambda: 120)
+    monkeypatch.setattr(admission._limiter, "_redis", _UnavailableRedis())
+
+    with pytest.raises(RateLimiterUnavailable):
+        await admission.admit_expensive_work_units(
+            user_id="user-1", organization_id="org-1", units=3
+        )
+
+    assert admission._local_buckets["org:org-1"] == (0, 2)
+
+
+@pytest.mark.asyncio
+async def test_denied_single_unit_reservation_does_not_inflate_shared_counter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Store:
+        count = 5
+
+        async def incr(self, _key: str) -> int:
+            self.count += 1
+            return self.count
+
+        async def eval(self, *_args: object) -> int:
+            return 0
+
+    store = Store()
+    monkeypatch.setattr(admission, "_local_buckets", {})
+    monkeypatch.setattr(admission.time, "time", lambda: 120)
+    monkeypatch.setattr(admission._limiter, "_redis", store)
+
+    assert not await admission.admit_expensive_work(
+        user_id="user-1", organization_id="org-1"
+    )
+    assert store.count == 5
+    assert admission._local_buckets["org:org-1"] == (0, 2)
 
 
 @pytest.mark.asyncio
@@ -87,18 +132,11 @@ async def test_cancelled_shared_admission_refunds_local_hold(
     # pytest -q tests/unit/services/test_expensive_work_admission.py::test_cancelled_shared_admission_refunds_local_hold
     monkeypatch.setattr(admission, "_local_buckets", {})
     monkeypatch.setattr(admission.time, "time", lambda: 120)
-    if units == 1:
-        monkeypatch.setattr(
-            admission._limiter,
-            "is_allowed",
-            AsyncMock(side_effect=asyncio.CancelledError),
-        )
-    else:
-        monkeypatch.setattr(
-            admission._limiter,
-            "reserve_units",
-            AsyncMock(side_effect=asyncio.CancelledError),
-        )
+    monkeypatch.setattr(
+        admission._limiter,
+        "reserve_units",
+        AsyncMock(side_effect=asyncio.CancelledError),
+    )
 
     with pytest.raises(asyncio.CancelledError):
         await admission.admit_expensive_work_units(

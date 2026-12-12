@@ -19,6 +19,7 @@ from src.middleware.rate_limiting import (
     resolve_bucket,
 )
 from src.services.evidence.source_loader import SourceTooLargeError
+from src.shared.utils import RateLimiterUnavailable
 
 pytestmark = pytest.mark.unit
 
@@ -121,7 +122,7 @@ async def test_classify_rejects_exhausted_org_budget_before_provider(
     provider = AsyncMock()
     admission = AsyncMock(return_value=False)
     monkeypatch.setattr(evidence, "to_thread_finish_on_cancel", loaded)
-    monkeypatch.setattr(evidence, "admit_expensive_work", admission)
+    monkeypatch.setattr(evidence, "admit_expensive_work_units", admission)
     monkeypatch.setattr(evidence.stance_classifier, "classify_sources_batch", provider)
     user = _user()
 
@@ -135,7 +136,7 @@ async def test_classify_rejects_exhausted_org_budget_before_provider(
 
     assert denied.value.status_code == 429
     admission.assert_awaited_once_with(
-        user_id=user.id, organization_id=user.organization_id
+        user_id=user.id, organization_id=user.organization_id, units=1
     )
     provider.assert_not_awaited()
 
@@ -154,7 +155,9 @@ async def test_meter_cache_miss_rejects_exhausted_org_budget_before_provider(
     monkeypatch.setattr(
         evidence.cache_service, "get_evidence_meter", AsyncMock(return_value=None)
     )
-    monkeypatch.setattr(evidence, "admit_expensive_work", AsyncMock(return_value=False))
+    monkeypatch.setattr(
+        evidence, "admit_expensive_work_units", AsyncMock(return_value=False)
+    )
     monkeypatch.setattr(evidence.stance_classifier, "classify_sources_batch", provider)
 
     with pytest.raises(HTTPException) as denied:
@@ -194,9 +197,7 @@ async def test_source_count_reserves_five_shared_units_atomically(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     admission = AsyncMock(return_value=True)
-    single_unit = AsyncMock(return_value=True)
     monkeypatch.setattr(evidence, "admit_expensive_work_units", admission)
-    monkeypatch.setattr(evidence, "admit_expensive_work", single_unit)
     user = _user()
 
     await evidence._admit_paid_classification(user, source_count=25)
@@ -204,23 +205,40 @@ async def test_source_count_reserves_five_shared_units_atomically(
     admission.assert_awaited_once_with(
         user_id=user.id, organization_id=user.organization_id, units=5
     )
-    single_unit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure", [TimeoutError(), RateLimiterUnavailable("private store detail")]
+)
+async def test_unconfirmed_shared_admission_returns_safe_503_for_budget_window(
+    monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    monkeypatch.setattr(
+        evidence, "admit_expensive_work_units", AsyncMock(side_effect=failure)
+    )
+    monkeypatch.setattr(evidence.time, "time", lambda: 125)
+
+    with pytest.raises(HTTPException) as denied:
+        await evidence._admit_paid_classification(_user(), source_count=1)
+
+    assert denied.value.status_code == 503
+    assert denied.value.detail == "Classification admission temporarily unavailable"
+    assert denied.value.headers == {"Retry-After": "55"}
 
 
 @pytest.mark.asyncio
 async def test_full_worker_capacity_rejects_without_debit_or_provider(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Mutation-verified guard: api/evidence/router.py:165. Replacing the
+    # Mutation-verified guard: api/evidence/router.py:156. Replacing the
     # acquire condition with `if False:` failed with "saturated worker admitted
     # and charged paid classification"; restoring it passed with:
     # pytest -q tests/unit/api/test_evidence_classification_budget.py::test_full_worker_capacity_rejects_without_debit_or_provider
     slots = SimpleNamespace(acquire=MagicMock(return_value=False), release=MagicMock())
-    admission = AsyncMock(return_value=True)
     weighted = AsyncMock(return_value=True)
     provider = AsyncMock()
     monkeypatch.setattr(evidence, "_paid_batch_slots", slots)
-    monkeypatch.setattr(evidence, "admit_expensive_work", admission)
     monkeypatch.setattr(evidence, "admit_expensive_work_units", weighted)
     monkeypatch.setattr(evidence.stance_classifier, "classify_sources_batch", provider)
 
@@ -236,7 +254,6 @@ async def test_full_worker_capacity_rejects_without_debit_or_provider(
     else:
         pytest.fail("saturated worker admitted and charged paid classification")
 
-    admission.assert_not_awaited()
     weighted.assert_not_awaited()
     provider.assert_not_awaited()
     slots.release.assert_not_called()
@@ -286,11 +303,21 @@ async def test_full_capacity_rejects_before_source_loading(
 async def test_cancelled_unstarted_source_loading_releases_capacity(
     monkeypatch: pytest.MonkeyPatch, endpoint: str
 ) -> None:
+    # Mutation-verified: ignoring _SourceLoadPermit.start's released guard in
+    # api/evidence/router.py makes the queued worker touch db.get_bind.
     slots = SimpleNamespace(acquire=MagicMock(return_value=True), release=MagicMock())
-    loader = AsyncMock(side_effect=asyncio.CancelledError)
+    queued: dict[str, Any] = {}
+
+    async def queue_then_cancel(
+        fn: Callable[..., Any], *args: Any, **kwargs: Any
+    ) -> Any:
+        queued.update(fn=fn, args=args, kwargs=kwargs)
+        raise asyncio.CancelledError
+
     monkeypatch.setattr(evidence, "_source_load_slots", slots)
-    monkeypatch.setattr(evidence, "to_thread_finish_on_cancel", loader)
+    monkeypatch.setattr(evidence, "to_thread_finish_on_cancel", queue_then_cancel)
     source_id = uuid4()
+    db = MagicMock()
 
     with pytest.raises(asyncio.CancelledError):
         if endpoint == "meter":
@@ -300,17 +327,21 @@ async def test_cancelled_unstarted_source_loading_releases_capacity(
                 query_id=None,
                 _rate_limit=True,
                 current_user=_user(),
-                db=MagicMock(),
+                db=db,
             )
         else:
             await evidence.classify_sources_for_claim(
                 claim="A grounded classification claim",
                 source_ids=[source_id],
                 current_user=_user(),
-                db=MagicMock(),
+                db=db,
             )
 
-    loader.assert_awaited_once()
+    slots.release.assert_called_once_with()
+    queued["kwargs"].pop("guard_session")
+    with pytest.raises(RuntimeError, match="cancelled before its worker started"):
+        queued["fn"](*queued["args"], **queued["kwargs"])
+    db.get_bind.assert_not_called()
     slots.release.assert_called_once_with()
 
 
@@ -400,13 +431,24 @@ async def test_cached_meter_does_not_wait_for_paid_capacity(
 async def test_abandoned_db_worker_keeps_source_load_capacity(
     monkeypatch: pytest.MonkeyPatch, endpoint: str
 ) -> None:
+    # Mutation-verified: releasing the slot before db.rollback in
+    # api/evidence/router.py admits a second request during rollback.
     slots = BoundedSemaphore(1)
     entered = Event()
     unblock = Event()
+    rollback_entered = Event()
+    unblock_rollback = Event()
+    first_db = MagicMock()
+
+    def blocked_rollback() -> None:
+        rollback_entered.set()
+        assert unblock_rollback.wait(5), "test rollback was not released"
+
+    first_db.rollback.side_effect = blocked_rollback
 
     def blocked_load(*_args: object, **_kwargs: object) -> None:
         entered.set()
-        assert unblock.wait(2), "test worker was not released"
+        assert unblock.wait(5), "test worker was not released"
         raise SourceTooLargeError("source too large")
 
     real_offload = evidence.to_thread_finish_on_cancel
@@ -419,7 +461,7 @@ async def test_abandoned_db_worker_keeps_source_load_capacity(
     monkeypatch.setattr(evidence.source_loader, "load", blocked_load)
     source_id = uuid4()
 
-    async def route() -> object:
+    async def route(db: MagicMock) -> object:
         if endpoint == "meter":
             return await evidence.get_evidence_meter(
                 claim="A grounded classification claim",
@@ -427,33 +469,37 @@ async def test_abandoned_db_worker_keeps_source_load_capacity(
                 query_id=None,
                 _rate_limit=True,
                 current_user=_user(),
-                db=MagicMock(),
+                db=db,
             )
         return await evidence.classify_sources_for_claim(
             claim="A grounded classification claim",
             source_ids=[source_id],
             current_user=_user(),
-            db=MagicMock(),
+            db=db,
         )
 
-    task = asyncio.create_task(route())
+    task = asyncio.create_task(route(first_db))
     try:
-        assert await asyncio.to_thread(entered.wait, 1)
+        assert await asyncio.to_thread(entered.wait, 5)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
         assert not slots.acquire(blocking=False)
         with pytest.raises(HTTPException) as denied:
-            await route()
+            await route(MagicMock())
         assert denied.value.status_code == 429
     finally:
         unblock.set()
-        if not task.done():
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
+        try:
+            assert await asyncio.to_thread(rollback_entered.wait, 5)
+            assert not slots.acquire(blocking=False)
+            with pytest.raises(HTTPException) as denied_during_rollback:
+                await route(MagicMock())
+            assert denied_during_rollback.value.status_code == 429
+        finally:
+            unblock_rollback.set()
 
-    for _ in range(100):
+    for _ in range(500):
         if slots.acquire(blocking=False):
             slots.release()
             break
