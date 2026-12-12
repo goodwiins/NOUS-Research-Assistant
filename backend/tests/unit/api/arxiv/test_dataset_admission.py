@@ -25,7 +25,10 @@ from src.shared.schemas import UserResponse
 
 
 def _request(**overrides: Any) -> core.EvaluationDatasetRequest:
-    return core.EvaluationDatasetRequest.model_validate(overrides)
+    return cast(
+        core.EvaluationDatasetRequest,
+        core.EvaluationDatasetRequest.model_validate(overrides),
+    )
 
 
 class _FakeRedis:
