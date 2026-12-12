@@ -60,12 +60,11 @@ async def test_actor_and_org_state_stays_locked_until_job_create_commit(
 ) -> None:
     """Keep actor and organization state stable until the job commit.
 
-    Mutation proof: remove ``with_for_update`` at
-    backend/src/api/documents/processing.py:191. With
-    ORCHESTRATION_TEST_DATABASE_URL set to disposable PostgreSQL 16, run:
-    PYTHONPATH=backend pytest -q backend/tests/integration/test_trigger_batch_start_postgres.py::test_actor_and_org_state_stays_locked_until_job_create_commit
-    Both demotion and suspension fail with ``revocation passed the job-create
-    lock``. Restore the source byte-for-byte; both cases pass.
+    Trigger mutation proof: remove ``with_for_update`` at
+    backend/src/api/documents/processing.py:217, then run
+    ``PYTHONPATH=backend pytest -q backend/tests/integration/test_trigger_batch_start_postgres.py::test_actor_and_org_state_stays_locked_until_job_create_commit -k 'not direct'``.
+    Both trigger cases fail with ``revocation passed the job-create lock``;
+    restoring the source byte-for-byte passes both.
 
     Direct-start proof: remove ``with_for_update`` from
     backend/src/services/processing/batch_trigger_admission.py:114, then run
