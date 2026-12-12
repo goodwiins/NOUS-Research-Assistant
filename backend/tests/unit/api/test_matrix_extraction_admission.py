@@ -10,12 +10,18 @@ from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import func, text
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from src.api.research import extraction_matrix as matrix_api
 from src.api.research import projects as projects_api
 from src.core.config import settings
+from src.models.document import Document
 from src.services.research import extraction_forms_service
-from src.services.research_engine.project_access import ResearchAction
+from src.services.research_engine.project_access import (
+    ResearchAction,
+    project_documents_query,
+)
 from src.shared.scispace_schemas import CreateMatrixRequest
 
 pytestmark = pytest.mark.unit
@@ -154,7 +160,7 @@ def _project_doc() -> SimpleNamespace:
 
 
 @pytest.mark.parametrize(
-    ("readded", "linked_count", "matrix_count", "reason"),
+    ("readded", "eligible_count", "matrix_count", "reason"),
     [
         (True, None, None, "readded_document"),
         (False, 10, None, "project_document_limit"),
@@ -165,7 +171,7 @@ def _project_doc() -> SimpleNamespace:
 async def test_document_add_bounds_matrix_fanout_and_reports_skips(
     monkeypatch: pytest.MonkeyPatch,
     readded: bool,
-    linked_count: int | None,
+    eligible_count: int | None,
     matrix_count: int | None,
     reason: str | None,
 ) -> None:
@@ -186,8 +192,8 @@ async def test_document_add_bounds_matrix_fanout_and_reports_skips(
     existing_result = MagicMock()
     existing_result.scalar_one_or_none.return_value = existing
     responses = [doc_result, existing_result]
-    if linked_count is not None:
-        responses.append(_scalar(linked_count))
+    if eligible_count is not None:
+        responses.append(_scalar(eligible_count))
     if matrix_count is not None:
         matrix_result = MagicMock()
         matrix_result.scalars.return_value.all.return_value = [
@@ -221,6 +227,13 @@ async def test_document_add_bounds_matrix_fanout_and_reports_skips(
     assert result["extraction_skipped_reason"] == reason
     assert len(result["extraction_task_ids"]) == (10 if reason is None else 0)
     assert model_enqueue.call_count == (10 if reason is None else 0)
+    if eligible_count is not None:
+        eligible_query = db.execute.await_args_list[2].args[0]
+        eligible_sql = str(eligible_query)
+        assert "documents.is_deleted" in eligible_sql
+        assert "documents.organization_id" in eligible_sql
+        assert "collection_documents.is_deleted" in eligible_sql
+        assert "workspaces.is_deleted" in eligible_sql
     if readded:
         assert existing is not None
         assert existing.is_deleted is False
@@ -230,3 +243,100 @@ async def test_document_add_bounds_matrix_fanout_and_reports_skips(
             matrix_query._limit_clause.value
             == settings.EXTRACTION_MATRIX_MAX_ACTIVE_PER_PROJECT + 1
         )
+
+
+async def test_document_count_uses_live_organization_scoped_documents() -> None:
+    """Deleted and foreign linked rows cannot consume a live document slot."""
+    project_id, workspace_id, owner_id = uuid4(), uuid4(), uuid4()
+    organization_id, foreign_organization_id = uuid4(), uuid4()
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as db:
+            for ddl in (
+                "CREATE TABLE users (id VARCHAR(32) PRIMARY KEY, organization_id VARCHAR(32))",
+                "CREATE TABLE workspaces (id VARCHAR(32) PRIMARY KEY, owner_id VARCHAR(32), organization_id VARCHAR(32), is_deleted BOOLEAN NOT NULL)",
+                "CREATE TABLE collections (id VARCHAR(32) PRIMARY KEY, workspace_id VARCHAR(32), is_deleted BOOLEAN NOT NULL)",
+                "CREATE TABLE documents (id VARCHAR(32) PRIMARY KEY, organization_id VARCHAR(32), is_deleted BOOLEAN NOT NULL)",
+                "CREATE TABLE collection_documents (id VARCHAR(32) PRIMARY KEY, collection_id VARCHAR(32), document_id VARCHAR(32), is_deleted BOOLEAN NOT NULL)",
+            ):
+                await db.execute(text(ddl))
+            await db.execute(
+                text("INSERT INTO users (id, organization_id) VALUES (:id, :org)"),
+                {"id": str(owner_id), "org": str(organization_id)},
+            )
+            await db.execute(
+                text(
+                    "INSERT INTO workspaces (id, owner_id, organization_id, is_deleted) VALUES (:id, :owner, :org, 0)"
+                ),
+                {
+                    "id": str(workspace_id),
+                    "owner": str(owner_id),
+                    "org": str(organization_id),
+                },
+            )
+            await db.execute(
+                text(
+                    "INSERT INTO collections (id, workspace_id, is_deleted) VALUES (:id, :workspace, 0)"
+                ),
+                {"id": str(project_id), "workspace": str(workspace_id)},
+            )
+
+            live_ids = [str(uuid4()) for _ in range(9)]
+            deleted_id, foreign_id = str(uuid4()), str(uuid4())
+            documents: list[dict[str, Any]] = [
+                {"id": doc_id, "org": str(organization_id), "deleted": 0}
+                for doc_id in live_ids
+            ]
+            documents.extend(
+                [
+                    {"id": deleted_id, "org": str(organization_id), "deleted": 1},
+                    {
+                        "id": foreign_id,
+                        "org": str(foreign_organization_id),
+                        "deleted": 0,
+                    },
+                ]
+            )
+            await db.execute(
+                text(
+                    "INSERT INTO documents (id, organization_id, is_deleted) VALUES (:id, :org, :deleted)"
+                ),
+                documents,
+            )
+            await db.execute(
+                text(
+                    "INSERT INTO collection_documents (id, collection_id, document_id, is_deleted) VALUES (:id, :project, :document, 0)"
+                ),
+                [
+                    {
+                        "id": str(uuid4()),
+                        "project": str(project_id),
+                        "document": doc["id"],
+                    }
+                    for doc in documents
+                ],
+            )
+
+            eligible_query = project_documents_query(project_id).with_only_columns(
+                func.count(Document.id)
+            )
+            assert (await db.execute(eligible_query)).scalar_one() == 9
+            assert 9 < settings.EXTRACTION_MATRIX_MAX_AUTO_DOCUMENTS
+
+            tenth_id = str(uuid4())
+            await db.execute(
+                text(
+                    "INSERT INTO documents (id, organization_id, is_deleted) VALUES (:id, :org, 0)"
+                ),
+                {"id": tenth_id, "org": str(organization_id)},
+            )
+            await db.execute(
+                text(
+                    "INSERT INTO collection_documents (id, collection_id, document_id, is_deleted) VALUES (:id, :project, :document, 0)"
+                ),
+                {"id": str(uuid4()), "project": str(project_id), "document": tenth_id},
+            )
+            assert (await db.execute(eligible_query)).scalar_one() == 10
+            assert 10 >= settings.EXTRACTION_MATRIX_MAX_AUTO_DOCUMENTS
+    finally:
+        await engine.dispose()

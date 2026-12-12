@@ -32,7 +32,11 @@ from src.models import (
 from src.models.processing import JobPriority, JobStatus, JobType, ProcessingJob
 from src.services.research.bibliography_service import BibliographyService
 from src.services.research.project_service import ProjectService
-from src.services.research_engine.project_access import ResearchAction, resolve_project
+from src.services.research_engine.project_access import (
+    ResearchAction,
+    project_documents_query,
+    resolve_project,
+)
 from src.shared.research_schemas import (
     NoteCreate,
     NoteListResponse,
@@ -453,15 +457,18 @@ async def add_document_to_project(
                 # automatic task for a pair that may still be pending.
                 extraction_skipped_reason = "readded_document"
             else:
-                linked_count = (
+                # Use the same live, organization-scoped document set as
+                # matrix creation. A soft-deleted or foreign document can
+                # leave an active junction row behind without being eligible
+                # for automatic extraction.
+                eligible_count = (
                     await db.execute(
-                        select(func.count(CollectionDocument.id)).where(
-                            CollectionDocument.collection_id == project_id,
-                            CollectionDocument.is_deleted.is_(False),
+                        project_documents_query(project_id).with_only_columns(
+                            func.count(Document.id)
                         )
                     )
                 ).scalar_one()
-                if linked_count >= settings.EXTRACTION_MATRIX_MAX_AUTO_DOCUMENTS:
+                if eligible_count >= settings.EXTRACTION_MATRIX_MAX_AUTO_DOCUMENTS:
                     extraction_skipped_reason = "project_document_limit"
 
         # Reuse a soft-deleted junction row instead of inserting a duplicate
