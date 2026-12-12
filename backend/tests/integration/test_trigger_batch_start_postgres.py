@@ -198,6 +198,7 @@ async def test_concurrent_admin_retry_claims_one_failed_job_once() -> None:
     dsn = os.getenv("ORCHESTRATION_TEST_DATABASE_URL")
     if not dsn:
         pytest.skip("ORCHESTRATION_TEST_DATABASE_URL is not configured")
+    assert dsn is not None
     field = _fixture_encryption()
     async_url = dsn.replace("postgresql://", "postgresql+asyncpg://", 1)
     admin = create_async_engine(async_url)
