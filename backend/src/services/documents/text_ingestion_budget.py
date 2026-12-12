@@ -32,8 +32,9 @@ def check_text_density(text: str) -> None:
     """Bound word and punctuation tokens without building whole-text lists."""
     if len(text) > MAX_TEXT_INGESTION_BYTES:
         raise TextIngestionLimitExceeded("Text file exceeds processing size limit")
-    if sum(char in _SENTENCE_DELIMITERS for char in text) + 1 > (
-        MAX_TEXT_INGESTION_SENTENCES
+    if (
+        sum(char in _SENTENCE_DELIMITERS for char in text)
+        > MAX_TEXT_INGESTION_SENTENCES
     ):
         raise TextIngestionLimitExceeded("Text file exceeds sentence limit")
     # spaCy also tokenizes punctuation in a single whitespace-delimited word.

@@ -38,10 +38,29 @@ def local_file_for_document(document):
     suffix = Path(document.filename).suffix if document.filename else ""
 
     if backend == "s3" and document.storage_path:
-        from src.core.s3_client import S3StorageHelper
+        from src.core.s3_client import S3DownloadLimitExceeded, S3StorageHelper
+        from src.models.document import DocumentType
+        from src.services.documents.text_ingestion_budget import (
+            MAX_TEXT_INGESTION_BYTES,
+            TextIngestionLimitExceeded,
+        )
 
         helper = S3StorageHelper()
-        temp_path = helper.download_to_tempfile(document.storage_path, suffix=suffix)
+        try:
+            if getattr(document, "document_type", None) == DocumentType.TEXT:
+                temp_path = helper.download_to_tempfile(
+                    document.storage_path,
+                    suffix=suffix,
+                    max_bytes=MAX_TEXT_INGESTION_BYTES,
+                )
+            else:
+                temp_path = helper.download_to_tempfile(
+                    document.storage_path, suffix=suffix
+                )
+        except S3DownloadLimitExceeded as exc:
+            raise TextIngestionLimitExceeded(
+                "Text file exceeds processing size limit"
+            ) from exc
 
         logger.info(
             "s3_temp_file_created",

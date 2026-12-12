@@ -101,7 +101,7 @@ def test_upload_accepts_text_at_worker_byte_limit(filename: str, sniffed: str) -
 
 def test_dense_text_limits_are_inclusive() -> None:
     check_text_density("a " * MAX_TEXT_INGESTION_TOKENS)
-    check_text_density("a." * (MAX_TEXT_INGESTION_SENTENCES - 1))
+    check_text_density("a." * MAX_TEXT_INGESTION_SENTENCES)
 
 
 @pytest.mark.asyncio
@@ -183,10 +183,10 @@ async def test_file_growth_between_stat_and_read_is_bounded_by_bytes(
     ("payload", "limit_name"),
     [
         (b"a " * (MAX_TEXT_INGESTION_TOKENS + 1), "token limit"),
-        (b"a." * MAX_TEXT_INGESTION_SENTENCES, "sentence limit"),
-        (b"!" * MAX_TEXT_INGESTION_SENTENCES, "sentence limit"),
-        (b"?" * MAX_TEXT_INGESTION_SENTENCES, "sentence limit"),
-        (("。" * MAX_TEXT_INGESTION_SENTENCES).encode(), "sentence limit"),
+        (b"a." * (MAX_TEXT_INGESTION_SENTENCES + 1), "sentence limit"),
+        (b"!" * (MAX_TEXT_INGESTION_SENTENCES + 1), "sentence limit"),
+        (b"?" * (MAX_TEXT_INGESTION_SENTENCES + 1), "sentence limit"),
+        (("。" * (MAX_TEXT_INGESTION_SENTENCES + 1)).encode(), "sentence limit"),
         (b"," * (MAX_TEXT_INGESTION_TOKENS + 1), "token limit"),
     ],
     ids=[

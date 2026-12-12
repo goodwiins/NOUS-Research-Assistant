@@ -329,8 +329,8 @@ class ProcessingPipeline:
         from src.services.documents.storage_utils import local_file_for_document
 
         try:
-            # The stored size is written by the upload path; check before
-            # cloud storage downloads, which still buffer the full object.
+            # The stored size is written by the upload path; reject before
+            # cloud download. S3 TEXT also enforces the cap while streaming.
             if document.document_type == DocumentType.TEXT:
                 check_text_file_size(document.file_size_bytes)
 
