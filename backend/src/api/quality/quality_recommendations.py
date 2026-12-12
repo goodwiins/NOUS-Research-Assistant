@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from src.core.database import get_db
@@ -18,6 +19,7 @@ from src.schemas.quality_metrics import RecommendationItem
 from src.services.quality.quality_recommendations_service import (
     QualityInsight,
     QualityRecommendation,
+    RecommendationCapacityExceeded,
     RecommendationCategory,
     RecommendationPriority,
     RecommendationStatus,
@@ -28,6 +30,21 @@ from src.services.quality.quality_recommendations_service import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+class GenerateRecommendationsRequest(BaseModel):
+    focus_areas: List[RecommendationCategory] = Field(
+        default_factory=list, max_length=len(RecommendationCategory)
+    )
+    priority_filter: Optional[RecommendationPriority] = None
+    days_back: int = Field(default=30, ge=1, le=365)
+
+    @field_validator("focus_areas")
+    @classmethod
+    def unique_focus_areas(
+        cls, areas: List[RecommendationCategory]
+    ) -> List[RecommendationCategory]:
+        return list(dict.fromkeys(areas))
 
 
 @router.get("/recommendations")
@@ -125,6 +142,12 @@ async def get_quality_recommendations(
             "generated_at": datetime.utcnow().isoformat(),
         }
 
+    except RecommendationCapacityExceeded:
+        raise HTTPException(
+            status_code=503,
+            detail="Recommendation generation is busy",
+            headers={"Retry-After": "1"},
+        )
     except Exception:
         logger.exception("Failed to get quality recommendations")
         raise HTTPException(status_code=500, detail="Internal server error")
@@ -165,6 +188,12 @@ async def get_quality_insights(
             "generated_at": datetime.utcnow().isoformat(),
         }
 
+    except RecommendationCapacityExceeded:
+        raise HTTPException(
+            status_code=503,
+            detail="Recommendation generation is busy",
+            headers={"Retry-After": "1"},
+        )
     except Exception:
         logger.exception("Failed to get quality insights")
         raise HTTPException(status_code=500, detail="Internal server error")
@@ -327,6 +356,12 @@ async def get_recommendations_summary(
             "generated_at": datetime.utcnow().isoformat(),
         }
 
+    except RecommendationCapacityExceeded:
+        raise HTTPException(
+            status_code=503,
+            detail="Recommendation generation is busy",
+            headers={"Retry-After": "1"},
+        )
     except Exception:
         logger.exception("Failed to get recommendations summary")
         raise HTTPException(status_code=500, detail="Internal server error")
@@ -486,6 +521,12 @@ async def get_quality_metrics_for_recommendations(
             "generated_at": datetime.utcnow().isoformat(),
         }
 
+    except RecommendationCapacityExceeded:
+        raise HTTPException(
+            status_code=503,
+            detail="Recommendation generation is busy",
+            headers={"Retry-After": "1"},
+        )
     except Exception:
         logger.exception("Failed to get quality metrics for recommendations")
         raise HTTPException(status_code=500, detail="Internal server error")
@@ -493,26 +534,15 @@ async def get_quality_metrics_for_recommendations(
 
 @router.post("/generate")
 async def generate_custom_recommendations(
-    request_data: Dict[str, Any],
+    request_data: GenerateRecommendationsRequest,
     background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
 ):
     """Generate custom recommendations based on specific criteria"""
     try:
-        focus_areas = request_data.get("focus_areas", [])
-        priority_filter = request_data.get("priority_filter")
-        days_back = request_data.get("days_back", 30)
-
-        # Convert focus areas to enums
-        if focus_areas:
-            focus_areas = [
-                RecommendationCategory(area)
-                for area in focus_areas
-                if area in [c.value for c in RecommendationCategory]
-            ]
-
-        if priority_filter:
-            priority_filter = RecommendationPriority(priority_filter)
+        focus_areas = request_data.focus_areas
+        priority_filter = request_data.priority_filter
+        days_back = request_data.days_back
 
         # Generate recommendations
         recommendations = (
@@ -544,6 +574,12 @@ async def generate_custom_recommendations(
             "generated_at": datetime.utcnow().isoformat(),
         }
 
+    except RecommendationCapacityExceeded:
+        raise HTTPException(
+            status_code=503,
+            detail="Recommendation generation is busy",
+            headers={"Retry-After": "1"},
+        )
     except Exception:
         logger.exception("Failed to generate custom recommendations")
         raise HTTPException(status_code=500, detail="Internal server error")
