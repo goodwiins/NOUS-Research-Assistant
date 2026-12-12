@@ -78,6 +78,13 @@ _SKIP_PATH_REGEXES = (
     re.compile(r"^/api/v1/cli-auth/"),
 )
 
+_UUID_CANONICAL_PATH = r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}"
+# Match exactly the UUID spellings accepted by the worker routes' parser.
+_UUID_PATH = (
+    rf"(?:{_UUID_CANONICAL_PATH}|[0-9a-fA-F]{{32}}|"
+    rf"[{{]{_UUID_CANONICAL_PATH}[}}]|urn:uuid:{_UUID_CANONICAL_PATH})"
+)
+
 # Routes exempt from middleware tenant resolution because they perform their
 # own authentication: either deliberately anonymous public metadata, or
 # endpoint-level auth that is not the middleware's Bearer JWT (e.g. API keys).
@@ -126,6 +133,12 @@ _MIDDLEWARE_EXEMPT_PATH_REGEXES = (
     # GET /api/v1/search/authenticated/health — same endpoint-level API-key
     # auth contract as /authenticated/hybrid.
     re.compile(r"^/api/v1/search/authenticated/health$"),
+    # Trigger batch workers authenticate with an opaque, Redis-backed header
+    # capability scoped to the admitted user, org, and document IDs. The
+    # process route claims each document once; poll requires its bound job.
+    # They cannot carry the user's JWT in a persisted Trigger payload.
+    re.compile(rf"^/api/v1/processing/trigger-batch/documents/{_UUID_PATH}/process$"),
+    re.compile(rf"^/api/v1/processing/trigger-batch/jobs/{_UUID_PATH}$"),
 )
 
 
