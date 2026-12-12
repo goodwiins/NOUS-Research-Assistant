@@ -13,7 +13,7 @@ from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
@@ -464,6 +464,50 @@ async def test_worker_uses_committed_payload_not_message_arguments(
         assert run.status == "completed"
     await admission.execute_reserved_extraction("pre-ledger", kwargs)
     assert observed[1]["text_hashes"] is None
+
+
+async def test_registered_celery_task_accepts_and_forwards_reserved_payload(
+    sessions: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org, owner, project, docs = await _seed(sessions)
+    matrix = SimpleNamespace(id=uuid4(), project_id=project)
+    kwargs = _kwargs(matrix.id, owner, docs, "celery-contract")
+    await _seed_form(sessions, kwargs, project)
+    async with sessions() as db:
+        assert (
+            await admission.reserve(
+                db,
+                matrix=matrix,
+                organization_id=org,
+                user_id=owner,
+                task_kwargs=kwargs,
+            )
+        ).status == "accepted"
+        run = (
+            await db.execute(
+                select(MatrixExtractionRun).where(
+                    MatrixExtractionRun.task_id == "celery-contract"
+                )
+            )
+        ).scalar_one()
+        payload = cast(dict[str, Any], run.payload)
+
+    # Celery's registered task header validates the exact kwargs dispatch()
+    # publishes. A missing parameter fails here before any worker body runs.
+    research_tasks.run_extraction_matrix.__header__(**payload)
+
+    forwarded: list[tuple[str, dict[str, Any]]] = []
+    pending: list[Any] = []
+
+    async def capture(task_id: str, fallback: dict[str, Any]) -> None:
+        forwarded.append((task_id, fallback))
+
+    monkeypatch.setattr(admission, "execute_reserved_extraction", capture)
+    monkeypatch.setattr(research_tasks, "run_async", pending.append)
+    research_tasks.run_extraction_matrix.run(**payload)
+    await pending.pop()
+    assert forwarded[0][0] == "celery-contract"
+    assert forwarded[0][1]["text_hashes"] == payload["text_hashes"]
 
 
 async def test_changed_text_with_same_file_checksum_gets_new_pair_and_old_worker_skips(

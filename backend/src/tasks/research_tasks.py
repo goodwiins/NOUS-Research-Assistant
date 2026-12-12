@@ -212,11 +212,13 @@ def run_extraction_matrix(
     form_version_id: Optional[str] = None,
     initiated_by_user_id: Optional[str] = None,
     source_hashes: Optional[Dict[str, str]] = None,
+    text_hashes: Optional[Dict[str, str]] = None,
 ) -> None:
     """Run matrix extraction in a durable Celery worker.
 
     GOO-304: the enqueuer pins the form version, source hashes and initiating
-    user; a task queued before that (no pins) fails without writing.
+    user; a task queued before that (no pins) fails without writing. New
+    ledger tasks also pin extracted-text hashes; older messages omit them.
     """
     from src.services.research.matrix_extraction_admission import (
         execute_reserved_extraction,
@@ -234,6 +236,7 @@ def run_extraction_matrix(
                 "form_version_id": form_version_id,
                 "initiated_by_user_id": initiated_by_user_id,
                 "source_hashes": source_hashes,
+                "text_hashes": text_hashes,
             },
         )
     )
