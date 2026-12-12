@@ -272,6 +272,59 @@ async def test_committed_then_cancelled_lease_is_compensated(
 
 
 @pytest.mark.asyncio
+async def test_cancel_before_set_commits_waits_for_set_before_compensation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _DelayedSet(_FakeRedis):
+        def __init__(self) -> None:
+            super().__init__()
+            self.entered = asyncio.Event()
+            self.allow_commit = asyncio.Event()
+            self.set_committed = asyncio.Event()
+            self.eval_calls = 0
+
+        async def set(self, key: str, value: str, *, ex: int, nx: bool) -> bool:
+            self.entered.set()
+            await self.allow_commit.wait()
+            reserved = await super().set(key, value, ex=ex, nx=nx)
+            self.set_committed.set()
+            return reserved
+
+        async def eval(self, script: str, keys: int, key: str, token: str) -> int:
+            assert self.set_committed.is_set()
+            self.eval_calls += 1
+            return await super().eval(script, keys, key, token)
+
+        async def aclose(self) -> None:
+            assert self.set_committed.is_set()
+
+    redis = _DelayedSet()
+    monkeypatch.setattr(dataset_admission.redis, "from_url", lambda *_a, **_kw: redis)
+    budget = AsyncMock(return_value=True)
+    monkeypatch.setattr(core, "admit_expensive_work", budget)
+    user = SimpleNamespace(id=uuid4(), organization_id=uuid4())
+    tasks = BackgroundTasks()
+    request = asyncio.create_task(
+        core.create_evaluation_dataset(_request(), tasks, cast(UserResponse, user))
+    )
+    await redis.entered.wait()
+    for _ in range(3):
+        request.cancel()
+        await asyncio.sleep(0)
+    assert not request.done()
+    assert redis.eval_calls == 0
+
+    redis.allow_commit.set()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+
+    assert redis.eval_calls >= 1
+    assert redis.values == {}
+    assert tasks.tasks == []
+    budget.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_lease_close_failure_after_set_is_compensated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -323,7 +376,9 @@ async def test_cancelled_release_finishes_compare_and_delete(
         dataset_admission.finish_dataset_lease_release(organization, token)
     )
     await redis.entered.wait()
-    release.cancel()
+    for _ in range(3):
+        release.cancel()
+        await asyncio.sleep(0)
     redis.proceed.set()
     with pytest.raises(asyncio.CancelledError):
         await release
