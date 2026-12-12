@@ -4,8 +4,8 @@ A per-loop client cache keyed weakly by the loop never dropped its entries
 (each client's connections hold their loop), so every ``asyncio.run()`` that
 touched the cache left one more Redis connection open.
 
-The test runs a tiny RESP server on a real socket and counts the connections
-still open after many short-lived loops.
+A socket pair per connection carries real Redis traffic without a listening
+port. The peer observes whether each loop's socket actually shuts down.
 
 GOO-698: the old client was only dropped on rebind and its connections
 closed whenever the garbage collector got to them, so the leak test passed
@@ -16,7 +16,8 @@ client lived in two attributes with no lock.
 Mutation checks (each test fails with its guard removed, passes with it):
 
 * ``test_short_lived_loops_do_not_accumulate_connections``: drop the
-  ``_hang_up(stale[1])`` call in ``EvidenceCacheService._client``.
+  ``_hang_up(stale[1])`` call in ``backend/src/services/evidence/cache.py:133``.
+  Run ``pytest -q backend/tests/evidence/test_cache_connection_leak.py::test_short_lived_loops_do_not_accumulate_connections``.
 * ``test_a_stopped_but_unclosed_loop_lets_the_next_loop_rebind``: test
   ``bound_loop.is_closed()`` again instead of ``is_running()``.
 * ``test_a_second_loop_waits_for_the_binding_instead_of_racing_it``: remove
@@ -43,34 +44,32 @@ class _NilRedisServer:
     """Answers PING with PONG and every other command with nil; counts sockets."""
 
     def __init__(self) -> None:
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.sock.bind(("127.0.0.1", 0))
-        self.sock.listen(128)
-        self.port = self.sock.getsockname()[1]
         self._lock = threading.Lock()
         self._open = 0
         self._stop = False
         self._threads: List[threading.Thread] = []
-        threading.Thread(target=self._accept, daemon=True).start()
+        self.lookups = 0
 
     @property
     def open_connections(self) -> int:
         with self._lock:
             return self._open
 
-    def _accept(self) -> None:
-        self.sock.settimeout(0.2)
-        while not self._stop:
-            try:
-                conn, _ = self.sock.accept()
-            except (socket.timeout, OSError):
-                continue
-            with self._lock:
-                self._open += 1
-            t = threading.Thread(target=self._serve, args=(conn,), daemon=True)
-            t.start()
-            self._threads.append(t)
+    async def connect(self, connection: mod.redis.connection.Connection) -> None:
+        client, peer = socket.socketpair()
+        try:
+            connection._reader, connection._writer = await asyncio.open_connection(
+                sock=client
+            )
+        except BaseException:
+            client.close()
+            peer.close()
+            raise
+        with self._lock:
+            self._open += 1
+        thread = threading.Thread(target=self._serve, args=(peer,), daemon=True)
+        self._threads.append(thread)
+        thread.start()
 
     def _serve(self, conn: socket.socket) -> None:
         conn.settimeout(0.2)
@@ -82,6 +81,9 @@ class _NilRedisServer:
                     continue
                 if not data:
                     break
+                if b"GET\r\n" in data:
+                    with self._lock:
+                        self.lookups += 1
                 # One reply per command (each starts with '*'): PONG for the
                 # client's health-check PING, nil for everything else.
                 replies = [
@@ -98,7 +100,8 @@ class _NilRedisServer:
 
     def close(self) -> None:
         self._stop = True
-        self.sock.close()
+        for thread in self._threads:
+            thread.join(timeout=1)
 
 
 @pytest.fixture
@@ -133,7 +136,13 @@ def _gc_off() -> Iterator[None]:
 def test_short_lived_loops_do_not_accumulate_connections(
     server: _NilRedisServer, monkeypatch: pytest.MonkeyPatch, ending: str
 ) -> None:
-    monkeypatch.setattr(mod.settings, "REDIS_URL", f"redis://127.0.0.1:{server.port}/0")
+    # Keep redis-py, its pool, real stream transports and the service's
+    # shutdown path. Only the initial TCP dial is replaced.
+    async def connect(connection: mod.redis.connection.Connection) -> None:
+        await server.connect(connection)
+
+    monkeypatch.setattr(mod.settings, "REDIS_URL", "redis://localhost/0")
+    monkeypatch.setattr(mod.redis.connection.Connection, "_connect", connect)
     service = mod.EvidenceCacheService()
 
     async def _one_lookup() -> None:
@@ -150,6 +159,9 @@ def test_short_lived_loops_do_not_accumulate_connections(
                     loop = asyncio.new_event_loop()
                     stopped.append(loop)
                     loop.run_until_complete(_one_lookup())
+            # A failed dial also produces a cache miss. Prove every lookup
+            # reached Redis before counting connections.
+            assert server.lookups == loops
             assert _wait_for(lambda: server.open_connections <= 1), (
                 f"{server.open_connections} Redis connections still open after "
                 f"{loops} {ending} loops"

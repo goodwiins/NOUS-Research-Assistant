@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import signal
-import socket
 import subprocess
 import time
 from pathlib import Path
@@ -70,12 +69,6 @@ def test_boot_local_refuses_ports_that_already_answer() -> None:
     assert "died" in text
 
 
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
-
-
 def _alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
@@ -87,6 +80,8 @@ def _alive(pid: int) -> bool:
 def test_boot_local_stop_signals_the_group_even_when_the_leader_is_gone(
     tmp_path: Path,
 ) -> None:
+    # Mutation check: remove the group signal in scripts/verify/boot_local.sh:80.
+    # pytest -q backend/tests/unit/ci/test_boot_local.py::test_boot_local_stop_signals_the_group_even_when_the_leader_is_gone
     # A leader (like pnpm) can exit while its child server keeps running in
     # the same process group; stop must still reach the child.
     leader = subprocess.Popen(
@@ -102,11 +97,16 @@ def test_boot_local_stop_signals_the_group_even_when_the_leader_is_gone(
         leader.wait(timeout=5)
         assert _alive(child)
         (tmp_path / "frontend.pid").write_text(f"{leader.pid}\n", encoding="utf-8")
+        # This test exercises process-group shutdown. Model the stopped
+        # service's failed health probe without reserving ports or contacting
+        # an unrelated process that could take a released port.
+        curl = tmp_path / "curl"
+        curl.write_text("#!/bin/sh\nexit 7\n", encoding="utf-8")
+        curl.chmod(0o755)
         env = {
             **os.environ,
             "NOUS_VERIFY_BOOT_DIR": str(tmp_path),
-            "NOUS_VERIFY_BACKEND_PORT": str(_free_port()),
-            "NOUS_VERIFY_FRONTEND_PORT": str(_free_port()),
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
         }
         result = subprocess.run(
             ["bash", str(SCRIPT), "stop"],
