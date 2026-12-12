@@ -153,6 +153,7 @@ class MatrixExtractionPair(Base):
     document_id = Column(GUID(), nullable=False)
     form_version_id = Column(GUID(), nullable=False)
     source_hash = Column(String(64), nullable=False)
+    text_sha256 = Column(String(64), nullable=False)
     result: Mapped[str | None] = mapped_column(String(16), nullable=True)
     terminal_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -167,6 +168,7 @@ class MatrixExtractionPair(Base):
             "document_id",
             "form_version_id",
             "source_hash",
+            "text_sha256",
             unique=True,
             postgresql_where=text("terminal_at IS NULL"),
             sqlite_where=text("terminal_at IS NULL"),

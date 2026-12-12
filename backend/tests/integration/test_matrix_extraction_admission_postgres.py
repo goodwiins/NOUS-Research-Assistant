@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
@@ -26,11 +27,23 @@ from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from src.api.research import extraction_matrix as matrix_api
+from src.api.research import projects as projects_api
 from src.core.config import settings
-from src.models.extraction_matrix import MatrixExtractionPair, MatrixExtractionRun
+from src.models.collection import CollectionDocument
+from src.models.document import Document, DocumentType, ProcessingStatus
+from src.models.extraction_matrix import (
+    ExtractionMatrix,
+    MatrixExtractionPair,
+    MatrixExtractionRun,
+)
 from src.models.organization import Organization
+from src.models.user import User
+from src.services.research import extraction_matrix_service as matrix_service
 from src.services.research import matrix_extraction_admission as admission
+from src.services.research.extraction_forms_service import document_pins
 from src.services.research.extraction_matrix_service import ExtractionMatrixService
+from src.shared.scispace_schemas import CreateMatrixRequest
 from src.tasks import research_tasks
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_postgres]
@@ -58,11 +71,16 @@ async def sessions() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
                 "CREATE TABLE users (id uuid PRIMARY KEY, organization_id uuid NOT NULL)",
                 "CREATE TABLE workspaces (id uuid PRIMARY KEY, owner_id uuid NOT NULL, organization_id uuid, is_deleted boolean NOT NULL DEFAULT false)",
                 "CREATE TABLE collections (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, is_deleted boolean NOT NULL DEFAULT false)",
-                "CREATE TABLE documents (id uuid PRIMARY KEY, organization_id uuid NOT NULL, is_deleted boolean NOT NULL DEFAULT false, content_text text, checksum_sha256 varchar(64))",
-                "CREATE TABLE collection_documents (collection_id uuid NOT NULL, document_id uuid NOT NULL, is_deleted boolean NOT NULL DEFAULT false)",
-                "CREATE TABLE extraction_form_versions (id uuid PRIMARY KEY, matrix_id uuid NOT NULL, fields jsonb NOT NULL)",
+                "CREATE TABLE extraction_matrices (id uuid PRIMARY KEY, project_id uuid NOT NULL, name varchar(255) NOT NULL, columns jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(), is_deleted boolean NOT NULL DEFAULT false, deleted_at timestamptz)",
+                "CREATE TABLE extraction_form_versions (id uuid PRIMARY KEY, matrix_id uuid NOT NULL, fields jsonb NOT NULL, version_no integer NOT NULL DEFAULT 1, provenance varchar(24) NOT NULL DEFAULT 'authored', protocol_version_id uuid, content_hash varchar(64) NOT NULL DEFAULT '', created_by_id uuid, created_at timestamptz NOT NULL DEFAULT now())",
+                "CREATE TABLE research_decision_streams (id uuid PRIMARY KEY, aggregate_type varchar(64) NOT NULL, aggregate_id uuid NOT NULL)",
+                "CREATE TABLE research_decision_events (id uuid PRIMARY KEY, stream_id uuid NOT NULL, idempotency_key varchar(255) NOT NULL)",
             ):
                 await connection.execute(text(ddl))
+            await connection.run_sync(lambda sync: Document.__table__.create(sync))
+            await connection.run_sync(
+                lambda sync: CollectionDocument.__table__.create(sync)
+            )
             await connection.run_sync(_run_migration)
         yield async_sessionmaker(engine, expire_on_commit=False)
     finally:
@@ -88,7 +106,10 @@ def _run_migration(connection: Connection) -> None:
 
 
 async def _seed(
-    sessions: async_sessionmaker[AsyncSession], *, document_count: int = 1
+    sessions: async_sessionmaker[AsyncSession],
+    *,
+    document_count: int = 1,
+    link_documents: bool = True,
 ) -> tuple[UUID, UUID, UUID, list[UUID]]:
     org, owner, workspace, project = uuid4(), uuid4(), uuid4(), uuid4()
     documents = [uuid4() for _ in range(document_count)]
@@ -111,18 +132,22 @@ async def _seed(
             {"id": project, "workspace": workspace},
         )
         for document in documents:
-            await db.execute(
-                text(
-                    "INSERT INTO documents (id,organization_id,content_text) VALUES (:id,:org,:content)"
-                ),
-                {"id": document, "org": org, "content": "Evidence text"},
+            db.add(
+                Document(
+                    id=document,
+                    organization_id=org,
+                    title="Evidence",
+                    filename="evidence.txt",
+                    file_path="/test/evidence.txt",
+                    file_size_bytes=13,
+                    mime_type="text/plain",
+                    document_type=DocumentType.TEXT,
+                    processing_status=ProcessingStatus.COMPLETED,
+                    content_text="Evidence text",
+                )
             )
-            await db.execute(
-                text(
-                    "INSERT INTO collection_documents (collection_id,document_id) VALUES (:project,:document)"
-                ),
-                {"project": project, "document": document},
-            )
+            if link_documents:
+                db.add(CollectionDocument(collection_id=project, document_id=document))
     return org, owner, project, documents
 
 
@@ -138,8 +163,17 @@ def _kwargs(matrix: UUID, user: UUID, documents: list[UUID], task: str) -> dict:
     }
 
 
-async def _seed_form(sessions: async_sessionmaker[AsyncSession], kwargs: dict) -> None:
+async def _seed_form(
+    sessions: async_sessionmaker[AsyncSession], kwargs: dict, project: UUID
+) -> None:
     async with sessions.begin() as db:
+        await db.execute(
+            text(
+                "INSERT INTO extraction_matrices (id,project_id,name,columns) "
+                "VALUES (:id,:project,'Evidence','[]'::jsonb) ON CONFLICT DO NOTHING"
+            ),
+            {"id": UUID(kwargs["matrix_id"]), "project": project},
+        )
         await db.execute(
             text(
                 "INSERT INTO extraction_form_versions (id,matrix_id,fields) "
@@ -161,7 +195,7 @@ async def test_org_last_slot_serializes_across_sessions(
     kwargs = _kwargs(matrix.id, owner, docs[:1], "first")
     second = _kwargs(matrix.id, owner, docs[1:], "second")
     second["form_version_id"] = kwargs["form_version_id"]
-    await _seed_form(sessions, kwargs)
+    await _seed_form(sessions, kwargs, project)
     cost = admission._estimated_tokens(["Evidence text"], kwargs["columns"])
     monkeypatch.setattr(settings, "EXTRACTION_MATRIX_ORG_TOKENS_PER_HOUR", cost)
     monkeypatch.setattr(settings, "EXTRACTION_MATRIX_USER_TOKENS_PER_HOUR", cost * 2)
@@ -213,7 +247,7 @@ async def test_org_budget_counts_different_pairs_and_retains_terminal_charge(
     first = _kwargs(matrix.id, owner, docs[:1], "first")
     second = _kwargs(matrix.id, owner, docs[1:], "second")
     second["form_version_id"] = first["form_version_id"]
-    await _seed_form(sessions, first)
+    await _seed_form(sessions, first, project)
     cost = admission._estimated_tokens(["Evidence text"], first["columns"])
     monkeypatch.setattr(settings, "EXTRACTION_MATRIX_ORG_TOKENS_PER_HOUR", cost)
     monkeypatch.setattr(settings, "EXTRACTION_MATRIX_USER_TOKENS_PER_HOUR", cost * 2)
@@ -256,7 +290,7 @@ async def test_relay_retries_publish_and_worker_claim_is_unique(
     org, owner, project, docs = await _seed(sessions)
     matrix = SimpleNamespace(id=uuid4(), project_id=project)
     kwargs = _kwargs(matrix.id, owner, docs, "relay")
-    await _seed_form(sessions, kwargs)
+    await _seed_form(sessions, kwargs, project)
     monkeypatch.setattr(admission, "AsyncSessionLocal", sessions)
     called: list[str] = []
 
@@ -311,7 +345,7 @@ async def test_stale_worker_recovers_then_stops_after_three_attempts(
     org, owner, project, docs = await _seed(sessions)
     matrix = SimpleNamespace(id=uuid4(), project_id=project)
     kwargs = _kwargs(matrix.id, owner, docs, "crash")
-    await _seed_form(sessions, kwargs)
+    await _seed_form(sessions, kwargs, project)
     monkeypatch.setattr(admission, "AsyncSessionLocal", sessions)
     published: list[str] = []
     monkeypatch.setattr(
@@ -368,7 +402,7 @@ async def test_matrix_delete_cancels_only_unstarted_work(
     first = _kwargs(matrix.id, owner, docs[:1], "queued")
     second = _kwargs(matrix.id, owner, docs[1:], "running")
     second["form_version_id"] = first["form_version_id"]
-    await _seed_form(sessions, first)
+    await _seed_form(sessions, first, project)
     monkeypatch.setattr(admission, "AsyncSessionLocal", sessions)
     async with sessions() as db:
         await admission.reserve(
@@ -396,7 +430,7 @@ async def test_worker_uses_committed_payload_not_message_arguments(
     org, owner, project, docs = await _seed(sessions)
     matrix = SimpleNamespace(id=uuid4(), project_id=project)
     kwargs = _kwargs(matrix.id, owner, docs, "worker")
-    await _seed_form(sessions, kwargs)
+    await _seed_form(sessions, kwargs, project)
     monkeypatch.setattr(admission, "AsyncSessionLocal", sessions)
     async with sessions() as db:
         await admission.reserve(
@@ -419,6 +453,231 @@ async def test_worker_uses_committed_payload_not_message_arguments(
     )
     assert observed[0]["document_ids"] == docs
     assert observed[0]["source_hashes"][str(docs[0])] != "a" * 64
+    assert (
+        observed[0]["text_hashes"][str(docs[0])]
+        == document_pins(
+            SimpleNamespace(content_text="Evidence text", checksum_sha256=None)
+        )[1]
+    )
     async with sessions() as db:
         run = (await db.execute(select(MatrixExtractionRun))).scalar_one()
         assert run.status == "completed"
+    await admission.execute_reserved_extraction("pre-ledger", kwargs)
+    assert observed[1]["text_hashes"] is None
+
+
+async def test_changed_text_with_same_file_checksum_gets_new_pair_and_old_worker_skips(
+    sessions: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org, owner, project, docs = await _seed(sessions)
+    matrix = SimpleNamespace(id=uuid4(), project_id=project)
+    first = _kwargs(matrix.id, owner, docs, "before-text-change")
+    await _seed_form(sessions, first, project)
+    monkeypatch.setattr(admission, "AsyncSessionLocal", sessions)
+    monkeypatch.setattr(matrix_service, "AsyncSessionLocal", sessions)
+    from src.services.agent import job_store
+
+    monkeypatch.setattr(job_store, "get_redis", AsyncMock(return_value=None))
+    provider = AsyncMock()
+    monkeypatch.setattr(
+        ExtractionMatrixService,
+        "_get_openai_client",
+        staticmethod(lambda: (provider, "test-model")),
+    )
+
+    async with sessions.begin() as db:
+        await db.execute(
+            text("UPDATE documents SET checksum_sha256 = :checksum WHERE id = :id"),
+            {"checksum": "a" * 64, "id": docs[0]},
+        )
+    async with sessions() as db:
+        assert (
+            await admission.reserve(
+                db, matrix=matrix, organization_id=org, user_id=owner, task_kwargs=first
+            )
+        ).status == "accepted"
+
+    async with sessions.begin() as db:
+        await db.execute(
+            text("UPDATE documents SET content_text = :content WHERE id = :id"),
+            {"content": "Evidence text " * 1000, "id": docs[0]},
+        )
+    async with sessions() as db:
+        assert (
+            await admission.reserve(
+                db,
+                matrix=matrix,
+                organization_id=org,
+                user_id=owner,
+                task_kwargs={**first, "task_id": "after-text-change"},
+            )
+        ).status == "accepted"
+    async with sessions() as db:
+        runs = (await db.execute(select(MatrixExtractionRun))).scalars().all()
+        pairs = (await db.execute(select(MatrixExtractionPair))).scalars().all()
+        assert len(runs) == len(pairs) == 2
+        assert {pair.source_hash for pair in pairs} == {"a" * 64}
+        assert len({pair.text_sha256 for pair in pairs}) == 2
+        assert {run.payload["text_hashes"][str(docs[0])] for run in runs} == {
+            pair.text_sha256 for pair in pairs
+        }
+        costs = [int(run.cost_units) for run in runs]
+        assert max(costs) > min(costs)
+
+    await admission.execute_reserved_extraction("before-text-change", first)
+    provider.chat.completions.create.assert_not_awaited()
+    async with sessions() as db:
+        old = (
+            await db.execute(
+                select(MatrixExtractionRun).where(
+                    MatrixExtractionRun.task_id == "before-text-change"
+                )
+            )
+        ).scalar_one()
+        pair = (
+            await db.execute(
+                select(MatrixExtractionPair).where(
+                    MatrixExtractionPair.run_id == old.id
+                )
+            )
+        ).scalar_one()
+        assert old.status == "completed" and pair.result == "skipped"
+
+
+@pytest.mark.parametrize(
+    ("denial", "skip_reason"),
+    [("budget", "paid_work_budget"), ("document_missing", "document_unavailable")],
+)
+async def test_matrix_create_denial_keeps_committed_orm_response_usable(
+    sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    denial: str,
+    skip_reason: str,
+) -> None:
+    org, owner, project, docs = await _seed(sessions)
+    user = SimpleNamespace(id=owner, organization_id=org)
+    version_id = uuid4()
+    monkeypatch.setattr(matrix_api, "resolve_project", AsyncMock(return_value=object()))
+    monkeypatch.setattr(
+        settings,
+        "EXTRACTION_MATRIX_ORG_TOKENS_PER_HOUR",
+        1 if denial == "budget" else 100_000,
+    )
+    monkeypatch.setattr(
+        settings,
+        "EXTRACTION_MATRIX_USER_TOKENS_PER_HOUR",
+        1 if denial == "budget" else 100_000,
+    )
+
+    async def create_version(
+        db: AsyncSession,
+        _context: object,
+        matrix: ExtractionMatrix,
+        _columns: object,
+        _actor: UUID,
+    ) -> None:
+        await db.flush()
+        await db.execute(
+            text(
+                "INSERT INTO extraction_form_versions (id,matrix_id,fields) "
+                'VALUES (:id,:matrix,\'[{"name":"Method"}]\'::jsonb)'
+            ),
+            {"id": version_id, "matrix": matrix.id},
+        )
+        await db.commit()
+
+    async def task_kwargs(
+        db: AsyncSession,
+        matrix: ExtractionMatrix,
+        document_ids: list[UUID],
+        _actor: UUID,
+        task_id: str,
+    ) -> dict:
+        if denial == "document_missing":
+            await db.execute(
+                text(
+                    "UPDATE collection_documents SET is_deleted = true WHERE collection_id = :project AND document_id = :document"
+                ),
+                {"project": project, "document": docs[0]},
+            )
+            await db.commit()
+        return {
+            **_kwargs(cast(UUID, matrix.id), owner, document_ids, task_id),
+            "form_version_id": str(version_id),
+        }
+
+    monkeypatch.setattr(
+        matrix_api.extraction_forms_service, "create_version", create_version
+    )
+    monkeypatch.setattr(
+        matrix_api.extraction_forms_service, "extraction_task_kwargs", task_kwargs
+    )
+    dispatch = AsyncMock()
+    monkeypatch.setattr(admission, "dispatch", dispatch)
+    async with sessions() as db:
+        result = await matrix_api.create_matrix(
+            project,
+            CreateMatrixRequest.model_validate(
+                {"name": "Evidence", "columns": [{"name": "Method"}]}
+            ),
+            cast(User, user),
+            db,
+        )
+        assert result["id"] and result["extraction_skipped_reason"] == skip_reason
+        assert result["created_at"] is not None
+    dispatch.assert_not_awaited()
+    async with sessions() as db:
+        assert await db.scalar(select(func.count(ExtractionMatrix.id))) == 1
+
+
+async def test_document_add_continues_after_existing_pending_pair(
+    sessions: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org, owner, project, docs = await _seed(sessions, link_documents=False)
+    first_matrix, second_matrix = uuid4(), uuid4()
+    first = _kwargs(first_matrix, owner, docs, "existing-pending")
+    second = _kwargs(second_matrix, owner, docs, "second")
+    await _seed_form(sessions, first, project)
+    await _seed_form(sessions, second, project)
+    async with sessions.begin() as db:
+        db.add(CollectionDocument(collection_id=project, document_id=docs[0]))
+    async with sessions() as db:
+        assert (
+            await admission.reserve(
+                db,
+                matrix=SimpleNamespace(id=first_matrix, project_id=project),
+                organization_id=org,
+                user_id=owner,
+                task_kwargs=first,
+            )
+        ).status == "accepted"
+    async with sessions.begin() as db:
+        await db.execute(
+            text(
+                "DELETE FROM collection_documents WHERE collection_id = :project AND document_id = :document"
+            ),
+            {"project": project, "document": docs[0]},
+        )
+
+    monkeypatch.setattr(
+        projects_api, "_get_project_with_auth", AsyncMock(return_value=object())
+    )
+    dispatch = AsyncMock(return_value=True)
+    monkeypatch.setattr(admission, "dispatch", dispatch)
+
+    def skip_kg_job(**_kwargs: object) -> None:
+        raise RuntimeError("KG is outside this test")
+
+    monkeypatch.setattr(projects_api, "ProcessingJob", skip_kg_job)
+    async with sessions() as db:
+        result = await projects_api.add_document_to_project(
+            project,
+            docs[0],
+            current_user=cast(User, SimpleNamespace(id=owner, organization_id=org)),
+            db=db,
+        )
+        assert result["document_id"] == str(docs[0])
+        assert result["extraction_skipped_reason"] == "already_pending"
+        assert "existing-pending" in result["extraction_task_ids"]
+        assert len(result["extraction_task_ids"]) == 2
+    assert dispatch.await_count == 2

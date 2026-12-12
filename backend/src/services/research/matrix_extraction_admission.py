@@ -30,7 +30,7 @@ from src.models.extraction_matrix import (
     MatrixExtractionRun,
 )
 from src.models.organization import Organization
-from src.services.research.extraction_forms_service import document_source_hash
+from src.services.research.extraction_forms_service import document_pins
 from src.services.research.source_anchors import plan_windows
 from src.services.research_engine.project_access import project_documents_query
 
@@ -102,6 +102,7 @@ async def reserve(
         )
     ).scalar_one_or_none()
     if org is None:
+        await db.commit()
         raise HTTPException(status_code=409, detail="Organization is unavailable")
 
     documents = (
@@ -118,13 +119,13 @@ async def reserve(
         for doc_id, content, checksum in documents
     }
     if len(by_id) != len(requested):
-        await db.rollback()
+        await db.commit()
         raise HTTPException(status_code=404, detail="Document not found in project")
-    # Repin under the admission lock so a source edit between kwargs assembly
-    # and reservation cannot debit work that the worker will only skip.
-    source_hashes = {
-        str(doc_id): document_source_hash(by_id[doc_id]) for doc_id in requested
-    }
+    # Repin both the source checksum and extracted text under the admission
+    # lock. A stable file checksum must not hide later, longer OCR text.
+    pins = {str(doc_id): document_pins(by_id[doc_id]) for doc_id in requested}
+    source_hashes = {doc_id: pair[0] for doc_id, pair in pins.items()}
+    text_hashes = {doc_id: pair[1] for doc_id, pair in pins.items()}
     fields = (
         await db.execute(
             select(ExtractionFormVersion.fields).where(
@@ -134,7 +135,7 @@ async def reserve(
         )
     ).scalar_one_or_none()
     if fields is None:
-        await db.rollback()
+        await db.commit()
         raise HTTPException(
             status_code=409, detail="Extraction form version unavailable"
         )
@@ -157,6 +158,7 @@ async def reserve(
         pair.document_id: pair.run_id
         for pair in active_pairs
         if pair.source_hash == source_hashes[str(pair.document_id)]
+        and pair.text_sha256 == text_hashes[str(pair.document_id)]
     }
     new_ids = [doc_id for doc_id in requested if doc_id not in existing]
     if not new_ids:
@@ -170,7 +172,9 @@ async def reserve(
                     )
                 )
             ).scalar_one_or_none()
-        await db.rollback()
+        # The caller may keep using ORM objects loaded before this reservation.
+        # Commit releases the read-only row lock without expiring those objects.
+        await db.commit()
         return Admission("already_pending", existing_task)
 
     cost = _estimated_tokens([by_id[doc_id].content_text for doc_id in new_ids], fields)
@@ -199,7 +203,7 @@ async def reserve(
         org_total + cost > settings.EXTRACTION_MATRIX_ORG_TOKENS_PER_HOUR
         or user_total + cost > settings.EXTRACTION_MATRIX_USER_TOKENS_PER_HOUR
     ):
-        await db.rollback()
+        await db.commit()
         return Admission("budget_exceeded", None)
 
     payload = {
@@ -209,6 +213,7 @@ async def reserve(
         "source_hashes": {
             str(doc_id): source_hashes[str(doc_id)] for doc_id in new_ids
         },
+        "text_hashes": {str(doc_id): text_hashes[str(doc_id)] for doc_id in new_ids},
     }
     run = MatrixExtractionRun(
         task_id=task_id,
@@ -231,6 +236,7 @@ async def reserve(
             document_id=doc_id,
             form_version_id=version_id,
             source_hash=source_hashes[str(doc_id)],
+            text_sha256=text_hashes[str(doc_id)],
         )
         for doc_id in new_ids
     )
@@ -479,6 +485,7 @@ async def execute_reserved_extraction(
             else None
         ),
         source_hashes=kwargs.get("source_hashes"),
+        text_hashes=kwargs.get("text_hashes"),
     )
     if managed:
         await _finish(task_id, outcome or {"status": "failed"})

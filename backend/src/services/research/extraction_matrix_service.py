@@ -18,7 +18,7 @@ from src.services.research.extraction_forms_service import (
     append_machine_observations,
     document_source_hash,
 )
-from src.services.research.source_anchors import read_whole_text
+from src.services.research.source_anchors import read_whole_text, text_sha256
 from src.services.research_engine.project_access import lock_active_project
 
 logger = structlog.get_logger()
@@ -175,6 +175,7 @@ class ExtractionMatrixService:
         form_version_id: Optional[UUID] = None,
         initiated_by_user_id: Optional[UUID] = None,
         source_hashes: Optional[Dict[str, str]] = None,
+        text_hashes: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         """Append machine observations per document, in its own DB session.
 
@@ -262,10 +263,22 @@ class ExtractionMatrixService:
                         )
                     ).scalar_one_or_none()
                     expected = pinned.get(str(doc_id))
+                    source_hash = (
+                        document_source_hash(document) if document is not None else None
+                    )
+                    text_hash = (
+                        text_sha256(document.content_text or "")
+                        if document is not None
+                        else None
+                    )
                     if (
                         document is None
                         or expected is None
-                        or document_source_hash(document) != expected
+                        or source_hash != expected
+                        or (
+                            text_hashes is not None
+                            and text_hash != text_hashes.get(str(doc_id))
+                        )
                     ):
                         await bump("skipped", doc_id)
                         logger.info(

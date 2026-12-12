@@ -96,6 +96,7 @@ def upgrade() -> None:
         sa.Column("document_id", sa.Uuid(), nullable=False),
         sa.Column("form_version_id", sa.Uuid(), nullable=False),
         sa.Column("source_hash", sa.String(64), nullable=False),
+        sa.Column("text_sha256", sa.String(64), nullable=False),
         sa.Column("result", sa.String(16), nullable=True),
         sa.Column("terminal_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column(
@@ -115,7 +116,13 @@ def upgrade() -> None:
     op.create_index(
         "uq_matrix_extraction_active_pair",
         "matrix_extraction_pairs",
-        ["matrix_id", "document_id", "form_version_id", "source_hash"],
+        [
+            "matrix_id",
+            "document_id",
+            "form_version_id",
+            "source_hash",
+            "text_sha256",
+        ],
         unique=True,
         postgresql_where=sa.text("terminal_at IS NULL"),
     )
