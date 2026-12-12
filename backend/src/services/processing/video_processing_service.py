@@ -194,6 +194,38 @@ class VideoProcessingService:
 
         return metadata
 
+    @staticmethod
+    def _video_frame_rate(value: Any) -> float:
+        """Parse ffprobe's optional rational frame rate without trusting its size."""
+        if not isinstance(value, (int, float, str)) or isinstance(value, bool):
+            return 0.0
+        if isinstance(value, str) and len(value) > 64:
+            return 0.0
+        try:
+            if isinstance(value, str):
+                numerator, separator, denominator = value.partition("/")
+                rate = float(numerator)
+                if separator:
+                    rate /= float(denominator)
+            else:
+                rate = float(value)
+        except (ValueError, OverflowError, ZeroDivisionError):
+            return 0.0
+        return rate if math.isfinite(rate) and rate >= 0 else 0.0
+
+    @staticmethod
+    def _video_bit_rate(value: Any) -> int:
+        """Normalize ffprobe's optional bitrate before quality comparisons."""
+        if isinstance(value, bool):
+            return 0
+        if isinstance(value, str) and len(value) > 64:
+            return 0
+        try:
+            bit_rate = int(value)
+        except (TypeError, ValueError, OverflowError):
+            return 0
+        return max(bit_rate, 0)
+
     def _process_video_streams(self, video_streams: List[Dict]) -> List[Dict]:
         """Process video stream information"""
         processed_streams = []
@@ -205,8 +237,8 @@ class VideoProcessingService:
                 "codec_long_name": stream.get("codec_long_name"),
                 "width": stream.get("width", 0),
                 "height": stream.get("height", 0),
-                "bit_rate": stream.get("bit_rate", 0),
-                "frame_rate": stream.get("r_frame_rate", 0),
+                "bit_rate": self._video_bit_rate(stream.get("bit_rate")),
+                "frame_rate": self._video_frame_rate(stream.get("r_frame_rate")),
                 "frames": stream.get("nb_frames", 0),
                 "duration": stream.get("duration", 0),
                 "pixel_format": stream.get("pix_fmt", "unknown"),

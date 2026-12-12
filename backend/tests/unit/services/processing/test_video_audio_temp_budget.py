@@ -140,6 +140,64 @@ def test_malformed_optional_chapter_does_not_invalidate_verified_duration(
     assert metadata["duration"] == 3.5
 
 
+@pytest.mark.parametrize(
+    ("frame_rate", "bit_rate", "expected_rate", "expected_bit_rate"),
+    [
+        ("25/1", "100000", 25.0, 100000),
+        ("30000/1001", "8000000", 30000 / 1001, 8000000),
+        ("0/0", "N/A", 0.0, 0),
+        ("N/A", "-10", 0.0, 0),
+        ("1e999", "1e999", 0.0, 0),
+        ("9" * 200, "9" * 200, 0.0, 0),
+    ],
+)
+def test_video_stream_numeric_fields_reach_content_and_audio_analysis(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    frame_rate: str,
+    bit_rate: str,
+    expected_rate: float,
+    expected_bit_rate: int,
+) -> None:
+    video = tmp_path / "upload.mp4"
+    video.write_bytes(b"video")
+    probe = {
+        "format": {"duration": "3.5"},
+        "streams": [
+            {
+                "codec_type": "video",
+                "width": 1920,
+                "height": 1080,
+                "r_frame_rate": frame_rate,
+                "bit_rate": bit_rate,
+            },
+            {"codec_type": "audio", "sample_rate": "44100"},
+        ],
+    }
+    monkeypatch.setattr(
+        mod.subprocess,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            returncode=0, stdout=json.dumps(probe), stderr=""
+        ),
+    )
+    service = mod.VideoProcessingService()
+    audio = Mock(return_value={"transcribed": True})
+    monkeypatch.setattr(service, "_extract_and_analyze_audio", audio)
+    monkeypatch.setattr(service, "_extract_keyframes", lambda _path: {"keyframes": []})
+
+    result = service.process_video(str(video))
+
+    assert result["metadata"]["duration_verified"] is True
+    assert result["metadata"]["video_streams"][0]["frame_rate"] == pytest.approx(
+        expected_rate
+    )
+    assert result["metadata"]["video_streams"][0]["bit_rate"] == expected_bit_rate
+    assert result["content_analysis"]["video_type"] == "1080p_standard"
+    assert isinstance(result["quality_score"], (int, float))
+    audio.assert_called_once()
+
+
 def test_ffprobe_failure_does_not_trust_size_based_duration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
