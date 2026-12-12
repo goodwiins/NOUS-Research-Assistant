@@ -29,6 +29,7 @@ from uuid import uuid4
 
 import pytest
 from botocore.exceptions import ClientError
+from sqlalchemy.dialects import postgresql
 
 from src.models.document import Document, DocumentType, ProcessingStatus
 from src.services import bedrock_sync as bs
@@ -771,13 +772,14 @@ async def test_soft_delete_queues_vector_removal_in_its_transaction(
         do_kb_sync_status=COMPLETED,
         document_metadata={"other": 1},
     )
+    org_locked = MagicMock()
     selected = MagicMock()
     selected.scalars.return_value.all.return_value = [doc]
     no_jobs = MagicMock()
     no_jobs.scalars.return_value.all.return_value = []
     svc = object.__new__(FileService)  # skip heavy __init__
     svc.db = AsyncMock()
-    svc.db.execute = AsyncMock(side_effect=[selected, no_jobs, None, None])
+    svc.db.execute = AsyncMock(side_effect=[org_locked, selected, no_jobs, None, None])
     svc._revoke_tasks = MagicMock()  # type: ignore[method-assign]
     data_source = "DSID" if sync_on else ""
 
@@ -788,6 +790,15 @@ async def test_soft_delete_queues_vector_removal_in_its_transaction(
         deleted = await svc.soft_delete_documents(doc.organization_id, [doc.id])
 
     assert deleted == [doc] and doc.is_deleted is True
+    first_sql = str(
+        svc.db.execute.await_args_list[0].args[0].compile(dialect=postgresql.dialect())
+    )
+    assert "FROM organizations" in first_sql
+    assert "FOR NO KEY UPDATE OF organizations" in first_sql
+    second_sql = str(
+        svc.db.execute.await_args_list[1].args[0].compile(dialect=postgresql.dialect())
+    )
+    assert "FROM documents" in second_sql and "FOR UPDATE" in second_sql
     svc.db.commit.assert_awaited_once()
     assert doc.document_metadata["other"] == 1
     if sync_on:
