@@ -24,6 +24,7 @@ from src.core.dependencies import (
     get_current_user,
     has_storage_quota,
 )
+from src.core.processing_error_policy import public_processing_event_data
 from src.models.document import Document, DocumentType, ProcessingStatus
 from src.models.organization import Organization
 from src.models.processing import JobStatus, ProcessingJob
@@ -694,7 +695,7 @@ async def get_file_metadata(
         # registry, not the document's JSON metadata — returning it makes
         # jsonable_encoder raise and the endpoint 500 on every call. The JSON
         # column is `document_metadata`, exposed via get_metadata().
-        "metadata": document.get_metadata(),
+        "metadata": public_processing_event_data(document.get_metadata()),
         "file_info": {
             "id": str(document.id),
             "title": document.title,
