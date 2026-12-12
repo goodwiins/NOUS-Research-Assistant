@@ -3,7 +3,7 @@
 import asyncio
 from threading import BoundedSemaphore, Event
 from types import SimpleNamespace
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -404,14 +404,14 @@ async def test_abandoned_db_worker_keeps_source_load_capacity(
     entered = Event()
     unblock = Event()
 
-    def blocked_load(*_args, **_kwargs):
+    def blocked_load(*_args: object, **_kwargs: object) -> None:
         entered.set()
         assert unblock.wait(2), "test worker was not released"
         raise SourceTooLargeError("source too large")
 
     real_offload = evidence.to_thread_finish_on_cancel
 
-    async def fast_cancel(fn, *args, **kwargs):
+    async def fast_cancel(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         return await real_offload(fn, *args, max_wait=0.02, **kwargs)
 
     monkeypatch.setattr(evidence, "_source_load_slots", slots)
@@ -419,7 +419,7 @@ async def test_abandoned_db_worker_keeps_source_load_capacity(
     monkeypatch.setattr(evidence.source_loader, "load", blocked_load)
     source_id = uuid4()
 
-    async def route():
+    async def route() -> object:
         if endpoint == "meter":
             return await evidence.get_evidence_meter(
                 claim="A grounded classification claim",
