@@ -131,6 +131,8 @@ from src.middleware.disconnect_signal import AgentDisconnectSignalMiddleware
 from src.middleware.evidence_body_limit import EvidenceClassifyBodyLimitMiddleware
 from src.middleware.multi_tenancy import MultiTenancyMiddleware
 from src.middleware.path_body_limit import (
+    DASHBOARD_WIDGETS_PATH,
+    MAX_DASHBOARD_WIDGET_BODY_BYTES,
     PROCESSING_BODY_LIMITS,
     RECOMMENDATION_BODY_LIMITS,
     PathBodyLimitMiddleware,
@@ -547,6 +549,13 @@ app.add_middleware(
     PathBodyLimitMiddleware,
     limits=PROCESSING_BODY_LIMITS,
     detail="Processing request body too large",
+)
+# Keep the widget body budget independent of processing's smaller path caps.
+# Tenant and rate-limit middleware are registered outside both body readers.
+app.add_middleware(
+    PathBodyLimitMiddleware,
+    limits={DASHBOARD_WIDGETS_PATH: MAX_DASHBOARD_WIDGET_BODY_BYTES},
+    detail="Widget request body too large",
 )
 
 # Recommendation criteria are tiny once bounded, but FastAPI otherwise parses

@@ -36760,10 +36760,12 @@
           "content": {
             "application/json": {
               "schema": {
+                "description": "At most 12 widgets and 24 metric names per request. The JSON body is limited to 32 KiB. Each title is at most 256 characters, each optional ID at most 128 characters, and position/size maps have at most eight integer-valued entries with keys up to 32 characters.",
                 "items": {
                   "additionalProperties": true,
                   "type": "object"
                 },
+                "maxItems": 12,
                 "title": "Widget Configs",
                 "type": "array"
               }
@@ -36782,6 +36784,9 @@
           },
           "403": {
             "description": "Analytics role required for top query widgets"
+          },
+          "413": {
+            "description": "Widget request body too large"
           },
           "422": {
             "content": {

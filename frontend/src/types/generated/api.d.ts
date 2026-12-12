@@ -27404,6 +27404,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Widget request body too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
