@@ -1270,25 +1270,27 @@ class ArXivIngestionService:
         """
         import random
 
+        # Keep the established dataset size, while limiting paid question
+        # generation to the first ten sampled papers. Remaining papers use the
+        # existing template fallback and still appear in the dataset.
+        sample_papers = random.sample(papers, min(50, len(papers)))
         evaluation_data = {
             "dataset_info": {
                 "name": "ArXiv RAG Evaluation Dataset",
                 "created_at": datetime.now().isoformat(),
-                "num_papers": len(papers),
+                "num_papers": len(sample_papers),
                 "questions_per_paper": num_questions,
             },
             "test_cases": [],
         }
 
-        # Bound provider calls even when this service is used outside the route.
-        sample_papers = random.sample(papers, min(10, len(papers)))
-
-        for paper in sample_papers:
+        for index, paper in enumerate(sample_papers):
             # Generate questions based on paper content
             questions = await self._generate_questions_for_paper(
                 paper,
                 num_questions,
                 deadline=deadline,
+                allow_paid_model=index < 10,
             )
 
             test_case = {
@@ -1322,6 +1324,7 @@ class ArXivIngestionService:
         paper: Dict[str, Any],
         num_questions: int,
         deadline: Optional[float] = None,
+        allow_paid_model: bool = True,
     ) -> List[Dict[str, Any]]:
         """
         Generate questions for a specific paper using Azure OpenAI
@@ -1329,7 +1332,7 @@ class ArXivIngestionService:
         questions = []
 
         # Try to use LLM first
-        if azure_openai_service.is_chat_available():
+        if allow_paid_model and azure_openai_service.is_chat_available():
             try:
                 system_prompt = """
                 You are an expert research evaluator. Generate evaluation questions for a research paper based on its title and abstract.

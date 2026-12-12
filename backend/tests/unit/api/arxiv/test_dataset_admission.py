@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -15,6 +16,7 @@ from pydantic import ValidationError
 from redis.exceptions import RedisError
 
 from src.api.arxiv import core
+from src.services.arxiv import arxiv_service as arxiv_service_module
 from src.services.arxiv import dataset_admission
 from src.services.arxiv.arxiv_service import ArXivIngestionService
 from src.shared.schemas import UserResponse
@@ -50,10 +52,13 @@ class _FakeRedis:
 
 def test_dataset_request_caps_papers_and_total_question_work() -> None:
     with pytest.raises(ValidationError):
-        _request(num_papers=11)
+        _request(num_papers=201)
     with pytest.raises(ValidationError):
         _request(num_papers=10, questions_per_paper=11)
-    assert _request().num_papers == 10
+    with pytest.raises(ValidationError):
+        _request(num_papers=200, questions_per_paper=5)
+    assert _request().num_papers == 50
+    assert _request(num_papers=200, questions_per_paper=1).num_papers == 200
 
 
 @pytest.mark.asyncio
@@ -78,7 +83,7 @@ async def test_one_active_dataset_per_org_across_requests(
             )
             return 200
         except HTTPException as exc:
-            return exc.status_code
+            return int(exc.status_code)
 
     statuses = await asyncio.gather(
         submit(first_user, first_tasks), submit(second_user, second_tasks)
@@ -102,7 +107,7 @@ async def test_expired_worker_cannot_release_replacement_lease(
     redis = _FakeRedis()
     monkeypatch.setattr(dataset_admission.redis, "from_url", lambda *_a, **_kw: redis)
     organization = uuid4()
-    first = await dataset_admission.acquire_dataset_lease(organization)
+    first = await dataset_admission.acquire_dataset_lease(organization, uuid4().hex)
     assert first is not None
     key = dataset_admission._key(organization)
     redis.values[key] = "replacement-token"
@@ -165,7 +170,7 @@ async def test_expired_background_deadline_releases_lease(
     redis = _FakeRedis()
     monkeypatch.setattr(dataset_admission.redis, "from_url", lambda *_a, **_kw: redis)
     organization = uuid4()
-    token = await dataset_admission.acquire_dataset_lease(organization)
+    token = await dataset_admission.acquire_dataset_lease(organization, uuid4().hex)
     assert token is not None
 
     await core._create_arxiv_dataset(
@@ -184,12 +189,34 @@ async def test_expired_background_deadline_releases_lease(
 
 
 @pytest.mark.asyncio
-async def test_service_never_calls_provider_for_more_than_ten_papers(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize("paper_count", [20, 50, 200])
+async def test_service_preserves_cases_and_caps_paid_model_calls(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, paper_count: int
 ) -> None:
     service = ArXivIngestionService({"arxiv_download_dir": str(tmp_path)})
-    generate = AsyncMock(return_value=[])
-    monkeypatch.setattr(service, "_generate_questions_for_paper", generate)
+    completion = AsyncMock(
+        return_value={
+            "content": json.dumps(
+                {
+                    "questions": [
+                        {
+                            "question": "What is the main contribution?",
+                            "difficulty": "easy",
+                            "expected_answer_type": "contribution",
+                        }
+                    ]
+                }
+            )
+        }
+    )
+    monkeypatch.setattr(
+        arxiv_service_module.azure_openai_service,
+        "is_chat_available",
+        lambda: True,
+    )
+    monkeypatch.setattr(
+        arxiv_service_module.azure_openai_service, "chat_completion", completion
+    )
     papers = [
         {
             "id": f"2401.{index:05d}",
@@ -197,11 +224,107 @@ async def test_service_never_calls_provider_for_more_than_ten_papers(
             "abstract": "abstract",
             "categories": ["cs.AI"],
             "authors": ["author"],
+            "primary_category": "cs.AI",
         }
-        for index in range(11)
+        for index in range(paper_count)
     ]
 
     result = await service.create_evaluation_dataset(papers, num_questions=1)
 
-    assert len(result["test_cases"]) == 10
-    assert generate.await_count == 10
+    expected_cases = min(paper_count, 50)
+    assert result["dataset_info"]["num_papers"] == expected_cases
+    assert len(result["test_cases"]) == expected_cases
+    assert completion.await_count == 10
+    assert all(
+        case["questions"][0]["source"] == "llm_generated"
+        for case in result["test_cases"][:10]
+    )
+    assert all(
+        case["questions"][0]["source"] == "template_fallback"
+        for case in result["test_cases"][10:]
+    )
+
+
+@pytest.mark.asyncio
+async def test_committed_then_cancelled_lease_is_compensated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _CommitThenCancel(_FakeRedis):
+        async def set(self, key: str, value: str, *, ex: int, nx: bool) -> bool:
+            await super().set(key, value, ex=ex, nx=nx)
+            raise asyncio.CancelledError
+
+    redis = _CommitThenCancel()
+    monkeypatch.setattr(dataset_admission.redis, "from_url", lambda *_a, **_kw: redis)
+    budget = AsyncMock(return_value=True)
+    monkeypatch.setattr(core, "admit_expensive_work", budget)
+    user = SimpleNamespace(id=uuid4(), organization_id=uuid4())
+    tasks = BackgroundTasks()
+
+    with pytest.raises(asyncio.CancelledError):
+        await core.create_evaluation_dataset(
+            _request(), tasks, cast(UserResponse, user)
+        )
+
+    assert redis.values == {}
+    assert tasks.tasks == []
+    budget.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_lease_close_failure_after_set_is_compensated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _CloseFailsOnce(_FakeRedis):
+        failed = False
+
+        async def aclose(self) -> None:
+            if not self.failed:
+                self.failed = True
+                raise RedisError("close failed")
+
+    redis = _CloseFailsOnce()
+    monkeypatch.setattr(dataset_admission.redis, "from_url", lambda *_a, **_kw: redis)
+    user = SimpleNamespace(id=uuid4(), organization_id=uuid4())
+    tasks = BackgroundTasks()
+
+    with pytest.raises(HTTPException) as exc_info:
+        await core.create_evaluation_dataset(
+            _request(), tasks, cast(UserResponse, user)
+        )
+
+    assert exc_info.value.status_code == 503
+    assert redis.values == {}
+    assert tasks.tasks == []
+
+
+@pytest.mark.asyncio
+async def test_cancelled_release_finishes_compare_and_delete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _SlowRelease(_FakeRedis):
+        def __init__(self) -> None:
+            super().__init__()
+            self.entered = asyncio.Event()
+            self.proceed = asyncio.Event()
+
+        async def eval(self, script: str, keys: int, key: str, token: str) -> int:
+            self.entered.set()
+            await self.proceed.wait()
+            return await super().eval(script, keys, key, token)
+
+    redis = _SlowRelease()
+    monkeypatch.setattr(dataset_admission.redis, "from_url", lambda *_a, **_kw: redis)
+    organization = uuid4()
+    token = await dataset_admission.acquire_dataset_lease(organization, uuid4().hex)
+    assert token is not None
+
+    release = asyncio.create_task(
+        dataset_admission.finish_dataset_lease_release(organization, token)
+    )
+    await redis.entered.wait()
+    release.cancel()
+    redis.proceed.set()
+    with pytest.raises(asyncio.CancelledError):
+        await release
+    assert redis.values == {}
