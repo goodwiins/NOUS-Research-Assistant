@@ -5126,15 +5126,18 @@ async def stream_confirm_event_generator(
                 extra={"thread_id": request_body.thread_id},
             )
         else:
-            wire_error = (
-                error_frame_payload(
-                    ActiveUserRunLimit.client_message,
-                    AgentErrorCategory.RATE_LIMITED,
+            if isinstance(e, ActiveUserRunLimit):
+                frame = await emitter.emit(
+                    AgentStreamEvent.ERROR,
+                    error_frame_payload(
+                        ActiveUserRunLimit.client_message,
+                        AgentErrorCategory.RATE_LIMITED,
+                    ),
                 )
-                if isinstance(e, ActiveUserRunLimit)
-                else error_frame_payload(e)
-            )
-            frame = await emitter.emit(AgentStreamEvent.ERROR, wire_error)
+            else:
+                frame = await emitter.emit(
+                    AgentStreamEvent.ERROR, error_frame_payload(e)
+                )
             await finish_ephemeral_confirm_before_terminal()
             if not client_disconnected:
                 yield frame

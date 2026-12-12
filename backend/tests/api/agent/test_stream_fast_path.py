@@ -13,6 +13,19 @@ from src.services.agent.runtime_snapshot import empty_runtime_snapshot
 pytestmark = pytest.mark.integration
 
 
+@pytest.fixture(autouse=True)
+def _isolate_ephemeral_admission(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fast-path tests exercise streaming, not the shared run-slot database."""
+    from src.api.agent import streaming as streaming_mod
+
+    monkeypatch.setattr(
+        streaming_mod,
+        "start_ephemeral_stream_run",
+        AsyncMock(side_effect=lambda *_args, **_kwargs: str(uuid4())),
+    )
+    monkeypatch.setattr(streaming_mod, "finish_ephemeral_stream_run", AsyncMock())
+
+
 def _fake_session() -> SimpleNamespace:
     return SimpleNamespace(
         close=AsyncMock(),
