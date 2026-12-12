@@ -532,7 +532,10 @@ async def get_quality_metrics_for_recommendations(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.post("/generate")
+@router.post(
+    "/generate",
+    responses={413: {"description": "Recommendation request body too large"}},
+)
 async def generate_custom_recommendations(
     request_data: GenerateRecommendationsRequest,
     background_tasks: BackgroundTasks,

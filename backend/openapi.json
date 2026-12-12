@@ -37560,6 +37560,9 @@
             },
             "description": "Successful Response"
           },
+          "413": {
+            "description": "Recommendation request body too large"
+          },
           "422": {
             "content": {
               "application/json": {
