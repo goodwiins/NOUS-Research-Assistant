@@ -287,7 +287,7 @@ async def delete_memory_by_query(
         # B8-S1: never report a failed search as "nothing matched" — the
         # caller turns that into {"status": "completed", "deleted": 0} for a
         # HITL-approved destructive action that never ran.
-        logger.warning("forget_memory: asearch failed: %s", exc)
+        logger.warning("forget_memory: asearch failed (%s)", type(exc).__name__)
         raise
 
     matches = [
@@ -350,13 +350,12 @@ async def delete_memory_by_query(
             await store.adelete(namespace, m["key"])
             deleted += 1
         except Exception as exc:  # noqa: BLE001
-            logger.warning("forget_memory: adelete failed for %s: %s", m["key"], exc)
+            logger.warning("forget_memory: adelete failed (%s)", type(exc).__name__)
 
     if unranked:
         logger.warning(
             "forget_memory: store has no semantic index; used text "
-            "fallback for query=%r (deleted=%d of %d candidates)",
-            query,
+            "fallback (deleted=%d of %d candidates)",
             deleted,
             len(matches),
         )
