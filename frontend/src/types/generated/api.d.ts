@@ -15184,6 +15184,26 @@ export interface components {
             /** Name */
             name: string;
         };
+        /**
+         * CreateMatrixResult
+         * @description Matrix creation and whether its automatic paid work was admitted.
+         */
+        CreateMatrixResult: {
+            /** Columns */
+            columns: components["schemas"]["ExtractionColumn"][];
+            /** Created At */
+            created_at: string | null;
+            /** Extraction Skipped Reason */
+            extraction_skipped_reason: ("paid_work_budget" | "already_pending" | "document_unavailable") | null;
+            /** Extraction Task Id */
+            extraction_task_id: string | null;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Project Id */
+            project_id: string;
+        };
         /** CreateMergeJobRequest */
         CreateMergeJobRequest: {
             /** Groups */
@@ -41886,7 +41906,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["CreateMatrixResult"];
                 };
             };
             /** @description Validation Error */

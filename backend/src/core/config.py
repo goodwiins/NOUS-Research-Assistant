@@ -393,6 +393,10 @@ class Settings(BaseSettings):
     EXTRACTION_MATRIX_MAX_ACTIVE_PER_PROJECT: int = Field(default=10, ge=1)
     EXTRACTION_MATRIX_MAX_CREATIONS_PER_DAY: int = Field(default=10, ge=1)
     EXTRACTION_MATRIX_MAX_AUTO_DOCUMENTS: int = Field(default=10, ge=1)
+    # Upper-bound token estimate for matrix extraction admitted in a rolling
+    # hour. Active reservations continue to count if a queue stalls past 1h.
+    EXTRACTION_MATRIX_USER_TOKENS_PER_HOUR: int = Field(default=2_000_000, ge=1)
+    EXTRACTION_MATRIX_ORG_TOKENS_PER_HOUR: int = Field(default=8_000_000, ge=1)
 
     # DigitalOcean Knowledge Base (GenAI Platform / GradientAI)
     # Public Preview — API may churn. One KB per organization.

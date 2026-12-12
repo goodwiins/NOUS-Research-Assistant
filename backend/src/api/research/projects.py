@@ -6,7 +6,6 @@ notes, and bibliography generation.
 User Story 4: Organize Documents into Research Projects
 """
 
-import asyncio
 import uuid
 from datetime import datetime
 from typing import List, Optional
@@ -30,6 +29,7 @@ from src.models import (
     User,
 )
 from src.models.processing import JobPriority, JobStatus, JobType, ProcessingJob
+from src.services.research import matrix_extraction_admission as admission
 from src.services.research.bibliography_service import BibliographyService
 from src.services.research.project_service import ProjectService
 from src.services.research_engine.project_access import (
@@ -51,7 +51,6 @@ from src.shared.research_schemas import (
     ProjectResponse,
     ProjectUpdate,
 )
-from src.tasks.research_tasks import run_extraction_matrix
 
 logger = get_logger()
 router = APIRouter(prefix="/api/v1/projects", tags=["projects"])
@@ -553,14 +552,27 @@ async def add_document_to_project(
                     )
                 except HTTPException:  # no form version: nothing to extract into
                     continue
-                # Blocking broker round-trip: worker thread (GOO-643 / API-5).
-                await asyncio.to_thread(
-                    run_extraction_matrix.apply_async,
-                    kwargs=kwargs,
-                    task_id=task_id,
-                    queue="low_priority",
-                )
-                extraction_task_ids.append(task_id)
+                try:
+                    reservation = await admission.reserve(
+                        db,
+                        matrix=m,
+                        organization_id=current_user.organization_id,
+                        user_id=current_user.id,
+                        task_kwargs=kwargs,
+                    )
+                except HTTPException as error:
+                    if error.status_code != status.HTTP_404_NOT_FOUND:
+                        raise
+                    response["extraction_skipped_reason"] = "document_unavailable"
+                    continue
+                if reservation.status == "budget_exceeded":
+                    response["extraction_skipped_reason"] = "paid_work_budget"
+                    break
+                if reservation.status == "already_pending":
+                    response["extraction_skipped_reason"] = "already_pending"
+                if reservation.task_id:
+                    await admission.dispatch(reservation.task_id)
+                    extraction_task_ids.append(reservation.task_id)
 
             if extraction_task_ids:
                 logger.info(

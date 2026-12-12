@@ -67,6 +67,20 @@ class CreateMatrixRequest(BaseModel):
     columns: List[ExtractionColumn] = Field(..., min_length=1, max_length=20)
 
 
+class CreateMatrixResult(BaseModel):
+    """Matrix creation and whether its automatic paid work was admitted."""
+
+    id: str
+    project_id: str
+    name: str
+    columns: List[ExtractionColumn]
+    created_at: Optional[str]
+    extraction_task_id: Optional[str]
+    extraction_skipped_reason: Optional[
+        Literal["paid_work_budget", "already_pending", "document_unavailable"]
+    ]
+
+
 class UpdateMatrixRequest(BaseModel):
     """Request to update an existing extraction matrix."""
 

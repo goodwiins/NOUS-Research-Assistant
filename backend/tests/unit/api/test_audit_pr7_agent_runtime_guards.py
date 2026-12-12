@@ -123,11 +123,15 @@ def test_integrity_uniques_migration_exists() -> None:
 def test_extraction_offloaded_to_background_task() -> None:
     src = _read("src/api/research/extraction_matrix.py")
     tasks = _read("src/tasks/research_tasks.py")
-    assert "run_extraction_matrix.apply_async(" in src
+    assert "admission.reserve(" in src
+    assert "admission.dispatch(" in src
     assert 'name="src.tasks.research_tasks.run_extraction_matrix"' in tasks
     # Runs the coroutine on the shared per-process worker loop.
     assert "run_async(" in tasks
-    assert "run_background_extraction" in tasks
+    assert "execute_reserved_extraction" in tasks
+    assert "run_background_extraction" in _read(
+        "src/services/research/matrix_extraction_admission.py"
+    )
     assert "Maximum 10 documents per extraction batch" in src
 
 

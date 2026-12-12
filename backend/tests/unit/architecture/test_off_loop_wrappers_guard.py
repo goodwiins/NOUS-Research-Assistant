@@ -95,7 +95,12 @@ SITES: List[Site] = [
         True,
     ),
     Site("api/documents/processing.py", "cancel_processing_job", "revoke"),
-    Site("api/research/projects.py", "add_document_to_project", "apply_async"),
+    # dispatch catches post-commit failures; the broker call lives here.
+    Site(
+        "services/research/matrix_extraction_admission.py",
+        "_dispatch_once",
+        "apply_async",
+    ),
     # Sync search / DB in async handlers (GOO-643)
     Site("api/search/search.py", "search_health_check", "search"),
     Site("api/search/search.py", "search_health_check", "lambda:execute"),

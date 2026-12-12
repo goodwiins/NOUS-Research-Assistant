@@ -7,6 +7,7 @@ writes it after migration ``a3c5e7f9b1d4``; it is the last read fallback.
 """
 
 import uuid
+from datetime import datetime
 
 from sqlalchemy import (
     CheckConstraint,
@@ -22,7 +23,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .base import GUID, Base, BaseModel
 
@@ -75,6 +76,108 @@ class ExtractionMatrix(BaseModel):
 
     def __repr__(self):
         return f"<ExtractionMatrix(id={self.id}, name={self.name})>"
+
+
+class MatrixExtractionRun(Base):
+    """Committed paid-work reservation and recoverable Celery dispatch intent.
+
+    A run is charged for the whole rolling budget window even after it ends.
+    ``payload`` contains only bounded identifiers, form columns and hashes;
+    it must never contain source text or a provider credential.
+    """
+
+    __tablename__ = "matrix_extraction_runs"
+
+    id = Column(GUID(), primary_key=True, default=uuid.uuid4)
+    task_id = Column(String(64), nullable=False)
+    matrix_id = Column(GUID(), nullable=False)
+    project_id = Column(GUID(), nullable=False)
+    organization_id = Column(GUID(), nullable=False)
+    user_id = Column(GUID(), nullable=False)
+    form_version_id = Column(GUID(), nullable=False)
+    payload = Column(JSONB, nullable=False)
+    cost_units = Column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="pending"
+    )
+    dispatch_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
+    run_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
+    dispatch_after: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    lease_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    dispatched_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    terminal_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+    __table_args__ = (
+        Index("uq_matrix_extraction_run_task", "task_id", unique=True),
+        Index("idx_matrix_extraction_run_org_window", "organization_id", "created_at"),
+        Index("idx_matrix_extraction_run_user_window", "user_id", "created_at"),
+        Index("idx_matrix_extraction_run_relay", "status", "dispatch_after"),
+        CheckConstraint("cost_units > 0", name="ck_matrix_extraction_run_cost"),
+        CheckConstraint("run_attempts >= 0", name="ck_matrix_extraction_run_attempts"),
+        CheckConstraint(
+            "status IN ('pending','dispatching','queued','running',"
+            "'completed','failed','cancelled')",
+            name="ck_matrix_extraction_run_status",
+        ),
+    )
+
+
+class MatrixExtractionPair(Base):
+    """One active reservation per pinned matrix/document input version."""
+
+    __tablename__ = "matrix_extraction_pairs"
+
+    id = Column(GUID(), primary_key=True, default=uuid.uuid4)
+    run_id = Column(
+        GUID(),
+        ForeignKey("matrix_extraction_runs.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    matrix_id = Column(GUID(), nullable=False)
+    document_id = Column(GUID(), nullable=False)
+    form_version_id = Column(GUID(), nullable=False)
+    source_hash = Column(String(64), nullable=False)
+    text_sha256 = Column(String(64), nullable=False)
+    result: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    terminal_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at = _created_at()
+
+    __table_args__ = (
+        Index("idx_matrix_extraction_pair_run", "run_id"),
+        Index(
+            "uq_matrix_extraction_active_pair",
+            "matrix_id",
+            "document_id",
+            "form_version_id",
+            "source_hash",
+            "text_sha256",
+            unique=True,
+            postgresql_where=text("terminal_at IS NULL"),
+            sqlite_where=text("terminal_at IS NULL"),
+        ),
+        CheckConstraint(
+            "result IS NULL OR result IN ('completed','failed','skipped','cancelled')",
+            name="ck_matrix_extraction_pair_result",
+        ),
+    )
 
 
 class ExtractionCell(BaseModel):

@@ -217,6 +217,10 @@ celery_app.conf.update(
             "task": "src.tasks.reconcile_jobs.reconcile_lost_processing_jobs",
             "schedule": 600.0,  # every 10 min
         },
+        "reconcile-matrix-extractions": {
+            "task": "src.tasks.research_tasks.reconcile_matrix_extractions",
+            "schedule": 60.0,
+        },
     },
     task_default_retry_delay=60,
     task_max_retries=3,

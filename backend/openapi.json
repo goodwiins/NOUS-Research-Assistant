@@ -9299,6 +9299,79 @@
         "title": "CreateMatrixRequest",
         "type": "object"
       },
+      "CreateMatrixResult": {
+        "description": "Matrix creation and whether its automatic paid work was admitted.",
+        "properties": {
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/ExtractionColumn"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "extraction_skipped_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "paid_work_budget",
+                  "already_pending",
+                  "document_unavailable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extraction Skipped Reason"
+          },
+          "extraction_task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extraction Task Id"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "name",
+          "columns",
+          "created_at",
+          "extraction_task_id",
+          "extraction_skipped_reason"
+        ],
+        "title": "CreateMatrixResult",
+        "type": "object"
+      },
       "CreateMergeJobRequest": {
         "properties": {
           "groups": {
@@ -61592,7 +61665,9 @@
           "201": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/CreateMatrixResult"
+                }
               }
             },
             "description": "Successful Response"

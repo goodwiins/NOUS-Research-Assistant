@@ -3,7 +3,10 @@
  * Mirrors backend schemas from backend/src/shared/scispace_schemas.py
  */
 
-import type { ApiExtractionFormVersionSummary } from '@/types/api/research-extraction-contract';
+import type {
+  ApiCreateMatrixResult,
+  ApiExtractionFormVersionSummary,
+} from '@/types/api/research-extraction-contract';
 
 // ============================================================================
 // Feature 1: Extraction Matrix
@@ -84,26 +87,21 @@ export interface UpdateMatrixResponse {
   updated_at: string | null;
 }
 
-export interface CreateMatrixResponse {
-  id: string;
-  project_id: string;
-  name: string;
-  columns: ExtractionColumn[];
-  created_at: string;
-  extraction_task_id: string | null;
-}
+export type CreateMatrixResponse = ApiCreateMatrixResult;
 
 export interface TriggerExtractionResponse {
-  /** Celery task id; poll it via getExtractionTaskStatus. */
+  /** Newly admitted task, or the existing task when every document is pending. */
   task_id: string;
   matrix_id: string;
+  /** Documents admitted by this request; excludes already-pending pairs. */
   document_ids: string[];
+  already_pending_document_ids?: string[];
   status: string;
   message: string;
 }
 
 export interface ExtractionTaskStatus {
-  status: 'running' | 'completed' | 'failed';
+  status: 'pending' | 'running' | 'completed' | 'failed';
   matrix_id: string;
   total: number;
   completed: number;
