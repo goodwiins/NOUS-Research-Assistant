@@ -6,7 +6,7 @@ import hashlib
 import hmac
 import json
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 import redis.asyncio as redis
@@ -18,7 +18,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.config import settings
 from src.core.redis_url_policy import verified_rediss_url
 from src.models.document import Document, ProcessingStatus
+from src.models.organization import Organization
 from src.models.processing import JobStatus, JobType, ProcessingJob
+from src.models.user import User
 
 MAX_BATCH_DOCUMENTS = 25
 MAX_USER_DOCUMENTS_PER_MINUTE = 50
@@ -63,6 +65,18 @@ def _derive_capability(
     return base64.urlsafe_b64encode(digest.digest()).rstrip(b"=").decode()
 
 
+def _work_quota_keys(user_id: UUID, organization_id: UUID) -> list[str]:
+    """Use GOO-986's quota keys across routes and rolling backend versions.
+
+    User IDs are globally unique and each user has one current organization.
+    A move between organizations keeps the stricter prior minute's usage; it
+    cannot grant a second window. The caller authorizes the live organization
+    before this reservation, so the key never grants document access.
+    """
+    prefix = f"trigger_batch:{user_id}"
+    return [f"{prefix}:documents", f"{prefix}:runs"]
+
+
 def _decode_capability(value: str) -> BatchCapability:
     try:
         payload = json.loads(value)
@@ -73,6 +87,38 @@ def _decode_capability(value: str) -> BatchCapability:
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise BatchAdmissionError(503, "Batch capability unavailable") from exc
+
+
+async def lock_live_processing_actor(
+    db: AsyncSession, *, user_id: UUID, organization_id: UUID
+) -> User:
+    """Reload actor and tenant under shared locks through the next job commit.
+
+    Call before any Document/ProcessingJob update lock to keep the lock order
+    consistent with Trigger starts and account revocation.
+    """
+    actor = cast(
+        User | None,
+        (
+            await db.execute(
+                select(User)
+                .join(Organization, User.organization_id == Organization.id)
+                .where(
+                    User.id == user_id,
+                    User.organization_id == organization_id,
+                    User.is_active.is_(True),
+                    User.is_deleted.is_(False),
+                    Organization.is_active.is_(True),
+                    Organization.is_deleted.is_(False),
+                )
+                .with_for_update(read=True, of=(User, Organization))
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none(),
+    )
+    if actor is None:
+        raise BatchAdmissionError(404, "Processing actor unavailable")
+    return actor
 
 
 async def authorize_batch_documents(
@@ -224,6 +270,25 @@ class BatchTriggerAdmission:
     return {'new', ''}
     """
 
+    _RESERVE_DIRECT = """
+    local docs = tonumber(redis.call('GET', KEYS[1]) or '0')
+    local runs = tonumber(redis.call('GET', KEYS[2]) or '0')
+    if docs + tonumber(ARGV[1]) > tonumber(ARGV[2]) or runs >= tonumber(ARGV[3]) then
+        return 'limited'
+    end
+    if docs == 0 then
+        redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[4])
+    else
+        redis.call('INCRBY', KEYS[1], ARGV[1])
+    end
+    if runs == 0 then
+        redis.call('SET', KEYS[2], 1, 'EX', ARGV[4])
+    else
+        redis.call('INCR', KEYS[2])
+    end
+    return 'new'
+    """
+
     _COMPLETE = """
     local existing = redis.call('GET', KEYS[1])
     if not existing then return 'missing' end
@@ -323,6 +388,7 @@ class BatchTriggerAdmission:
     ) -> tuple[str, str, str | None]:
         """Reserve work only for new, processable batches; reuse known keys."""
         prefix = f"trigger_batch:{user_id}"
+        quota_keys = _work_quota_keys(user_id, organization_id)
         token = _derive_capability(
             user_id, organization_id, idempotency_key, fingerprint
         )
@@ -337,9 +403,8 @@ class BatchTriggerAdmission:
         state, run_id = await self._eval(
             self._RESERVE,
             [
-                f"{prefix}:documents",
-                f"{prefix}:runs",
-                f"{prefix}:request:{idempotency_key}",
+                *quota_keys,
+                f"trigger_batch:{user_id}:request:{idempotency_key}",
                 _capability_key(token),
                 f"{prefix}:request:{idempotency_key}:replays",
             ],
@@ -358,6 +423,28 @@ class BatchTriggerAdmission:
             ],
         )
         return str(state), str(run_id), token if state in ("new", "resume") else None
+
+    async def reserve_direct(
+        self, *, user_id: UUID, organization_id: UUID, document_count: int
+    ) -> bool:
+        """Reserve direct processing work atomically before any job is created.
+
+        A failed job may still consume its short-lived reservation. Refunding
+        after a partial batch would let concurrent requests exceed the bound.
+        """
+        if not 1 <= document_count <= MAX_USER_DOCUMENTS_PER_MINUTE:
+            raise ValueError("Direct processing work exceeds the minute budget")
+        state = await self._eval(
+            self._RESERVE_DIRECT,
+            _work_quota_keys(user_id, organization_id),
+            [
+                document_count,
+                MAX_USER_DOCUMENTS_PER_MINUTE,
+                MAX_USER_RUNS_PER_MINUTE,
+                60,
+            ],
+        )
+        return str(state) == "new"
 
     async def complete(
         self,
