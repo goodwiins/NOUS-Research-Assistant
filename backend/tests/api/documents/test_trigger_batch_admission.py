@@ -42,7 +42,9 @@ def scenario(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
     )
     result = MagicMock()
     result.all.return_value = [document]
-    db = SimpleNamespace(execute=AsyncMock(return_value=result))
+    db = SimpleNamespace(
+        execute=AsyncMock(return_value=result), scalar=AsyncMock(return_value=None)
+    )
     reserve = AsyncMock(return_value=("new", "", "c" * 43))
     complete = AsyncMock(return_value=None)
     claim = AsyncMock()
@@ -90,8 +92,8 @@ def test_foreign_or_deleted_document_rejected_before_quota(
     scenario.reserve.assert_not_awaited()
 
 
-def test_admin_cleanup_rejects_age_below_capability_lifetime() -> None:
-    """A fresh failed job must survive until its two-hour cap expires."""
+def test_admin_cleanup_accepts_zero_days_without_deleting_live_bindings() -> None:
+    """Keep the old cleanup inputs and protect a live capability's job."""
     db = SimpleNamespace(
         execute=AsyncMock(),
         delete=AsyncMock(),
@@ -111,16 +113,18 @@ def test_admin_cleanup_rejects_age_below_capability_lifetime() -> None:
     with TestClient(app) as client:
         for days in (0, -1):
             response = client.delete(f"/processing/jobs/cleanup?days={days}")
-            assert response.status_code == 422
-        db.execute.assert_not_awaited()
+            assert response.status_code == 200
+            assert response.json()["cleaned_count"] == 0
+        assert db.execute.await_count == 2
+        statement = str(
+            db.execute.await_args.args[0].compile(
+                compile_kwargs={"literal_binds": True}
+            )
+        )
+        assert "trigger_batch_capability_hash" in statement
+        assert "created_at" in statement
         db.delete.assert_not_awaited()
-        db.commit.assert_not_awaited()
-
-        response = client.delete("/processing/jobs/cleanup?days=1")
-        assert response.status_code == 200
-        assert response.json()["cleaned_count"] == 0
-        db.execute.assert_awaited_once()
-        db.commit.assert_awaited_once()
+        assert db.commit.await_count == 2
 
 
 def test_coworker_document_rejected_before_quota(scenario: SimpleNamespace) -> None:
@@ -141,6 +145,31 @@ def test_nonprocessable_document_rejected_before_quota(
         "/processing/trigger-batch-admission", json=scenario.body
     )
     assert response.status_code == 409
+    assert scenario.reserve.await_args.kwargs["processable"] is False
+
+
+def test_document_with_active_ingestion_job_is_not_charged_or_enqueued(
+    scenario: SimpleNamespace,
+) -> None:
+    scenario.db.scalar.return_value = uuid4()
+    scenario.reserve.return_value = ("unprocessable", "", None)
+    response = scenario.client.post(
+        "/processing/trigger-batch-admission", json=scenario.body
+    )
+    assert response.status_code == 409
+    assert scenario.reserve.await_args.kwargs["processable"] is False
+
+
+def test_existing_key_returns_recorded_run_even_with_active_job(
+    scenario: SimpleNamespace,
+) -> None:
+    scenario.db.scalar.return_value = uuid4()
+    scenario.reserve.return_value = ("existing", "run_original", None)
+    response = scenario.client.post(
+        "/processing/trigger-batch-admission", json=scenario.body
+    )
+    assert response.status_code == 200
+    assert response.json()["run_id"] == "run_original"
     assert scenario.reserve.await_args.kwargs["processable"] is False
 
 
@@ -254,10 +283,10 @@ def test_worker_start_rechecks_active_user_and_binds_job(
     scenario.bind.assert_awaited_once_with("c" * 43, document_id, job_id)
 
 
-def test_worker_partial_start_cannot_create_second_job(
+def test_worker_partial_start_retries_service_after_bind_failure(
     scenario: SimpleNamespace,
 ) -> None:
-    """A failed Redis bind retries the same durable job, not a new publish."""
+    """A failed Redis bind returns 503; retry calls the service and binds its result."""
     document_id = scenario.document.id
     capability = BatchCapability(
         user_id=scenario.user.id,
@@ -281,6 +310,9 @@ def test_worker_partial_start_cannot_create_second_job(
     assert scenario.client.post(path, headers=headers).status_code == 200
     assert scenario.processing_service.process_document.await_count == 2
     assert scenario.bind.await_count == 2
+    assert (
+        scenario.bind.await_args_list[0].args == scenario.bind.await_args_list[1].args
+    )
 
 
 def test_worker_capability_routes_pass_mounted_tenancy_middleware(

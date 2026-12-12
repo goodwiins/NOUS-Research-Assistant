@@ -19,7 +19,7 @@ from fastapi import (
     status,
 )
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
@@ -48,7 +48,6 @@ from src.services.processing.processing_service import (
 )
 
 router = APIRouter(prefix="/processing", tags=["processing"])
-MIN_JOB_CLEANUP_DAYS = CAPABILITY_TTL_SECONDS // (24 * 60 * 60) + 1
 
 
 # Request/Response Models
@@ -721,20 +720,16 @@ async def get_queue_status(
 
 @router.delete("/jobs/cleanup")
 async def cleanup_old_jobs(
-    days: int = Query(30, ge=MIN_JOB_CLEANUP_DAYS),
+    days: int = Query(30),
     current_user: User = Depends(require_admin),
     organization: Organization = Depends(get_current_organization),
     db: AsyncSession = Depends(get_db),
 ):
-    """Clean up terminal jobs older than the capability lifetime (admin only).
-
-    The minimum age exceeds Trigger batch capabilities' lifetime,
-    preserving their committed document-to-job binding for claimed retries.
-    """
+    """Clean up terminal jobs while preserving live Trigger bindings."""
     try:
-        from datetime import timedelta
-
-        cutoff_date = datetime.utcnow() - timedelta(days=days)
+        now = datetime.utcnow()
+        cutoff_date = now - timedelta(days=days)
+        capability_cutoff = now - timedelta(seconds=CAPABILITY_TTL_SECONDS)
 
         old_jobs_result = await db.execute(
             select(ProcessingJob).where(
@@ -742,6 +737,14 @@ async def cleanup_old_jobs(
                 ProcessingJob.organization_id == organization.id,
                 ProcessingJob.status.in_(
                     [JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED]
+                ),
+                # A job cannot precede its batch admission. Once the job is
+                # two hours old, that admission's capability has expired.
+                or_(
+                    ProcessingJob.parameters["trigger_batch_capability_hash"]
+                    .as_string()
+                    .is_(None),
+                    ProcessingJob.created_at < capability_cutoff,
                 ),
             )
         )

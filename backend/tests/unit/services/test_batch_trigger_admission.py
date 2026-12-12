@@ -92,7 +92,6 @@ async def _expire_reserved_window(
     for redis_key in (
         f"{prefix}:documents",
         f"{prefix}:runs",
-        f"{prefix}:request:{key}:charged-window",
     ):
         assert await client.pexpire(redis_key, 100)
     await asyncio.sleep(0.15)
@@ -106,7 +105,7 @@ async def _close_admission(admission: BatchTriggerAdmission) -> None:
 
 
 @pytest.mark.asyncio
-async def test_pending_replay_in_same_window_does_not_debit_full_quota(
+async def test_pending_replay_in_same_window_respects_full_quota(
     redis_url: str,
 ) -> None:
     admission = BatchTriggerAdmission(redis_url)
@@ -125,10 +124,36 @@ async def test_pending_replay_in_same_window_does_not_debit_full_quota(
         )[0] == "new"
         assert await _reserve_batch(
             admission, user_id, organization_id, key, document_ids
-        ) == ("resume", "", token)
+        ) == ("limited", "", None)
         client = admission._redis
         assert client is not None
         assert await client.get(f"trigger_batch:{user_id}:documents") == "50"
+        assert await client.get(f"trigger_batch:{user_id}:runs") == "2"
+        assert (
+            await client.get(f"trigger_batch:{user_id}:request:{key}:replays") is None
+        )
+    finally:
+        await _close_admission(admission)
+
+
+@pytest.mark.asyncio
+async def test_pending_replay_in_same_window_debits_another_possible_run(
+    redis_url: str,
+) -> None:
+    """Trigger may clear a failed run's key, so a resend costs one run slot."""
+    admission = BatchTriggerAdmission(redis_url)
+    user_id, organization_id, key, document_id = (uuid4() for _ in range(4))
+    try:
+        state, _, token = await _reserve_batch(
+            admission, user_id, organization_id, key, [document_id]
+        )
+        assert state == "new" and token is not None
+        assert await _reserve_batch(
+            admission, user_id, organization_id, key, [document_id]
+        ) == ("resume", "", token)
+        client = admission._redis
+        assert client is not None
+        assert await client.get(f"trigger_batch:{user_id}:documents") == "2"
         assert await client.get(f"trigger_batch:{user_id}:runs") == "2"
     finally:
         await _close_admission(admission)
@@ -169,8 +194,8 @@ async def test_late_pending_replay_charges_new_window_before_resume(
 async def test_late_pending_replay_denied_at_new_window_limit(
     redis_url: str, limit_kind: str
 ) -> None:
-    # Mutation proof: disable the replay marker check at
-    # backend/src/services/processing/batch_trigger_admission.py:171; both
+    # Mutation proof: bypass charge_window on replay at
+    # backend/src/services/processing/batch_trigger_admission.py; both
     # limits then return resume. Run: PYTHONPATH=backend pytest -q
     # backend/tests/unit/services/test_batch_trigger_admission.py::test_late_pending_replay_denied_at_new_window_limit
     admission = BatchTriggerAdmission(redis_url)
@@ -215,46 +240,42 @@ async def test_late_pending_replay_denied_at_new_window_limit(
 
 
 @pytest.mark.asyncio
-async def test_pending_marker_expires_with_almost_finished_quota_window(
+async def test_pending_replay_never_restores_expired_capability(
     redis_url: str,
 ) -> None:
-    # Mutation proof: replace PTTL with a fresh 60-second TTL at
-    # backend/src/services/processing/batch_trigger_admission.py:148; run
-    # PYTHONPATH=backend pytest -q backend/tests/unit/services/test_batch_trigger_admission.py::test_pending_marker_expires_with_almost_finished_quota_window
     admission = BatchTriggerAdmission(redis_url)
-    user_id, organization_id, key = uuid4(), uuid4(), uuid4()
-    document_ids = [uuid4() for _ in range(25)]
+    user_id, organization_id, key, document_id = (uuid4() for _ in range(4))
     try:
-        assert (
-            await _reserve_batch(
-                admission, user_id, organization_id, uuid4(), [uuid4()]
-            )
-        )[0] == "new"
+        state, _, token = await _reserve_batch(
+            admission, user_id, organization_id, key, [document_id]
+        )
+        assert state == "new" and token is not None
         client = admission._redis
         assert client is not None
-        prefix = f"trigger_batch:{user_id}"
-        assert await client.pexpire(f"{prefix}:documents", 500)
-        assert await client.pexpire(f"{prefix}:runs", 500)
-        assert (
-            await _reserve_batch(admission, user_id, organization_id, key, document_ids)
-        )[0] == "new"
-        marker = f"{prefix}:request:{key}:charged-window"
-        assert 0 < await client.pttl(marker) <= 500
-        await asyncio.sleep(0.65)
-        assert await client.exists(marker) == 0
-        for _ in range(2):
-            assert (
-                await _reserve_batch(
-                    admission,
-                    user_id,
-                    organization_id,
-                    uuid4(),
-                    [uuid4() for _ in range(25)],
-                )
-            )[0] == "new"
+        request_key = f"trigger_batch:{user_id}:request:{key}"
+        stored = await client.get(request_key)
+        assert stored is not None
+        fields = stored.split("|")
+        assert len(fields) == 4
+        server_time = await client.time()
+        expired_ms = server_time[0] * 1000 + server_time[1] // 1000 - 1
+        assert await client.set(
+            request_key, "|".join([*fields[:3], str(expired_ms)]), keepttl=True
+        )
+        cap_key = (
+            "trigger_batch:capability:" + hashlib.sha256(token.encode()).hexdigest()
+        )
+        assert await client.delete(cap_key) == 1
+        before_documents = await client.get(f"trigger_batch:{user_id}:documents")
+        before_runs = await client.get(f"trigger_batch:{user_id}:runs")
         assert await _reserve_batch(
-            admission, user_id, organization_id, key, document_ids
-        ) == ("limited", "", None)
+            admission, user_id, organization_id, key, [document_id]
+        ) == ("pending", "", None)
+        assert await client.get(cap_key) is None
+        assert (
+            await client.get(f"trigger_batch:{user_id}:documents") == before_documents
+        )
+        assert await client.get(f"trigger_batch:{user_id}:runs") == before_runs
     finally:
         await _close_admission(admission)
 
@@ -266,7 +287,7 @@ async def test_same_key_returns_one_run_and_changed_payload_conflicts(
     admission = BatchTriggerAdmission(redis_url)
     user_id, key = uuid4(), uuid4()
     organization_id = uuid4()
-    document_ids = [uuid4() for _ in range(25)]
+    document_ids = [uuid4()]
 
     async def reserve(fingerprint: str = "a" * 64) -> tuple[str, str, str | None]:
         return await admission.reserve(
@@ -275,7 +296,7 @@ async def test_same_key_returns_one_run_and_changed_payload_conflicts(
             document_ids=document_ids,
             idempotency_key=key,
             fingerprint=fingerprint,
-            document_count=25,
+            document_count=len(document_ids),
             processable=True,
         )
 
@@ -295,11 +316,13 @@ async def test_same_key_returns_one_run_and_changed_payload_conflicts(
         await admission._redis.delete(capability_key)
         assert await reserve() == ("resume", "", token)
         assert await admission._redis.get(capability_key) is not None
-        # A lost Trigger response can be retried with exactly the same scoped
-        # bearer without storing that bearer in Redis or debiting quota again.
+        # A lost Trigger response reuses the same bearer while each possible
+        # paid Trigger resend consumes another run/document quota slot.
         assert await reserve() == ("resume", "", token)
         assert await reserve() == ("resume", "", token)
         assert await reserve() == ("pending", "", None)
+        assert await admission._redis.get(f"trigger_batch:{user_id}:documents") == "4"
+        assert await admission._redis.get(f"trigger_batch:{user_id}:runs") == "4"
         await admission.complete(
             user_id=user_id,
             idempotency_key=key,
@@ -349,6 +372,11 @@ async def test_pending_replay_fails_closed_after_secret_rotation(
 
 @pytest.mark.asyncio
 async def test_concurrent_requests_share_document_unit_quota(redis_url: str) -> None:
+    # Mutation proof: remove only the document-limit comparison in
+    # batch_trigger_admission.py:163 while retaining the run limit. Run
+    # PYTHONPATH=backend python -m pytest -q backend/tests/unit/services/test_batch_trigger_admission.py::test_concurrent_requests_share_document_unit_quota
+    # It fails with 5 rather than 2 new reservations; restore source byte for
+    # byte, rerun, and observe 1 passed (isolated Redis, 2026-12-12).
     admission = BatchTriggerAdmission(redis_url)
     user_id = uuid4()
     organization_id = uuid4()

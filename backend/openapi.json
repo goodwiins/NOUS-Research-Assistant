@@ -49189,7 +49189,7 @@
     },
     "/api/v1/processing/jobs/cleanup": {
       "delete": {
-        "description": "Clean up terminal jobs older than the capability lifetime (admin only).\n\nThe minimum age exceeds Trigger batch capabilities' lifetime,\npreserving their committed document-to-job binding for claimed retries.",
+        "description": "Clean up terminal jobs while preserving live Trigger bindings.",
         "operationId": "cleanup_old_jobs_api_v1_processing_jobs_cleanup_delete",
         "parameters": [
           {
@@ -49198,7 +49198,6 @@
             "required": false,
             "schema": {
               "default": 30,
-              "minimum": 1,
               "title": "Days",
               "type": "integer"
             }

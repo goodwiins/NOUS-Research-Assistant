@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.config import settings
 from src.core.redis_url_policy import verified_rediss_url
 from src.models.document import Document, ProcessingStatus
+from src.models.processing import JobStatus, JobType, ProcessingJob
 
 MAX_BATCH_DOCUMENTS = 25
 MAX_USER_DOCUMENTS_PER_MINUTE = 50
@@ -108,11 +109,35 @@ async def authorize_batch_documents(
         document.uploaded_by_user_id != user_id for document in documents
     ):
         raise BatchAdmissionError(404, "Document not found")
-    return all(
+    processable = all(
         document.processing_status
         in (ProcessingStatus.PENDING, ProcessingStatus.FAILED)
         for document in documents
     )
+    if not processable:
+        return False
+    # A committed ingestion job can still be QUEUED while its document is
+    # PENDING. Do not charge and enqueue a new Trigger run for known busy work.
+    # process_document keeps its row-locked check for starts racing this read.
+    active_job_id = await db.scalar(
+        select(ProcessingJob.id)
+        .where(
+            ProcessingJob.document_id.in_(document_ids),
+            ProcessingJob.organization_id == organization_id,
+            ProcessingJob.job_type == JobType.DOCUMENT_INGESTION,
+            ProcessingJob.is_deleted.is_(False),
+            ProcessingJob.status.in_(
+                (
+                    JobStatus.PENDING,
+                    JobStatus.QUEUED,
+                    JobStatus.RUNNING,
+                    JobStatus.RETRYING,
+                )
+            ),
+        )
+        .limit(1)
+    )
+    return active_job_id is None
 
 
 def batch_fingerprint(document_ids: list[UUID], priority: str) -> str:
@@ -127,6 +152,11 @@ class BatchTriggerAdmission:
     """Atomic Redis quota and idempotency record shared by backend replicas."""
 
     _RESERVE = """
+    local function now_ms()
+        local now = redis.call('TIME')
+        return tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
+    end
+
     local function charge_window()
         local docs = tonumber(redis.call('GET', KEYS[1]) or '0')
         local runs = tonumber(redis.call('GET', KEYS[2]) or '0')
@@ -143,11 +173,6 @@ class BatchTriggerAdmission:
         else
             redis.call('INCR', KEYS[2])
         end
-        -- A request is charged only for this shared quota window. Joining a
-        -- nearly expired window must not grant a new 60-second replay bypass.
-        local ttl = math.min(redis.call('PTTL', KEYS[1]), redis.call('PTTL', KEYS[2]))
-        if ttl <= 0 then return 'unavailable' end
-        redis.call('SET', KEYS[6], '1', 'PX', ttl)
         return 'charged'
     end
 
@@ -163,17 +188,23 @@ class BatchTriggerAdmission:
         if run_id == '' then
             -- Old random-token reservations and secret rotations cannot be
             -- replayed safely: the original Trigger payload used another cap.
-            if not second or string.sub(existing, second + 1) ~= ARGV[11] then
+            local third = second and string.find(existing, '|', second + 1, true)
+            if not third or string.sub(existing, second + 1, third - 1) ~= ARGV[11] then
                 return {'pending', ''}
             end
+            -- The reservation retains the original absolute Redis deadline.
+            -- A missing capability may be repaired only before that deadline.
+            local expires_ms = tonumber(string.sub(existing, third + 1))
+            local remaining_ms = expires_ms and expires_ms - now_ms() or 0
+            if remaining_ms <= 0 then return {'pending', ''} end
             local attempts = tonumber(redis.call('GET', KEYS[5]) or '0')
             if attempts >= tonumber(ARGV[10]) then return {'pending', ''} end
-            if redis.call('EXISTS', KEYS[6]) == 0 then
-                local charge = charge_window()
-                if charge ~= 'charged' then return {charge, ''} end
-            end
+            -- Trigger may clear a failed run's idempotency key. Every resend
+            -- can therefore start another paid run, even in the same minute.
+            local charge = charge_window()
+            if charge ~= 'charged' then return {charge, ''} end
             if redis.call('EXISTS', KEYS[4]) == 0 then
-                redis.call('SET', KEYS[4], ARGV[8], 'EX', ARGV[9])
+                redis.call('SET', KEYS[4], ARGV[8], 'PX', remaining_ms)
             end
             if attempts == 0 then
                 redis.call('SET', KEYS[5], 1, 'EX', ARGV[6])
@@ -187,7 +218,8 @@ class BatchTriggerAdmission:
     if ARGV[7] ~= '1' then return {'unprocessable', ''} end
     local charge = charge_window()
     if charge ~= 'charged' then return {charge, ''} end
-    redis.call('SET', KEYS[3], ARGV[1] .. '||' .. ARGV[11], 'EX', ARGV[6])
+    local expires_ms = now_ms() + tonumber(ARGV[9]) * 1000
+    redis.call('SET', KEYS[3], ARGV[1] .. '||' .. ARGV[11] .. '|' .. expires_ms, 'EX', ARGV[6])
     redis.call('SET', KEYS[4], ARGV[8], 'EX', ARGV[9])
     return {'new', ''}
     """
@@ -310,7 +342,6 @@ class BatchTriggerAdmission:
                 f"{prefix}:request:{idempotency_key}",
                 _capability_key(token),
                 f"{prefix}:request:{idempotency_key}:replays",
-                f"{prefix}:request:{idempotency_key}:charged-window",
             ],
             [
                 fingerprint,

@@ -78,7 +78,12 @@ _SKIP_PATH_REGEXES = (
     re.compile(r"^/api/v1/cli-auth/"),
 )
 
-_UUID_PATH = r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}"
+_UUID_CANONICAL_PATH = r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}"
+# Match exactly the UUID spellings accepted by the worker routes' parser.
+_UUID_PATH = (
+    rf"(?:{_UUID_CANONICAL_PATH}|[0-9a-fA-F]{{32}}|"
+    rf"[{{]{_UUID_CANONICAL_PATH}[}}]|urn:uuid:{_UUID_CANONICAL_PATH})"
+)
 
 # Routes exempt from middleware tenant resolution because they perform their
 # own authentication: either deliberately anonymous public metadata, or

@@ -242,7 +242,13 @@ TRIGGER_BATCH_START_BUCKET = BucketConfig(
 TRIGGER_BATCH_START_IP_BUCKET = BucketConfig(
     name="trigger_batch_start_ip", requests=20000, window=300
 )
-_UUID_PATH = r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}"
+_UUID_CANONICAL_PATH = r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}"
+# FastAPI's UUID path parser also accepts compact, braced, and urn:uuid forms.
+# Every accepted form must use the same capability and IP budgets.
+_UUID_PATH = (
+    rf"(?:{_UUID_CANONICAL_PATH}|[0-9a-fA-F]{{32}}|"
+    rf"[{{]{_UUID_CANONICAL_PATH}[}}]|urn:uuid:{_UUID_CANONICAL_PATH})"
+)
 _TRIGGER_BATCH_POLL_PATH = re.compile(
     rf"^/api/v1/processing/trigger-batch/jobs/({_UUID_PATH})$"
 )

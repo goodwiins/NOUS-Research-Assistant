@@ -4,7 +4,7 @@ import hashlib
 import time
 from collections import defaultdict
 from unittest.mock import AsyncMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -134,6 +134,11 @@ def test_mounted_trigger_start_budget_uses_verified_cap_and_shared_ip(
 ) -> None:
     document_id = uuid4()
     path = f"/api/v1/processing/trigger-batch/documents/{document_id}/process"
+    alternate_paths = (
+        f"/api/v1/processing/trigger-batch/documents/{document_id.hex}/process",
+        f"/api/v1/processing/trigger-batch/documents/{{{document_id}}}/process",
+        f"/api/v1/processing/trigger-batch/documents/urn:uuid:{document_id}/process",
+    )
     valid, invalid = "c" * 43, "d" * 43
     lookup = AsyncMock()
 
@@ -150,8 +155,8 @@ def test_mounted_trigger_start_budget_uses_verified_cap_and_shared_ip(
     limiter = CountingLimiter()
     app = FastAPI()
 
-    @app.post(path)
-    async def start() -> dict[str, bool]:
+    @app.post("/api/v1/processing/trigger-batch/documents/{document_id}/process")
+    async def start(document_id: UUID) -> dict[str, bool]:
         return {"ok": True}
 
     app.add_middleware(ApiRateLimitMiddleware, limiter=limiter)
@@ -168,11 +173,23 @@ def test_mounted_trigger_start_budget_uses_verified_cap_and_shared_ip(
             == 200
         )
         assert limiter.calls[-2:] == [(ip_key, 20000, 300), (cap_key, 100, 300)]
+        for alternate_path in alternate_paths:
+            assert (
+                client.post(
+                    alternate_path,
+                    headers={"X-Trigger-Batch-Capability": valid},
+                ).status_code
+                == 200
+            )
+            assert limiter.calls[-2:] == [(ip_key, 20000, 300), (cap_key, 100, 300)]
         limiter.counts[cap_key] = 100
-        assert (
-            client.post(path, headers={"X-Trigger-Batch-Capability": valid}).status_code
-            == 429
-        )
+        for limited_path in (path, *alternate_paths):
+            assert (
+                client.post(
+                    limited_path, headers={"X-Trigger-Batch-Capability": valid}
+                ).status_code
+                == 429
+            )
         limiter.counts[default_key] = 600
         assert (
             client.post(
