@@ -40,6 +40,26 @@ Guard line(s) -> named selector (all 18 guard removals observed failing):
 157 read-only completion -> test_noop_publication_preserves_caller_response_fields[False]
 215 read-only completion -> test_noop_publication_preserves_caller_response_fields[True]
 
+GOO-1060 retry guard mutation receipt (2026-12-12): With
+ORCHESTRATION_TEST_DATABASE_URL and INGESTION_TEST_DATABASE_URL set to the
+disposable PostgreSQL 16 database, each guard removal below failed its exact
+focused command (one failed test); byte-identical restoration passed the same
+command (one passed test). The restored processing.py SHA-256 was
+9efee671d06bc0f44ae926564347c4d04af1dd7f31518444754599764ecc3448.
+
+backend/src/api/documents/processing.py:761 active-sibling preflight:
+  PYTHONPATH=backend pytest -q backend/tests/integration/test_processing_publication_postgres.py::test_retry_skips_failed_ingestion_with_active_sibling_before_quota
+backend/src/api/documents/processing.py:762 earlier-failed-sibling deduplication:
+  PYTHONPATH=backend pytest -q backend/tests/integration/test_processing_publication_postgres.py::test_retry_two_failed_ingestion_jobs_for_one_document_reserves_one
+backend/src/api/documents/processing.py:733 requested-ID scope for explicit retry:
+  PYTHONPATH=backend pytest -q backend/tests/integration/test_processing_publication_postgres.py::test_retry_explicit_later_failed_job_is_not_hidden_by_unrequested_older
+backend/src/api/documents/processing.py:760 processable-document preflight:
+  PYTHONPATH=backend pytest -q backend/tests/integration/test_processing_publication_postgres.py::test_retry_old_failure_skips_completed_document_before_quota
+backend/src/api/documents/processing.py:822 locked document-state recheck:
+  PYTHONPATH=backend pytest -q backend/tests/integration/test_processing_publication_postgres.py::test_retry_rechecks_document_completion_after_reservation
+backend/src/api/documents/processing.py:870 locked active-sibling recheck:
+  PYTHONPATH=backend pytest -q backend/tests/integration/test_processing_publication_postgres.py::test_retry_rechecks_new_ingestion_sibling_after_reservation
+
 Completion of a real broker/worker process lifecycle belongs to GOO-360;
 this file proves PostgreSQL publication/claim transitions, not deployed health.
 """
