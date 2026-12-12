@@ -1,3 +1,4 @@
+import { QueryClientProvider, type QueryClient } from '@tanstack/react-query';
 import {
   act,
   fireEvent,
@@ -6,6 +7,7 @@ import {
   waitFor,
   within,
 } from '@testing-library/react';
+import type { ReactElement, ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   PendingReviewResponse,
@@ -16,10 +18,13 @@ import {
   getPendingReview,
   getRun,
   listSteps,
+  pauseRun,
   resumeRun,
   submitReview,
 } from '@/services/researchEngineService';
+import { researchEngineKeys } from '@/hooks/useResearchEngine';
 import { useResearchEngineStore } from '@/store/research-engine-store';
+import { createTestQueryClient } from '@/test/test-utils';
 import { APIErrorClass } from '@/types/api';
 import { RunView } from '../RunView';
 import { resetAccountSession } from '@/lib/account-session';
@@ -56,6 +61,20 @@ vi.mock('@/services/researchEngineService', async (importOriginal) => {
 
 const RUN_ID = '11111111-1111-4111-8111-111111111111';
 const OTHER_RUN_ID = '22222222-2222-4222-8222-222222222222';
+
+let queryClient: QueryClient;
+
+function renderView(ui: ReactElement): ReturnType<typeof render> {
+  return render(ui, {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    ),
+  });
+}
+
+function cachedRun(): RunResponse | undefined {
+  return queryClient.getQueryData<RunResponse>(researchEngineKeys.run(RUN_ID));
+}
 
 type NonFinalReviewKind = 'screening' | 'extraction';
 type ProjectionMismatch = 'missing' | 'run' | 'index' | 'stage' | 'hash';
@@ -234,6 +253,7 @@ function projectedReviewStep(
 describe('RunView durable run state', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    queryClient = createTestQueryClient();
     useResearchEngineStore.setState(
       useResearchEngineStore.getInitialState(),
       true
@@ -260,7 +280,7 @@ describe('RunView durable run state', () => {
       ok: true,
       body: { getReader: () => ({ read, releaseLock: vi.fn() }) },
     } as never);
-    render(<RunView runId={RUN_ID} />);
+    renderView(<RunView runId={RUN_ID} />);
     await waitFor(() => expect(read).toHaveBeenCalledOnce());
     const signal = vi.mocked(fetch).mock.calls[0][1]?.signal;
     await act(async () => {
@@ -272,7 +292,7 @@ describe('RunView durable run state', () => {
     });
     expect(signal?.aborted).toBe(true);
     expect(getRun).toHaveBeenCalledOnce();
-    expect(useResearchEngineStore.getState().activeRun?.status).toBe('running');
+    expect(cachedRun()?.status).toBe('running');
   });
 
   it('hydrates the run and persisted steps before opening the event stream', async () => {
@@ -289,7 +309,7 @@ describe('RunView durable run state', () => {
       })
     );
 
-    render(<RunView runId={RUN_ID} />);
+    renderView(<RunView runId={RUN_ID} />);
     await waitFor(() => {
       expect(getRun).toHaveBeenCalledWith(RUN_ID);
       expect(listSteps).toHaveBeenCalledWith(RUN_ID);
@@ -316,7 +336,7 @@ describe('RunView durable run state', () => {
     );
     vi.mocked(listSteps).mockResolvedValue([]);
 
-    render(<RunView runId={RUN_ID} />);
+    renderView(<RunView runId={RUN_ID} />);
 
     expect(
       await screen.findByText('The run could not be loaded. Try again.')
@@ -343,7 +363,7 @@ describe('RunView durable run state', () => {
       })
     );
 
-    render(<RunView runId={RUN_ID} />);
+    renderView(<RunView runId={RUN_ID} />);
 
     expect(
       await screen.findByRole('button', { name: /search/i })
@@ -366,7 +386,7 @@ describe('RunView durable run state', () => {
         new Response(null, { status: 409, statusText: 'Conflict' })
       );
 
-      render(<RunView runId={RUN_ID} />);
+      renderView(<RunView runId={RUN_ID} />);
 
       expect(
         await screen.findByText(
@@ -386,7 +406,7 @@ describe('RunView durable run state', () => {
   it('clears the previous run while a new run is being hydrated', async () => {
     vi.mocked(getRun).mockResolvedValue(run({ status: 'completed' }));
     vi.mocked(listSteps).mockResolvedValue([persistedStep()]);
-    const view = render(<RunView runId={RUN_ID} />);
+    const view = renderView(<RunView runId={RUN_ID} />);
     expect(
       await screen.findByRole('button', { name: /search/i })
     ).toBeInTheDocument();
@@ -458,7 +478,7 @@ describe('RunView durable run state', () => {
     ]);
     vi.mocked(getPendingReview).mockResolvedValue(review);
 
-    render(<RunView runId={RUN_ID} />);
+    renderView(<RunView runId={RUN_ID} />);
 
     expect(
       await screen.findByRole('heading', { name: /screening review/i })
@@ -561,7 +581,7 @@ describe('RunView durable run state', () => {
       replay: false,
     });
 
-    render(<RunView runId={RUN_ID} />);
+    renderView(<RunView runId={RUN_ID} />);
 
     expect(
       await screen.findByText('The persisted effect was positive.')
@@ -636,7 +656,7 @@ describe('RunView durable run state', () => {
       },
     });
 
-    render(<RunView runId={RUN_ID} />);
+    renderView(<RunView runId={RUN_ID} />);
 
     expect(
       await screen.findByText('# Full persisted brief')
@@ -675,7 +695,7 @@ describe('RunView durable run state', () => {
         projectedReview(reviewKind, outputHash)
       );
 
-      render(<RunView runId={RUN_ID} />);
+      renderView(<RunView runId={RUN_ID} />);
 
       const group = await screen.findByRole('group', {
         name: screening ? /source-a/i : /extraction from source-a/i,
@@ -738,7 +758,7 @@ describe('RunView durable run state', () => {
       })
     );
 
-    render(<RunView runId={RUN_ID} />);
+    renderView(<RunView runId={RUN_ID} />);
 
     const group = await screen.findByRole('group', {
       name: /persisted source title/i,
@@ -814,7 +834,7 @@ describe('RunView durable run state', () => {
       })
     );
 
-    render(<RunView runId={RUN_ID} />);
+    renderView(<RunView runId={RUN_ID} />);
 
     const group = await screen.findByRole('group', {
       name: /persisted source title/i,
@@ -883,7 +903,7 @@ describe('RunView durable run state', () => {
       replay: false,
     });
 
-    render(<RunView runId={RUN_ID} />);
+    renderView(<RunView runId={RUN_ID} />);
 
     const group = await screen.findByRole('group', {
       name: /persisted source title/i,
@@ -932,7 +952,7 @@ describe('RunView durable run state', () => {
       )
     );
 
-    render(<RunView runId={RUN_ID} />);
+    renderView(<RunView runId={RUN_ID} />);
 
     const resume = await screen.findByRole('button', { name: /^resume$/i });
     expect(
@@ -948,12 +968,10 @@ describe('RunView durable run state', () => {
         expect.any(Object)
       )
     );
-    await waitFor(() =>
-      expect(useResearchEngineStore.getState().activeRun?.status).toBe(
-        'completed'
-      )
-    );
-    expect(useResearchEngineStore.getState().finalStatus).toBe('verified');
+    await waitFor(() => expect(cachedRun()?.status).toBe('completed'));
+    expect(
+      queryClient.getQueryData(researchEngineKeys.finalStatus(RUN_ID))
+    ).toBe('verified');
   });
 
   it('opens the stream after an approved-review resume stays durably paused until claimed', async () => {
@@ -1006,7 +1024,7 @@ describe('RunView durable run state', () => {
       );
     });
 
-    render(<RunView runId={RUN_ID} />);
+    renderView(<RunView runId={RUN_ID} />);
 
     fireEvent.click(
       await screen.findByRole('button', { name: /resume approved run/i })
@@ -1026,11 +1044,7 @@ describe('RunView durable run state', () => {
         )
       );
     });
-    await waitFor(() =>
-      expect(useResearchEngineStore.getState().activeRun?.status).toBe(
-        'running'
-      )
-    );
+    await waitFor(() => expect(cachedRun()?.status).toBe('running'));
 
     // Clearing the one-use resume authorization on run_started must not tear
     // down the stream that claimed it; durable running state now owns it.
@@ -1057,6 +1071,323 @@ describe('RunView durable run state', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the newest durable run when an older refresh resolves late', async () => {
+    let resolveOlder!: (value: RunResponse) => void;
+    let resolveNewer!: (value: RunResponse) => void;
+    vi.mocked(getRun)
+      .mockResolvedValueOnce(run())
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveOlder = resolve;
+        })
+      )
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveNewer = resolve;
+        })
+      );
+    vi.mocked(listSteps).mockResolvedValue([persistedStep()]);
+    const encoder = new TextEncoder();
+    let streamController!: ReadableStreamDefaultController<Uint8Array>;
+    vi.mocked(fetch).mockResolvedValue(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            streamController = controller;
+          },
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        }
+      )
+    );
+
+    renderView(<RunView runId={RUN_ID} />);
+    await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+
+    await act(async () => {
+      streamController.enqueue(
+        encoder.encode(
+          `event: step_complete\ndata: ${JSON.stringify({
+            run_id: RUN_ID,
+            step_index: 0,
+          })}\n\n`
+        )
+      );
+    });
+    await waitFor(() => expect(getRun).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      streamController.enqueue(
+        encoder.encode(
+          `event: run_failed\ndata: ${JSON.stringify({ run_id: RUN_ID })}\n\n`
+        )
+      );
+    });
+    await waitFor(() => expect(getRun).toHaveBeenCalledTimes(3));
+
+    await act(async () => {
+      resolveNewer(run({ status: 'failed' }));
+    });
+    await act(async () => {
+      resolveOlder(run({ status: 'running' }));
+    });
+
+    expect(await screen.findByText('Failed')).toBeInTheDocument();
+    expect(cachedRun()?.status).toBe('failed');
+  });
+
+  it('ignores a pending review from a superseded refresh', async () => {
+    vi.mocked(getRun).mockResolvedValue(
+      run({
+        status: 'paused',
+        pause_reason: 'review_required',
+        review_kind: 'screening',
+        step_index: 1,
+        output_hash: 'a'.repeat(64),
+      })
+    );
+    vi.mocked(listSteps).mockResolvedValue([
+      persistedStep({
+        output: {
+          source_records: [
+            {
+              source_id: 'source-a',
+              title: 'Persisted source title',
+              evidence_level: 'abstract',
+            },
+          ],
+        },
+      }),
+    ]);
+    let resolveStale!: (value: PendingReviewResponse) => void;
+    let resolveCurrent!: (value: PendingReviewResponse) => void;
+    vi.mocked(getPendingReview)
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveStale = resolve;
+        })
+      )
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveCurrent = resolve;
+        })
+      );
+
+    const first = renderView(<RunView runId={RUN_ID} />);
+    await waitFor(() => expect(getPendingReview).toHaveBeenCalledOnce());
+    first.unmount();
+    renderView(<RunView runId={RUN_ID} />);
+    await waitFor(() => expect(getPendingReview).toHaveBeenCalledTimes(2));
+
+    const stale = pendingScreeningReview();
+    stale.stage_output = {
+      screening: [
+        {
+          source_id: 'source-a',
+          part_id: 'p0001',
+          included: false,
+          reason: 'Superseded review reason',
+        },
+      ],
+    };
+    await act(async () => {
+      resolveStale(stale);
+    });
+    expect(
+      queryClient.getQueryData(researchEngineKeys.pendingReview(RUN_ID))
+    ).toBeNull();
+    expect(
+      screen.queryByText(/superseded review reason/i)
+    ).not.toBeInTheDocument();
+
+    await act(async () => {
+      resolveCurrent(pendingScreeningReview());
+    });
+    expect(await screen.findByText(/relevant population/i)).toBeInTheDocument();
+    expect(
+      screen.queryByText(/superseded review reason/i)
+    ).not.toBeInTheDocument();
+  });
+
+  it('hides the previous account run as soon as the account resets', async () => {
+    vi.mocked(getRun).mockResolvedValue(run({ status: 'completed' }));
+    vi.mocked(listSteps).mockResolvedValue([persistedStep()]);
+    renderView(<RunView runId={RUN_ID} />);
+    expect(
+      await screen.findByRole('button', { name: /search/i })
+    ).toBeInTheDocument();
+    expect(screen.getByText('Completed')).toBeInTheDocument();
+
+    act(() => {
+      queryClient.clear();
+      resetAccountSession();
+    });
+
+    expect(screen.queryByRole('button', { name: /search/i })).toBeNull();
+    expect(screen.queryByText('Completed')).toBeNull();
+    expect(
+      screen.getByRole('status', { name: 'Loading run' })
+    ).toBeInTheDocument();
+    await act(async () => {});
+    // The view never reads the run again under the new session.
+    expect(getRun).toHaveBeenCalledOnce();
+  });
+
+  it('starts no refresh when a pause lands after the view moved to another run', async () => {
+    const reads: Record<string, Array<(value: RunResponse) => void>> = {};
+    vi.mocked(getRun).mockImplementation(
+      (id) =>
+        new Promise((resolve) => {
+          (reads[id] ??= []).push(resolve);
+        })
+    );
+    vi.mocked(listSteps).mockResolvedValue([persistedStep()]);
+    vi.mocked(fetch).mockImplementation(
+      async () =>
+        new Response(new ReadableStream({ start: () => {} }), {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        })
+    );
+    const streamsFor = (id: string): number =>
+      vi
+        .mocked(fetch)
+        .mock.calls.filter(
+          ([url]) => url === `/api/v1/research-engine/runs/${id}/stream`
+        ).length;
+    let finishPause!: (value: RunResponse) => void;
+    vi.mocked(pauseRun).mockReturnValue(
+      new Promise((resolve) => {
+        finishPause = resolve;
+      })
+    );
+
+    const view = renderView(<RunView runId={RUN_ID} />);
+    await waitFor(() => expect(reads[RUN_ID]).toHaveLength(1));
+    await act(async () => {
+      reads[RUN_ID][0](run());
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Pause' }));
+    expect(pauseRun).toHaveBeenCalledWith(RUN_ID);
+    await waitFor(() => expect(streamsFor(RUN_ID)).toBe(1));
+
+    view.rerender(<RunView runId={OTHER_RUN_ID} />);
+    await waitFor(() => expect(reads[OTHER_RUN_ID]).toHaveLength(1));
+    await act(async () => {
+      finishPause(run({ status: 'running' }));
+    });
+
+    // The late pause response starts no read for the run the view left.
+    expect(reads[RUN_ID]).toHaveLength(1);
+    expect(cachedRun()).toBeUndefined();
+    expect(screen.queryByText('Pause failed', { exact: false })).toBeNull();
+  });
+
+  it('shows no cached run and opens no stream before this mount reads the run', async () => {
+    let resolveRun!: (value: RunResponse) => void;
+    vi.mocked(getRun).mockReturnValue(
+      new Promise((resolve) => {
+        resolveRun = resolve;
+      })
+    );
+    vi.mocked(listSteps).mockResolvedValue([persistedStep()]);
+    // A writer outside this mount left the run in the cache.
+    queryClient.setQueryData(researchEngineKeys.run(RUN_ID), run());
+    queryClient.setQueryData(researchEngineKeys.steps(RUN_ID), []);
+
+    renderView(<RunView runId={RUN_ID} />);
+    expect(
+      screen.getByRole('status', { name: 'Loading run' })
+    ).toBeInTheDocument();
+    await act(async () => {});
+    expect(screen.queryByText('Running')).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveRun(run());
+    });
+    expect(await screen.findByText('Running')).toBeInTheDocument();
+    await waitFor(() => expect(fetch).toHaveBeenCalled());
+  });
+
+  it('starts a revisited run in the loading state after its earlier load failed', async () => {
+    vi.mocked(getRun).mockRejectedValueOnce(new Error('unavailable'));
+    vi.mocked(listSteps).mockResolvedValue([]);
+    const view = renderView(<RunView runId={RUN_ID} />);
+    expect(
+      await screen.findByText('The run could not be loaded. Try again.')
+    ).toBeInTheDocument();
+
+    vi.mocked(getRun).mockReturnValue(new Promise(() => {}));
+    view.rerender(<RunView runId={OTHER_RUN_ID} />);
+    view.rerender(<RunView runId={RUN_ID} />);
+
+    expect(
+      screen.queryByText('The run could not be loaded. Try again.')
+    ).toBeNull();
+    expect(
+      screen.getByRole('status', { name: 'Loading run' })
+    ).toBeInTheDocument();
+  });
+
+  it('keeps reconnecting when the steps read fails during a refresh', async () => {
+    const reviewPause = run({
+      status: 'paused',
+      pause_reason: 'review_required',
+      review_kind: 'screening',
+      step_index: 1,
+      output_hash: 'a'.repeat(64),
+    });
+    const steps = [
+      persistedStep({
+        output: {
+          source_records: [
+            {
+              source_id: 'source-a',
+              title: 'Persisted source title',
+              evidence_level: 'abstract',
+            },
+          ],
+        },
+      }),
+    ];
+    vi.mocked(getRun)
+      .mockResolvedValueOnce(run())
+      .mockResolvedValue(reviewPause);
+    vi.mocked(listSteps)
+      .mockResolvedValueOnce(steps)
+      .mockRejectedValueOnce(new Error('transient steps failure'))
+      .mockResolvedValue(steps);
+    vi.mocked(getPendingReview).mockResolvedValue(pendingScreeningReview());
+    vi.mocked(fetch).mockImplementation(
+      async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.close();
+            },
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          }
+        )
+    );
+
+    renderView(<RunView runId={RUN_ID} />);
+
+    expect(
+      await screen.findByRole(
+        'heading',
+        { name: /screening review/i },
+        { timeout: 5_000 }
+      )
+    ).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(listSteps).toHaveBeenCalledTimes(3);
+  });
+
   it('keeps ordinary resume separate from exact-hash unverified continuation', async () => {
     vi.mocked(getRun).mockResolvedValue(
       run({
@@ -1068,7 +1399,7 @@ describe('RunView durable run state', () => {
     );
     vi.mocked(listSteps).mockResolvedValue([persistedStep()]);
 
-    render(<RunView runId={RUN_ID} />);
+    renderView(<RunView runId={RUN_ID} />);
 
     const continueButton = await screen.findByRole('button', {
       name: /continue with an unverified draft/i,
