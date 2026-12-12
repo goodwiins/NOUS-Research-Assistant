@@ -676,10 +676,14 @@ async def retry_failed_jobs(
                 detail="Either job_ids or organization_wide must be specified",
             )
 
+        # A skipped job rolls back this session and expires ORM attributes,
+        # including primary keys on the request's actor and organization.
+        actor_id = cast(UUID, current_user.id)
+        organization_id = cast(UUID, organization.id)
         actor = await lock_live_processing_actor(
             db,
-            user_id=cast(UUID, current_user.id),
-            organization_id=cast(UUID, organization.id),
+            user_id=actor_id,
+            organization_id=organization_id,
         )
         if not actor.has_permission(UserRole.ADMIN):
             raise HTTPException(status_code=403, detail="Admin access required")
@@ -745,7 +749,7 @@ async def retry_failed_jobs(
         candidates = select(
             ProcessingJob.id, ProcessingJob.document_id, ProcessingJob.job_type
         ).where(
-            ProcessingJob.organization_id == organization.id,
+            ProcessingJob.organization_id == organization_id,
             ProcessingJob.is_deleted.is_(False),
             ProcessingJob.status == JobStatus.FAILED,
             ProcessingJob.retry_count < ProcessingJob.max_retries,
@@ -775,7 +779,7 @@ async def retry_failed_jobs(
         if selected:
             admitted = await batch_trigger_admission.reserve_direct(
                 user_id=cast(UUID, actor.id),
-                organization_id=cast(UUID, organization.id),
+                organization_id=organization_id,
                 document_count=len(selected),
             )
             if not admitted:
@@ -790,8 +794,8 @@ async def retry_failed_jobs(
             try:
                 actor = await lock_live_processing_actor(
                     db,
-                    user_id=cast(UUID, current_user.id),
-                    organization_id=cast(UUID, organization.id),
+                    user_id=actor_id,
+                    organization_id=organization_id,
                 )
             except BatchAdmissionError:
                 break
@@ -808,7 +812,7 @@ async def retry_failed_jobs(
                         select(Document)
                         .where(
                             Document.id == document_id,
-                            Document.organization_id == organization.id,
+                            Document.organization_id == organization_id,
                             Document.is_deleted.is_(False),
                         )
                         .with_for_update(of=Document)
@@ -826,7 +830,7 @@ async def retry_failed_jobs(
                     select(ProcessingJob)
                     .where(
                         ProcessingJob.id == job_id,
-                        ProcessingJob.organization_id == organization.id,
+                        ProcessingJob.organization_id == organization_id,
                         ProcessingJob.is_deleted.is_(False),
                     )
                     .with_for_update(of=ProcessingJob)
@@ -846,7 +850,7 @@ async def retry_failed_jobs(
                     await db.execute(
                         select(ProcessingJob.id)
                         .where(
-                            ProcessingJob.organization_id == organization.id,
+                            ProcessingJob.organization_id == organization_id,
                             ProcessingJob.document_id == document_id,
                             ProcessingJob.id != job_id,
                             ProcessingJob.job_type == JobType.DOCUMENT_INGESTION,

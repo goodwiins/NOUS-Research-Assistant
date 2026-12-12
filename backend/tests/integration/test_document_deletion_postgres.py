@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
 import src.models  # noqa: F401  register every table on Base.metadata
+from src.api.documents import processing as processing_mod
 from src.models.base import Base
 from src.models.document import Document, DocumentType, ProcessingStatus
 from src.models.entity import Entity, EntityType, ExtractionMethod
@@ -36,6 +37,7 @@ from src.models.organization import Organization
 from src.models.processing import JobStatus, JobType, ProcessingJob
 from src.models.user import User, UserRole
 from src.services.documents.file_service import FileService
+from src.services.processing.batch_trigger_admission import lock_live_processing_actor
 from src.tasks.replay_guard import claim_job_for_processing
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_postgres]
@@ -213,6 +215,130 @@ async def test_concurrent_deletes_release_quota_once() -> None:
         assert len(refused) == 1, results
         assert refused[0].status_code == 404
         assert _quota(env) == _QUOTA_BEFORE - _FILE_SIZE
+
+
+async def test_delete_waits_on_organization_before_document_lock() -> None:
+    """A processing actor's shared org lock must not deadlock with deletion."""
+    async with _schema() as env:
+        attempted = asyncio.Event()
+        first_delete_lock: list[str] = []
+
+        def observe_lock(_conn, _cursor, statement, _parameters, _context, _many):
+            sql = statement.lower()
+            if "for no key update" in sql and "organizations" in sql:
+                first_delete_lock.append("organization")
+                attempted.set()
+            elif "for update" in sql and "documents" in sql:
+                first_delete_lock.append("document")
+                attempted.set()
+
+        async with env.async_() as processing_db, env.async_() as delete_db:
+            await lock_live_processing_actor(
+                processing_db, user_id=env.ids.user, organization_id=env.ids.org
+            )
+            event.listen(
+                env.async_engine.sync_engine, "before_cursor_execute", observe_lock
+            )
+            deletion = asyncio.create_task(
+                FileService(delete_db).soft_delete_documents(env.ids.org, [env.ids.doc])
+            )
+            try:
+                await asyncio.wait_for(attempted.wait(), timeout=3)
+                assert first_delete_lock[0] == "organization"
+                await processing_db.execute(text("SET LOCAL lock_timeout = '1s'"))
+                locked_doc = (
+                    await processing_db.execute(
+                        select(Document.id)
+                        .where(Document.id == env.ids.doc)
+                        .with_for_update()
+                    )
+                ).scalar_one()
+                assert locked_doc == env.ids.doc
+                assert not deletion.done()
+            finally:
+                event.remove(
+                    env.async_engine.sync_engine, "before_cursor_execute", observe_lock
+                )
+                await processing_db.rollback()
+                await asyncio.wait_for(deletion, timeout=5)
+        assert _quota(env) == _QUOTA_BEFORE - _FILE_SIZE
+
+
+async def test_retry_continues_after_rollback_expires_request_actor_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A skipped first job cannot poison the next retry via expired ORM IDs."""
+    async with _schema() as env:
+        second_doc_id, second_job_id = uuid.uuid4(), uuid.uuid4()
+        with env.sync() as setup:
+            user = setup.get(User, env.ids.user)
+            first_job = setup.get(ProcessingJob, env.ids.job)
+            first_doc = setup.get(Document, env.ids.doc)
+            assert user is not None and first_job is not None and first_doc is not None
+            user.role = UserRole.ADMIN
+            first_job.status = JobStatus.FAILED
+            first_doc.processing_status = ProcessingStatus.FAILED
+            setup.add(
+                Document(
+                    id=second_doc_id,
+                    title="Second retry",
+                    filename="second.txt",
+                    file_path="local:///nonexistent/second.txt",
+                    file_size_bytes=1,
+                    mime_type="text/plain",
+                    document_type=DocumentType.TEXT,
+                    organization_id=env.ids.org,
+                    uploaded_by_user_id=env.ids.user,
+                    processing_status=ProcessingStatus.FAILED,
+                )
+            )
+            setup.flush()
+            setup.add(
+                ProcessingJob(
+                    id=second_job_id,
+                    job_type=JobType.DOCUMENT_INGESTION,
+                    status=JobStatus.FAILED,
+                    organization_id=env.ids.org,
+                    document_id=second_doc_id,
+                    created_by_user_id=env.ids.user,
+                )
+            )
+            setup.commit()
+
+        async def complete_first(**_kwargs: object) -> bool:
+            async with env.async_() as concurrent:
+                first = await concurrent.get(Document, env.ids.doc)
+                assert first is not None
+                first.processing_status = ProcessingStatus.COMPLETED
+                await concurrent.commit()
+            return True
+
+        reserve = AsyncMock(side_effect=complete_first)
+        queue = AsyncMock(return_value=True)
+        monkeypatch.setattr(
+            processing_mod.batch_trigger_admission, "reserve_direct", reserve
+        )
+        async with env.async_() as db:
+            actor = await db.get(User, env.ids.user)
+            organization = await db.get(Organization, env.ids.org)
+            assert actor is not None and organization is not None
+            response = await processing_mod.retry_failed_jobs(
+                processing_mod.RetryProcessingRequest(
+                    job_ids=[str(env.ids.job), str(second_job_id)]
+                ),
+                current_user=actor,
+                organization=organization,
+                processing_service=SimpleNamespace(queue_processing_job=queue),
+                db=db,
+            )
+        assert response["retried_count"] == 1
+        reserve.assert_awaited_once()
+        queue.assert_awaited_once_with(second_job_id)
+        with env.sync() as observer:
+            first = observer.get(ProcessingJob, env.ids.job)
+            second = observer.get(ProcessingJob, second_job_id)
+            assert first is not None and first.status == JobStatus.FAILED
+            assert second is not None and second.status == JobStatus.RETRYING
 
 
 async def test_non_cascade_delete_still_cancels_ingestion() -> None:
