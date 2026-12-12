@@ -1083,6 +1083,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
           DATABASE_URL: "postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/test_db"
+          MATRIX_EXTRACTION_ADMISSION_TEST_DATABASE_URL: "postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/test_db"
           # These suites also fall back to ORCHESTRATION_TEST_DATABASE_URL;
           # their own variables keep them enrolled on their own. The third is
           # the retention-purge FK regression (HO-2).

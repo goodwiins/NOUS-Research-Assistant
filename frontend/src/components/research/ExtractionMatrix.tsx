@@ -103,13 +103,21 @@ export function ExtractionMatrix({
   const [autoExtractionPollError, setAutoExtractionPollError] = useState<
     string | null
   >(null);
+  const [pendingExtractionNotice, setPendingExtractionNotice] = useState<
+    string | null
+  >(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const viewedMatrixIdRef = useRef<string | null>(null);
 
   const fetchMatrix = useCallback(async (id: string) => {
     setLoading(true);
     setError(null);
     try {
       const data = await getMatrix(id);
+      if (viewedMatrixIdRef.current !== data.id) {
+        viewedMatrixIdRef.current = data.id;
+        setPendingExtractionNotice(null);
+      }
       setMatrix(data);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load matrix');
@@ -214,6 +222,7 @@ export function ExtractionMatrix({
     // new matrix may never poll (no extraction_task_id) to replace it.
     setAutoExtractionStatus(null);
     setAutoExtractionPollError(null);
+    setPendingExtractionNotice(null);
     try {
       const result = await createMatrix(projectId, {
         name: createName.trim(),
@@ -247,10 +256,20 @@ export function ExtractionMatrix({
     // id becomes the polled task so this run's progress or failure is shown.
     setAutoExtractionStatus(null);
     setAutoExtractionPollError(null);
+    setPendingExtractionNotice(null);
     const result = await triggerExtraction(targetMatrixId, {
       document_ids: documents.map((d) => d.id),
     });
     await fetchMatrix(targetMatrixId);
+    const pendingCount = result.already_pending_document_ids?.length ?? 0;
+    if (pendingCount > 0) {
+      const pendingLabel = `${pendingCount} ${pendingCount === 1 ? 'document' : 'documents'}`;
+      setPendingExtractionNotice(
+        result.document_ids.length > 0
+          ? `${pendingLabel} ${pendingCount === 1 ? 'was' : 'were'} already pending in another task when this run started. This progress tracks only the newly accepted documents; refresh later for the others.`
+          : `Extraction was already pending for ${pendingLabel}. Showing the existing task's progress.`
+      );
+    }
     if (result.task_id) {
       setAutoExtractionTaskId(result.task_id);
     }
@@ -469,6 +488,15 @@ export function ExtractionMatrix({
             )}
           </div>
         )
+      )}
+
+      {pendingExtractionNotice && (!matrixId || matrixId === matrix?.id) && (
+        <p
+          role="status"
+          className="rounded-lg border border-border bg-card px-4 py-2 text-xs text-muted-foreground"
+        >
+          {pendingExtractionNotice}
+        </p>
       )}
 
       <div className="flex items-center justify-between rounded-lg border border-border bg-card px-4 py-3">

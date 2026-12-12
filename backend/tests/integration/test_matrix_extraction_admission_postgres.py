@@ -51,7 +51,9 @@ pytestmark = [pytest.mark.integration, pytest.mark.requires_postgres]
 
 @pytest_asyncio.fixture
 async def sessions() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
-    configured = os.getenv("RESEARCH_DECISION_DATABASE_URL")
+    configured = os.getenv(
+        "MATRIX_EXTRACTION_ADMISSION_TEST_DATABASE_URL"
+    ) or os.getenv("RESEARCH_DECISION_DATABASE_URL")
     if not configured:
         pytest.skip("RESEARCH_DECISION_DATABASE_URL is required")
     url = make_url(configured).set(drivername="postgresql+asyncpg")
@@ -284,6 +286,29 @@ async def test_org_budget_counts_different_pairs_and_retains_terminal_charge(
         )
 
 
+async def test_admission_timestamp_overrides_transaction_start_default(
+    sessions: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org, owner, project, docs = await _seed(sessions)
+    matrix = SimpleNamespace(id=uuid4(), project_id=project)
+    kwargs = _kwargs(matrix.id, owner, docs, "admission-clock")
+    await _seed_form(sessions, kwargs, project)
+    admitted_at = datetime(2031, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    monkeypatch.setattr(
+        admission, "datetime", SimpleNamespace(now=lambda _tz: admitted_at)
+    )
+
+    async with sessions() as db:
+        result = await admission.reserve(
+            db, matrix=matrix, organization_id=org, user_id=owner, task_kwargs=kwargs
+        )
+    assert result.status == "accepted"
+    async with sessions() as db:
+        run = (await db.execute(select(MatrixExtractionRun))).scalar_one()
+        assert run.created_at == admitted_at
+        assert run.dispatch_after == admitted_at
+
+
 async def test_relay_retries_publish_and_worker_claim_is_unique(
     sessions: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -339,6 +364,59 @@ async def test_relay_retries_publish_and_worker_claim_is_unique(
         assert run.dispatch_attempts == 2 and run.run_attempts == 1
 
 
+async def test_dispatch_returns_after_publish_when_bookkeeping_database_fails(
+    sessions: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org, owner, project, docs = await _seed(sessions)
+    matrix = SimpleNamespace(id=uuid4(), project_id=project)
+    kwargs = _kwargs(matrix.id, owner, docs, "bookkeeping-failure")
+    await _seed_form(sessions, kwargs, project)
+    async with sessions() as db:
+        assert (
+            await admission.reserve(
+                db,
+                matrix=matrix,
+                organization_id=org,
+                user_id=owner,
+                task_kwargs=kwargs,
+            )
+        ).status == "accepted"
+
+    published: list[str] = []
+    monkeypatch.setattr(
+        research_tasks.run_extraction_matrix,
+        "apply_async",
+        lambda **options: published.append(str(options["task_id"])),
+    )
+    opened = 0
+
+    def fail_second_session() -> Any:
+        nonlocal opened
+        opened += 1
+        if opened == 2:
+            broken = AsyncMock()
+            broken.__aenter__.side_effect = RuntimeError("bookkeeping unavailable")
+            return broken
+        return sessions()
+
+    monkeypatch.setattr(admission, "AsyncSessionLocal", fail_second_session)
+    assert await admission.dispatch("bookkeeping-failure") is False
+    assert opened == 2 and published == ["bookkeeping-failure"]
+    async with sessions() as db:
+        run = (await db.execute(select(MatrixExtractionRun))).scalar_one()
+        assert run.status == "dispatching" and run.terminal_at is None
+
+    monkeypatch.setattr(admission, "AsyncSessionLocal", sessions)
+    async with sessions.begin() as db:
+        run = (await db.execute(select(MatrixExtractionRun))).scalar_one()
+        run.dispatch_after = datetime.now(timezone.utc) - timedelta(seconds=1)
+    assert await admission.reconcile() == 1
+    assert published == ["bookkeeping-failure", "bookkeeping-failure"]
+    async with sessions() as db:
+        run = (await db.execute(select(MatrixExtractionRun))).scalar_one()
+        assert run.status == "queued" and run.dispatch_attempts == 2
+
+
 async def test_stale_worker_recovers_then_stops_after_three_attempts(
     sessions: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -377,9 +455,33 @@ async def test_stale_worker_recovers_then_stops_after_three_attempts(
 async def test_foreign_document_cannot_be_reserved(
     sessions: async_sessionmaker[AsyncSession],
 ) -> None:
-    org, owner, project, _docs = await _seed(sessions)
+    org, owner, project, docs = await _seed(sessions)
     matrix = SimpleNamespace(id=uuid4(), project_id=project)
-    foreign = uuid4()
+    foreign_org, foreign = uuid4(), uuid4()
+    foreign_kwargs = _kwargs(matrix.id, owner, [foreign], "foreign")
+    valid_kwargs = _kwargs(matrix.id, owner, docs, "valid")
+    valid_kwargs["form_version_id"] = foreign_kwargs["form_version_id"]
+    await _seed_form(sessions, foreign_kwargs, project)
+    async with sessions.begin() as db:
+        await db.execute(
+            text("INSERT INTO organizations (id) VALUES (:id)"),
+            {"id": foreign_org},
+        )
+        db.add(
+            Document(
+                id=foreign,
+                organization_id=foreign_org,
+                title="Foreign evidence",
+                filename="foreign.txt",
+                file_path="/test/foreign.txt",
+                file_size_bytes=13,
+                mime_type="text/plain",
+                document_type=DocumentType.TEXT,
+                processing_status=ProcessingStatus.COMPLETED,
+                content_text="Foreign evidence text",
+            )
+        )
+        db.add(CollectionDocument(collection_id=project, document_id=foreign))
     async with sessions() as db:
         with pytest.raises(HTTPException) as error:
             await admission.reserve(
@@ -387,11 +489,24 @@ async def test_foreign_document_cannot_be_reserved(
                 matrix=matrix,
                 organization_id=org,
                 user_id=owner,
-                task_kwargs=_kwargs(matrix.id, owner, [foreign], "foreign"),
+                task_kwargs=foreign_kwargs,
             )
     assert error.value.status_code == 404
     async with sessions() as db:
         assert await db.scalar(select(func.count(MatrixExtractionRun.id))) == 0
+    async with sessions() as db:
+        accepted = await admission.reserve(
+            db,
+            matrix=matrix,
+            organization_id=org,
+            user_id=owner,
+            task_kwargs=valid_kwargs,
+        )
+    assert accepted.status == "accepted"
+    async with sessions() as db:
+        assert await db.scalar(select(func.count(MatrixExtractionRun.id))) == 1
+        pair = (await db.execute(select(MatrixExtractionPair))).scalar_one()
+        assert pair.document_id == docs[0]
 
 
 async def test_matrix_delete_cancels_only_unstarted_work(
@@ -422,6 +537,134 @@ async def test_matrix_delete_cancels_only_unstarted_work(
             "queued": "cancelled",
             "running": "running",
         }
+
+
+async def test_matrix_delete_serializes_with_new_reservation(
+    sessions: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org, owner, project, docs = await _seed(sessions)
+    matrix = SimpleNamespace(id=uuid4(), project_id=project)
+    kwargs = _kwargs(matrix.id, owner, docs, "late-reservation")
+    await _seed_form(sessions, kwargs, project)
+    monkeypatch.setattr(
+        matrix_api, "_validate_project_ownership", AsyncMock(return_value=object())
+    )
+    real_cancel = admission.cancel_unstarted_for_matrix
+    matrix_updated, resume_delete = asyncio.Event(), asyncio.Event()
+
+    async def paused_cancel(db: AsyncSession, matrix_id: UUID) -> int:
+        matrix_updated.set()
+        await resume_delete.wait()
+        return await real_cancel(db, matrix_id)
+
+    monkeypatch.setattr(admission, "cancel_unstarted_for_matrix", paused_cancel)
+
+    async def delete() -> None:
+        user: Any = SimpleNamespace(id=owner)
+        async with sessions() as db:
+            await matrix_api.delete_matrix(matrix.id, user, db)
+
+    async def reserve() -> admission.Admission:
+        async with sessions() as db:
+            return await admission.reserve(
+                db,
+                matrix=matrix,
+                organization_id=org,
+                user_id=owner,
+                task_kwargs=kwargs,
+            )
+
+    delete_task = asyncio.create_task(delete())
+    await asyncio.wait_for(matrix_updated.wait(), timeout=5)
+    reserve_task = asyncio.create_task(reserve())
+    await asyncio.sleep(0.15)
+    blocked_by_delete = not reserve_task.done()
+    resume_delete.set()
+    await delete_task
+    with pytest.raises(HTTPException) as error:
+        await reserve_task
+    assert blocked_by_delete
+    assert error.value.status_code == 404
+    async with sessions() as db:
+        assert await db.scalar(select(func.count(MatrixExtractionRun.id))) == 0
+        assert await db.scalar(select(func.count(MatrixExtractionPair.id))) == 0
+        assert (
+            await db.scalar(
+                select(ExtractionMatrix.is_deleted).where(
+                    ExtractionMatrix.id == matrix.id
+                )
+            )
+            is True
+        )
+
+
+async def test_matrix_delete_cancels_reservation_that_commits_first(
+    sessions: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org, owner, project, docs = await _seed(sessions)
+    matrix = SimpleNamespace(id=uuid4(), project_id=project)
+    kwargs = _kwargs(matrix.id, owner, docs, "before-delete")
+    await _seed_form(sessions, kwargs, project)
+    monkeypatch.setattr(
+        matrix_api, "_validate_project_ownership", AsyncMock(return_value=object())
+    )
+    real_soft_delete = ExtractionMatrix.soft_delete
+    matrix_marked = asyncio.Event()
+
+    def observed_soft_delete(row: ExtractionMatrix) -> None:
+        real_soft_delete(row)
+        matrix_marked.set()
+
+    monkeypatch.setattr(ExtractionMatrix, "soft_delete", observed_soft_delete)
+    ready_to_commit, resume_commit = asyncio.Event(), asyncio.Event()
+
+    async def delete() -> None:
+        user: Any = SimpleNamespace(id=owner)
+        async with sessions() as db:
+            await matrix_api.delete_matrix(matrix.id, user, db)
+
+    async with sessions() as reserve_db:
+        real_commit = reserve_db.commit
+
+        async def paused_commit() -> None:
+            ready_to_commit.set()
+            await resume_commit.wait()
+            await real_commit()
+
+        monkeypatch.setattr(reserve_db, "commit", paused_commit)
+        reserve_task = asyncio.create_task(
+            admission.reserve(
+                reserve_db,
+                matrix=matrix,
+                organization_id=org,
+                user_id=owner,
+                task_kwargs=kwargs,
+            )
+        )
+        await asyncio.wait_for(ready_to_commit.wait(), timeout=5)
+        delete_task = asyncio.create_task(delete())
+        await asyncio.wait_for(matrix_marked.wait(), timeout=5)
+        await asyncio.sleep(0.15)
+        blocked_by_reservation = not delete_task.done()
+        resume_commit.set()
+        accepted = await reserve_task
+        await delete_task
+
+    assert blocked_by_reservation
+    assert accepted.status == "accepted"
+    async with sessions() as db:
+        run = (await db.execute(select(MatrixExtractionRun))).scalar_one()
+        pair = (await db.execute(select(MatrixExtractionPair))).scalar_one()
+        assert run.status == "cancelled" and run.terminal_at is not None
+        assert pair.result == "cancelled" and pair.terminal_at is not None
+        assert (
+            await db.scalar(
+                select(ExtractionMatrix.is_deleted).where(
+                    ExtractionMatrix.id == matrix.id
+                )
+            )
+            is True
+        )
 
 
 async def test_worker_uses_committed_payload_not_message_arguments(

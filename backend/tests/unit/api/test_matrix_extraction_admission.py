@@ -121,8 +121,9 @@ async def test_matrix_rejects_before_persist_or_queue(
         )
 
 
+@pytest.mark.parametrize("dispatch_ok", [True, False])
 async def test_matrix_at_document_limit_enqueues_one_bounded_batch(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, dispatch_ok: bool
 ) -> None:
     project_id, user_id = uuid4(), uuid4()
     user: Any = SimpleNamespace(id=user_id, organization_id=uuid4())
@@ -138,7 +139,7 @@ async def test_matrix_at_document_limit_enqueues_one_bounded_batch(
 
     task_kwargs = AsyncMock(return_value={"document_ids": [str(doc) for doc in docs]})
     reserve = AsyncMock(return_value=Admission("accepted", "reserved-task", len(docs)))
-    dispatch = AsyncMock(return_value=True)
+    dispatch = AsyncMock(return_value=dispatch_ok)
     monkeypatch.setattr(extraction_forms_service, "create_version", create_version)
     monkeypatch.setattr(extraction_forms_service, "extraction_task_kwargs", task_kwargs)
     monkeypatch.setattr(matrix_api.admission, "reserve", reserve)
@@ -154,6 +155,40 @@ async def test_matrix_at_document_limit_enqueues_one_bounded_batch(
     assert call is not None and call.args[2] == docs
     reserve.assert_awaited_once()
     dispatch.assert_awaited_once_with("reserved-task")
+
+
+async def test_matrix_create_response_keeps_saved_categorical_field_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_id = uuid4()
+    user: Any = SimpleNamespace(id=uuid4())
+    db = AsyncMock()
+    db.add = MagicMock()
+    db.execute.side_effect = [_scalar(0), _scalar(0), _rows([])]
+    monkeypatch.setattr(matrix_api, "resolve_project", AsyncMock(return_value=object()))
+
+    async def create_version(_db: Any, _context: Any, matrix: Any, *_args: Any) -> None:
+        matrix.id = uuid4()
+        matrix.created_at = datetime.now(timezone.utc)
+        # The stored matrix is only a display summary; the form retains the
+        # categorical definition from the validated request.
+        matrix.columns = [{"name": "Design", "description": None}]
+
+    monkeypatch.setattr(extraction_forms_service, "create_version", create_version)
+    request = CreateMatrixRequest.model_validate(
+        {
+            "name": "Evidence",
+            "columns": [
+                {"name": "Design", "type": "categorical", "categories": ["RCT"]}
+            ],
+        }
+    )
+
+    result = await matrix_api.create_matrix(project_id, request, user, db)
+    serialized = CreateMatrixResult.model_validate(result).model_dump()
+
+    assert serialized["columns"][0]["type"] == "categorical"
+    assert serialized["columns"][0]["categories"] == ["RCT"]
 
 
 async def test_matrix_create_reports_budget_skip_after_persist(
@@ -227,6 +262,73 @@ async def test_manual_extraction_budget_denial_is_429(
     assert error.value.status_code == 429
     assert error.value.detail == "Extraction budget exceeded; try again later"
     dispatch.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("all_pending", "dispatch_ok"),
+    [(False, True), (False, False), (True, True)],
+)
+async def test_manual_extraction_reports_pending_documents_separately(
+    monkeypatch: pytest.MonkeyPatch, all_pending: bool, dispatch_ok: bool
+) -> None:
+    matrix_id, project_id, first_id, second_id = (
+        uuid4(),
+        uuid4(),
+        uuid4(),
+        uuid4(),
+    )
+    user: Any = SimpleNamespace(id=uuid4(), organization_id=uuid4())
+    matrix = SimpleNamespace(id=matrix_id, project_id=project_id)
+    query_result = MagicMock()
+    query_result.scalar_one_or_none.return_value = matrix
+    db = AsyncMock()
+    db.execute.return_value = query_result
+    monkeypatch.setattr(
+        matrix_api, "_validate_project_ownership", AsyncMock(return_value=object())
+    )
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "test-provider-key")
+    monkeypatch.setattr(
+        extraction_forms_service,
+        "extraction_task_kwargs",
+        AsyncMock(return_value={"document_ids": [str(first_id), str(second_id)]}),
+    )
+    pending_ids = (str(first_id), str(second_id)) if all_pending else (str(first_id),)
+    reservation = Admission(
+        "already_pending" if all_pending else "accepted",
+        "existing-task" if all_pending else "new-task",
+        0 if all_pending else 1,
+        pending_ids,
+    )
+    monkeypatch.setattr(
+        matrix_api.admission, "reserve", AsyncMock(return_value=reservation)
+    )
+    dispatch = AsyncMock(return_value=dispatch_ok)
+    monkeypatch.setattr(matrix_api.admission, "dispatch", dispatch)
+    seed_status = AsyncMock()
+    monkeypatch.setattr(
+        matrix_api.ExtractionMatrixService, "set_extraction_status", seed_status
+    )
+
+    result = await matrix_api.trigger_extraction(
+        matrix_id,
+        TriggerExtractionRequest(document_ids=[first_id, second_id]),
+        user,
+        db,
+    )
+
+    assert result["task_id"] == reservation.task_id
+    assert result["status"] == reservation.status
+    assert result["document_ids"] == ([] if all_pending else [str(second_id)])
+    assert result["already_pending_document_ids"] == list(pending_ids)
+    if all_pending:
+        assert result["message"] == "Extraction already pending for 2 document(s)"
+        seed_status.assert_not_awaited()
+    else:
+        assert result["message"] == (
+            "Extraction accepted for 1 document(s); 1 already pending"
+        )
+        seed_status.assert_awaited_once()
+    dispatch.assert_awaited_once_with(reservation.task_id)
 
 
 async def test_durable_task_status_still_checks_matrix_access(

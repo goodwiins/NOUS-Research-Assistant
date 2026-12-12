@@ -90,10 +90,12 @@ export interface UpdateMatrixResponse {
 export type CreateMatrixResponse = ApiCreateMatrixResult;
 
 export interface TriggerExtractionResponse {
-  /** Celery task id; poll it via getExtractionTaskStatus. */
+  /** Newly admitted task, or the existing task when every document is pending. */
   task_id: string;
   matrix_id: string;
+  /** Documents admitted by this request; excludes already-pending pairs. */
   document_ids: string[];
+  already_pending_document_ids?: string[];
   status: string;
   message: string;
 }

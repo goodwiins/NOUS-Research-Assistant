@@ -26,6 +26,7 @@ from src.core.database import AsyncSessionLocal
 from src.models.document import Document
 from src.models.extraction_matrix import (
     ExtractionFormVersion,
+    ExtractionMatrix,
     MatrixExtractionPair,
     MatrixExtractionRun,
 )
@@ -53,6 +54,7 @@ class Admission:
     status: AdmissionStatus
     task_id: str | None
     document_count: int = 0
+    already_pending_document_ids: tuple[str, ...] = ()
 
 
 def _estimated_tokens(contents: list[str | None], columns: list[dict[str, Any]]) -> int:
@@ -104,6 +106,24 @@ async def reserve(
     if org is None:
         await db.commit()
         raise HTTPException(status_code=409, detail="Organization is unavailable")
+
+    # Deletion updates this row before cancelling unstarted runs. Holding a
+    # shared lock until the reservation commits makes that cancellation see
+    # every run admitted before deletion, and rejects admissions after it.
+    live_matrix = (
+        await db.execute(
+            select(ExtractionMatrix.id)
+            .where(
+                ExtractionMatrix.id == matrix.id,
+                ExtractionMatrix.project_id == matrix.project_id,
+                ExtractionMatrix.is_deleted.is_(False),
+            )
+            .with_for_update(read=True)
+        )
+    ).scalar_one_or_none()
+    if live_matrix is None:
+        await db.commit()
+        raise HTTPException(status_code=404, detail="Matrix not found")
 
     documents = (
         await db.execute(
@@ -160,6 +180,9 @@ async def reserve(
         if pair.source_hash == source_hashes[str(pair.document_id)]
         and pair.text_sha256 == text_hashes[str(pair.document_id)]
     }
+    already_pending_document_ids = tuple(
+        str(doc_id) for doc_id in requested if doc_id in existing
+    )
     new_ids = [doc_id for doc_id in requested if doc_id not in existing]
     if not new_ids:
         run_ids = set(existing.values())
@@ -175,10 +198,13 @@ async def reserve(
         # The caller may keep using ORM objects loaded before this reservation.
         # Commit releases the read-only row lock without expiring those objects.
         await db.commit()
-        return Admission("already_pending", existing_task)
+        return Admission(
+            "already_pending", existing_task, 0, already_pending_document_ids
+        )
 
     cost = _estimated_tokens([by_id[doc_id].content_text for doc_id in new_ids], fields)
-    cutoff = datetime.now(timezone.utc) - BUDGET_WINDOW
+    admitted_at = datetime.now(timezone.utc)
+    cutoff = admitted_at - BUDGET_WINDOW
     counted = or_(
         MatrixExtractionRun.created_at >= cutoff,
         MatrixExtractionRun.terminal_at.is_(None),
@@ -225,7 +251,8 @@ async def reserve(
         payload=payload,
         cost_units=cost,
         status="pending",
-        dispatch_after=datetime.now(timezone.utc),
+        created_at=admitted_at,
+        dispatch_after=admitted_at,
     )
     db.add(run)
     await db.flush()
@@ -241,7 +268,7 @@ async def reserve(
         for doc_id in new_ids
     )
     await db.commit()
-    return Admission("accepted", task_id, len(new_ids))
+    return Admission("accepted", task_id, len(new_ids), already_pending_document_ids)
 
 
 async def _end_run(
@@ -296,6 +323,20 @@ async def cancel_unstarted_for_matrix(db: AsyncSession, matrix_id: UUID) -> int:
 
 
 async def dispatch(task_id: str) -> bool:
+    """Publish a committed intent without failing its already-accepted caller."""
+    try:
+        return await _dispatch_once(task_id)
+    except Exception:
+        # The reservation already committed. A database error before publish
+        # leaves it pending; one after publish leaves it dispatching. In both
+        # cases the relay retries with the same task ID and worker claim.
+        logger.exception(
+            "matrix_extraction_dispatch_bookkeeping_failed", task_id=task_id
+        )
+        return False
+
+
+async def _dispatch_once(task_id: str) -> bool:
     """Publish a committed intent; a failed or ambiguous publish remains due."""
     now = datetime.now(timezone.utc)
     async with AsyncSessionLocal() as db:

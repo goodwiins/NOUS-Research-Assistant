@@ -75,7 +75,7 @@ const FAILED = taskStatus({
 
 async function createAndPoll(
   status: ExtractionTaskStatus | (() => Promise<ExtractionTaskStatus>)
-): Promise<void> {
+): Promise<ReturnType<typeof render>> {
   vi.mocked(listMatrices).mockResolvedValue({ matrices: [] });
   vi.mocked(getMatrix).mockResolvedValue(matrix);
   vi.mocked(createMatrix).mockResolvedValue({
@@ -93,7 +93,7 @@ async function createAndPoll(
     vi.mocked(getExtractionTaskStatus).mockResolvedValue(status);
   }
 
-  const { user } = render(
+  const view = render(
     <ExtractionMatrix
       projectId="p-1"
       documents={[
@@ -102,6 +102,7 @@ async function createAndPoll(
       ]}
     />
   );
+  const { user } = view;
 
   await user.type(
     await screen.findByPlaceholderText('e.g. Literature Review 2024'),
@@ -110,6 +111,7 @@ async function createAndPoll(
   await user.type(screen.getByPlaceholderText('Column name'), 'Sample size');
   await user.click(screen.getByRole('button', { name: 'Create matrix' }));
   expect(await screen.findByText('Outcomes')).toBeInTheDocument();
+  return view;
 }
 
 describe('ExtractionMatrix polled task outcome', () => {
@@ -322,6 +324,79 @@ describe('ExtractionMatrix polled task outcome', () => {
     await vi.waitFor(() => expect(getMatrix).toHaveBeenCalledTimes(2));
     expect(screen.queryByText(/^Extracting/)).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('labels a mixed manual batch without treating the other pending task as complete', async () => {
+    await createAndPoll(taskStatus({ status: 'running' }));
+    vi.mocked(getExtractionTaskStatus).mockResolvedValue(
+      taskStatus({ status: 'running', total: 1 })
+    );
+    vi.mocked(triggerExtraction).mockResolvedValue({
+      task_id: 'new-task',
+      matrix_id: 'm-1',
+      document_ids: ['doc-2'],
+      already_pending_document_ids: ['doc-1'],
+      status: 'accepted',
+      message: 'Extraction accepted for 1 document(s); 1 already pending',
+    });
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Extract' }));
+
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      '1 document was already pending in another task when this run started'
+    );
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'This progress tracks only the newly accepted documents'
+    );
+    await waitFor(() =>
+      expect(getExtractionTaskStatus).toHaveBeenLastCalledWith('new-task')
+    );
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    vi.mocked(triggerExtraction).mockResolvedValue({
+      task_id: 'next-task',
+      matrix_id: 'm-1',
+      document_ids: ['doc-1', 'doc-2'],
+      already_pending_document_ids: [],
+      status: 'accepted',
+      message: 'Extraction accepted for 2 document(s)',
+    });
+    await user.click(screen.getByRole('button', { name: 'Extract' }));
+    await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument());
+  });
+
+  it('clears a pending-document notice when viewing another matrix', async () => {
+    const { rerender } = await createAndPoll(taskStatus({ status: 'running' }));
+    vi.mocked(triggerExtraction).mockResolvedValue({
+      task_id: 'new-task',
+      matrix_id: 'm-1',
+      document_ids: ['doc-2'],
+      already_pending_document_ids: ['doc-1'],
+      status: 'accepted',
+      message: 'Extraction accepted for 1 document(s); 1 already pending',
+    });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Extract' }));
+    expect(await screen.findByRole('status')).toBeInTheDocument();
+
+    vi.mocked(getMatrix).mockResolvedValue({
+      ...matrix,
+      id: 'm-2',
+      name: 'Second matrix',
+    });
+    rerender(
+      <ExtractionMatrix
+        projectId="p-1"
+        matrixId="m-2"
+        documents={[
+          { id: 'doc-1', title: 'Paper A' },
+          { id: 'doc-2', title: 'Paper B' },
+        ]}
+      />
+    );
+    expect(await screen.findByText('Second matrix')).toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
 });
 

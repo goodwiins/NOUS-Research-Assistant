@@ -251,7 +251,9 @@ async def create_matrix(
         "id": str(matrix.id),
         "project_id": str(matrix.project_id),
         "name": matrix.name,
-        "columns": matrix.columns,
+        # matrix.columns is a display summary; the validated request retains
+        # the typed fields that create_version just persisted.
+        "columns": columns,
         "created_at": matrix.created_at.isoformat() if matrix.created_at else None,
         "extraction_task_id": extraction_task_id,
         "extraction_skipped_reason": extraction_skipped_reason,
@@ -512,11 +514,30 @@ async def trigger_extraction(
         )
     await admission.dispatch(task_id)
 
+    pending_ids = set(reservation.already_pending_document_ids)
+    admitted_ids = (
+        [
+            str(doc_id)
+            for doc_id in dict.fromkeys(request.document_ids)
+            if str(doc_id) not in pending_ids
+        ]
+        if reservation.status == "accepted"
+        else []
+    )
+    if reservation.status == "already_pending":
+        message = f"Extraction already pending for {len(pending_ids)} document(s)"
+    else:
+        message = f"Extraction accepted for {reservation.document_count} document(s)"
+        if pending_ids:
+            message += f"; {len(pending_ids)} already pending"
+
     return {
         "task_id": task_id,
         "matrix_id": str(matrix_id),
-        "status": "accepted",
-        "message": f"Extraction accepted for {len(request.document_ids)} document(s)",
+        "document_ids": admitted_ids,
+        "already_pending_document_ids": list(reservation.already_pending_document_ids),
+        "status": reservation.status,
+        "message": message,
     }
 
 
@@ -599,6 +620,9 @@ async def delete_matrix(
     )
 
     matrix.soft_delete()
+    # Acquire the matrix row's UPDATE lock before cancelling reservations.
+    # Admission holds a shared lock on the same row through its commit.
+    await db.flush()
     await admission.cancel_unstarted_for_matrix(db, matrix_id)
     await db.commit()
 
