@@ -71,6 +71,19 @@ def scenario(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
         )
 
 
+def _authorized_documents(
+    scenario: SimpleNamespace, count: int
+) -> list[SimpleNamespace]:
+    return [
+        SimpleNamespace(
+            id=uuid4(),
+            uploaded_by_user_id=scenario.user.id,
+            processing_status=ProcessingStatus.PENDING,
+        )
+        for _ in range(count)
+    ]
+
+
 def test_single_foreign_document_never_reserves_or_starts(
     scenario: SimpleNamespace,
 ) -> None:
@@ -145,6 +158,64 @@ def test_batch_preserves_partial_errors_and_charges_only_processable_work(
         document_count=1,
     )
     scenario.service.process_document.assert_awaited_once()
+
+
+@pytest.mark.parametrize("count", [26, 50])
+def test_direct_batch_accepts_26_to_50_eligible_documents(
+    scenario: SimpleNamespace, count: int
+) -> None:
+    documents = _authorized_documents(scenario, count)
+    scenario.result.all.return_value = documents
+    response = scenario.client.post(
+        "/processing/batch",
+        json={"document_ids": [str(document.id) for document in documents]},
+    )
+    assert response.status_code == 200
+    assert response.json()["successful_count"] == count
+    scenario.reserve_direct.assert_awaited_once_with(
+        user_id=scenario.user.id,
+        organization_id=scenario.organization.id,
+        document_count=count,
+    )
+    assert scenario.service.process_document.await_count == count
+
+
+def test_direct_batch_accepts_100_ids_when_only_50_are_eligible(
+    scenario: SimpleNamespace,
+) -> None:
+    documents = _authorized_documents(scenario, 50)
+    scenario.result.all.return_value = documents
+    request_ids = [str(document.id) for document in documents] + [
+        str(uuid4()) for _ in range(50)
+    ]
+    response = scenario.client.post(
+        "/processing/batch", json={"document_ids": request_ids}
+    )
+    assert response.status_code == 200
+    assert response.json()["total_requested"] == 100
+    assert response.json()["successful_count"] == 50
+    assert response.json()["error_count"] == 50
+    scenario.reserve_direct.assert_awaited_once_with(
+        user_id=scenario.user.id,
+        organization_id=scenario.organization.id,
+        document_count=50,
+    )
+    assert scenario.service.process_document.await_count == 50
+
+
+def test_direct_batch_rejects_51_eligible_before_reservation_or_enqueue(
+    scenario: SimpleNamespace,
+) -> None:
+    documents = _authorized_documents(scenario, 51)
+    scenario.result.all.return_value = documents
+    response = scenario.client.post(
+        "/processing/batch",
+        json={"document_ids": [str(document.id) for document in documents]},
+    )
+    assert response.status_code == 429
+    assert response.json()["detail"] == "Processing work limit exceeded"
+    scenario.reserve_direct.assert_not_awaited()
+    scenario.service.process_document.assert_not_awaited()
 
 
 def test_batch_exhausted_quota_denies_all_before_first_job(
@@ -264,7 +335,7 @@ async def test_org_wide_retry_refuses_more_than_one_bounded_batch(
     actor = SimpleNamespace(id=uuid4(), has_permission=lambda _: True)
     organization = SimpleNamespace(id=uuid4())
     selected = MagicMock()
-    selected.scalars.return_value.all.return_value = [uuid4() for _ in range(26)]
+    selected.scalars.return_value.all.return_value = [uuid4() for _ in range(51)]
     db = SimpleNamespace(execute=AsyncMock(return_value=selected), rollback=AsyncMock())
     reserve = AsyncMock(return_value=True)
     queue = AsyncMock(return_value=True)
@@ -287,6 +358,48 @@ async def test_org_wide_retry_refuses_more_than_one_bounded_batch(
     queue.assert_not_awaited()
     query = db.execute.await_args.args[0]
     assert "LIMIT" in str(query)
+
+
+@pytest.mark.asyncio
+async def test_explicit_retry_accepts_100_ids_with_50_eligible_jobs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    actor = SimpleNamespace(id=uuid4(), has_permission=lambda _: True)
+    organization = SimpleNamespace(id=uuid4())
+    requested_ids = [uuid4() for _ in range(100)]
+    eligible_ids = requested_ids[:50]
+    selection = MagicMock()
+    selection.scalars.return_value.all.return_value = eligible_ids
+    job_rows = [MagicMock() for _ in eligible_ids]
+    for row in job_rows:
+        row.scalar_one_or_none.return_value = MagicMock(can_retry=True)
+    db = SimpleNamespace(
+        execute=AsyncMock(side_effect=[selection, *job_rows]),
+        commit=AsyncMock(),
+        rollback=AsyncMock(),
+    )
+    reserve = AsyncMock(return_value=True)
+    queue = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        processing_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
+    )
+    monkeypatch.setattr(
+        processing_mod.batch_trigger_admission, "reserve_direct", reserve
+    )
+    result = await cast(Any, processing_mod.retry_failed_jobs)(
+        processing_mod.RetryProcessingRequest(
+            job_ids=[str(job_id) for job_id in requested_ids]
+        ),
+        current_user=actor,
+        organization=organization,
+        processing_service=SimpleNamespace(queue_processing_job=queue),
+        db=db,
+    )
+    assert result["retried_count"] == 50
+    reserve.assert_awaited_once_with(
+        user_id=actor.id, organization_id=organization.id, document_count=50
+    )
+    assert queue.await_count == 50
 
 
 @pytest.mark.asyncio

@@ -429,8 +429,8 @@ class BatchTriggerAdmission:
         A failed job may still consume its short-lived reservation. Refunding
         after a partial batch would let concurrent requests exceed the bound.
         """
-        if not 1 <= document_count <= MAX_BATCH_DOCUMENTS:
-            raise ValueError("Direct processing work must contain 1–25 documents")
+        if not 1 <= document_count <= MAX_USER_DOCUMENTS_PER_MINUTE:
+            raise ValueError("Direct processing work exceeds the minute budget")
         state = await self._eval(
             self._RESERVE_DIRECT,
             _work_quota_keys(user_id, organization_id),

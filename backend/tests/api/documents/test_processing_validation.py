@@ -25,6 +25,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from src.api.documents import processing as processing_mod
 from src.core.database import get_db
@@ -152,22 +153,34 @@ def test_list_jobs_valid_bounds_ok(client: TestClient) -> None:
     assert resp.status_code == 200
 
 
-# --- R4-M4: batch document_ids capped at 25 -------------------------------
+# --- R4-M4: preserve the 100-ID request envelope --------------------------
 
 
-@pytest.mark.parametrize("count", [26, 100])
-def test_batch_processing_over_25_ids_422(client: TestClient, count: int) -> None:
-    ids = [str(uuid.uuid4()) for _ in range(count)]
+def test_batch_processing_over_100_ids_422(client: TestClient) -> None:
+    ids = [str(uuid.uuid4()) for _ in range(101)]
     resp = client.post("/processing/batch", json={"document_ids": ids})
     assert resp.status_code == 422
 
 
-def test_batch_processing_25_ids_not_rejected_for_length(client: TestClient) -> None:
-    ids = [str(uuid.uuid4()) for _ in range(25)]
+@pytest.mark.parametrize("count", [26, 50, 100])
+def test_batch_processing_up_to_100_ids_passes_length_validation(
+    client: TestClient, count: int
+) -> None:
+    ids = [str(uuid.uuid4()) for _ in range(count)]
     resp = client.post("/processing/batch", json={"document_ids": ids})
     # Not a 422 from the length constraint (may be 200 with all-missing
     # errors, since the mocked db query returns no documents).
     assert resp.status_code == 200
+
+
+def test_retry_input_accepts_100_ids_but_rejects_101() -> None:
+    ids = [str(uuid.uuid4()) for _ in range(101)]
+    assert (
+        len(processing_mod.RetryProcessingRequest(job_ids=ids[:100]).job_ids or [])
+        == 100
+    )
+    with pytest.raises(ValidationError):
+        processing_mod.RetryProcessingRequest(job_ids=ids)
 
 
 def test_batch_processing_empty_request_keeps_noop_response(client: TestClient) -> None:
