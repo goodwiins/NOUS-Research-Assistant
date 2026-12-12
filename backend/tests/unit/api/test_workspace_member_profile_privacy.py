@@ -120,7 +120,8 @@ def test_cross_org_add_update_and_both_detail_routes_mask_profile(
     same_org.user.email = "colleague@example.com"
     same_org.user.full_name = "Known Colleague"
     workspace = _workspace(owner_id, owner_org_id, [foreign, same_org])
-    viewer = cast(User, SimpleNamespace(id=owner_id, organization_id=owner_org_id))
+    viewer_state = SimpleNamespace(id=owner_id, organization_id=owner_org_id)
+    viewer = cast(User, viewer_state)
 
     monkeypatch.setattr(
         member_routes.workspace_service,
@@ -159,8 +160,8 @@ def test_cross_org_add_update_and_both_detail_routes_mask_profile(
         )
         v2_detail = client.get(f"/api/v2/workspaces/{workspace_id}")
         legacy_detail = client.get(f"/conversations/workspaces/{workspace_id}")
-        viewer.id = foreign_id
-        viewer.organization_id = foreign.user.organization_id
+        viewer_state.id = foreign_id
+        viewer_state.organization_id = foreign.user.organization_id
         foreign_v2_detail = client.get(f"/api/v2/workspaces/{workspace_id}")
         foreign_legacy_detail = client.get(f"/conversations/workspaces/{workspace_id}")
 
