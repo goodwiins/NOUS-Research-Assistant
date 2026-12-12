@@ -173,11 +173,16 @@ necessary, extend the contract here first.
   `node scripts/ci/check_frontend_coverage.mjs
   frontend/coverage/coverage-summary.json` — fails if any global metric
   (lines/branches/functions/statements) drops below the floor committed in
-  `frontend/quality-baseline.json`. The measured roots are `app/`,
-  `src/components`, `src/hooks`, `src/services`, `src/store`, `src/stores`,
-  `src/utils`, `src/lib`, `src/contexts` and `src/page-components`
-  (`coverage.include` in `frontend/vitest.config.mts`). CI retries a failing
-  Vitest test up to twice; `src/test/reporters/retry-reporter.ts` reports
+  `frontend/quality-baseline.json`. The committed floors sit below the
+  measured totals, not at them, to absorb merge-order jitter: other PRs
+  that land between a PR's CI run and its merge move the totals by a few
+  hundredths. The branch floor is `82.0` against the 82.39% measured on
+  develop at f5d8f504b. A later change that raises a floor sets it a
+  margin below its own CI measurement, not equal to it. The measured
+  roots are `app/`, `src/components`, `src/hooks`, `src/services`,
+  `src/store`, `src/stores`, `src/utils`, `src/lib`, `src/contexts` and
+  `src/page-components` (`coverage.include` in
+  `frontend/vitest.config.mts`). CI retries a failing Vitest test up to twice; `src/test/reporters/retry-reporter.ts` reports
   every retried pass as a `::warning::` line and in a "Vitest retries"
   section of the job summary.
 - Full `pnpm --dir frontend lint` and the full-tree type-check stay
