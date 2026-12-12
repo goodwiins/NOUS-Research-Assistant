@@ -18,7 +18,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from threading import Event
 from types import SimpleNamespace
-from typing import AsyncIterator, Iterator
+from typing import Any, AsyncIterator, Iterator, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -223,7 +223,14 @@ async def test_delete_waits_on_organization_before_document_lock() -> None:
         attempted = asyncio.Event()
         first_delete_lock: list[str] = []
 
-        def observe_lock(_conn, _cursor, statement, _parameters, _context, _many):
+        def observe_lock(
+            _conn: Any,
+            _cursor: Any,
+            statement: str,
+            _parameters: Any,
+            _context: Any,
+            _many: Any,
+        ) -> None:
             sql = statement.lower()
             if "for no key update" in sql and "organizations" in sql:
                 first_delete_lock.append("organization")
@@ -328,7 +335,9 @@ async def test_retry_continues_after_rollback_expires_request_actor_ids(
                 ),
                 current_user=actor,
                 organization=organization,
-                processing_service=SimpleNamespace(queue_processing_job=queue),
+                processing_service=cast(
+                    Any, SimpleNamespace(queue_processing_job=queue)
+                ),
                 db=db,
             )
         assert response["retried_count"] == 1

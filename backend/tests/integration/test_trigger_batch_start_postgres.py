@@ -208,7 +208,7 @@ async def test_concurrent_admin_retry_claims_one_failed_job_once(
     commit and publish the same job twice after the second stale write.
 
     Mutation proof: remove ``with_for_update(of=ProcessingJob)`` at
-    backend/src/api/documents/processing.py:832 and run
+    backend/src/api/documents/processing.py:836 and run
     ``PYTHONPATH=backend pytest -q backend/tests/integration/test_trigger_batch_start_postgres.py::test_concurrent_admin_retry_claims_one_failed_job_once -k TEXT_EXTRACTION``.
     The selected case fails with ``second retry passed the job row lock``;
     byte-identical source restoration passes.
