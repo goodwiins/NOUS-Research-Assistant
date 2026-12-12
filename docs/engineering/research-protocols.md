@@ -52,7 +52,11 @@ place its research question and scope are entered. A brief save syncs the
 protocol records from that setup. The first sync creates a new question and the
 `Daily Research Brief protocol` draft. Later syncs create a question version
 only when the trimmed question text changed, plus an amendment to the current
-draft bound to the newly saved blueprint. A brief save creates no protocol
+draft bound to the newly saved blueprint. The brief protocol is found by the
+fixed name `Daily Research Brief protocol` first. If there is none, it is the
+protocol whose current approved version, or else whose current draft, is bound
+to the brief's saved blueprint. So a brief created before the fixed name keeps
+and amends its existing protocol. A brief save creates no protocol
 records when it has no research question, or when a newer save owns the brief
 (the stale case); in the stale case, a question or question version made before
 the stale check may remain. The sync hook itself refuses a blank question. The
