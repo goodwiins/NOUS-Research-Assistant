@@ -547,7 +547,7 @@ export interface paths {
         put?: never;
         /**
          * Create Search Session
-         * @description Create a new search session for tracking
+         * @description Create a search session; use the returned ID for later events.
          */
         post: operations["create_search_session_api_v1_analytics_behavior_sessions_post"];
         delete?: never;
