@@ -228,6 +228,79 @@ async def test_distinct_keys_and_insights_share_fail_fast_generation_cap(
     assert await service.generate_recommendations("org", days_back=4) == []
 
 
+async def test_warm_cache_hits_survive_generation_saturation_across_tenants(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = QualityRecommendationsService()
+    monkeypatch.setattr(service, "_MAX_ACTIVE_GENERATIONS", 1)
+    for name in (
+        "_analyze_relevance_insights",
+        "_analyze_precision_insights",
+        "_analyze_recall_insights",
+        "_analyze_response_time_insights",
+        "_analyze_user_satisfaction_insights",
+    ):
+        monkeypatch.setattr(service, name, AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        service, "_generate_content_recommendations", AsyncMock(return_value=[])
+    )
+
+    assert await service.analyze_quality_insights("cached-tenant", days_back=31) == []
+    assert (
+        await service.generate_recommendations(
+            "cached-tenant",
+            focus_areas=[RecommendationCategory.CONTENT],
+            days_back=30,
+        )
+        == []
+    )
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hold_collect(
+        _organization_id: str, _days_back: int
+    ) -> tuple[list[QualityInsight], bool]:
+        entered.set()
+        await release.wait()
+        return [], True
+
+    monkeypatch.setattr(service, "_collect_insights", hold_collect)
+    busy = asyncio.create_task(
+        service.generate_recommendations(
+            "busy-tenant",
+            focus_areas=[RecommendationCategory.CONTENT],
+            days_back=32,
+        )
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=1)
+        assert (
+            await asyncio.wait_for(
+                service.generate_recommendations(
+                    "cached-tenant",
+                    focus_areas=[RecommendationCategory.CONTENT],
+                    days_back=30,
+                ),
+                timeout=0.2,
+            )
+            == []
+        )
+        assert (
+            await asyncio.wait_for(
+                service.analyze_quality_insights("cached-tenant", days_back=31),
+                timeout=0.2,
+            )
+            == []
+        )
+        assert service._active_generations == 1
+    finally:
+        release.set()
+        await busy
+
+    assert service._active_generations == 0
+
+
 async def test_cancelled_generation_releases_capacity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
