@@ -16,16 +16,18 @@ from unittest.mock import AsyncMock
 from weakref import ref
 
 import pytest
-from fastapi import HTTPException
-from pydantic import ValidationError
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 
 from src.api.connectors.router import (
     SearchRequest,
     SearchResponse,
     _shared_connector_slots,
     fetch_record,
+    router,
     search_connectors,
 )
+from src.core.dependencies import get_current_user
 from src.models.user import User
 from src.services.connectors import connector_registry
 from src.services.connectors.base import (
@@ -151,20 +153,74 @@ async def test_failed_connector_reported_not_swallowed() -> None:
 
 
 @pytest.mark.unit
-def test_connector_name_list_has_request_bound() -> None:
-    with pytest.raises(ValidationError):
-        _request(query="hello", connectors=["pubmed"] * 13)
-    with pytest.raises(ValidationError):
-        _request(query="hello", connectors=["x" * 1_000_000])
-    with pytest.raises(ValidationError):
-        SearchRequest.model_validate({"query": "hello", "domain": "x" * 1_000_000})
+def test_request_model_preserves_public_name_and_domain_shape() -> None:
+    long_name = "x" * 65
+    assert (
+        _request(query="hello", connectors=["pubmed"] * 13).connectors
+        == ["pubmed"] * 13
+    )
+    assert _request(query="hello", connectors=[long_name]).connectors == [long_name]
+    assert (
+        SearchRequest.model_validate({"query": "hello", "domain": long_name}).domain
+        == long_name
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_repeated_names_over_twelve_dispatch_once(
+    _admission: AsyncMock,
+) -> None:
+    connector = _GoodConn()
+    search = AsyncMock(return_value=[])
+    connector.search = search  # type: ignore[method-assign]
+    connector_registry.register(connector)
+    try:
+        response = await _search(_request(query="hello", connectors=["good_conn"] * 13))
+    finally:
+        connector_registry._connectors.pop("good_conn", None)
+
+    assert response.connectors_searched == ["good_conn"]
+    search.assert_awaited_once()
+    _admission.assert_awaited_once_with(_USER)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_thirteen_distinct_names_reject_before_admission(
+    _admission: AsyncMock,
+) -> None:
+    names = [f"bounded_conn_{index}" for index in range(13)]
+    searches: list[AsyncMock] = []
+    for name in names:
+        search = AsyncMock(return_value=[])
+        connector_registry.register(
+            cast(
+                ExternalDBConnector,
+                SimpleNamespace(
+                    info=_info(name), is_available=lambda: True, search=search
+                ),
+            )
+        )
+        searches.append(search)
+    try:
+        with pytest.raises(HTTPException) as error:
+            await _search(_request(query="hello", connectors=names))
+    finally:
+        for name in names:
+            connector_registry._connectors.pop(name, None)
+
+    assert error.value.status_code == 422
+    assert error.value.detail == "Too many distinct connectors requested"
+    _admission.assert_not_awaited()
+    assert all(search.await_count == 0 for search in searches)
 
 
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_unknown_connector_error_does_not_reflect_name() -> None:
     with pytest.raises(HTTPException) as error:
-        await _search(_request(query="hello", connectors=["x" * 64]))
+        await _search(_request(query="hello", connectors=["x" * 65]))
     assert error.value.status_code == 404
     assert error.value.detail == "Connector not found"
 
@@ -417,6 +473,59 @@ async def test_cancelled_bioservices_workers_keep_shared_slots(
 
 
 @pytest.mark.unit
+def test_long_record_id_and_url_round_trip_through_http_routes(
+    _admission: AsyncMock,
+) -> None:
+    record_id = "r" * 600
+    record_url = "https://example.com/" + "u" * 650
+    record = ConnectorResult(
+        id=record_id,
+        title="Long but valid record",
+        source="long_conn",
+        url=record_url,
+    )
+    info = _info("long_conn")
+    info.capabilities.append(ConnectorCapability.FETCH)
+    search = AsyncMock(return_value=[record])
+    fetch = AsyncMock(return_value=record)
+    connector_registry.register(
+        cast(
+            ExternalDBConnector,
+            SimpleNamespace(
+                info=info,
+                is_available=lambda: True,
+                search=search,
+                fetch_by_id=fetch,
+            ),
+        )
+    )
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_current_user] = lambda: _USER
+    try:
+        with TestClient(app) as client:
+            searched = client.post(
+                "/api/v1/connectors/search",
+                json={"query": "hello", "connectors": ["long_conn"]},
+            )
+            assert searched.status_code == 200
+            row = searched.json()["results"][0]
+            assert row["id"] == record_id
+            assert row["url"] == record_url
+
+            fetched = client.get(f"/api/v1/connectors/long_conn/{row['id']}")
+            assert fetched.status_code == 200
+            assert fetched.json()["id"] == record_id
+            assert fetched.json()["url"] == record_url
+    finally:
+        connector_registry._connectors.pop("long_conn", None)
+
+    search.assert_awaited_once()
+    fetch.assert_awaited_once_with(record_id)
+    assert _admission.await_count == 2
+
+
+@pytest.mark.unit
 @pytest.mark.asyncio
 async def test_search_and_fetch_project_untrusted_provider_bytes(
     monkeypatch: pytest.MonkeyPatch,
@@ -440,30 +549,33 @@ async def test_search_and_fetch_project_untrusted_provider_bytes(
         authors=[huge] * 20,
         metadata={"raw": {"blob": huge}, "useful": "kept", "oversize": huge},
     )
-    monkeypatch.setattr(connector, "search", AsyncMock(return_value=[result]))
+    small = ConnectorResult(
+        id="123",
+        title="full record",
+        source="good_conn",
+        url="https://example.com/123",
+        content="abstract " * 200,
+        metadata={
+            "abstract": "abstract " * 200,
+            "quote": {"open": "1", "high": "2"},
+            "useful": "kept",
+            "raw": {"blob": "do not project"},
+        },
+    )
+    monkeypatch.setattr(connector, "search", AsyncMock(return_value=[result, small]))
     monkeypatch.setattr(connector, "fetch_by_id", AsyncMock(return_value=result))
     connector_registry.register(connector)
     try:
         response = await _search(_request(query="hello", connectors=["good_conn"]))
         with pytest.raises(HTTPException) as oversized:
             await fetch_record("good_conn", "123", current_user=_USER)
-        small = ConnectorResult(
-            id="123",
-            title="full record",
-            source="good_conn",
-            url="https://example.com/123",
-            content="abstract " * 200,
-            metadata={
-                "abstract": "abstract " * 200,
-                "quote": {"open": "1", "high": "2"},
-            },
-        )
         monkeypatch.setattr(connector, "fetch_by_id", AsyncMock(return_value=small))
         fetched = await fetch_record("good_conn", "123", current_user=_USER)
     finally:
         connector_registry._connectors.pop("good_conn", None)
 
     assert response.total_results == 1
+    assert response.results[0].id == "123"
     assert response.results[0].metadata["useful"] == "kept"
     assert "raw" not in response.results[0].metadata
     assert len(response.model_dump_json().encode("utf-8")) < 10_000
@@ -471,6 +583,38 @@ async def test_search_and_fetch_project_untrusted_provider_bytes(
     assert len(oversized.value.detail) < 100
     assert fetched["metadata"] == small.metadata
     assert fetched["content"] == small.content
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_oversized_url_is_skipped_without_truncation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connector = _GoodConn()
+    oversized_url = "https://example.com/" + "u" * 300_000
+    results = [
+        ConnectorResult(
+            id="oversized-url",
+            title="oversized",
+            source="good_conn",
+            url=oversized_url,
+        ),
+        ConnectorResult(
+            id="usable",
+            title="usable",
+            source="good_conn",
+            url="https://example.com/usable",
+        ),
+    ]
+    monkeypatch.setattr(connector, "search", AsyncMock(return_value=results))
+    connector_registry.register(connector)
+    try:
+        response = await _search(_request(query="hello", connectors=["good_conn"]))
+    finally:
+        connector_registry._connectors.pop("good_conn", None)
+
+    assert [item.id for item in response.results] == ["usable"]
+    assert len(response.model_dump_json().encode("utf-8")) < 256 * 1024
 
 
 @pytest.mark.unit

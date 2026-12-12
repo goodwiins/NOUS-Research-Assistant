@@ -11,11 +11,11 @@ import json
 import math
 import threading
 from itertools import islice
-from typing import Annotated, Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from weakref import ReferenceType, WeakKeyDictionary, ref
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 
@@ -30,7 +30,6 @@ from src.services.expensive_work_admission import require_expensive_work_admissi
 logger = structlog.get_logger(__name__)
 
 MAX_CONNECTOR_NAMES = 12
-MAX_CONNECTOR_NAME_CHARS = 64
 MAX_CONCURRENT_SEARCHES = 3
 MAX_AGGREGATE_RESULTS = 100
 MAX_AGGREGATE_RESULT_BYTES = 256 * 1024
@@ -90,18 +89,11 @@ class ConnectorSummary(BaseModel):
 
 class SearchRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=500)
-    connectors: Optional[
-        List[Annotated[str, Field(max_length=MAX_CONNECTOR_NAME_CHARS)]]
-    ] = Field(
+    connectors: Optional[List[str]] = Field(
         None,
-        max_length=MAX_CONNECTOR_NAMES,
         description="Connector names to search. None = all available; repeats are searched once.",
     )
-    domain: Optional[str] = Field(
-        None,
-        max_length=MAX_CONNECTOR_NAME_CHARS,
-        description="Filter connectors by domain.",
-    )
+    domain: Optional[str] = Field(None, description="Filter connectors by domain.")
     max_results: int = Field(10, ge=1, le=50)
     filters: Optional[Dict[str, Any]] = None
 
@@ -155,10 +147,10 @@ def _bounded_metadata(metadata: Dict[str, Any]) -> Dict[str, Any]:
 
 def _bounded_result(result: Any, *, content_chars: int) -> SearchResultItem:
     return SearchResultItem(
-        id=result.id[:MAX_RESULT_FIELD_CHARS],
+        id=result.id,
         title=result.title[:MAX_RESULT_FIELD_CHARS],
         source=result.source[:MAX_RESULT_FIELD_CHARS],
-        url=result.url[:MAX_RESULT_FIELD_CHARS],
+        url=result.url,
         content=result.content[:content_chars],
         authors=[
             author[:MAX_RESULT_FIELD_CHARS] for author in result.authors[:MAX_AUTHORS]
@@ -178,9 +170,7 @@ def _bounded_result(result: Any, *, content_chars: int) -> SearchResultItem:
 
 @router.get("/", response_model=List[ConnectorSummary])
 async def list_connectors(
-    domain: Optional[str] = Query(
-        None, max_length=MAX_CONNECTOR_NAME_CHARS, description="Filter by domain"
-    ),
+    domain: Optional[str] = Query(None, description="Filter by domain"),
     available_only: bool = Query(True, description="Only show available connectors"),
 ) -> List[ConnectorSummary]:
     """List all registered external database connectors."""
@@ -221,7 +211,15 @@ async def search_connectors(
     # Determine which connectors to search
     if body.connectors:
         targets = []
-        for name in dict.fromkeys(body.connectors):
+        seen_names: set[str] = set()
+        for name in body.connectors:
+            if name in seen_names:
+                continue
+            if len(seen_names) >= MAX_CONNECTOR_NAMES:
+                raise HTTPException(
+                    status_code=422, detail="Too many distinct connectors requested"
+                )
+            seen_names.add(name)
             c = connector_registry.get(name)
             if c is None:
                 raise HTTPException(status_code=404, detail="Connector not found")
@@ -323,8 +321,8 @@ async def search_connectors(
 @router.get("/{connector_name}/{record_id}")
 # Leave the return untyped to preserve this route's existing OpenAPI schema.
 async def fetch_record(  # type: ignore[no-untyped-def]
-    connector_name: str = Path(..., max_length=MAX_CONNECTOR_NAME_CHARS),
-    record_id: str = Path(..., max_length=MAX_RESULT_FIELD_CHARS),
+    connector_name: str,
+    record_id: str,
     current_user: User = Depends(get_current_user),
 ):
     """Fetch a single record from a specific connector by ID."""
