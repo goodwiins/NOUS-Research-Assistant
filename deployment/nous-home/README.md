@@ -88,6 +88,7 @@ minutes (`NOUS_INSTALL_STALE`), which a crashed install left behind.
 | Paused | `poll.sh` does nothing. | `deploy.sh --resume`. |
 | The backend already runs the commit being deployed (a redeploy, or a deploy killed after the switch) | `deploy.sh` keeps `:previous` and `previous_sha` as they are, so a rollback never "returns" to the same commit. | Nothing. |
 | A power loss or SIGKILL during a deploy | The deploy stops where it was. `:local` may point at an untested build; the next deploy clears a stale lock. | Before any manual `compose up`, run `deploy.sh <deployed_sha>` or `deploy.sh --rollback`. |
+| The running backend's image is gone: Docker deleted it after it lost its last name (Docker's containerd image store does that even while containers run it) | `deploy.sh` fails before building, and the status reads `the running image is gone`. Nothing changes. | Deploy once by hand without a rollback target: `NOUS_ALLOW_NO_ROLLBACK=1 ~/nous/deployer/deploy.sh <sha>`. Later deploys name the running image first and keep it. |
 | Docker or Colima is unreachable (for example, at login) | `poll.sh` logs `docker (colima-nous-home) unreachable; will retry next poll`. No failure is counted. | Start Colima if it does not come up. |
 | GitHub is unreachable, or a deploy is already running | `poll.sh` logs it and tries again next poll. No failure is counted. | Nothing. |
 | The green commit is not on `develop` (a force-push or abandoned history), older than the deployed one, or not a descendant of it | `poll.sh` skips it for good. When the deployed commit is not on `develop` (a PR branch, or a rollback target), any newer green `develop` commit replaces it. | Nothing. |
@@ -106,6 +107,7 @@ All paths sit under `NOUS_ROOT`, which defaults to `~/nous`.
 | `~/nous/state/paused` | Present after `--rollback` or `--pause`; `poll.sh` does nothing until `--resume`. |
 | `~/nous/state/lock/pid` | The pid of the running `deploy.sh`. A lock whose pid is not a running `deploy.sh` is stale. A lock with no valid pid is stale only after 30 s (`NOUS_LOCK_STALE`), because a deploy may have just made it. A stale lock is renamed aside, then removed. |
 | `~/nous/state/installing` | Present while `install.sh` reloads the agent. |
+| Images `nous-home/backend:local`, `:<sha>`, `:previous`, `:rollback` | `:local` is what Compose runs; `:<sha>` one per build (the newest 3 kept); `:previous` is what `--rollback` returns to; `:rollback` names the image that ran when the last deploy began. Docker's containerd image store deletes an image once no name points at it, so `deploy.sh` names the running image `:rollback` (and the old `:local` `:pre-build`, until `:local` is settled) before each build. |
 | `~/nous/backups/` | `pre-<sha12>-<time>.dump` files (`pg_dump -Fc`) taken before each migration. |
 | `~/nous/logs/deployer.log` | The deployer's log. `poll.sh` moves it to `deployer.log.1` past 20 MB (`NOUS_LOG_MAX_BYTES`). |
 | `~/nous/logs/deployer.launchd.log` | The agent's stdout and stderr. |
