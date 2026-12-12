@@ -7,14 +7,16 @@ validate project ownership before granting access.
 """
 
 import uuid
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from structlog import get_logger
 
+from src.core.config import settings
 from src.core.database import get_db
 from src.core.dependencies import get_current_user
 from src.models import Collection, CollectionDocument, Workspace
@@ -140,6 +142,55 @@ async def create_matrix(
     context = await resolve_project(
         db, project_id, current_user.id, ResearchAction.EDIT
     )
+    # resolve_project(EDIT) holds the Collection row lock until create_version
+    # commits. Count before creating the matrix so a rejected request cannot
+    # leave a matrix behind or enqueue paid extraction work.
+    active_count = (
+        await db.execute(
+            select(func.count(ExtractionMatrix.id)).where(
+                ExtractionMatrix.project_id == project_id,
+                ExtractionMatrix.is_deleted.is_(False),
+            )
+        )
+    ).scalar_one()
+    if active_count >= settings.EXTRACTION_MATRIX_MAX_ACTIVE_PER_PROJECT:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Project has reached its active extraction matrix limit",
+        )
+
+    # Include deleted matrices to prevent delete/recreate from evading this
+    # rolling project cap. A durable organization-wide model-cost meter is
+    # tracked separately in GOO-1056.
+    recent_count = (
+        await db.execute(
+            select(func.count(ExtractionMatrix.id)).where(
+                ExtractionMatrix.project_id == project_id,
+                ExtractionMatrix.created_at
+                >= datetime.now(timezone.utc) - timedelta(days=1),
+            )
+        )
+    ).scalar_one()
+    if recent_count >= settings.EXTRACTION_MATRIX_MAX_CREATIONS_PER_DAY:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Project has reached its daily extraction matrix limit",
+        )
+
+    # Fetch at most cap + 1 ids; reject the entire creation before commit if
+    # automatic extraction would fan out past the per-request document budget.
+    doc_query = (
+        project_documents_query(project_id)
+        .with_only_columns(Document.id)
+        .limit(settings.EXTRACTION_MATRIX_MAX_AUTO_DOCUMENTS + 1)
+    )
+    document_ids = [row[0] for row in (await db.execute(doc_query)).all()]
+    if len(document_ids) > settings.EXTRACTION_MATRIX_MAX_AUTO_DOCUMENTS:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Project has too many documents for automatic matrix extraction",
+        )
+
     columns = [col.model_dump() for col in request.columns]
     matrix = ExtractionMatrix(project_id=project_id, name=request.name, columns=columns)
     db.add(matrix)
@@ -155,12 +206,7 @@ async def create_matrix(
         user_id=str(current_user.id),
     )
 
-    # Auto-extract: query all documents in the project
     extraction_task_id = None
-    doc_query = project_documents_query(project_id).with_only_columns(Document.id)
-    doc_result = await db.execute(doc_query)
-    document_ids = [row[0] for row in doc_result.all()]
-
     if document_ids:
         extraction_task_id = f"auto-create-{uuid.uuid4().hex[:12]}"
         kwargs = await extraction_forms_service.extraction_task_kwargs(
@@ -383,8 +429,6 @@ async def trigger_extraction(
         document_count=len(request.document_ids),
         user_id=str(current_user.id),
     )
-
-    from src.core.config import settings
 
     azure_key = settings.AZURE_OPENAI_CHAT_API_KEY or settings.AZURE_OPENAI_API_KEY
     azure_endpoint = (
