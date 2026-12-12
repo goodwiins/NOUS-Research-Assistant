@@ -61,6 +61,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
+from src.api.documents import processing as processing_mod
 from src.api.documents.processing import cleanup_old_jobs
 from src.models import Base
 from src.models.document import Document, DocumentType, ProcessingStatus
@@ -226,6 +227,93 @@ async def test_cleanup_keeps_live_capability_jobs_and_prior_days_contract(
         for deleted_id in expected_deleted_ids:
             assert await observer.get(ProcessingJob, deleted_id) is None
         assert await observer.get(ProcessingJob, protected_id) is not None
+
+
+async def test_direct_batch_reserves_only_free_org_scoped_documents(
+    publication_db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A queued job can coexist with PENDING; it must not spend batch quota."""
+    actor = SimpleNamespace(id=uuid4(), has_permission=lambda _: True)
+    reserve = AsyncMock(return_value=True)
+    service = SimpleNamespace(
+        process_document=AsyncMock(return_value=SimpleNamespace(id=uuid4()))
+    )
+    monkeypatch.setattr(
+        processing_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
+    )
+    monkeypatch.setattr(
+        processing_mod.batch_trigger_admission, "reserve_direct", reserve
+    )
+
+    async with publication_db.factory() as db:
+        busy_job = await db.get(ProcessingJob, publication_db.job_id)
+        assert busy_job is not None
+        busy_job.status = JobStatus.QUEUED
+        org_id = busy_job.organization_id
+        await db.commit()
+        org = SimpleNamespace(id=org_id)
+        busy_request = processing_mod.BatchProcessingRequest(
+            document_ids=[str(publication_db.doc_id)]
+        )
+        busy_response = await processing_mod.start_batch_processing(
+            busy_request,
+            current_user=cast(Any, actor),
+            organization=cast(Any, org),
+            processing_service=cast(Any, service),
+            db=db,
+        )
+        assert busy_response["successful_count"] == 0
+        assert busy_response["errors"] == [
+            {
+                "document_id": str(publication_db.doc_id),
+                "error": "Failed to queue document",
+            }
+        ]
+        reserve.assert_not_awaited()
+        service.process_document.assert_not_awaited()
+
+        foreign_org_id, free_id, foreign_id = uuid4(), uuid4(), uuid4()
+        await db.execute(
+            text("INSERT INTO organizations VALUES (:id)"), {"id": foreign_org_id}
+        )
+        for document_id, document_org in (
+            (free_id, org_id),
+            (foreign_id, foreign_org_id),
+        ):
+            db.add(
+                Document(
+                    id=document_id,
+                    organization_id=document_org,
+                    title="Batch candidate",
+                    filename="batch.txt",
+                    file_path="/unused/batch.txt",
+                    file_size_bytes=1,
+                    mime_type="text/plain",
+                    document_type=DocumentType.TEXT,
+                    processing_status=ProcessingStatus.PENDING,
+                )
+            )
+        await db.commit()
+        mixed_request = processing_mod.BatchProcessingRequest(
+            document_ids=[str(publication_db.doc_id), str(free_id), str(foreign_id)]
+        )
+        mixed_response = await processing_mod.start_batch_processing(
+            mixed_request,
+            current_user=cast(Any, actor),
+            organization=cast(Any, org),
+            processing_service=cast(Any, service),
+            db=db,
+        )
+        assert mixed_response["successful_count"] == 1
+        assert {error["document_id"] for error in mixed_response["errors"]} == {
+            str(publication_db.doc_id),
+            str(foreign_id),
+        }
+        reserve.assert_awaited_once_with(
+            user_id=actor.id, organization_id=org_id, document_count=1
+        )
+        service.process_document.assert_awaited_once()
+        assert service.process_document.await_args.kwargs["document_id"] == str(free_id)
 
 
 async def test_trigger_batch_retry_recovers_committed_job_after_ambiguous_publish(

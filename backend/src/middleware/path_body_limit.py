@@ -7,9 +7,12 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from src.middleware.responses import error_response
 
 MAX_TRIGGER_BATCH_BODY_BYTES = 4 * 1024
+MAX_DIRECT_PROCESSING_BODY_BYTES = 8 * 1024
 PROCESSING_BODY_LIMITS: dict[str, int] = {
     "/api/v1/processing/trigger-batch-admission": MAX_TRIGGER_BATCH_BODY_BYTES,
     "/api/v1/processing/trigger-batch-completion": MAX_TRIGGER_BATCH_BODY_BYTES,
+    "/api/v1/processing/batch": MAX_DIRECT_PROCESSING_BODY_BYTES,
+    "/api/v1/processing/retry": MAX_DIRECT_PROCESSING_BODY_BYTES,
 }
 
 

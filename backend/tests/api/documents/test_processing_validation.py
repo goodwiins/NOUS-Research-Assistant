@@ -25,6 +25,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from src.api.documents import processing as processing_mod
 from src.core.database import get_db
@@ -33,6 +34,7 @@ from src.core.dependencies import (
     get_current_user,
     require_admin,
 )
+from src.models.document import ProcessingStatus
 from src.services.processing.processing_service import get_processing_service
 
 pytestmark = pytest.mark.unit
@@ -52,12 +54,17 @@ def _org() -> MagicMock:
 
 
 @pytest.fixture()
-def client() -> Iterator[TestClient]:
+def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     app = FastAPI()
     app.include_router(processing_mod.router)
 
     user = _user()
     org = _org()
+
+    async def live_actor(*_args: object, **_kwargs: object) -> MagicMock:
+        return user
+
+    monkeypatch.setattr(processing_mod, "lock_live_processing_actor", live_actor)
 
     # Async db.execute(...) result stub covering every shape the routes call:
     # scalar_one_or_none() (single-row lookups), scalar_one() (count queries),
@@ -65,6 +72,7 @@ def client() -> Iterator[TestClient]:
     execute_result = MagicMock()
     execute_result.scalar_one_or_none.return_value = None
     execute_result.scalar_one.return_value = 0
+    execute_result.all.return_value = []
     execute_result.scalars.return_value.all.return_value = []
 
     async_db = MagicMock()
@@ -145,7 +153,7 @@ def test_list_jobs_valid_bounds_ok(client: TestClient) -> None:
     assert resp.status_code == 200
 
 
-# --- R4-M4: batch document_ids capped at 100 -------------------------------
+# --- R4-M4: preserve the 100-ID request envelope --------------------------
 
 
 def test_batch_processing_over_100_ids_422(client: TestClient) -> None:
@@ -154,12 +162,82 @@ def test_batch_processing_over_100_ids_422(client: TestClient) -> None:
     assert resp.status_code == 422
 
 
-def test_batch_processing_100_ids_not_rejected_for_length(client: TestClient) -> None:
-    ids = [str(uuid.uuid4()) for _ in range(100)]
+@pytest.mark.parametrize("count", [26, 50, 100])
+def test_batch_processing_up_to_100_ids_passes_length_validation(
+    client: TestClient, count: int
+) -> None:
+    ids = [str(uuid.uuid4()) for _ in range(count)]
     resp = client.post("/processing/batch", json={"document_ids": ids})
     # Not a 422 from the length constraint (may be 200 with all-missing
     # errors, since the mocked db query returns no documents).
     assert resp.status_code == 200
+
+
+def test_retry_input_accepts_100_ids_but_rejects_101() -> None:
+    ids = [str(uuid.uuid4()) for _ in range(101)]
+    assert (
+        len(processing_mod.RetryProcessingRequest(job_ids=ids[:100]).job_ids or [])
+        == 100
+    )
+    with pytest.raises(ValidationError):
+        processing_mod.RetryProcessingRequest(job_ids=ids)
+
+
+@pytest.mark.parametrize(
+    ("path", "field"),
+    [("/processing/batch", "document_ids"), ("/processing/retry", "job_ids")],
+)
+@pytest.mark.parametrize("bad_id", ["not-a-uuid", "x" * 2048])
+def test_direct_id_rejected_before_database_or_quota(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    field: str,
+    bad_id: str,
+) -> None:
+    reserve = AsyncMock()
+    monkeypatch.setattr(
+        processing_mod.batch_trigger_admission, "reserve_direct", reserve
+    )
+    db = client.app.dependency_overrides[get_db]()
+
+    response = client.post(path, json={field: [bad_id]})
+
+    assert response.status_code == 422
+    db.execute.assert_not_awaited()
+    reserve.assert_not_awaited()
+
+
+def test_batch_normalizes_uppercase_uuid_for_missing_response(
+    client: TestClient,
+) -> None:
+    document_id = str(uuid.uuid4())
+
+    response = client.post(
+        "/processing/batch", json={"document_ids": [document_id.upper()]}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["errors"] == [
+        {"document_id": document_id, "error": "Document not found"}
+    ]
+
+
+def test_batch_rejects_duplicate_uuid_case_variants(client: TestClient) -> None:
+    document_id = str(uuid.uuid4())
+
+    response = client.post(
+        "/processing/batch",
+        json={"document_ids": [document_id, document_id.upper()]},
+    )
+
+    assert response.status_code == 400
+
+
+def test_batch_processing_empty_request_keeps_noop_response(client: TestClient) -> None:
+    response = client.post("/processing/batch", json={"document_ids": []})
+    assert response.status_code == 200
+    assert response.json()["successful_count"] == 0
 
 
 def test_batch_processing_filters_out_coworker_documents() -> None:
@@ -167,7 +245,7 @@ def test_batch_processing_filters_out_coworker_documents() -> None:
     user = _user()
     db = MagicMock()
     result = MagicMock()
-    result.scalars.return_value.all.return_value = []
+    result.all.return_value = []
     db.execute = AsyncMock(return_value=result)
     service = MagicMock()
     service.process_document = AsyncMock()
@@ -189,17 +267,31 @@ def test_batch_processing_filters_out_coworker_documents() -> None:
     service.process_document.assert_not_awaited()
 
 
-def test_batch_processing_admin_can_select_coworker_document() -> None:
+def test_batch_processing_admin_can_select_coworker_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     document_id = uuid.uuid4()
     user = _user()
     user.has_permission.return_value = True
-    document = MagicMock(id=document_id)
+    document = MagicMock(id=document_id, processing_status=ProcessingStatus.PENDING)
     db = MagicMock()
     result = MagicMock()
-    result.scalars.return_value.all.return_value = [document]
+    result.all.return_value = [document]
     db.execute = AsyncMock(return_value=result)
+    active = MagicMock()
+    active.all.return_value = []
+    db.scalars = AsyncMock(return_value=active)
     service = MagicMock()
     service.process_document = AsyncMock(return_value=MagicMock(id=uuid.uuid4()))
+    reserve_direct = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        processing_mod.batch_trigger_admission, "reserve_direct", reserve_direct
+    )
+    monkeypatch.setattr(
+        processing_mod,
+        "lock_live_processing_actor",
+        AsyncMock(return_value=user),
+    )
 
     response = asyncio.run(
         processing_mod.start_batch_processing(
@@ -214,6 +306,7 @@ def test_batch_processing_admin_can_select_coworker_document() -> None:
     assert "uploaded_by_user_id =" not in str(db.execute.call_args.args[0])
     assert response["successful_count"] == 1
     assert service.process_document.await_args.kwargs["is_admin"] is True
+    reserve_direct.assert_awaited_once()
 
 
 # --- R4-L1: HTTPException(400) inside try must not become 500 -------------
@@ -296,7 +389,9 @@ def test_start_processing_orgless_user_returns_404() -> None:
     assert exc_info.value.status_code == 404
 
 
-def test_start_processing_uses_dependency_organization_not_raw_user_field() -> None:
+def test_start_processing_uses_dependency_organization_not_raw_user_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Regression for the literal bug: process_document must be called with
     the organization resolved via the dependency, not
     ``current_user.organization_id`` directly (which is ``"None"`` string for
@@ -312,13 +407,36 @@ def test_start_processing_uses_dependency_organization_not_raw_user_field() -> N
     # Deliberately mismatched from `org` to prove the org argument comes from
     # the dependency, not from the user object.
     user.organization_id = "None"
+    monkeypatch.setattr(
+        processing_mod,
+        "lock_live_processing_actor",
+        AsyncMock(return_value=user),
+    )
+    document_id = uuid.uuid4()
+    document = MagicMock(
+        id=document_id,
+        uploaded_by_user_id=user.id,
+        processing_status=ProcessingStatus.PENDING,
+    )
+    db_result = MagicMock()
+    db_result.all.return_value = [document]
+    db = MagicMock(
+        execute=AsyncMock(return_value=db_result),
+        scalar=AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        processing_mod.batch_trigger_admission,
+        "reserve_direct",
+        AsyncMock(return_value=True),
+    )
 
     asyncio.run(
         processing_mod.start_document_processing(
-            document_id=uuid.uuid4(),
+            document_id=document_id,
             current_user=user,
             organization=org,
             processing_service=processing_service,
+            db=db,
         )
     )
 

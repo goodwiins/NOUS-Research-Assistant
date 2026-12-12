@@ -6,11 +6,15 @@ import shutil
 import socket
 import subprocess
 import time
-from typing import Iterator
+from types import SimpleNamespace
+from typing import Any, Iterator, cast
+from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi import HTTPException
 
+from src.api.documents import processing as processing_mod
 from src.core.config import settings
 from src.services.processing.batch_trigger_admission import (
     CAPABILITY_TTL_SECONDS,
@@ -398,6 +402,164 @@ async def test_concurrent_requests_share_document_unit_quota(redis_url: str) -> 
         )
         assert [state for state, _, _ in outcomes].count("new") == 2
         assert [state for state, _, _ in outcomes].count("limited") == 6
+    finally:
+        await _close_admission(admission)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_trigger_and_direct_routes_share_one_atomic_quota(
+    redis_url: str,
+) -> None:
+    admission = BatchTriggerAdmission(redis_url)
+    user_id, organization_id = uuid4(), uuid4()
+
+    async def trigger() -> bool:
+        state, _, _ = await admission.reserve(
+            user_id=user_id,
+            organization_id=organization_id,
+            document_ids=[uuid4() for _ in range(25)],
+            idempotency_key=uuid4(),
+            fingerprint="a" * 64,
+            document_count=25,
+            processable=True,
+        )
+        return state == "new"
+
+    async def direct() -> bool:
+        return await admission.reserve_direct(
+            user_id=user_id, organization_id=organization_id, document_count=25
+        )
+
+    try:
+        outcomes = await asyncio.gather(
+            *(call() for _ in range(4) for call in (trigger, direct))
+        )
+        assert outcomes.count(True) == 2
+        assert outcomes.count(False) == 6
+        # A single route cannot recover a second budget after the other spent it.
+        assert await direct() is False
+        assert await trigger() is False
+    finally:
+        await _close_admission(admission)
+
+
+@pytest.mark.parametrize("first_count", [26, 50])
+@pytest.mark.asyncio
+async def test_direct_reservation_accepts_26_to_50_and_debits_atomically(
+    redis_url: str, first_count: int
+) -> None:
+    admission = BatchTriggerAdmission(redis_url)
+    user_id, organization_id = uuid4(), uuid4()
+    try:
+        assert await admission.reserve_direct(
+            user_id=user_id,
+            organization_id=organization_id,
+            document_count=first_count,
+        )
+        if first_count < 50:
+            assert await admission.reserve_direct(
+                user_id=user_id,
+                organization_id=organization_id,
+                document_count=50 - first_count,
+            )
+        assert not await admission.reserve_direct(
+            user_id=user_id, organization_id=organization_id, document_count=1
+        )
+        with pytest.raises(ValueError):
+            await admission.reserve_direct(
+                user_id=user_id, organization_id=organization_id, document_count=51
+            )
+        assert admission._redis is not None
+        assert await admission._redis.get(f"trigger_batch:{user_id}:documents") == "50"
+    finally:
+        await _close_admission(admission)
+
+
+@pytest.mark.asyncio
+async def test_single_direct_starts_share_the_trigger_run_limit(redis_url: str) -> None:
+    admission = BatchTriggerAdmission(redis_url)
+    user_id, organization_id = uuid4(), uuid4()
+    try:
+        for _ in range(4):
+            assert await admission.reserve_direct(
+                user_id=user_id, organization_id=organization_id, document_count=1
+            )
+        state, _, _ = await admission.reserve(
+            user_id=user_id,
+            organization_id=organization_id,
+            document_ids=[uuid4()],
+            idempotency_key=uuid4(),
+            fingerprint="a" * 64,
+            document_count=1,
+            processable=True,
+        )
+        assert state == "new"
+        assert not await admission.reserve_direct(
+            user_id=user_id, organization_id=organization_id, document_count=1
+        )
+    finally:
+        await _close_admission(admission)
+
+
+@pytest.mark.asyncio
+async def test_retry_route_fails_closed_when_five_shared_runs_are_spent(
+    redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    admission = BatchTriggerAdmission(redis_url)
+    user_id, organization_id, job_id = uuid4(), uuid4(), uuid4()
+    actor = SimpleNamespace(id=user_id, has_permission=lambda _: True)
+    selection = MagicMock()
+    selection.scalars.return_value.all.return_value = [job_id]
+    db = SimpleNamespace(
+        execute=AsyncMock(return_value=selection), rollback=AsyncMock()
+    )
+    queue = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        processing_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
+    )
+    monkeypatch.setattr(
+        processing_mod.batch_trigger_admission,
+        "reserve_direct",
+        admission.reserve_direct,
+    )
+    try:
+        for _ in range(5):
+            assert await admission.reserve_direct(
+                user_id=user_id, organization_id=organization_id, document_count=1
+            )
+        with pytest.raises(HTTPException) as error:
+            await processing_mod.retry_failed_jobs(
+                processing_mod.RetryProcessingRequest(
+                    job_ids=None, organization_wide=True
+                ),
+                current_user=cast(Any, actor),
+                organization=cast(Any, SimpleNamespace(id=organization_id)),
+                processing_service=cast(
+                    Any, SimpleNamespace(queue_processing_job=queue)
+                ),
+                db=cast(Any, db),
+            )
+        assert error.value.status_code == 429
+        queue.assert_not_awaited()
+    finally:
+        await _close_admission(admission)
+
+
+@pytest.mark.asyncio
+async def test_org_move_cannot_reset_existing_user_quota_keys(redis_url: str) -> None:
+    admission = BatchTriggerAdmission(redis_url)
+    user_id, original_org, new_org = uuid4(), uuid4(), uuid4()
+    try:
+        for _ in range(5):
+            assert await admission.reserve_direct(
+                user_id=user_id, organization_id=original_org, document_count=1
+            )
+        assert not await admission.reserve_direct(
+            user_id=user_id, organization_id=new_org, document_count=1
+        )
+        assert admission._redis is not None
+        assert await admission._redis.get(f"trigger_batch:{user_id}:documents") == "5"
+        assert await admission._redis.get(f"trigger_batch:{user_id}:runs") == "5"
     finally:
         await _close_admission(admission)
 

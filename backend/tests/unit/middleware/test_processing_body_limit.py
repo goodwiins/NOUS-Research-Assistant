@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 from starlette.types import Message, Receive, Scope, Send
 
 from src.middleware.path_body_limit import (
-    MAX_TRIGGER_BATCH_BODY_BYTES,
     PROCESSING_BODY_LIMITS,
     PathBodyLimitMiddleware,
 )
@@ -33,7 +32,7 @@ def test_large_valid_json_is_rejected_before_route(path: str) -> None:
         limits=PROCESSING_BODY_LIMITS,
         detail="Processing request body too large",
     )
-    body = json.dumps({"document_ids": []}) + " " * MAX_TRIGGER_BATCH_BODY_BYTES
+    body = json.dumps({"document_ids": []}) + " " * PROCESSING_BODY_LIMITS[path]
 
     with TestClient(app) as client:
         response = client.post(
@@ -45,7 +44,10 @@ def test_large_valid_json_is_rejected_before_route(path: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_chunked_body_without_length_is_rejected_before_inner_app() -> None:
+@pytest.mark.parametrize("path", list(PROCESSING_BODY_LIMITS))
+async def test_chunked_body_without_length_is_rejected_before_inner_app(
+    path: str,
+) -> None:
     called = False
 
     async def inner(_scope: Scope, _receive: Receive, _send: Send) -> None:
@@ -61,7 +63,7 @@ async def test_chunked_body_without_length_is_rejected_before_inner_app() -> Non
         [
             {
                 "type": "http.request",
-                "body": b" " * MAX_TRIGGER_BATCH_BODY_BYTES,
+                "body": b" " * PROCESSING_BODY_LIMITS[path],
                 "more_body": True,
             },
             {"type": "http.request", "body": b"[]", "more_body": False},
@@ -79,7 +81,7 @@ async def test_chunked_body_without_length_is_rejected_before_inner_app() -> Non
         {
             "type": "http",
             "method": "POST",
-            "path": "/api/v1/processing/trigger-batch-admission",
+            "path": path,
             "headers": [],
         },
         receive,
