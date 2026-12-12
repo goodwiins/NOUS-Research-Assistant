@@ -214,7 +214,7 @@ async def test_concurrent_admin_retry_claims_one_failed_job_once() -> None:
             for model in (Organization, User, Document, ProcessingJob):
                 await connection.run_sync(cast(Any, model).__table__.create)
         factory = async_sessionmaker(engine, expire_on_commit=False)
-        org_id, user_id, job_id = uuid4(), uuid4(), uuid4()
+        org_id, user_id, doc_id, job_id = (uuid4() for _ in range(4))
         async with factory() as db:
             db.add(Organization(id=org_id, name="Retry", storage_limit_bytes=1000000))
             await db.flush()
@@ -233,9 +233,24 @@ async def test_concurrent_admin_retry_claims_one_failed_job_once() -> None:
                 },
             )
             db.add(
+                Document(
+                    id=doc_id,
+                    organization_id=org_id,
+                    title="Retry document",
+                    filename="retry.txt",
+                    file_path="/unused/retry.txt",
+                    file_size_bytes=1,
+                    mime_type="text/plain",
+                    document_type=DocumentType.TEXT,
+                    processing_status=ProcessingStatus.FAILED,
+                )
+            )
+            await db.flush()
+            db.add(
                 ProcessingJob(
                     id=job_id,
                     organization_id=org_id,
+                    document_id=doc_id,
                     job_type=JobType.DOCUMENT_INGESTION,
                     status=JobStatus.FAILED,
                     retry_count=0,

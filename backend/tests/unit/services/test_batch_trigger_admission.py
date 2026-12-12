@@ -16,6 +16,7 @@ from fastapi import HTTPException
 
 from src.api.documents import processing as processing_mod
 from src.core.config import settings
+from src.models.processing import JobType
 from src.services.processing.batch_trigger_admission import (
     CAPABILITY_TTL_SECONDS,
     BatchAdmissionError,
@@ -509,7 +510,7 @@ async def test_retry_route_fails_closed_when_five_shared_runs_are_spent(
     user_id, organization_id, job_id = uuid4(), uuid4(), uuid4()
     actor = SimpleNamespace(id=user_id, has_permission=lambda _: True)
     selection = MagicMock()
-    selection.scalars.return_value.all.return_value = [job_id]
+    selection.all.return_value = [(job_id, None, JobType.CLEANUP)]
     db = SimpleNamespace(
         execute=AsyncMock(return_value=selection), rollback=AsyncMock()
     )

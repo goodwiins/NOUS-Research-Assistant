@@ -19,8 +19,9 @@ from fastapi import (
     status,
 )
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 logger = logging.getLogger(__name__)
 
@@ -683,25 +684,74 @@ async def retry_failed_jobs(
         if not actor.has_permission(UserRole.ADMIN):
             raise HTTPException(status_code=403, detail="Admin access required")
 
-        candidates = select(ProcessingJob.id).where(
+        sibling = aliased(ProcessingJob)
+        active_sibling = (
+            select(sibling.id)
+            .where(
+                sibling.organization_id == ProcessingJob.organization_id,
+                sibling.document_id == ProcessingJob.document_id,
+                sibling.id != ProcessingJob.id,
+                sibling.job_type == JobType.DOCUMENT_INGESTION,
+                sibling.is_deleted.is_(False),
+                sibling.status.in_(
+                    [
+                        JobStatus.PENDING,
+                        JobStatus.QUEUED,
+                        JobStatus.RUNNING,
+                        JobStatus.RETRYING,
+                    ]
+                ),
+            )
+            .correlate(ProcessingJob)
+            .exists()
+        )
+        earlier = aliased(ProcessingJob)
+        earlier_retryable_sibling = (
+            select(earlier.id)
+            .where(
+                earlier.organization_id == ProcessingJob.organization_id,
+                earlier.document_id == ProcessingJob.document_id,
+                earlier.id != ProcessingJob.id,
+                earlier.job_type == JobType.DOCUMENT_INGESTION,
+                earlier.is_deleted.is_(False),
+                earlier.status == JobStatus.FAILED,
+                earlier.retry_count < earlier.max_retries,
+                or_(
+                    earlier.created_at < ProcessingJob.created_at,
+                    and_(
+                        earlier.created_at == ProcessingJob.created_at,
+                        earlier.id < ProcessingJob.id,
+                    ),
+                ),
+            )
+            .correlate(ProcessingJob)
+            .exists()
+        )
+        candidates = select(
+            ProcessingJob.id, ProcessingJob.document_id, ProcessingJob.job_type
+        ).where(
             ProcessingJob.organization_id == organization.id,
             ProcessingJob.is_deleted.is_(False),
             ProcessingJob.status == JobStatus.FAILED,
             ProcessingJob.retry_count < ProcessingJob.max_retries,
+            or_(
+                ProcessingJob.job_type != JobType.DOCUMENT_INGESTION,
+                and_(
+                    ProcessingJob.document_id.is_not(None),
+                    ~active_sibling,
+                    ~earlier_retryable_sibling,
+                ),
+            ),
         )
         if not request.organization_wide:
             candidates = candidates.where(ProcessingJob.id.in_(request.job_ids or []))
         selected = (
-            (
-                await db.execute(
-                    candidates.order_by(
-                        ProcessingJob.created_at, ProcessingJob.id
-                    ).limit(MAX_USER_DOCUMENTS_PER_MINUTE + 1)
+            await db.execute(
+                candidates.order_by(ProcessingJob.created_at, ProcessingJob.id).limit(
+                    MAX_USER_DOCUMENTS_PER_MINUTE + 1
                 )
             )
-            .scalars()
-            .all()
-        )
+        ).all()
         if len(selected) > MAX_USER_DOCUMENTS_PER_MINUTE:
             raise HTTPException(
                 status_code=429, detail="Retry batch exceeds work limit"
@@ -718,7 +768,7 @@ async def retry_failed_jobs(
                 )
 
         retried_count = 0
-        for job_id in selected:
+        for job_id, document_id, job_type in selected:
             # A prior queue call commits this session, so renew the actor and
             # tenant SHARE locks before every later job mutation.
             try:
@@ -731,6 +781,27 @@ async def retry_failed_jobs(
                 break
             if not actor.has_permission(UserRole.ADMIN):
                 break
+            if job_type == JobType.DOCUMENT_INGESTION:
+                if document_id is None:
+                    await db.rollback()
+                    continue
+                # Worker claim and new-job creation also lock Document first.
+                # That order serializes sibling admission with this retry.
+                document = (
+                    await db.execute(
+                        select(Document)
+                        .where(
+                            Document.id == document_id,
+                            Document.organization_id == organization.id,
+                            Document.is_deleted.is_(False),
+                        )
+                        .with_for_update(of=Document)
+                        .execution_options(populate_existing=True)
+                    )
+                ).scalar_one_or_none()
+                if document is None:
+                    await db.rollback()
+                    continue
             job = (
                 await db.execute(
                     select(ProcessingJob)
@@ -743,8 +814,39 @@ async def retry_failed_jobs(
                     .execution_options(populate_existing=True)
                 )
             ).scalar_one_or_none()
-            if job is None or not job.can_retry:
+            if (
+                job is None
+                or not job.can_retry
+                or job.document_id != document_id
+                or job.job_type != job_type
+            ):
+                await db.rollback()
                 continue
+            if job_type == JobType.DOCUMENT_INGESTION:
+                active_sibling_id = (
+                    await db.execute(
+                        select(ProcessingJob.id)
+                        .where(
+                            ProcessingJob.organization_id == organization.id,
+                            ProcessingJob.document_id == document_id,
+                            ProcessingJob.id != job_id,
+                            ProcessingJob.job_type == JobType.DOCUMENT_INGESTION,
+                            ProcessingJob.is_deleted.is_(False),
+                            ProcessingJob.status.in_(
+                                [
+                                    JobStatus.PENDING,
+                                    JobStatus.QUEUED,
+                                    JobStatus.RUNNING,
+                                    JobStatus.RETRYING,
+                                ]
+                            ),
+                        )
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                if active_sibling_id is not None:
+                    await db.rollback()
+                    continue
             job.retry_job()
             await db.commit()
             if await processing_service.queue_processing_job(job_id):

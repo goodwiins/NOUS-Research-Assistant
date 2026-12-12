@@ -21,7 +21,7 @@ from src.middleware.path_body_limit import (
 )
 from src.models.document import Document, DocumentType, ProcessingStatus
 from src.models.organization import Organization
-from src.models.processing import ProcessingJob
+from src.models.processing import JobType, ProcessingJob
 from src.models.user import User
 from src.services.processing.batch_trigger_admission import BatchAdmissionError
 from src.services.processing.processing_service import (
@@ -446,7 +446,7 @@ async def test_org_wide_retry_refuses_more_than_one_bounded_batch(
     actor = SimpleNamespace(id=uuid4(), has_permission=lambda _: True)
     organization = SimpleNamespace(id=uuid4())
     selected = MagicMock()
-    selected.scalars.return_value.all.return_value = [uuid4() for _ in range(51)]
+    selected.all.return_value = [(uuid4(), None, JobType.CLEANUP) for _ in range(51)]
     db = SimpleNamespace(execute=AsyncMock(return_value=selected), rollback=AsyncMock())
     reserve = AsyncMock(return_value=True)
     queue = AsyncMock(return_value=True)
@@ -480,10 +480,14 @@ async def test_explicit_retry_accepts_100_ids_with_50_eligible_jobs(
     requested_ids = [uuid4() for _ in range(100)]
     eligible_ids = requested_ids[:50]
     selection = MagicMock()
-    selection.scalars.return_value.all.return_value = eligible_ids
+    selection.all.return_value = [
+        (job_id, None, JobType.CLEANUP) for job_id in eligible_ids
+    ]
     job_rows = [MagicMock() for _ in eligible_ids]
     for row in job_rows:
-        row.scalar_one_or_none.return_value = MagicMock(can_retry=True)
+        row.scalar_one_or_none.return_value = MagicMock(
+            can_retry=True, document_id=None, job_type=JobType.CLEANUP
+        )
     db = SimpleNamespace(
         execute=AsyncMock(side_effect=[selection, *job_rows]),
         commit=AsyncMock(),
@@ -521,8 +525,11 @@ async def test_retry_counts_only_published_jobs_after_one_reservation(
     organization = SimpleNamespace(id=uuid4())
     ids = [uuid4(), uuid4()]
     selection = MagicMock()
-    selection.scalars.return_value.all.return_value = ids
-    jobs = [MagicMock(can_retry=True) for _ in ids]
+    selection.all.return_value = [(job_id, None, JobType.CLEANUP) for job_id in ids]
+    jobs = [
+        MagicMock(can_retry=True, document_id=None, job_type=JobType.CLEANUP)
+        for _ in ids
+    ]
     rows = [MagicMock() for _ in jobs]
     for row, job in zip(rows, jobs):
         row.scalar_one_or_none.return_value = job
@@ -561,8 +568,8 @@ async def test_retry_revocation_after_first_job_reports_partial_count(
     organization = SimpleNamespace(id=uuid4())
     ids = [uuid4(), uuid4()]
     selection = MagicMock()
-    selection.scalars.return_value.all.return_value = ids
-    first_job = MagicMock(can_retry=True)
+    selection.all.return_value = [(job_id, None, JobType.CLEANUP) for job_id in ids]
+    first_job = MagicMock(can_retry=True, document_id=None, job_type=JobType.CLEANUP)
     first_row = MagicMock()
     first_row.scalar_one_or_none.return_value = first_job
     db = SimpleNamespace(

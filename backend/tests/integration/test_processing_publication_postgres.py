@@ -316,6 +316,224 @@ async def test_direct_batch_reserves_only_free_org_scoped_documents(
         assert service.process_document.await_args.kwargs["document_id"] == str(free_id)
 
 
+# Mutation proof: remove the correlated active-sibling prefilter in
+# retry_failed_jobs; this test fails because reserve_direct is called once.
+# Restore the source byte-for-byte and it passes against real PostgreSQL.
+async def test_retry_skips_failed_ingestion_with_active_sibling_before_quota(
+    publication_db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Retrying an old failure cannot race a newer queued ingestion."""
+    actor = SimpleNamespace(id=uuid4(), has_permission=lambda _: True)
+    reserve = AsyncMock(return_value=True)
+    queue = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        processing_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
+    )
+    monkeypatch.setattr(
+        processing_mod.batch_trigger_admission, "reserve_direct", reserve
+    )
+    async with publication_db.factory() as db:
+        failed = await db.get(ProcessingJob, publication_db.job_id)
+        assert failed is not None
+        failed.status = JobStatus.FAILED
+        org_id = failed.organization_id
+        db.add(
+            ProcessingJob(
+                id=uuid4(),
+                organization_id=org_id,
+                document_id=publication_db.doc_id,
+                job_type=JobType.DOCUMENT_INGESTION,
+                status=JobStatus.QUEUED,
+            )
+        )
+        await db.commit()
+        response = await processing_mod.retry_failed_jobs(
+            processing_mod.RetryProcessingRequest(job_ids=[str(failed.id)]),
+            current_user=cast(Any, actor),
+            organization=cast(Any, SimpleNamespace(id=org_id)),
+            processing_service=cast(Any, SimpleNamespace(queue_processing_job=queue)),
+            db=db,
+        )
+        assert response["retried_count"] == 0
+        reserve.assert_not_awaited()
+        queue.assert_not_awaited()
+        await db.refresh(failed)
+        assert failed.status == JobStatus.FAILED
+        assert failed.retry_count == 0
+
+
+async def test_retry_mixed_busy_and_free_ingestion_reserves_only_free(
+    publication_db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A busy sibling never consumes the free failed job's quota slot."""
+    actor = SimpleNamespace(id=uuid4(), has_permission=lambda _: True)
+    reserve = AsyncMock(return_value=True)
+    queue = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        processing_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
+    )
+    monkeypatch.setattr(
+        processing_mod.batch_trigger_admission, "reserve_direct", reserve
+    )
+    async with publication_db.factory() as db:
+        busy_failed = await db.get(ProcessingJob, publication_db.job_id)
+        assert busy_failed is not None
+        busy_failed.status = JobStatus.FAILED
+        org_id, free_doc_id, free_job_id = busy_failed.organization_id, uuid4(), uuid4()
+        db.add_all(
+            [
+                Document(
+                    id=free_doc_id,
+                    organization_id=org_id,
+                    title="Free retry candidate",
+                    filename="free.txt",
+                    file_path="/unused/free.txt",
+                    file_size_bytes=1,
+                    mime_type="text/plain",
+                    document_type=DocumentType.TEXT,
+                    processing_status=ProcessingStatus.FAILED,
+                ),
+                ProcessingJob(
+                    id=uuid4(),
+                    organization_id=org_id,
+                    document_id=publication_db.doc_id,
+                    job_type=JobType.DOCUMENT_INGESTION,
+                    status=JobStatus.QUEUED,
+                ),
+                ProcessingJob(
+                    id=free_job_id,
+                    organization_id=org_id,
+                    document_id=free_doc_id,
+                    job_type=JobType.DOCUMENT_INGESTION,
+                    status=JobStatus.FAILED,
+                ),
+            ]
+        )
+        await db.commit()
+        response = await processing_mod.retry_failed_jobs(
+            processing_mod.RetryProcessingRequest(
+                job_ids=[str(busy_failed.id), str(free_job_id)]
+            ),
+            current_user=cast(Any, actor),
+            organization=cast(Any, SimpleNamespace(id=org_id)),
+            processing_service=cast(Any, SimpleNamespace(queue_processing_job=queue)),
+            db=db,
+        )
+        assert response["retried_count"] == 1
+        reserve.assert_awaited_once_with(
+            user_id=actor.id, organization_id=org_id, document_count=1
+        )
+        queue.assert_awaited_once_with(free_job_id)
+        await db.refresh(busy_failed)
+        free_job = await db.get(ProcessingJob, free_job_id)
+        assert busy_failed.status == JobStatus.FAILED
+        assert free_job is not None and free_job.status == JobStatus.RETRYING
+
+
+# Mutation proof: remove the earlier-failed-sibling filter; this test observes
+# document_count=2 instead of 1. Restored code reserves one unit.
+async def test_retry_two_failed_ingestion_jobs_for_one_document_reserves_one(
+    publication_db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first retry makes its failed sibling busy, so reserve only one."""
+    actor = SimpleNamespace(id=uuid4(), has_permission=lambda _: True)
+    reserve = AsyncMock(return_value=True)
+    queue = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        processing_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
+    )
+    monkeypatch.setattr(
+        processing_mod.batch_trigger_admission, "reserve_direct", reserve
+    )
+    async with publication_db.factory() as db:
+        first = await db.get(ProcessingJob, publication_db.job_id)
+        assert first is not None
+        first.status = JobStatus.FAILED
+        org_id, later_id = first.organization_id, uuid4()
+        await db.commit()
+        db.add(
+            ProcessingJob(
+                id=later_id,
+                organization_id=org_id,
+                document_id=publication_db.doc_id,
+                job_type=JobType.DOCUMENT_INGESTION,
+                status=JobStatus.FAILED,
+            )
+        )
+        await db.commit()
+        response = await processing_mod.retry_failed_jobs(
+            processing_mod.RetryProcessingRequest(
+                job_ids=[str(first.id), str(later_id)]
+            ),
+            current_user=cast(Any, actor),
+            organization=cast(Any, SimpleNamespace(id=org_id)),
+            processing_service=cast(Any, SimpleNamespace(queue_processing_job=queue)),
+            db=db,
+        )
+        assert response["retried_count"] == 1
+        reserve.assert_awaited_once_with(
+            user_id=actor.id, organization_id=org_id, document_count=1
+        )
+        queue.assert_awaited_once_with(first.id)
+        await db.refresh(first)
+        later = await db.get(ProcessingJob, later_id)
+        assert first.status == JobStatus.RETRYING
+        assert later is not None and later.status == JobStatus.FAILED
+
+
+# Mutation proof: bypass the locked sibling recheck in retry_failed_jobs;
+# this test fails with retried_count=1. Restoring the source makes it pass.
+async def test_retry_rechecks_new_ingestion_sibling_after_reservation(
+    publication_db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sibling appearing after selection is caught under the Document lock."""
+    actor = SimpleNamespace(id=uuid4(), has_permission=lambda _: True)
+    queue = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        processing_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
+    )
+    async with publication_db.factory() as db:
+        failed = await db.get(ProcessingJob, publication_db.job_id)
+        assert failed is not None
+        failed.status = JobStatus.FAILED
+        org_id = failed.organization_id
+        await db.commit()
+
+        async def add_sibling(**_kwargs: Any) -> bool:
+            async with publication_db.factory() as concurrent:
+                concurrent.add(
+                    ProcessingJob(
+                        id=uuid4(),
+                        organization_id=org_id,
+                        document_id=publication_db.doc_id,
+                        job_type=JobType.DOCUMENT_INGESTION,
+                        status=JobStatus.QUEUED,
+                    )
+                )
+                await concurrent.commit()
+            return True
+
+        reserve = AsyncMock(side_effect=add_sibling)
+        monkeypatch.setattr(
+            processing_mod.batch_trigger_admission, "reserve_direct", reserve
+        )
+        response = await processing_mod.retry_failed_jobs(
+            processing_mod.RetryProcessingRequest(job_ids=[str(failed.id)]),
+            current_user=cast(Any, actor),
+            organization=cast(Any, SimpleNamespace(id=org_id)),
+            processing_service=cast(Any, SimpleNamespace(queue_processing_job=queue)),
+            db=db,
+        )
+        assert response["retried_count"] == 0
+        reserve.assert_awaited_once_with(
+            user_id=actor.id, organization_id=org_id, document_count=1
+        )
+        queue.assert_not_awaited()
+        await db.refresh(failed)
+        assert failed.status == JobStatus.FAILED
+        assert failed.retry_count == 0
+
+
 async def test_trigger_batch_retry_recovers_committed_job_after_ambiguous_publish(
     publication_db: Any,
 ) -> None:
