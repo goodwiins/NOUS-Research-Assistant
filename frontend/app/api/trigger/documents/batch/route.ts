@@ -180,7 +180,7 @@ export async function POST(request: NextRequest) {
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${TRIGGER_SECRET_KEY}`,
-          'idempotency-key': `batch:${user.id}:${body.idempotencyKey}`,
+          'idempotency-key': `batch:${user.id.toLowerCase()}:${body.idempotencyKey.toLowerCase()}`,
           'idempotency-key-ttl': '24h',
         },
         body: JSON.stringify({ payload }),

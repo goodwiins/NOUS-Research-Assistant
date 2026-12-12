@@ -194,4 +194,40 @@ describe('Trigger document batch admission', () => {
       fetchMock.mock.calls[3][1].headers['idempotency-key']
     );
   });
+
+  it('uses one Trigger key when an ambiguous submission is retried with different UUID case', async () => {
+    // Mutation proof: remove idempotencyKey.toLowerCase() from
+    // frontend/app/api/trigger/documents/batch/route.ts:183, run
+    // pnpm --dir frontend exec vitest run src/__tests__/triggerDocumentBatchRoute.test.ts -t 'different UUID case'
+    const upperKey = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA';
+    const lowerKey = upperKey.toLowerCase();
+    fetchMock.mockResolvedValueOnce(Response.json({ state: 'new', capability }));
+    fetchMock.mockRejectedValueOnce(new Error('ambiguous timeout'));
+    expect((await post({ ...body, idempotencyKey: upperKey })).status).toBe(
+      503
+    );
+
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ state: 'resume', capability })
+    );
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ id: 'run_original', isCached: true })
+    );
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    expect(
+      await (await post({ ...body, idempotencyKey: lowerKey })).json()
+    ).toEqual({ runId: 'run_original' });
+
+    const firstAdmission = JSON.parse(fetchMock.mock.calls[0][1].body);
+    const secondAdmission = JSON.parse(fetchMock.mock.calls[2][1].body);
+    expect(firstAdmission.idempotency_key.toLowerCase()).toBe(
+      secondAdmission.idempotency_key.toLowerCase()
+    );
+    expect(fetchMock.mock.calls[1][1].headers['idempotency-key']).toBe(
+      fetchMock.mock.calls[3][1].headers['idempotency-key']
+    );
+    expect(fetchMock.mock.calls[3][1].headers['idempotency-key']).toBe(
+      `batch:${userId}:${lowerKey}`
+    );
+  });
 });
