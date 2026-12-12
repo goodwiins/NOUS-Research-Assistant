@@ -154,6 +154,10 @@ def test_maximum_bounded_evaluation_succeeds() -> None:
 async def test_evaluations_leave_event_loop_responsive_and_refuse_third_worker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Mutation proof: releasing the slot at submission instead of worker
+    # completion (src/api/search/search_quality.py:212) fails the 429 assertion.
+    # PYTHONPATH=backend python -m pytest -q -c backend/pytest.ini \
+    #   backend/tests/unit/api/test_search_quality_evaluation_budget.py::test_evaluations_leave_event_loop_responsive_and_refuse_third_worker
     request = search_quality.SearchEvaluationRequest.model_validate(_body(results=1))
     caller = cast(User, SimpleNamespace(id=uuid4(), organization_id=uuid4()))
     original = search_quality.search_quality_service.evaluate_search
