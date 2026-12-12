@@ -223,4 +223,65 @@ describe('useDailyBriefProtocolSync', () => {
       researchProtocolService.createQuestionVersion
     ).not.toHaveBeenCalled();
   });
+
+  it('amends a legacy draft that an earlier attempt already bound to the new blueprint', async () => {
+    // A lost response left the legacy draft bound to blueprint-1, the
+    // blueprint this save created; the previous blueprint matches nothing.
+    vi.mocked(researchProtocolService.listProtocols).mockResolvedValue([
+      {
+        id: 'protocol-legacy',
+        project_id: 'project-1',
+        name: 'Research protocol',
+        current_draft_version_id: 'protocol-version-2',
+        current_approved_version_id: null,
+        versions: [
+          {
+            id: 'protocol-version-1',
+            question_version_id: 'question-version-1',
+            blueprint_id: 'blueprint-0',
+          },
+          {
+            id: 'protocol-version-2',
+            question_version_id: 'question-version-1',
+            blueprint_id: 'blueprint-1',
+          },
+        ],
+      } as never,
+    ]);
+    vi.mocked(researchProtocolService.listQuestions).mockResolvedValue([
+      {
+        id: 'question-1',
+        project_id: 'project-1',
+        current_version_id: 'question-version-1',
+        current_version: questionVersion(
+          'question-version-1',
+          1,
+          'What changed?'
+        ),
+        versions: [],
+        created_at: '2026-11-20T00:00:00Z',
+      },
+    ]);
+    vi.mocked(researchProtocolService.createProtocolVersion).mockResolvedValue(
+      {} as never
+    );
+    const { sync } = renderSync();
+
+    await expect(
+      sync('blueprint-1', BRIEF_PARAMETERS, 'blueprint-unknown')
+    ).resolves.toBe('synced');
+    expect(researchProtocolService.createProtocolVersion).toHaveBeenCalledTimes(
+      1
+    );
+    expect(researchProtocolService.createProtocolVersion).toHaveBeenCalledWith(
+      'protocol-legacy',
+      expect.objectContaining({
+        question_version_id: 'question-version-1',
+        blueprint_id: 'blueprint-1',
+        parent_version_id: 'protocol-version-2',
+      })
+    );
+    expect(researchProtocolService.createQuestion).not.toHaveBeenCalled();
+    expect(researchProtocolService.createProtocol).not.toHaveBeenCalled();
+  });
 });

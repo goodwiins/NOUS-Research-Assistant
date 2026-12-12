@@ -126,7 +126,12 @@ export function BlueprintEditor({
   const [failedProtocolSync, setFailedProtocolSync] = useState<{
     blueprintId: string;
     parameters: Record<string, unknown>;
+    previousBlueprintId?: string;
   } | null>(null);
+  // The brief blueprint the brief's protocol is known to be bound to: the
+  // loaded brief, then each synced save. A protocol saved before the fixed
+  // brief protocol name is found through it.
+  const briefProtocolBlueprintRef = useRef<string>();
 
   const fetchData = useCallback((): Promise<void> => {
     return loadProjectBlueprint(projectId)
@@ -134,6 +139,10 @@ export function BlueprintEditor({
         setError(null);
         setProject(proj);
         if (bp) {
+          briefProtocolBlueprintRef.current =
+            bp.template_source === DAILY_BRIEF_TEMPLATE_SOURCE
+              ? bp.id
+              : undefined;
           setBlueprint(bp);
           onBlueprintSaved?.(bp.id, bp.template_source ?? null);
           setBlueprintName(bp.name);
@@ -244,6 +253,7 @@ export function BlueprintEditor({
 
     const topologyRevisionAtSave = topologyRevisionRef.current;
     const parametersAtSave = globalParams;
+    const previousBlueprintId = briefProtocolBlueprintRef.current;
     setSaving(true);
     setError(null);
     setFailedProtocolSync(null);
@@ -281,23 +291,34 @@ export function BlueprintEditor({
     // its protocol draft waits for a save that has one.
     const question = parametersAtSave.research_question;
     if (savedBrief && typeof question === 'string' && question.trim()) {
-      await runProtocolSync(savedBrief.id, parametersAtSave);
+      await runProtocolSync(
+        savedBrief.id,
+        parametersAtSave,
+        previousBlueprintId
+      );
     }
     setSaving(false);
   };
 
   const runProtocolSync = async (
     blueprintId: string,
-    parameters: Record<string, unknown>
+    parameters: Record<string, unknown>,
+    previousBlueprintId?: string
   ): Promise<void> => {
     try {
-      const result = await syncDailyBriefProtocol(blueprintId, parameters);
+      const result = await syncDailyBriefProtocol(
+        blueprintId,
+        parameters,
+        previousBlueprintId
+      );
       if (result === 'stale') {
         // Retry reloads the newer brief (no failed sync is kept).
         setError(STALE_BRIEF_MESSAGE);
+      } else {
+        briefProtocolBlueprintRef.current = blueprintId;
       }
     } catch (err) {
-      setFailedProtocolSync({ blueprintId, parameters });
+      setFailedProtocolSync({ blueprintId, parameters, previousBlueprintId });
       setError(
         getApiErrorMessage(
           err,
@@ -322,7 +343,8 @@ export function BlueprintEditor({
         }
         await runProtocolSync(
           failedProtocolSync.blueprintId,
-          failedProtocolSync.parameters
+          failedProtocolSync.parameters,
+          failedProtocolSync.previousBlueprintId
         );
       } catch (err) {
         setFailedProtocolSync(failedProtocolSync);
