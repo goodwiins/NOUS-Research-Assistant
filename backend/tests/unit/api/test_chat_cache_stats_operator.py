@@ -15,6 +15,7 @@ from src.api.research import chat
 from src.core import dependencies
 from src.core.dependencies import get_current_user
 from src.models.user import User
+from src.shared.utils import RateLimiter
 
 pytestmark = pytest.mark.unit
 
@@ -78,8 +79,8 @@ def test_organization_admin_cannot_clear_shared_cache(
     )
     clear = AsyncMock(return_value=37)
     monkeypatch.setattr(chat.llm_response_cache, "clear", clear)
-    reserve = AsyncMock(return_value=True)
-    monkeypatch.setattr(chat._cache_clear_limiter, "reserve_units", reserve)
+    reserve = AsyncMock(return_value=(True, 0))
+    monkeypatch.setattr(chat._cache_clear_limiter, "reserve_units_with_reset", reserve)
     app = FastAPI()
     app.include_router(chat.router, prefix="/api/v1")
     app.dependency_overrides[get_current_user] = lambda: cast(
@@ -104,8 +105,8 @@ def test_platform_operator_can_clear_shared_cache(
     )
     clear = AsyncMock(return_value=37)
     monkeypatch.setattr(chat.llm_response_cache, "clear", clear)
-    reserve = AsyncMock(return_value=True)
-    monkeypatch.setattr(chat._cache_clear_limiter, "reserve_units", reserve)
+    reserve = AsyncMock(return_value=(True, 0))
+    monkeypatch.setattr(chat._cache_clear_limiter, "reserve_units_with_reset", reserve)
     app = FastAPI()
     app.include_router(chat.router, prefix="/api/v1")
     app.dependency_overrides[get_current_user] = lambda: cast(
@@ -125,7 +126,7 @@ def test_platform_operator_can_clear_shared_cache(
 def test_repeated_operator_clears_are_throttled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Mutation-verified guard: src/api/research/chat.py:939 (`if not allowed`).
+    # Mutation-verified guard: chat cache clear denial (`if not allowed`).
     # Replacing it with `if False and not allowed` made this test fail with
     # [200, 200, 200] instead of [200, 429, 429]. Command from backend/:
     # pytest -q tests/unit/api/test_chat_cache_stats_operator.py::test_repeated_operator_clears_are_throttled --disable-warnings -o log_cli=false
@@ -139,16 +140,17 @@ def test_repeated_operator_clears_are_throttled(
 
     async def reserve_once_per_global_key(
         key: str, limit: int, window: int, units: int, *, identifier: str
-    ) -> bool:
+    ) -> tuple[bool, int]:
         assert (key, limit, window, units) == ("chat_cache_clear", 1, 60, 1)
+        reset_at = (int(chat.time.time()) // window + 1) * window
         full_key = f"{key}:{identifier}"
         if full_key in reserved_keys:
-            return False
+            return False, reset_at
         reserved_keys.add(full_key)
-        return True
+        return True, reset_at
 
     reserve = AsyncMock(side_effect=reserve_once_per_global_key)
-    monkeypatch.setattr(chat._cache_clear_limiter, "reserve_units", reserve)
+    monkeypatch.setattr(chat._cache_clear_limiter, "reserve_units_with_reset", reserve)
     clear = AsyncMock(return_value=37)
     monkeypatch.setattr(chat.llm_response_cache, "clear", clear)
     app = FastAPI()
@@ -202,4 +204,49 @@ def test_operator_clear_fails_closed_when_shared_limit_is_unavailable(
     assert response.headers["Retry-After"] == "5"
     assert chat._cache_clear_limiter.fail_open is False
     unavailable.eval.assert_awaited_once()
+    clear.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_denied_reservation_reports_its_selected_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    limiter = RateLimiter("redis://unused", fail_open=False)
+    store = SimpleNamespace(eval=AsyncMock(return_value=0))
+    monkeypatch.setattr(limiter, "_redis", store)
+    monkeypatch.setattr("src.shared.utils.time.time", lambda: 119.9)
+
+    allowed, reset_at = await limiter.reserve_units_with_reset(
+        "chat_cache_clear", 1, 60, 1, identifier="global"
+    )
+
+    assert (allowed, reset_at) == (False, 120)
+    assert store.eval.await_args.args[2] == "rate_limit:chat_cache_clear:global:1"
+
+
+def test_denied_clear_uses_selected_window_across_response_boundary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    operator_id = uuid4()
+    monkeypatch.setattr(
+        dependencies.settings, "PLATFORM_OPERATOR_USER_IDS", str(operator_id)
+    )
+    reserve = AsyncMock(return_value=(False, 120))
+    monkeypatch.setattr(chat._cache_clear_limiter, "reserve_units_with_reset", reserve)
+    monkeypatch.setattr(chat.time, "time", lambda: 120.1)
+    clear = AsyncMock(return_value=37)
+    monkeypatch.setattr(chat.llm_response_cache, "clear", clear)
+    app = FastAPI()
+    app.include_router(chat.router, prefix="/api/v1")
+    app.dependency_overrides[get_current_user] = lambda: cast(
+        User,
+        SimpleNamespace(id=operator_id, has_permission=lambda _role: False),
+    )
+
+    with TestClient(app) as client:
+        response = client.post("/api/v1/chat/cache/clear")
+
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "1"
+    reserve.assert_awaited_once()
     clear.assert_not_awaited()

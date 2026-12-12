@@ -922,7 +922,7 @@ async def clear_cache(current_user: User = Depends(require_platform_operator)):
     """
     try:
         async with asyncio.timeout(2.0):
-            allowed = await _cache_clear_limiter.reserve_units(
+            allowed, reset_at = await _cache_clear_limiter.reserve_units_with_reset(
                 "chat_cache_clear",
                 1,
                 _CACHE_CLEAR_WINDOW_SECONDS,
@@ -937,11 +937,7 @@ async def clear_cache(current_user: User = Depends(require_platform_operator)):
             headers={"Retry-After": "5"},
         ) from None
     if not allowed:
-        retry_after = max(
-            1,
-            _CACHE_CLEAR_WINDOW_SECONDS
-            - int(time.time()) % _CACHE_CLEAR_WINDOW_SECONDS,
-        )
+        retry_after = max(1, reset_at - int(time.time()))
         raise HTTPException(
             status_code=429,
             detail="Cache clear rate limit exceeded",
