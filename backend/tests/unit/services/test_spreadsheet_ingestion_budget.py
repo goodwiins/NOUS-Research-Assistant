@@ -120,7 +120,7 @@ def test_duplicate_cells_in_related_worksheet_rejected_before_parser(
     assert path.stat().st_size < 1_000_000
 
     with patch("openpyxl.load_workbook") as parser:
-        with pytest.raises(budget.SpreadsheetLimitExceeded, match="XML"):
+        with pytest.raises(budget.SpreadsheetLimitExceeded, match="columns"):
             budget.extract_bounded_spreadsheet_text(str(path))
     parser.assert_not_called()
 
@@ -167,7 +167,7 @@ def test_spoofed_sheet_relationship_cannot_hide_duplicate_cells(
 
 
 def test_unused_shared_strings_in_manifest_rejected_before_parser(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     base = tmp_path / "base.xlsx"
     path = tmp_path / "unused-strings.xlsx"
@@ -204,13 +204,40 @@ def test_unused_shared_strings_in_manifest_rejected_before_parser(
     assert path.stat().st_size < 1_000_000
 
     with patch("openpyxl.load_workbook") as parser:
-        with pytest.raises(budget.SpreadsheetLimitExceeded, match="XML"):
-            budget.extract_bounded_spreadsheet_text(str(path))
-        # The string count also independently bounds a smaller XML budget.
-        monkeypatch.setattr(budget, "MAX_XLSX_XML_ELEMENTS", 1_000_000)
         with pytest.raises(budget.SpreadsheetLimitExceeded, match="strings"):
             budget.extract_bounded_spreadsheet_text(str(path))
     parser.assert_not_called()
+
+
+def test_fifty_thousand_shared_strings_fit_data_part_budget(tmp_path: Path) -> None:
+    base = tmp_path / "base.xlsx"
+    path = tmp_path / "boundary-strings.xlsx"
+    _workbook(base, [[1]])
+    strings = b"".join(
+        b"<si><t>" + str(number).encode() + b"</t></si>"
+        for number in range(budget.MAX_SPREADSHEET_CELLS)
+    )
+    with (
+        zipfile.ZipFile(base) as source,
+        zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive,
+    ):
+        for name in source.namelist():
+            content = source.read(name)
+            if name == "[Content_Types].xml":
+                content = content.replace(
+                    b"</Types>",
+                    b'<Override PartName="/xl/custom/strings.xml" ContentType="'
+                    + budget.SHARED_STRINGS_CONTENT_TYPE.encode()
+                    + b'"/></Types>',
+                )
+            archive.writestr(name, content)
+        archive.writestr(
+            "xl/custom/strings.xml",
+            b'<sst xmlns="http://schemas.openxmlformats.org/'
+            b'spreadsheetml/2006/main">' + strings + b"</sst>",
+        )
+
+    budget._check_xlsx_archive(str(path))
 
 
 def test_unused_styles_in_manifest_rejected_before_parser(tmp_path: Path) -> None:
@@ -250,6 +277,144 @@ def test_unused_styles_in_manifest_rejected_before_parser(tmp_path: Path) -> Non
 
     with patch("openpyxl.load_workbook") as parser:
         with pytest.raises(budget.SpreadsheetLimitExceeded, match="styles"):
+            budget.extract_bounded_spreadsheet_text(str(path))
+    parser.assert_not_called()
+
+
+def test_canonical_styles_without_manifest_override_still_bounded(
+    tmp_path: Path,
+) -> None:
+    base = tmp_path / "base.xlsx"
+    path = tmp_path / "styles-no-override.xlsx"
+    _workbook(base, [[1]])
+    styles = b"".join(
+        b'<xf numFmtId="' + str(number).encode() + b'"/>' for number in range(100_000)
+    )
+    with (
+        zipfile.ZipFile(base) as source,
+        zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive,
+    ):
+        for name in source.namelist():
+            content = source.read(name)
+            if name == "[Content_Types].xml":
+                override = (
+                    b'<Override PartName="/xl/styles.xml" ContentType="'
+                    + budget.STYLES_CONTENT_TYPE.encode()
+                    + b'"/>'
+                )
+                assert override in content
+                content = content.replace(override, b"")
+            elif name == "xl/styles.xml":
+                before, separator, remaining = content.partition(b'<cellXfs count="1">')
+                assert separator
+                _, separator, after = remaining.partition(b"</cellXfs>")
+                assert separator
+                content = (
+                    before
+                    + b'<cellXfs count="100001"><xf numFmtId="0"/>'
+                    + styles
+                    + b"</cellXfs>"
+                    + after
+                )
+            archive.writestr(name, content)
+
+    assert path.stat().st_size < 1_000_000
+    with patch("openpyxl.load_workbook") as parser:
+        with pytest.raises(budget.SpreadsheetLimitExceeded, match="styles"):
+            budget.extract_bounded_spreadsheet_text(str(path))
+    parser.assert_not_called()
+
+
+def test_workbook_defined_names_metadata_is_bounded(tmp_path: Path) -> None:
+    base = tmp_path / "base.xlsx"
+    path = tmp_path / "defined-names.xlsx"
+    _workbook(base, [[1]])
+    names = b"".join(
+        b'<definedName name="n' + str(number).encode() + b'">Sheet!$A$1</definedName>'
+        for number in range(100_000)
+    )
+    with (
+        zipfile.ZipFile(base) as source,
+        zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive,
+    ):
+        for name in source.namelist():
+            content = source.read(name)
+            if name == "xl/workbook.xml":
+                assert b"<definedNames/>" in content
+                content = content.replace(
+                    b"<definedNames/>", b"<definedNames>" + names + b"</definedNames>"
+                )
+            archive.writestr(name, content)
+
+    assert path.stat().st_size < 1_000_000
+    with patch("openpyxl.load_workbook") as parser:
+        with pytest.raises(budget.SpreadsheetLimitExceeded, match="defined names"):
+            budget.extract_bounded_spreadsheet_text(str(path))
+    parser.assert_not_called()
+
+
+def test_worksheet_relationship_metadata_is_bounded(tmp_path: Path) -> None:
+    base = tmp_path / "base.xlsx"
+    path = tmp_path / "worksheet-relations.xlsx"
+    _workbook(base, [[1]])
+    relationships = b"".join(
+        b'<Relationship Id="r' + str(number).encode() + b'" Type="x" Target="x"/>'
+        for number in range(100_000)
+    )
+    with (
+        zipfile.ZipFile(base) as source,
+        zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive,
+    ):
+        for name in source.namelist():
+            archive.writestr(name, source.read(name))
+        archive.writestr(
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            b'<Relationships xmlns="http://schemas.openxmlformats.org/'
+            b'package/2006/relationships">' + relationships + b"</Relationships>",
+        )
+
+    assert path.stat().st_size < 1_000_000
+    with patch("openpyxl.load_workbook") as parser:
+        with pytest.raises(budget.SpreadsheetLimitExceeded, match="XML member"):
+            budget.extract_bounded_spreadsheet_text(str(path))
+    parser.assert_not_called()
+
+
+@pytest.mark.parametrize("alias_as_strings", [False, True])
+def test_ignored_core_metadata_is_bounded(
+    tmp_path: Path, alias_as_strings: bool
+) -> None:
+    base = tmp_path / "base.xlsx"
+    path = tmp_path / "core-metadata.xlsx"
+    _workbook(base, [[1]])
+    elements = b"".join(
+        b'<x:n x:id="' + str(number).encode() + b'"/>' for number in range(100_000)
+    )
+    with (
+        zipfile.ZipFile(base) as source,
+        zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive,
+    ):
+        for name in source.namelist():
+            content = source.read(name)
+            if name == "[Content_Types].xml" and alias_as_strings:
+                content = content.replace(
+                    b"</Types>",
+                    b'<Override PartName="/docProps/core.xml" ContentType="'
+                    + budget.SHARED_STRINGS_CONTENT_TYPE.encode()
+                    + b'"/></Types>',
+                )
+            elif name == "docProps/core.xml":
+                content = (
+                    b'<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/'
+                    b'package/2006/metadata/core-properties" xmlns:x="urn:attacker">'
+                    + elements
+                    + b"</cp:coreProperties>"
+                )
+            archive.writestr(name, content)
+
+    assert path.stat().st_size < 1_000_000
+    with patch("openpyxl.load_workbook") as parser:
+        with pytest.raises(budget.SpreadsheetLimitExceeded, match="XML member"):
             budget.extract_bounded_spreadsheet_text(str(path))
     parser.assert_not_called()
 
@@ -317,7 +482,10 @@ def test_xml_element_budget_bounds_one_rich_shared_string(
     parser.assert_not_called()
 
 
-def test_fifty_thousand_regular_cells_fit_xml_element_budget(tmp_path: Path) -> None:
+@pytest.mark.parametrize("relocated", [False, True])
+def test_fifty_thousand_regular_cells_fit_xml_element_budget(
+    tmp_path: Path, relocated: bool
+) -> None:
     base = tmp_path / "base.xlsx"
     path = tmp_path / "fifty-thousand.xlsx"
     _workbook(base, [[1]])
@@ -341,13 +509,20 @@ def test_fifty_thousand_regular_cells_fit_xml_element_budget(tmp_path: Path) -> 
     ):
         for name in source.namelist():
             content = source.read(name)
+            target = name
             if name == "xl/worksheets/sheet1.xml":
                 before, separator, remaining = content.partition(b"<sheetData>")
                 assert separator
                 _, separator, after = remaining.partition(b"</sheetData>")
                 assert separator
                 content = before + b"<sheetData>" + rows + b"</sheetData>" + after
-            archive.writestr(name, content)
+                if relocated:
+                    target = "xl/custom/actual-sheet.xml"
+            elif name == "xl/_rels/workbook.xml.rels" and relocated:
+                content = content.replace(
+                    b"/xl/worksheets/sheet1.xml", b"/xl/custom/actual-sheet.xml"
+                )
+            archive.writestr(target, content)
 
     budget._check_xlsx_archive(str(path))
 
