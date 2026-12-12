@@ -4,6 +4,7 @@ Video processing and analysis service for multimodal documents
 
 import json
 import logging
+import math
 import os
 import subprocess
 import tempfile
@@ -17,7 +18,7 @@ logger = logging.getLogger(__name__)
 class VideoProcessingService:
     """Service for processing and analyzing video files"""
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize the video processing service"""
         self.supported_formats = {
             ".mp4",
@@ -31,6 +32,20 @@ class VideoProcessingService:
             ".3gp",
         }
         self.max_video_duration = 3600  # 1 hour max for processing
+        # Mono 16 kHz, 16-bit PCM is 115.2 MB for one hour; allow WAV overhead.
+        self.max_audio_bytes = 128 * 1024 * 1024
+
+    def _validate_duration(self, metadata: Dict[str, Any]) -> None:
+        duration = metadata.get("duration")
+        if (
+            not metadata.get("duration_verified")
+            or not isinstance(duration, (int, float))
+            or not math.isfinite(duration)
+            or duration <= 0
+        ):
+            raise ValueError("Video duration could not be verified")
+        if duration > self.max_video_duration:
+            raise ValueError("Video exceeds the one-hour processing limit")
 
     def process_video(self, video_path: str) -> Dict[str, Any]:
         """Comprehensive video processing and analysis"""
@@ -47,12 +62,13 @@ class VideoProcessingService:
 
             # Extract comprehensive metadata
             metadata = self._extract_video_metadata(video_path)
+            self._validate_duration(metadata)
 
             # Analyze video content
             content_analysis = self._analyze_video_content(video_path, metadata)
 
             # Extract audio for transcription
-            audio_analysis = self._extract_and_analyze_audio(video_path)
+            audio_analysis = self._extract_and_analyze_audio(video_path, metadata)
 
             # Extract keyframes
             frame_analysis = self._extract_keyframes(video_path)
@@ -86,6 +102,7 @@ class VideoProcessingService:
             "file_path": video_path,
             "file_size": os.path.getsize(video_path),
             "file_format": Path(video_path).suffix.lower(),
+            "duration_verified": False,
         }
 
         try:
@@ -112,14 +129,17 @@ class VideoProcessingService:
                 # Format information
                 if "format" in probe_data:
                     format_info = probe_data["format"]
-                    metadata.update(
-                        {
-                            "duration": float(format_info.get("duration", 0)),
-                            "format_name": format_info.get("format_name", "unknown"),
-                            "bit_rate": int(format_info.get("bit_rate", 0)),
-                            "size": int(format_info.get("size", 0)),
-                        }
-                    )
+                    metadata["format_name"] = format_info.get("format_name", "unknown")
+                    try:
+                        metadata["duration"] = float(format_info["duration"])
+                        metadata["duration_verified"] = True
+                    except (KeyError, TypeError, ValueError):
+                        metadata["duration_verified"] = False
+                    for field in ("bit_rate", "size"):
+                        try:
+                            metadata[field] = int(format_info.get(field) or 0)
+                        except (TypeError, ValueError):
+                            metadata[field] = 0
 
                 # Stream information
                 if "streams" in probe_data:
@@ -163,12 +183,48 @@ class VideoProcessingService:
 
         except subprocess.TimeoutExpired:
             logger.error(f"ffprobe timeout for {video_path}")
+            metadata["duration_verified"] = False
             metadata["duration"] = self._estimate_video_duration(video_path)
         except Exception as e:
             logger.error(f"Metadata extraction failed: {str(e)}")
-            metadata["duration"] = self._estimate_video_duration(video_path)
+            # An optional stream or chapter field may be malformed even when
+            # ffprobe supplied a valid duration. Keep that verified limit.
+            if not metadata["duration_verified"]:
+                metadata["duration"] = self._estimate_video_duration(video_path)
 
         return metadata
+
+    @staticmethod
+    def _video_frame_rate(value: Any) -> float:
+        """Parse ffprobe's optional rational frame rate without trusting its size."""
+        if not isinstance(value, (int, float, str)) or isinstance(value, bool):
+            return 0.0
+        if isinstance(value, str) and len(value) > 64:
+            return 0.0
+        try:
+            if isinstance(value, str):
+                numerator, separator, denominator = value.partition("/")
+                rate = float(numerator)
+                if separator:
+                    rate /= float(denominator)
+            else:
+                rate = float(value)
+        except (ValueError, OverflowError, ZeroDivisionError):
+            return 0.0
+        return rate if math.isfinite(rate) and rate >= 0 else 0.0
+
+    @staticmethod
+    def _video_bit_rate(value: Any) -> int:
+        """Normalize ffprobe's optional bitrate before quality comparisons."""
+        if isinstance(value, bool):
+            return 0
+        if isinstance(value, str) and len(value) > 64:
+            return 0
+        try:
+            bit_rate = int(value)
+        except (TypeError, ValueError, OverflowError):
+            return 0
+        return max(bit_rate, 0)
 
     def _process_video_streams(self, video_streams: List[Dict]) -> List[Dict]:
         """Process video stream information"""
@@ -181,8 +237,8 @@ class VideoProcessingService:
                 "codec_long_name": stream.get("codec_long_name"),
                 "width": stream.get("width", 0),
                 "height": stream.get("height", 0),
-                "bit_rate": stream.get("bit_rate", 0),
-                "frame_rate": stream.get("r_frame_rate", 0),
+                "bit_rate": self._video_bit_rate(stream.get("bit_rate")),
+                "frame_rate": self._video_frame_rate(stream.get("r_frame_rate")),
                 "frames": stream.get("nb_frames", 0),
                 "duration": stream.get("duration", 0),
                 "pixel_format": stream.get("pix_fmt", "unknown"),
@@ -208,11 +264,15 @@ class VideoProcessingService:
         processed_streams = []
 
         for stream in audio_streams:
+            try:
+                sample_rate = int(stream.get("sample_rate") or 0)
+            except (TypeError, ValueError):
+                sample_rate = 0
             processed_stream = {
                 "index": stream.get("index"),
                 "codec_name": stream.get("codec_name"),
                 "codec_long_name": stream.get("codec_long_name"),
-                "sample_rate": stream.get("sample_rate", 0),
+                "sample_rate": sample_rate,
                 "channels": stream.get("channels", 0),
                 "bit_rate": stream.get("bit_rate", 0),
                 "duration": stream.get("duration", 0),
@@ -294,96 +354,115 @@ class VideoProcessingService:
 
         return analysis
 
-    def _extract_and_analyze_audio(self, video_path: str) -> Dict[str, Any]:
+    def _extract_and_analyze_audio(
+        self, video_path: str, metadata: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
         """Extract audio from video for transcription"""
-        audio_analysis = {
+        audio_analysis: Dict[str, Any] = {
             "extracted": False,
             "transcribed": False,
             "transcription_available": False,
             "error": None,
         }
 
-        audio_streams = self._extract_video_metadata(video_path).get(
-            "audio_streams", []
+        metadata = (
+            metadata
+            if metadata is not None
+            else self._extract_video_metadata(video_path)
         )
+        try:
+            self._validate_duration(metadata)
+        except ValueError as error:
+            audio_analysis["error"] = str(error)
+            return audio_analysis
+
+        audio_streams = metadata.get("audio_streams", [])
 
         if not audio_streams:
             audio_analysis["error"] = "No audio stream found in video"
             return audio_analysis
 
+        temp_audio_path = None
         try:
             # Import audio processing service for transcription
             from .audio_processing_service import AudioProcessingService
 
             # Create temporary audio file
             with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as temp_audio:
-                # Extract audio using ffmpeg
-                cmd = [
-                    "ffmpeg",
-                    "-protocol_whitelist",
-                    "file,pipe",
-                    "-i",
-                    video_path,
-                    "-vn",
-                    "-acodec",
-                    "pcm_s16le",
-                    "-ar",
-                    "16000",
-                    "-ac",
-                    "1",
-                    temp_audio.name,
-                    "-y",
-                ]
+                temp_audio_path = temp_audio.name
 
-                result = subprocess.run(
-                    cmd, capture_output=True, text=True, timeout=120
-                )
+            # Bound decoded output even if metadata underreports duration.
+            cmd = [
+                "ffmpeg",
+                "-protocol_whitelist",
+                "file,pipe",
+                "-i",
+                video_path,
+                "-vn",
+                "-acodec",
+                "pcm_s16le",
+                "-ar",
+                "16000",
+                "-ac",
+                "1",
+                "-t",
+                str(self.max_video_duration),
+                "-fs",
+                str(self.max_audio_bytes),
+                temp_audio_path,
+                "-y",
+            ]
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
 
-                if result.returncode == 0:
-                    audio_analysis["extracted"] = True
-                    logger.info(f"Successfully extracted audio from {video_path}")
+            if result.returncode == 0:
+                if os.path.getsize(temp_audio_path) >= self.max_audio_bytes:
+                    raise ValueError("Decoded audio exceeds the processing limit")
+                audio_analysis["extracted"] = True
+                logger.info(f"Successfully extracted audio from {video_path}")
 
-                    # Transcribe the extracted audio using audio processing service
-                    try:
-                        audio_processor = AudioProcessingService()
-                        audio_results = audio_processor.process_audio(temp_audio.name)
+                # Transcribe the extracted audio using audio processing service
+                try:
+                    audio_processor = AudioProcessingService()
+                    audio_results = audio_processor.process_audio(temp_audio_path)
 
-                        audio_analysis.update(
-                            {
-                                "transcribed": True,
-                                "transcription_available": True,
-                                "transcription_results": audio_results["transcription"],
-                                "audio_metadata": audio_results["metadata"],
-                                "quality_analysis": audio_results["quality_analysis"],
-                            }
-                        )
-
-                        logger.info(f"Successfully transcribed audio from {video_path}")
-
-                    except Exception as transcribe_error:
-                        audio_analysis["transcription_error"] = str(transcribe_error)
-                        logger.warning(
-                            f"Transcription failed for {video_path}: {str(transcribe_error)}"
-                        )
-
-                    # Clean up temporary file
-                    os.unlink(temp_audio.name)
-
-                else:
-                    audio_analysis["error"] = (
-                        f"Audio extraction failed: {result.stderr}"
+                    audio_analysis.update(
+                        {
+                            "transcribed": True,
+                            "transcription_available": True,
+                            "transcription_results": audio_results["transcription"],
+                            "audio_metadata": audio_results["metadata"],
+                            "quality_analysis": audio_results["quality_analysis"],
+                        }
                     )
-                    logger.error(f"ffmpeg failed for {video_path}: {result.stderr}")
+
+                    logger.info(f"Successfully transcribed audio from {video_path}")
+
+                except Exception as transcribe_error:
+                    audio_analysis["transcription_error"] = str(transcribe_error)
+                    logger.warning(
+                        f"Transcription failed for {video_path}: {str(transcribe_error)}"
+                    )
+            else:
+                audio_analysis["error"] = f"Audio extraction failed: {result.stderr}"
+                logger.error(f"ffmpeg failed for {video_path}: {result.stderr}")
 
         except Exception as e:
             audio_analysis["error"] = str(e)
             logger.error(f"Audio extraction failed for {video_path}: {str(e)}")
+        finally:
+            if temp_audio_path is not None:
+                try:
+                    os.unlink(temp_audio_path)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    logger.exception("Failed to remove temporary decoded audio")
 
         return audio_analysis
 
     def _extract_keyframes(self, video_path: str) -> Dict[str, Any]:
         """Extract keyframes from video"""
-        frame_analysis = {
+        frame_analysis: Dict[str, Any] = {
             "keyframes": [],
             "extraction_method": "ffmpeg",
             "keyframe_count": 0,
