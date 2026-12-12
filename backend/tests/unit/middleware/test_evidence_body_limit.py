@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.types import Message, Receive, Scope, Send
 
 from src.middleware.evidence_body_limit import (
     MAX_EVIDENCE_CLASSIFY_BODY_BYTES,
@@ -43,10 +44,12 @@ def test_small_body_reaches_route_and_large_body_is_rejected_before_parse() -> N
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("headers", [[], [(b"content-length", b"1")]])
-async def test_chunked_or_false_length_cannot_bypass_stream_limit(headers) -> None:
+async def test_chunked_or_false_length_cannot_bypass_stream_limit(
+    headers: list[tuple[bytes, bytes]],
+) -> None:
     inner_called = False
 
-    async def inner(_scope, _receive, _send):
+    async def inner(_scope: Scope, _receive: Receive, _send: Send) -> None:
         nonlocal inner_called
         inner_called = True
 
@@ -57,12 +60,12 @@ async def test_chunked_or_false_length_cannot_bypass_stream_limit(headers) -> No
             {"type": "http.request", "body": b"b" * 1200, "more_body": False},
         ]
     )
-    sent = []
+    sent: list[Message] = []
 
-    async def receive():
+    async def receive() -> Message:
         return next(chunks)
 
-    async def send(message):
+    async def send(message: Message) -> None:
         sent.append(message)
 
     await middleware(

@@ -1,12 +1,14 @@
 """Paid evidence classification must be admitted before provider fan-out."""
 
 from types import SimpleNamespace
+from typing import Awaitable, Callable
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
+from starlette.responses import Response
 
 from src.api.evidence import router as evidence
 from src.middleware.rate_limiting import (
@@ -54,7 +56,9 @@ def test_user_bucket_blocks_fourth_call_across_both_paid_routes() -> None:
     app.add_middleware(ApiRateLimitMiddleware, limiter=ApiRateLimiter(use_redis=False))
 
     @app.middleware("http")
-    async def verified_user(request: Request, call_next):
+    async def verified_user(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
         request.state.user_id = request.headers["x-test-user"]
         return await call_next(request)
 
