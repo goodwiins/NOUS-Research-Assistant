@@ -233,6 +233,7 @@ async def test_durable_task_status_still_checks_matrix_access(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     matrix_id, project_id = uuid4(), uuid4()
+    user: Any = SimpleNamespace(id=uuid4())
     db = AsyncMock()
     result = MagicMock()
     result.scalar_one_or_none.return_value = SimpleNamespace(
@@ -248,9 +249,7 @@ async def test_durable_task_status_still_checks_matrix_access(
     monkeypatch.setattr(matrix_api, "_validate_project_ownership", check_access)
 
     with pytest.raises(HTTPException) as error:
-        await matrix_api.get_extraction_task_status(
-            "durable-task", SimpleNamespace(id=uuid4()), db
-        )
+        await matrix_api.get_extraction_task_status("durable-task", user, db)
 
     assert error.value.status_code == 404
     check_access.assert_awaited_once()

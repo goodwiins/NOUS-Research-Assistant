@@ -27,9 +27,14 @@ def _task_status() -> dict[str, Any]:
 
 
 def _db_with_matrix(matrix: SimpleNamespace | None) -> AsyncSession:
-    result = MagicMock()
-    result.scalar_one_or_none.return_value = matrix
-    return cast(AsyncSession, SimpleNamespace(execute=AsyncMock(return_value=result)))
+    run_result = MagicMock()
+    run_result.scalar_one_or_none.return_value = None
+    matrix_result = MagicMock()
+    matrix_result.scalar_one_or_none.return_value = matrix
+    return cast(
+        AsyncSession,
+        SimpleNamespace(execute=AsyncMock(side_effect=[run_result, matrix_result])),
+    )
 
 
 @pytest.mark.parametrize("missing", ["task", "matrix", "policy"])
