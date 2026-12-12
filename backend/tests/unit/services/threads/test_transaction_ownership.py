@@ -148,6 +148,8 @@ def _forbidden_txn_calls_attrs(tree: ast.Module) -> List[str]:
 LEAF_TXN: Dict[str, Dict[str, FrozenSet[str]]] = {
     "workspace_access": {
         # Read-only access funnel: no persistence op owns a transaction.
+        # Viewer-relative profile presentation uses already-loaded rows only.
+        "member_profile_for_viewer": frozenset(),
         "user_can_access_workspace": frozenset(),
         # Pure trust resolution over already-loaded rows (no session use).
         "workspace_trust": frozenset(),
