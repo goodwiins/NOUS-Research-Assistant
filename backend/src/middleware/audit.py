@@ -50,6 +50,7 @@ class AuditMiddleware(BaseHTTPMiddleware):
             "cookie",
             "x-api-key",
             "x-cli-poll-token",
+            "x-trigger-batch-capability",
             "password",
         }
 

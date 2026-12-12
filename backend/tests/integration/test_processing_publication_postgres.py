@@ -51,7 +51,7 @@ import os
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, cast
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import pytest
@@ -61,9 +61,11 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
+from src.api.documents.processing import cleanup_old_jobs
 from src.models import Base
 from src.models.document import Document, DocumentType, ProcessingStatus
 from src.models.processing import JobStatus, JobType, ProcessingJob
+from src.services.processing.batch_trigger_admission import authorize_batch_documents
 from src.services.processing.processing_service import ProcessingPipeline
 from src.tasks.replay_guard import claim_job_for_processing
 
@@ -153,6 +155,266 @@ def _pipeline(db: Any) -> ProcessingPipeline:
     pipeline = ProcessingPipeline.__new__(ProcessingPipeline)
     pipeline.db = db
     return pipeline
+
+
+async def test_batch_admission_rejects_queued_ingestion_before_quota(
+    publication_db: Any,
+) -> None:
+    """A document may remain PENDING after its ingestion job is queued."""
+    async with publication_db.factory() as db:
+        job = await db.get(ProcessingJob, publication_db.job_id)
+        assert job is not None
+        kwargs = {
+            "document_ids": [publication_db.doc_id],
+            "user_id": uuid4(),
+            "organization_id": job.organization_id,
+            "is_admin": True,
+        }
+        assert await authorize_batch_documents(db, **kwargs) is False
+        job.status = JobStatus.FAILED
+        await db.commit()
+        assert await authorize_batch_documents(db, **kwargs) is True
+
+
+@pytest.mark.parametrize("days", [0, -1])
+async def test_cleanup_keeps_live_capability_jobs_and_prior_days_contract(
+    publication_db: Any, days: int
+) -> None:
+    now = datetime.utcnow()
+    async with publication_db.factory() as db:
+        seeded = await db.get(ProcessingJob, publication_db.job_id)
+        assert seeded is not None
+        org_id = seeded.organization_id
+        seeded.status = JobStatus.FAILED
+        fresh_tagged = ProcessingJob(
+            organization_id=org_id,
+            document_id=publication_db.doc_id,
+            job_type=JobType.DOCUMENT_INGESTION,
+            status=JobStatus.FAILED,
+            parameters={"trigger_batch_capability_hash": "a" * 64},
+            created_at=now - timedelta(hours=1),
+        )
+        old_tagged = ProcessingJob(
+            organization_id=org_id,
+            document_id=publication_db.doc_id,
+            job_type=JobType.DOCUMENT_INGESTION,
+            status=JobStatus.FAILED,
+            parameters={"trigger_batch_capability_hash": "b" * 64},
+            created_at=now - timedelta(hours=3),
+        )
+        ordinary = ProcessingJob(
+            organization_id=org_id,
+            document_id=publication_db.doc_id,
+            job_type=JobType.DOCUMENT_INGESTION,
+            status=JobStatus.FAILED,
+            parameters={},
+            created_at=now - timedelta(hours=1),
+        )
+        db.add_all([fresh_tagged, old_tagged, ordinary])
+        await db.commit()
+        expected_deleted_ids = (seeded.id, old_tagged.id, ordinary.id)
+        protected_id = fresh_tagged.id
+        outcome = await cleanup_old_jobs(
+            days=days,
+            current_user=cast(Any, None),
+            organization=cast(Any, SimpleNamespace(id=org_id)),
+            db=db,
+        )
+        assert outcome["cleaned_count"] == 3
+
+    async with publication_db.factory() as observer:
+        for deleted_id in expected_deleted_ids:
+            assert await observer.get(ProcessingJob, deleted_id) is None
+        assert await observer.get(ProcessingJob, protected_id) is not None
+
+
+async def test_trigger_batch_retry_recovers_committed_job_after_ambiguous_publish(
+    publication_db: Any,
+) -> None:
+    """The durable cap hash survives a producer timeout without a second job.
+
+    Mutation proof: force the previous-job return guard at
+    backend/src/services/processing/processing_service.py:177 to false.
+    With INGESTION_TEST_DATABASE_URL set to disposable PostgreSQL 16, run:
+    PYTHONPATH=backend pytest -q backend/tests/integration/test_processing_publication_postgres.py::test_trigger_batch_retry_recovers_committed_job_after_ambiguous_publish
+    The retry publishes again and fails with ``TimeoutError: broker outcome
+    unknown``. Restore the source byte-for-byte; the same selector passes.
+    """
+    actor_id = uuid4()
+    cap_hash = "a" * 64
+    async with publication_db.factory() as db:
+        await db.execute(text("INSERT INTO users VALUES (:id)"), {"id": actor_id})
+        # The shared publication fixture starts with an unrelated active job.
+        # This case needs a free document to test a new capability's publish.
+        fixture_job = await db.get(ProcessingJob, publication_db.job_id)
+        assert fixture_job is not None
+        fixture_job.status = JobStatus.FAILED
+        await db.commit()
+        document = await db.get(Document, publication_db.doc_id)
+        assert document is not None
+        org_id = document.organization_id
+
+    publish = AsyncMock(side_effect=TimeoutError("broker outcome unknown"))
+    async with publication_db.factory() as db:
+        pipeline = _pipeline(db)
+        pipeline.queue_processing_job = publish
+        with pytest.raises(TimeoutError, match="broker outcome unknown"):
+            await pipeline.process_document(
+                document_id=str(publication_db.doc_id),
+                user_id=str(actor_id),
+                organization_id=str(org_id),
+                is_admin=True,
+                trigger_batch_capability_hash=cap_hash,
+            )
+
+    # A worker may fail this committed job while the scoped capability is
+    # still valid. Its row remains the durable binding for a claimed retry.
+    async with publication_db.factory() as db:
+        document = await db.get(Document, publication_db.doc_id)
+        assert document is not None
+        document.processing_status = ProcessingStatus.FAILED
+        rows = (
+            (
+                await db.execute(
+                    select(ProcessingJob).where(
+                        ProcessingJob.document_id == publication_db.doc_id,
+                        ProcessingJob.parameters[
+                            "trigger_batch_capability_hash"
+                        ].as_string()
+                        == cap_hash,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(rows) == 1
+        rows[0].status = JobStatus.FAILED
+        await db.commit()
+
+    async with publication_db.factory() as db:
+        pipeline = _pipeline(db)
+        pipeline.queue_processing_job = publish
+        original = await pipeline.process_document(
+            document_id=str(publication_db.doc_id),
+            user_id=str(actor_id),
+            organization_id=str(org_id),
+            is_admin=True,
+            trigger_batch_capability_hash=cap_hash,
+        )
+        assert original.parameters["trigger_batch_capability_hash"] == cap_hash
+        assert original.status == JobStatus.FAILED
+
+    async with publication_db.factory() as db:
+        rows = (
+            (
+                await db.execute(
+                    select(ProcessingJob).where(
+                        ProcessingJob.document_id == publication_db.doc_id,
+                        ProcessingJob.parameters[
+                            "trigger_batch_capability_hash"
+                        ].as_string()
+                        == cap_hash,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(rows) == 1
+        assert rows[0].id == original.id
+    publish.assert_awaited_once()
+
+
+async def test_distinct_capabilities_cannot_publish_two_active_jobs_for_one_document(
+    publication_db: Any,
+) -> None:
+    """The document lock and active-job check serialize different keys.
+
+    Mutation proof: removing the active-job query/guard at
+    processing_service.py:193-212 makes this selector fail with
+    ``DID NOT RAISE ValueError``. Restore source byte-for-byte and rerun:
+    ``pytest -q backend/tests/integration/test_processing_publication_postgres.py::test_distinct_capabilities_cannot_publish_two_active_jobs_for_one_document``.
+    """
+    actor_id = uuid4()
+    async with publication_db.factory() as setup:
+        await setup.execute(text("INSERT INTO users VALUES (:id)"), {"id": actor_id})
+        document = await setup.get(Document, publication_db.doc_id)
+        assert document is not None
+        organization_id = str(document.organization_id)
+        fixture_job = await setup.get(ProcessingJob, publication_db.job_id)
+        assert fixture_job is not None
+        fixture_job.status = JobStatus.FAILED
+        await setup.commit()
+
+    first_commit_started = asyncio.Event()
+    allow_first_commit = asyncio.Event()
+    async with (
+        publication_db.factory() as first_db,
+        publication_db.factory() as second_db,
+    ):
+        first = _pipeline(first_db)
+        second = _pipeline(second_db)
+        first_publish = AsyncMock(return_value=True)
+        second_publish = AsyncMock(return_value=True)
+        first.queue_processing_job = first_publish
+        second.queue_processing_job = second_publish
+        real_commit = first_db.commit
+
+        async def paused_commit() -> None:
+            first_commit_started.set()
+            await allow_first_commit.wait()
+            await real_commit()
+
+        first_db.commit = paused_commit
+        kwargs = {
+            "document_id": str(publication_db.doc_id),
+            "user_id": str(actor_id),
+            "organization_id": organization_id,
+            "is_admin": True,
+        }
+        first_task = asyncio.create_task(
+            first.process_document(**kwargs, trigger_batch_capability_hash="a" * 64)
+        )
+        await asyncio.wait_for(first_commit_started.wait(), timeout=5)
+        second_task = asyncio.create_task(
+            second.process_document(**kwargs, trigger_batch_capability_hash="b" * 64)
+        )
+        await asyncio.sleep(0.1)
+        assert not second_task.done(), "second key bypassed the document lock"
+        allow_first_commit.set()
+        first_job = await asyncio.wait_for(first_task, timeout=5)
+        with pytest.raises(ValueError, match="active job"):
+            await asyncio.wait_for(second_task, timeout=5)
+
+    async with publication_db.factory() as replay_db:
+        replay = _pipeline(replay_db)
+        replay_publish = AsyncMock(return_value=True)
+        replay.queue_processing_job = replay_publish
+        same_key_job = await replay.process_document(
+            **kwargs, trigger_batch_capability_hash="a" * 64
+        )
+        rows = (
+            (
+                await replay_db.execute(
+                    select(ProcessingJob).where(
+                        ProcessingJob.document_id == publication_db.doc_id,
+                        ProcessingJob.job_type == JobType.DOCUMENT_INGESTION,
+                        ProcessingJob.parameters["trigger_batch_capability_hash"]
+                        .as_string()
+                        .in_(("a" * 64, "b" * 64)),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    assert len(rows) == 1
+    assert same_key_job.id == first_job.id
+    first_publish.assert_awaited_once_with(first_job.id)
+    second_publish.assert_not_awaited()
+    replay_publish.assert_not_awaited()
 
 
 def _worker_transition(fixture: Any, status: JobStatus, task_id: str) -> None:
