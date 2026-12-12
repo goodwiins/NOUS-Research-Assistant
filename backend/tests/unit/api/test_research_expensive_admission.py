@@ -65,6 +65,9 @@ async def test_ingest_and_dataset_use_same_shared_admission_key(
         return True
 
     monkeypatch.setattr("src.api.arxiv.core.admit_expensive_work", fake_admission)
+    monkeypatch.setattr(
+        "src.api.arxiv.core.acquire_dataset_lease", AsyncMock(return_value="lease")
+    )
 
     await ingest_arxiv_papers(
         ArXivIngestRequest(paper_ids=["2401.00001"]), background_tasks, user

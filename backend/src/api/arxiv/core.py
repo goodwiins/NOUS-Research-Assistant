@@ -14,11 +14,12 @@ import re
 import time
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
+from redis.exceptions import RedisError
 
 from src.core.config import get_settings
 from src.core.dependencies import get_current_user
@@ -28,6 +29,10 @@ from src.services.arxiv.arxiv_service import (
     ArxivSearchBudgetExceeded,
     ArxivSearchIncomplete,
     IngestionError,
+)
+from src.services.arxiv.dataset_admission import (
+    acquire_dataset_lease,
+    finish_dataset_lease_release,
 )
 from src.services.arxiv.persistence import persist_arxiv_documents
 from src.services.expensive_work_admission import (
@@ -49,6 +54,7 @@ router = APIRouter(prefix="/api/v1/arxiv", tags=["arxiv"])
 settings = get_settings()
 
 MAX_ARXIV_INGEST_PAPERS = 50
+MAX_ARXIV_DATASET_PAPERS = 200
 MAX_ARXIV_DATASET_WORK = 500
 ARXIV_BACKGROUND_DEADLINE_SECONDS = 5 * 60
 _ARXIV_ID_PATTERN = re.compile(
@@ -132,7 +138,9 @@ class EvaluationDatasetRequest(BaseModel):
         max_length=1000,
         description="Query to find papers for dataset",
     )
-    num_papers: int = Field(50, ge=1, le=200, description="Number of papers to include")
+    num_papers: int = Field(
+        50, ge=1, le=MAX_ARXIV_DATASET_PAPERS, description="Number of papers to include"
+    )
     questions_per_paper: int = Field(5, ge=1, le=10, description="Questions per paper")
     difficulty_levels: List[str] = Field(
         ["easy", "medium", "hard"],
@@ -333,29 +341,55 @@ async def create_evaluation_dataset(
     """
     try:
         organization_id = _get_verified_organization_id(current_user)
-        if not await admit_expensive_work(
-            user_id=current_user.id,
-            organization_id=organization_id,
-        ):
+        # Keep the token in the request before the first Redis await. Even if
+        # cancellation lands after SET commits but before its result returns,
+        # the request can compare-and-delete its own reservation.
+        lease_token = uuid4().hex
+        try:
+            acquired_token = await acquire_dataset_lease(organization_id, lease_token)
+        except BaseException as exc:
+            try:
+                await finish_dataset_lease_release(organization_id, lease_token)
+            except Exception:
+                logger.warning("Could not release interrupted dataset admission")
+            if isinstance(exc, RedisError):
+                raise HTTPException(
+                    status_code=503, detail="Dataset generation temporarily unavailable"
+                ) from exc
+            raise
+        if acquired_token is None:
             raise HTTPException(
-                status_code=429,
-                detail="Too many expensive research jobs; retry later",
+                status_code=429, detail="Dataset generation already active"
             )
+        try:
+            if not await admit_expensive_work(
+                user_id=current_user.id,
+                organization_id=organization_id,
+            ):
+                raise HTTPException(
+                    status_code=429,
+                    detail="Too many expensive research jobs; retry later",
+                )
 
-        # Start dataset creation in background
-        task_id = f"arxiv_dataset_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
-
-        background_tasks.add_task(
-            _create_arxiv_dataset,
-            task_id=task_id,
-            query=request.query,
-            num_papers=request.num_papers,
-            questions_per_paper=request.questions_per_paper,
-            difficulty_levels=request.difficulty_levels,
-            user_id=current_user.id,
-            organization_id=organization_id,
-            deadline=_background_deadline(),
-        )
+            task_id = f"arxiv_dataset_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
+            background_tasks.add_task(
+                _create_arxiv_dataset,
+                task_id=task_id,
+                query=request.query,
+                num_papers=request.num_papers,
+                questions_per_paper=request.questions_per_paper,
+                difficulty_levels=request.difficulty_levels,
+                user_id=current_user.id,
+                organization_id=organization_id,
+                deadline=_background_deadline(),
+                lease_token=lease_token,
+            )
+        except BaseException:
+            try:
+                await finish_dataset_lease_release(organization_id, lease_token)
+            except RedisError:
+                logger.warning("Could not release denied dataset admission")
+            raise
 
         return {
             "message": "Evaluation dataset creation started",
@@ -647,11 +681,13 @@ async def _create_arxiv_dataset(
     user_id: str,
     organization_id: Optional["str | UUID"] = None,
     deadline: Optional[float] = None,
+    lease_token: Optional[str] = None,
 ):
     """Background task to create evaluation dataset"""
     try:
         if (
             num_papers < 1
+            or num_papers > MAX_ARXIV_DATASET_PAPERS
             or questions_per_paper < 1
             or num_papers * questions_per_paper > MAX_ARXIV_DATASET_WORK
         ):
@@ -682,6 +718,12 @@ async def _create_arxiv_dataset(
         logger.warning("Background dataset creation exceeded its deadline")
     except Exception as e:
         logger.error(f"Background dataset creation failed: {e}")
+    finally:
+        if lease_token is not None and organization_id is not None:
+            try:
+                await finish_dataset_lease_release(organization_id, lease_token)
+            except RedisError:
+                logger.warning("Could not release completed dataset admission")
 
 
 async def _create_arxiv_dataset_work(
