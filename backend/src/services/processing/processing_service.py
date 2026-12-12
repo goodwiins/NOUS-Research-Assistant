@@ -20,6 +20,10 @@ from src.core.database import get_db
 from src.models.document import Document, DocumentType, ProcessingStatus
 from src.models.entity import Entity, EntityType, ExtractionMethod
 from src.models.processing import JobPriority, JobStatus, JobType, ProcessingJob
+from src.services.documents.text_ingestion_budget import (
+    check_text_file_size,
+    read_bounded_text_file,
+)
 from src.services.processing.audio_processing_service import AudioProcessingService
 from src.services.processing.entity_extraction_service import EntityExtractionService
 from src.services.processing.image_processing_service import ImageProcessingService
@@ -325,6 +329,11 @@ class ProcessingPipeline:
         from src.services.documents.storage_utils import local_file_for_document
 
         try:
+            # The stored size is written by the upload path; reject before
+            # cloud download. S3 TEXT also enforces the cap while streaming.
+            if document.document_type == DocumentType.TEXT:
+                check_text_file_size(document.file_size_bytes)
+
             with local_file_for_document(document) as file_path:
                 if document.document_type == DocumentType.TEXT:
                     text = self._extract_text_from_text_file(file_path)
@@ -377,17 +386,7 @@ class ProcessingPipeline:
 
     def _extract_text_from_text_file(self, file_path: str) -> str:
         """Extract text from plain text file"""
-        try:
-            with open(file_path, "r", encoding="utf-8") as f:
-                return f.read()
-        except UnicodeDecodeError:
-            # Try with different encoding
-            try:
-                with open(file_path, "r", encoding="latin-1") as f:
-                    return f.read()
-            except (IOError, OSError, UnicodeDecodeError) as e:
-                logger.warning(f"Failed to read text file {file_path}: {e}")
-                return ""
+        return read_bounded_text_file(file_path, allow_latin1=True)
 
     def _extract_text_from_pdf(self, file_path: str) -> str:
         """Extract text from PDF file with OCR fallback"""

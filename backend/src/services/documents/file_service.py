@@ -40,6 +40,11 @@ from src.models.organization import Organization
 from src.models.processing import JobPriority, JobStatus, JobType, ProcessingJob
 from src.models.user import User, UserRole
 from src.services.bedrock_sync import mark_deleted as mark_bedrock_deleted
+from src.services.documents.text_ingestion_budget import (
+    MAX_TEXT_INGESTION_BYTES,
+    check_text_file_size,
+    read_bounded_text_file,
+)
 from src.shared.enums import SatelliteSyncStatus
 
 logger = logging.getLogger(__name__)
@@ -403,6 +408,12 @@ class FileService:
 
         # Determine document type
         document_type = self.get_file_type(file.filename, file_content)
+        if document_type == DocumentType.TEXT and file_size > MAX_TEXT_INGESTION_BYTES:
+            raise FileValidationError(
+                f"Text file size ({file_size} bytes) exceeds processing limit "
+                f"({MAX_TEXT_INGESTION_BYTES} bytes)",
+                public_detail="Document exceeds the text processing size limit",
+            )
 
         # R2-L10: magic-byte sniff wins over the filename guess — the stored
         # mime_type previously trusted the client-controlled extension, so a
@@ -817,6 +828,8 @@ class FileService:
         from src.services.documents.storage_utils import local_file_for_document
 
         try:
+            if document.document_type == DocumentType.TEXT:
+                check_text_file_size(document.file_size_bytes)
             with local_file_for_document(document) as file_path:
                 return self._extract_text_from_path(file_path, document)
         except Exception:
@@ -841,8 +854,7 @@ class FileService:
         try:
             if document.document_type == DocumentType.TEXT:
                 # Simple text file
-                with open(file_path, "r", encoding="utf-8") as f:
-                    return f.read()
+                return read_bounded_text_file(file_path)
 
             elif document.document_type == DocumentType.PDF:
                 # PDF file

@@ -82,7 +82,9 @@ def test_file_service_outer_failure_keeps_private_exception_out_of_logs(
         FileService, "_extract_text_from_path", staticmethod(fail_parser)
     )
     service = FileService.__new__(FileService)
-    document = cast(Document, SimpleNamespace(id="doc-1"))
+    document = cast(
+        Document, SimpleNamespace(id="doc-1", document_type=DocumentType.PDF)
+    )
 
     with caplog.at_level(logging.WARNING, logger=fs_mod.logger.name):
         with pytest.raises(ValueError, match=PRIVATE_DETAIL):
