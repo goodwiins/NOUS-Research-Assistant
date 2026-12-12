@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from src.core.dependencies import get_current_user, require_admin
+from src.core.dependencies import get_current_user, require_platform_operator
 from src.models.search_schemas import (
     SearchQuery,  # Pydantic schema, not SQLAlchemy model
 )
@@ -851,18 +851,18 @@ async def generate_suggestions(
 @router.get(
     "/cache/stats",
     summary="Get LLM cache statistics",
-    description="Returns cache hit/miss rates and entry counts. Requires authentication.",
+    description="Returns global cache hit/miss rates and entry counts. Requires platform operator access.",
     responses={
         200: {"description": "Cache statistics retrieved successfully"},
         401: {"description": "Not authenticated"},
+        403: {"description": "Platform operator access required"},
     },
 )
-async def get_cache_stats(current_user: User = Depends(get_current_user)):
+async def get_cache_stats(current_user: User = Depends(require_platform_operator)):
     """
-    Get LLM response cache statistics.
+    Get global LLM response cache statistics.
 
-    Requires authentication. Returns sanitized cache metrics.
-    Only admins see full configuration details.
+    Requires platform operator access. Only admins see full configuration details.
     """
     raw_stats = llm_response_cache.get_stats()
 
@@ -898,23 +898,22 @@ async def get_cache_stats(current_user: User = Depends(get_current_user)):
 @router.post(
     "/cache/clear",
     summary="Clear LLM cache",
-    description="Clears all cached LLM responses. **Requires ADMIN role.** This is a destructive operation.",
+    description="Clears all cached LLM responses. Requires platform operator access. This is a destructive operation.",
     responses={
         200: {"description": "Cache cleared successfully"},
         401: {"description": "Not authenticated"},
-        403: {"description": "Insufficient permissions (requires ADMIN role)"},
+        403: {"description": "Platform operator access required"},
     },
 )
-async def clear_cache(current_user: User = Depends(require_admin)):
+async def clear_cache(current_user: User = Depends(require_platform_operator)):
     """
-    Clear the LLM response cache.
+    Clear the global LLM response cache for a platform operator.
 
-    **Requires ADMIN role.** This is a destructive operation that affects
-    system performance by removing all cached LLM responses.
+    This destructive operation affects all organizations' cache entries.
     """
     logger.warning(
         "Cache clear initiated",
-        extra={"user_id": str(current_user.id), "admin_action": True},
+        extra={"user_id": str(current_user.id), "platform_operator_action": True},
     )
 
     cleared_count = await llm_response_cache.clear()
