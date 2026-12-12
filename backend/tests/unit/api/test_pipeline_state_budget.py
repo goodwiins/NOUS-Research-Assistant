@@ -1,7 +1,7 @@
 """A sequence of small pipeline updates must not grow one JSONB row forever."""
 
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -19,7 +19,7 @@ from src.services.research.pipeline_service import (
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 
-def _pipeline_db():
+def _pipeline_db() -> tuple[SimpleNamespace, AsyncMock]:
     pipeline = SimpleNamespace(
         id=uuid4(),
         project_id=uuid4(),
@@ -39,7 +39,9 @@ def _pipeline_db():
     return pipeline, db
 
 
-async def test_repeated_small_updates_cannot_grow_persisted_state_without_bound():
+async def test_repeated_small_updates_cannot_grow_persisted_state_without_bound() -> (
+    None
+):
     pipeline, db = _pipeline_db()
     for step in range(4):
         await PipelineService.update_pipeline(
@@ -56,7 +58,7 @@ async def test_repeated_small_updates_cannot_grow_persisted_state_without_bound(
     assert db.flush.await_count == 4
 
 
-async def test_unknown_step_key_rejected_before_mutating_or_flushing():
+async def test_unknown_step_key_rejected_before_mutating_or_flushing() -> None:
     pipeline, db = _pipeline_db()
     with pytest.raises(ValueError):
         await PipelineService.update_pipeline(
@@ -66,7 +68,7 @@ async def test_unknown_step_key_rejected_before_mutating_or_flushing():
     db.flush.assert_not_awaited()
 
 
-async def test_explicit_invalidation_list_keeps_existing_update_semantics():
+async def test_explicit_invalidation_list_keeps_existing_update_semantics() -> None:
     pipeline, db = _pipeline_db()
     pipeline.current_step = 3
     pipeline.completed_steps = [1, 2, 3]
@@ -87,7 +89,9 @@ async def test_explicit_invalidation_list_keeps_existing_update_semantics():
         {"step_data": {"0": {"text": "é" * 140_000}}},
     ],
 )
-async def test_list_or_multibyte_payload_cannot_bypass_state_budget(update):
+async def test_list_or_multibyte_payload_cannot_bypass_state_budget(
+    update: dict[str, Any],
+) -> None:
     pipeline, db = _pipeline_db()
     with pytest.raises(ValueError):
         await PipelineService.update_pipeline(db, pipeline.project_id, **update)
@@ -98,7 +102,7 @@ async def test_list_or_multibyte_payload_cannot_bypass_state_budget(update):
 
 async def test_pipeline_budget_error_is_422_while_missing_pipeline_is_404(
     monkeypatch: pytest.MonkeyPatch,
-):
+) -> None:
     pipeline, db = _pipeline_db()
     user = cast(User, SimpleNamespace(id=uuid4()))
     monkeypatch.setattr(pipeline_api, "_ensure_project_access", AsyncMock())
