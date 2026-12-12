@@ -218,7 +218,16 @@ async def test_concurrent_deletes_release_quota_once() -> None:
 
 
 async def test_delete_waits_on_organization_before_document_lock() -> None:
-    """A processing actor's shared org lock must not deadlock with deletion."""
+    """A processing actor's shared org lock must not deadlock with deletion.
+
+    Mutation proof (2026-12-12): removing only the Organization FOR NO KEY UPDATE
+    guard at backend/src/services/documents/file_service.py:1417 made the focused
+    test fail with ``assert 'document' == 'organization'`` (1 failed). Restoring
+    the source byte-for-byte (SHA-256 06d4e8b26d51bcb59265930eabe2e4ef3aa78cd86daa2f2c992a0d9b4bab8dee)
+    made it pass (1 passed). Exact focused command, from the repository root
+    with the backend virtual environment active and disposable PG16 running:
+    ``PYTHONPATH=backend ORCHESTRATION_TEST_DATABASE_URL=postgresql://test:test@127.0.0.1:32775/test python -m pytest -q backend/tests/integration/test_document_deletion_postgres.py::test_delete_waits_on_organization_before_document_lock``.
+    """
     async with _schema() as env:
         attempted = asyncio.Event()
         first_delete_lock: list[str] = []
