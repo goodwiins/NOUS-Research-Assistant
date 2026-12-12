@@ -61,9 +61,11 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
+from src.api.documents.processing import cleanup_old_jobs
 from src.models import Base
 from src.models.document import Document, DocumentType, ProcessingStatus
 from src.models.processing import JobStatus, JobType, ProcessingJob
+from src.services.processing.batch_trigger_admission import authorize_batch_documents
 from src.services.processing.processing_service import ProcessingPipeline
 from src.tasks.replay_guard import claim_job_for_processing
 
@@ -153,6 +155,77 @@ def _pipeline(db: Any) -> ProcessingPipeline:
     pipeline = ProcessingPipeline.__new__(ProcessingPipeline)
     pipeline.db = db
     return pipeline
+
+
+async def test_batch_admission_rejects_queued_ingestion_before_quota(
+    publication_db: Any,
+) -> None:
+    """A document may remain PENDING after its ingestion job is queued."""
+    async with publication_db.factory() as db:
+        job = await db.get(ProcessingJob, publication_db.job_id)
+        assert job is not None
+        kwargs = {
+            "document_ids": [publication_db.doc_id],
+            "user_id": uuid4(),
+            "organization_id": job.organization_id,
+            "is_admin": True,
+        }
+        assert await authorize_batch_documents(db, **kwargs) is False
+        job.status = JobStatus.FAILED
+        await db.commit()
+        assert await authorize_batch_documents(db, **kwargs) is True
+
+
+@pytest.mark.parametrize("days", [0, -1])
+async def test_cleanup_keeps_live_capability_jobs_and_prior_days_contract(
+    publication_db: Any, days: int
+) -> None:
+    now = datetime.utcnow()
+    async with publication_db.factory() as db:
+        seeded = await db.get(ProcessingJob, publication_db.job_id)
+        assert seeded is not None
+        org_id = seeded.organization_id
+        seeded.status = JobStatus.FAILED
+        fresh_tagged = ProcessingJob(
+            organization_id=org_id,
+            document_id=publication_db.doc_id,
+            job_type=JobType.DOCUMENT_INGESTION,
+            status=JobStatus.FAILED,
+            parameters={"trigger_batch_capability_hash": "a" * 64},
+            created_at=now - timedelta(hours=1),
+        )
+        old_tagged = ProcessingJob(
+            organization_id=org_id,
+            document_id=publication_db.doc_id,
+            job_type=JobType.DOCUMENT_INGESTION,
+            status=JobStatus.FAILED,
+            parameters={"trigger_batch_capability_hash": "b" * 64},
+            created_at=now - timedelta(hours=3),
+        )
+        ordinary = ProcessingJob(
+            organization_id=org_id,
+            document_id=publication_db.doc_id,
+            job_type=JobType.DOCUMENT_INGESTION,
+            status=JobStatus.FAILED,
+            parameters={},
+            created_at=now - timedelta(hours=1),
+        )
+        db.add_all([fresh_tagged, old_tagged, ordinary])
+        await db.commit()
+        expected_deleted_ids = (seeded.id, old_tagged.id, ordinary.id)
+        protected_id = fresh_tagged.id
+        outcome = await cleanup_old_jobs(
+            days=days,
+            current_user=cast(Any, None),
+            organization=cast(Any, SimpleNamespace(id=org_id)),
+            db=db,
+        )
+        assert outcome["cleaned_count"] == 3
+
+    async with publication_db.factory() as observer:
+        for deleted_id in expected_deleted_ids:
+            assert await observer.get(ProcessingJob, deleted_id) is None
+        assert await observer.get(ProcessingJob, protected_id) is not None
 
 
 async def test_trigger_batch_retry_recovers_committed_job_after_ambiguous_publish(
