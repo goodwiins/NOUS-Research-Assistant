@@ -72,13 +72,15 @@ def test_concurrent_supabase_uploads_stream_through_pinned_sdk(tmp_path: Path) -
     helper = _storage_helper(observed)
 
     def upload(index: int) -> tuple[str, list[int]]:
-        reader = _BoundedReader(path)
         key = f"org-{index}/document.bin"
-        result = helper.upload_fileobj(
-            reader, "documents", key, "application/octet-stream"
-        )
-        assert reader.closed  # Storage3 owns the reader after a successful send.
-        return result, reader.read_sizes
+        # The caller owns the reader; Storage3 may leave it open on Linux.
+        with _BoundedReader(path) as reader:
+            result = helper.upload_fileobj(
+                reader, "documents", key, "application/octet-stream"
+            )
+            read_sizes = list(reader.read_sizes)
+        assert reader.closed
+        return result, read_sizes
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(upload, range(4)))
