@@ -10,6 +10,15 @@ from typing import Any, TypeVar
 _T = TypeVar("_T")
 
 
+def _observe_worker(worker: asyncio.Future[Any]) -> None:
+    # A timed-out request no longer awaits the worker. Read its eventual
+    # outcome so a late provider failure does not surface as an unhandled task.
+    try:
+        worker.result()
+    except BaseException:
+        pass
+
+
 class _OutboundPermit:
     def __init__(self, slots: asyncio.Semaphore) -> None:
         self._slots = slots
@@ -40,6 +49,7 @@ _current_permit: ContextVar[_OutboundPermit | None] = ContextVar(
 
 def hold_slot_until_worker_finishes(worker: asyncio.Future[Any]) -> None:
     """Bind a non-cancellable thread to the caller's shared connector slot."""
+    worker.add_done_callback(_observe_worker)
     permit = _current_permit.get()
     if permit is not None:
         permit.hold_until(worker)

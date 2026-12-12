@@ -11,11 +11,12 @@ import json
 import math
 import threading
 from itertools import islice
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 from weakref import ReferenceType, WeakKeyDictionary, ref
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 
 from src.core.dependencies import get_current_user
@@ -29,6 +30,7 @@ from src.services.expensive_work_admission import require_expensive_work_admissi
 logger = structlog.get_logger(__name__)
 
 MAX_CONNECTOR_NAMES = 12
+MAX_CONNECTOR_NAME_CHARS = 64
 MAX_CONCURRENT_SEARCHES = 3
 MAX_AGGREGATE_RESULTS = 100
 MAX_AGGREGATE_RESULT_BYTES = 256 * 1024
@@ -36,7 +38,7 @@ MAX_RESULT_FIELD_CHARS = 512
 MAX_METADATA_FIELDS = 16
 MAX_METADATA_VALUE_CHARS = 256
 MAX_AUTHORS = 8
-MAX_FETCH_CONTENT_CHARS = 64 * 1024
+MAX_FETCH_RESULT_BYTES = 256 * 1024
 SEARCH_DEADLINE_SECONDS = 30
 
 # One outbound slot pool per API worker event loop, shared by concurrent
@@ -88,12 +90,18 @@ class ConnectorSummary(BaseModel):
 
 class SearchRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=500)
-    connectors: Optional[List[str]] = Field(
+    connectors: Optional[
+        List[Annotated[str, Field(max_length=MAX_CONNECTOR_NAME_CHARS)]]
+    ] = Field(
         None,
         max_length=MAX_CONNECTOR_NAMES,
         description="Connector names to search. None = all available; repeats are searched once.",
     )
-    domain: Optional[str] = Field(None, description="Filter connectors by domain.")
+    domain: Optional[str] = Field(
+        None,
+        max_length=MAX_CONNECTOR_NAME_CHARS,
+        description="Filter connectors by domain.",
+    )
     max_results: int = Field(10, ge=1, le=50)
     filters: Optional[Dict[str, Any]] = None
 
@@ -170,7 +178,9 @@ def _bounded_result(result: Any, *, content_chars: int) -> SearchResultItem:
 
 @router.get("/", response_model=List[ConnectorSummary])
 async def list_connectors(
-    domain: Optional[str] = Query(None, description="Filter by domain"),
+    domain: Optional[str] = Query(
+        None, max_length=MAX_CONNECTOR_NAME_CHARS, description="Filter by domain"
+    ),
     available_only: bool = Query(True, description="Only show available connectors"),
 ) -> List[ConnectorSummary]:
     """List all registered external database connectors."""
@@ -180,7 +190,7 @@ async def list_connectors(
         except ValueError:
             raise HTTPException(
                 status_code=400,
-                detail=f"Invalid domain: {domain}. Valid: {[d.value for d in ConnectorDomain]}",
+                detail="Invalid connector domain",
             )
         connectors = connector_registry.search_by_domain(d)
     elif available_only:
@@ -214,22 +224,18 @@ async def search_connectors(
         for name in dict.fromkeys(body.connectors):
             c = connector_registry.get(name)
             if c is None:
-                raise HTTPException(
-                    status_code=404, detail=f"Connector not found: {name}"
-                )
+                raise HTTPException(status_code=404, detail="Connector not found")
             if not c.is_available():
                 raise HTTPException(
                     status_code=503,
-                    detail=f"Connector '{name}' is not available (API key missing?)",
+                    detail="Connector is not available",
                 )
             targets.append(c)
     elif body.domain:
         try:
             d = ConnectorDomain(body.domain)
         except ValueError:
-            raise HTTPException(
-                status_code=400, detail=f"Invalid domain: {body.domain}"
-            )
+            raise HTTPException(status_code=400, detail="Invalid connector domain")
         targets = connector_registry.search_by_domain(d)
     else:
         targets = connector_registry.list_available()
@@ -317,8 +323,8 @@ async def search_connectors(
 @router.get("/{connector_name}/{record_id}")
 # Leave the return untyped to preserve this route's existing OpenAPI schema.
 async def fetch_record(  # type: ignore[no-untyped-def]
-    connector_name: str,
-    record_id: str,
+    connector_name: str = Path(..., max_length=MAX_CONNECTOR_NAME_CHARS),
+    record_id: str = Path(..., max_length=MAX_RESULT_FIELD_CHARS),
     current_user: User = Depends(get_current_user),
 ):
     """Fetch a single record from a specific connector by ID."""
@@ -326,18 +332,16 @@ async def fetch_record(  # type: ignore[no-untyped-def]
         raise HTTPException(status_code=422, detail="Expected one numeric PubMed ID")
     connector = connector_registry.get(connector_name)
     if connector is None:
-        raise HTTPException(
-            status_code=404, detail=f"Connector not found: {connector_name}"
-        )
+        raise HTTPException(status_code=404, detail="Connector not found")
     if not connector.is_available():
         raise HTTPException(
             status_code=503,
-            detail=f"Connector '{connector_name}' is not available",
+            detail="Connector is not available",
         )
     if ConnectorCapability.FETCH not in connector.info.capabilities:
         raise HTTPException(
             status_code=404,
-            detail=f"Record '{record_id}' not found in {connector_name}",
+            detail="Record not found",
         )
 
     await require_expensive_work_admission(current_user)
@@ -353,7 +357,29 @@ async def fetch_record(  # type: ignore[no-untyped-def]
     if result is None:
         raise HTTPException(
             status_code=404,
-            detail=f"Record '{record_id}' not found in {connector_name}",
+            detail="Record not found",
         )
 
-    return _bounded_result(result, content_chars=MAX_FETCH_CONTENT_CHARS).model_dump()
+    payload = {
+        "id": result.id,
+        "title": result.title,
+        "source": result.source,
+        "url": result.url,
+        "content": result.content,
+        "authors": result.authors,
+        "published_date": result.published_date,
+        "metadata": result.metadata,
+        "document_type": result.document_type,
+    }
+    # Fetch is a detail API: preserve complete small records, including nested
+    # metadata. Reject an oversized provider record explicitly instead of
+    # silently removing its content or fields.
+    encoded = jsonable_encoder(payload)
+    if (
+        len(json.dumps(encoded, ensure_ascii=True).encode("utf-8"))
+        > MAX_FETCH_RESULT_BYTES
+    ):
+        raise HTTPException(
+            status_code=502, detail="Provider record exceeds size limit"
+        )
+    return encoded

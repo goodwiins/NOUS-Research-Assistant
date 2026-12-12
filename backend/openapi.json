@@ -27148,6 +27148,7 @@
             "anyOf": [
               {
                 "items": {
+                  "maxLength": 64,
                   "type": "string"
                 },
                 "maxItems": 12,
@@ -27163,6 +27164,7 @@
           "domain": {
             "anyOf": [
               {
+                "maxLength": 64,
                 "type": "string"
               },
               {
@@ -42209,6 +42211,7 @@
             "schema": {
               "anyOf": [
                 {
+                  "maxLength": 64,
                   "type": "string"
                 },
                 {
@@ -42326,6 +42329,7 @@
             "name": "connector_name",
             "required": true,
             "schema": {
+              "maxLength": 64,
               "title": "Connector Name",
               "type": "string"
             }
@@ -42335,6 +42339,7 @@
             "name": "record_id",
             "required": true,
             "schema": {
+              "maxLength": 512,
               "title": "Record Id",
               "type": "string"
             }

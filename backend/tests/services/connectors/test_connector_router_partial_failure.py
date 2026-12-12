@@ -9,7 +9,6 @@ failure and returns the failed connector names in `failed_connectors`.
 
 import asyncio
 import gc
-import json
 import threading
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, cast
@@ -155,6 +154,19 @@ async def test_failed_connector_reported_not_swallowed() -> None:
 def test_connector_name_list_has_request_bound() -> None:
     with pytest.raises(ValidationError):
         _request(query="hello", connectors=["pubmed"] * 13)
+    with pytest.raises(ValidationError):
+        _request(query="hello", connectors=["x" * 1_000_000])
+    with pytest.raises(ValidationError):
+        SearchRequest.model_validate({"query": "hello", "domain": "x" * 1_000_000})
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_unknown_connector_error_does_not_reflect_name() -> None:
+    with pytest.raises(HTTPException) as error:
+        await _search(_request(query="hello", connectors=["x" * 64]))
+    assert error.value.status_code == 404
+    assert error.value.detail == "Connector not found"
 
 
 @pytest.mark.unit
@@ -433,6 +445,20 @@ async def test_search_and_fetch_project_untrusted_provider_bytes(
     connector_registry.register(connector)
     try:
         response = await _search(_request(query="hello", connectors=["good_conn"]))
+        with pytest.raises(HTTPException) as oversized:
+            await fetch_record("good_conn", "123", current_user=_USER)
+        small = ConnectorResult(
+            id="123",
+            title="full record",
+            source="good_conn",
+            url="https://example.com/123",
+            content="abstract " * 200,
+            metadata={
+                "abstract": "abstract " * 200,
+                "quote": {"open": "1", "high": "2"},
+            },
+        )
+        monkeypatch.setattr(connector, "fetch_by_id", AsyncMock(return_value=small))
         fetched = await fetch_record("good_conn", "123", current_user=_USER)
     finally:
         connector_registry._connectors.pop("good_conn", None)
@@ -441,9 +467,10 @@ async def test_search_and_fetch_project_untrusted_provider_bytes(
     assert response.results[0].metadata["useful"] == "kept"
     assert "raw" not in response.results[0].metadata
     assert len(response.model_dump_json().encode("utf-8")) < 10_000
-    assert fetched["metadata"]["useful"] == "kept"
-    assert "raw" not in fetched["metadata"]
-    assert len(json.dumps(fetched).encode("utf-8")) < 80_000
+    assert oversized.value.status_code == 502
+    assert len(oversized.value.detail) < 100
+    assert fetched["metadata"] == small.metadata
+    assert fetched["content"] == small.content
 
 
 @pytest.mark.unit
