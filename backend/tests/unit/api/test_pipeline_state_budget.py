@@ -1,5 +1,6 @@
 """A sequence of small pipeline updates must not grow one JSONB row forever."""
 
+import json
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
@@ -13,7 +14,9 @@ from src.models.user import User
 from src.models.workspace import WorkspaceRole
 from src.services.research.pipeline_service import (
     MAX_PIPELINE_PREFETCH_BYTES,
+    MAX_PIPELINE_STATE_BYTES,
     PipelineService,
+    PipelineStateLimitError,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -36,6 +39,7 @@ def _pipeline_db() -> tuple[SimpleNamespace, AsyncMock]:
     result.scalar_one_or_none.return_value = pipeline
     db = AsyncMock()
     db.execute.return_value = result
+    db.scalar.return_value = 0
     return pipeline, db
 
 
@@ -65,6 +69,32 @@ async def test_unknown_step_key_rejected_before_mutating_or_flushing() -> None:
             db, pipeline.project_id, step_data={"unbounded-key": {"x": 1}}
         )
     assert pipeline.step_data == {}
+    db.flush.assert_not_awaited()
+
+
+async def test_compact_state_that_expands_in_jsonb_is_rejected_before_write() -> None:
+    pipeline, db = _pipeline_db()
+    proposed = {"0": [0] * 110_000}
+    compact = json.dumps(
+        {
+            "current_step": 0,
+            "completed_steps": [],
+            "skipped_steps": [],
+            "invalidated_steps": [],
+            "step_data": proposed,
+        },
+        separators=(",", ":"),
+    )
+    assert len(compact.encode("utf-8")) < MAX_PIPELINE_STATE_BYTES
+    db.scalar.return_value = MAX_PIPELINE_PREFETCH_BYTES + 1
+
+    with pytest.raises(PipelineStateLimitError):
+        await PipelineService.update_pipeline(
+            db, pipeline.project_id, step_data=proposed
+        )
+
+    assert pipeline.step_data == {}
+    db.scalar.assert_awaited_once()
     db.flush.assert_not_awaited()
 
 

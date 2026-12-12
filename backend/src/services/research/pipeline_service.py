@@ -6,7 +6,8 @@ from typing import cast as type_cast
 from uuid import UUID
 
 import structlog
-from sqlalchemy import Text, cast, func, select
+from sqlalchemy import Text, bindparam, cast, func, select
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.research_pipeline import ResearchPipeline
@@ -15,8 +16,9 @@ logger = structlog.get_logger()
 
 TOTAL_STEPS = 5
 MAX_PIPELINE_STATE_BYTES = 256 * 1024
-# PostgreSQL's JSONB text has extra whitespace. Allow a small margin before
-# loading a legacy row, then apply the exact compact-JSON limit in Python.
+# PostgreSQL's JSONB text can exceed compact JSON by more than a fixed margin.
+# Check this same bound before writing, then use it to reject legacy rows before
+# loading their JSONB value. The compact-JSON limit is checked separately.
 MAX_PIPELINE_PREFETCH_BYTES = MAX_PIPELINE_STATE_BYTES + 64 * 1024
 _STEP_KEYS = frozenset(str(step) for step in range(TOTAL_STEPS))
 
@@ -89,6 +91,21 @@ async def _reject_large_stored_state(db: AsyncSession, project_id: UUID) -> None
         or any(count is None or count > TOTAL_STEPS for count in step_counts)
     ):
         raise PipelineStateLimitError("Stored pipeline state exceeds the size limit")
+
+
+async def _reject_unreadable_proposed_state(
+    db: AsyncSession, step_data: Dict[str, Any]
+) -> None:
+    """Use the read preflight's exact PostgreSQL representation before writing."""
+    state_bytes = await db.scalar(
+        select(
+            func.octet_length(
+                cast(bindparam("proposed_step_data", step_data, type_=JSONB), Text)
+            )
+        )
+    )
+    if state_bytes is None or state_bytes > MAX_PIPELINE_PREFETCH_BYTES:
+        raise PipelineStateLimitError("Pipeline state exceeds the storage size limit")
 
 
 class PipelineService:
@@ -197,6 +214,8 @@ class PipelineService:
             invalidated_steps=next_invalidated,
             step_data=next_step_data,
         )
+        if step_data is not None:
+            await _reject_unreadable_proposed_state(db, next_step_data)
 
         if current_step is not None:
             pipeline.current_step = next_current_step
