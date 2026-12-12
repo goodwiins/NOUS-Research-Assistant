@@ -375,7 +375,7 @@ def test_create_session_returns_callers_own_existing_session() -> None:
 
 
 # Mutation verified: disabling the derived-ID ownership lookup at
-# backend/src/api/quality/user_behavior.py:171 changes a retry from `existing`
+# backend/src/api/quality/user_behavior.py:173 changes a retry from `existing`
 # to `created`; restoring the guard passes.
 # Run from backend/: pytest -q tests/unit/api/test_behavior_analytics_tenancy.py::test_create_session_retry_uses_the_same_caller_bound_id
 def test_create_session_retry_uses_the_same_caller_bound_id() -> None:

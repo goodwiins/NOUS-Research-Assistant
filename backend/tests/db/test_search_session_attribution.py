@@ -1,15 +1,20 @@
 """Exercise search-session attribution against real PostgreSQL UUID columns."""
 
-from typing import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from types import SimpleNamespace
+from typing import Any, Awaitable, Callable, cast
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import create_engine, delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import Session
 
 from src.api.quality import quality_metrics as qm
+from src.api.quality import user_behavior as ub
 from src.models.organization import Organization
 from src.models.quality import QualityMetric
 from src.models.quality_metrics import SearchEvent, SearchSession
@@ -133,5 +138,87 @@ async def test_search_session_requires_member_and_preserves_owner(
             await db_session.execute(
                 delete(SearchSession).where(SearchSession.session_id == token)
             )
+        await db_session.commit()
+        sync_engine.dispose()
+
+
+# Mutation verified: disabling the IntegrityError scoped-reread fallback at
+# backend/src/api/quality/user_behavior.py:194 makes one request return 500;
+# restoring it passes.
+# Run from backend/: pytest -q tests/db/test_search_session_attribution.py::test_concurrent_caller_session_creates_one_row_and_both_requests_succeed
+async def test_concurrent_caller_session_creates_one_row_and_both_requests_succeed(
+    db_session: AsyncSession,
+    user_factory: Callable[..., Awaitable[User]],
+    organization_factory: Callable[..., Awaitable[Organization]],
+    _engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner_org = await organization_factory()
+    owner = await user_factory(organization=owner_org)
+    foreign_org = await organization_factory()
+    foreign_user = await user_factory(organization=foreign_org)
+    token = f"concurrent-{uuid4()}"
+    caller = cast(User, SimpleNamespace(id=owner.id, organization_id=owner_org.id))
+    derived_id = ub._caller_session_id(caller, token)
+    db_session.add(
+        SearchSession(
+            session_id=token,
+            user_id=foreign_user.id,
+            organization_id=foreign_org.id,
+        )
+    )
+    await db_session.commit()
+
+    sync_engine = create_engine(_engine.url.set(drivername="postgresql+psycopg2"))
+    barrier = Barrier(2)
+    original_add = Session.add
+
+    def synchronized_add(db: Session, instance: Any, _warn: bool = True) -> None:
+        if isinstance(instance, SearchSession) and instance.session_id == derived_id:
+            barrier.wait(timeout=10)
+        original_add(db, instance, _warn=_warn)
+
+    monkeypatch.setattr(Session, "add", synchronized_add)
+
+    def create() -> dict[str, Any]:
+        with Session(sync_engine) as db:
+            try:
+                return ub.create_search_session(
+                    session_data={"session_id": token}, current_user=caller, db=db
+                )
+            except HTTPException as exc:
+                return {"status_code": exc.status_code}
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            responses = list(executor.map(lambda _: create(), range(2)))
+
+        assert all("status_code" not in response for response in responses), responses
+        assert sorted(response["status"] for response in responses) == [
+            "created",
+            "existing",
+        ]
+        assert {response["session_id"] for response in responses} == {derived_id}
+        await db_session.rollback()
+        rows = (
+            await db_session.scalars(
+                select(SearchSession).where(SearchSession.session_id == derived_id)
+            )
+        ).all()
+        assert len(rows) == 1
+        assert rows[0].user_id == owner.id
+        assert rows[0].organization_id == owner_org.id
+        foreign = await db_session.scalar(
+            select(SearchSession).where(SearchSession.session_id == token)
+        )
+        assert foreign is not None
+        assert foreign.user_id == foreign_user.id
+    finally:
+        await db_session.rollback()
+        await db_session.execute(
+            delete(SearchSession).where(
+                SearchSession.session_id.in_([token, derived_id])
+            )
+        )
         await db_session.commit()
         sync_engine.dispose()

@@ -15,6 +15,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, TypeVar
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from src.core.config import settings
@@ -183,7 +184,19 @@ def create_search_session(
             referrer=session_data.get("referrer"),
         )
 
-        db.add(session)
+        try:
+            # A concurrent first request can insert this derived ID after
+            # both requests miss the scoped lookup. Keep the outer transaction
+            # usable so the loser can reread only its own committed row.
+            with db.begin_nested():
+                db.add(session)
+                db.flush()
+        except IntegrityError:
+            existing_session = owned_session(server_session_id)
+            if existing_session:
+                return {"session_id": existing_session.session_id, "status": "existing"}
+            raise
+
         db.commit()
         db.refresh(session)
 
