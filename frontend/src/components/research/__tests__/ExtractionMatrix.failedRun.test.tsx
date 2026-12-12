@@ -74,7 +74,11 @@ const FAILED = taskStatus({
 });
 
 async function createAndPoll(
-  status: ExtractionTaskStatus | (() => Promise<ExtractionTaskStatus>)
+  status: ExtractionTaskStatus | (() => Promise<ExtractionTaskStatus>),
+  documents = [
+    { id: 'doc-1', title: 'Paper A' },
+    { id: 'doc-2', title: 'Paper B' },
+  ]
 ): Promise<ReturnType<typeof render>> {
   vi.mocked(listMatrices).mockResolvedValue({ matrices: [] });
   vi.mocked(getMatrix).mockResolvedValue(matrix);
@@ -94,13 +98,7 @@ async function createAndPoll(
   }
 
   const view = render(
-    <ExtractionMatrix
-      projectId="p-1"
-      documents={[
-        { id: 'doc-1', title: 'Paper A' },
-        { id: 'doc-2', title: 'Paper B' },
-      ]}
-    />
+    <ExtractionMatrix projectId="p-1" documents={documents} />
   );
   const { user } = view;
 
@@ -115,7 +113,13 @@ async function createAndPoll(
 }
 
 describe('ExtractionMatrix polled task outcome', () => {
-  it('shows when automatic extraction was skipped by the hourly budget', async () => {
+  it.each([
+    { reason: 'paid_work_budget', message: 'hourly budget is full' },
+    {
+      reason: 'document_unavailable',
+      message: 'A document changed before extraction started',
+    },
+  ] as const)('shows automatic extraction skip: $reason', async ({ reason, message }) => {
     vi.mocked(listMatrices).mockResolvedValue({ matrices: [] });
     vi.mocked(getMatrix).mockResolvedValue(matrix);
     vi.mocked(createMatrix).mockResolvedValue({
@@ -125,7 +129,7 @@ describe('ExtractionMatrix polled task outcome', () => {
       columns: [{ name: 'Sample size', type: 'text' }],
       created_at: '2026-10-16T00:00:00Z',
       extraction_task_id: null,
-      extraction_skipped_reason: 'paid_work_budget',
+      extraction_skipped_reason: reason,
     });
 
     const { user } = render(
@@ -142,9 +146,7 @@ describe('ExtractionMatrix polled task outcome', () => {
     await user.click(screen.getByRole('button', { name: 'Create matrix' }));
 
     expect(await screen.findByText('Outcomes')).toBeInTheDocument();
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'hourly budget is full'
-    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(message);
     expect(getExtractionTaskStatus).not.toHaveBeenCalled();
   });
 
@@ -163,6 +165,11 @@ describe('ExtractionMatrix polled task outcome', () => {
     );
     expect(screen.queryByText(/^Extracting/)).not.toBeInTheDocument();
     expect(getExtractionTaskStatus).toHaveBeenCalledWith('task-1');
+  });
+
+  it('shows a safe fallback when a failed task has no error text', async () => {
+    await createAndPoll(taskStatus({ status: 'failed', failed: 2, error: undefined }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Extraction failed');
   });
 
   it('drops a stale failed alert when another matrix is created', async () => {
@@ -364,6 +371,55 @@ describe('ExtractionMatrix polled task outcome', () => {
     });
     await user.click(screen.getByRole('button', { name: 'Extract' }));
     await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument());
+  });
+
+  it('polls the existing task when every requested document is already pending', async () => {
+    await createAndPoll(taskStatus({ status: 'running' }));
+    vi.mocked(triggerExtraction).mockResolvedValue({
+      task_id: 'existing-task',
+      matrix_id: 'm-1',
+      document_ids: [],
+      already_pending_document_ids: ['doc-1', 'doc-2'],
+      status: 'already_pending',
+      message: 'Extraction already pending for 2 document(s)',
+    });
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Extract' }));
+
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      "Extraction was already pending for 2 documents. Showing the existing task's progress."
+    );
+    await waitFor(() =>
+      expect(getExtractionTaskStatus).toHaveBeenLastCalledWith('existing-task')
+    );
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('reports multiple already-pending documents in a mixed manual batch', async () => {
+    await createAndPoll(taskStatus({ status: 'running' }), [
+      { id: 'doc-1', title: 'Paper A' },
+      { id: 'doc-2', title: 'Paper B' },
+      { id: 'doc-3', title: 'Paper C' },
+    ]);
+    vi.mocked(triggerExtraction).mockResolvedValue({
+      task_id: 'new-task',
+      matrix_id: 'm-1',
+      document_ids: ['doc-3'],
+      already_pending_document_ids: ['doc-1', 'doc-2'],
+      status: 'accepted',
+      message: 'Extraction accepted for 1 document(s); 2 already pending',
+    });
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Extract' }));
+
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      '2 documents were already pending in another task when this run started'
+    );
+    await waitFor(() =>
+      expect(getExtractionTaskStatus).toHaveBeenLastCalledWith('new-task')
+    );
   });
 
   it('clears a pending-document notice when viewing another matrix', async () => {
