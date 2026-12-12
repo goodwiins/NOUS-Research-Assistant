@@ -289,6 +289,49 @@ async def test_org_budget_counts_different_pairs_and_retains_terminal_charge(
         )
 
 
+async def test_mixed_batch_reports_pending_pair_and_reserves_only_new_pair(
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    org, owner, project, docs = await _seed(sessions, document_count=2)
+    matrix = SimpleNamespace(id=uuid4(), project_id=project)
+    first = _kwargs(matrix.id, owner, docs[:1], "pending-first")
+    mixed = _kwargs(matrix.id, owner, docs, "mixed-second")
+    mixed["form_version_id"] = first["form_version_id"]
+    await _seed_form(sessions, first, project)
+
+    async with sessions() as db:
+        assert (
+            await admission.reserve(
+                db, matrix=matrix, organization_id=org, user_id=owner, task_kwargs=first
+            )
+        ).status == "accepted"
+    async with sessions() as db:
+        result = await admission.reserve(
+            db, matrix=matrix, organization_id=org, user_id=owner, task_kwargs=mixed
+        )
+    assert result.status == "accepted"
+    assert result.task_id == "mixed-second"
+    assert result.document_count == 1
+    assert result.already_pending_document_ids == (str(docs[0]),)
+    async with sessions() as db:
+        run = (
+            await db.execute(
+                select(MatrixExtractionRun).where(
+                    MatrixExtractionRun.task_id == "mixed-second"
+                )
+            )
+        ).scalar_one()
+        pair = (
+            await db.execute(
+                select(MatrixExtractionPair).where(
+                    MatrixExtractionPair.run_id == run.id
+                )
+            )
+        ).scalar_one()
+        assert run.payload["document_ids"] == [str(docs[1])]
+        assert pair.document_id == docs[1]
+
+
 async def test_admission_timestamp_overrides_transaction_start_default(
     sessions: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
 ) -> None:
