@@ -22,7 +22,8 @@ from uuid import UUID
 import pytest
 
 from src.api.agent import streaming
-from tests.utils.agent_stream import make_stream_request
+from src.services.agent.agent_run_service import ActiveUserRunLimit
+from tests.utils.agent_stream import frames_of_type, make_stream_request, sse_data
 
 # A thread id the streaming user does NOT own.
 VICTIM_THREAD_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
@@ -59,10 +60,14 @@ class _ConfigCapturingGraph:
 
 
 async def _run_stream(
-    thread_obj: Any, *, started_streams: list[str]
+    thread_obj: Any,
+    *,
+    started_streams: list[str],
+    reserve: Any = None,
 ) -> tuple[_ConfigCapturingGraph, Any]:
     """Drive the generator with ``_resolve_thread`` returning ``thread_obj``."""
     graph = _ConfigCapturingGraph()
+    graph.frames = []
     request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
     body = make_stream_request(thread_id=VICTIM_THREAD_ID, use_rag=False)
     current_user = Mock(id="user-1", organization_id="org-1")
@@ -108,6 +113,15 @@ async def _run_stream(
             ),
         ),
         patch(
+            "src.api.agent.streaming.start_ephemeral_stream_run",
+            new=reserve
+            or AsyncMock(return_value="55555555-5555-5555-5555-555555555556"),
+        ),
+        patch(
+            "src.api.agent.streaming.finish_ephemeral_stream_run",
+            new=AsyncMock(),
+        ),
+        patch(
             "src.api.agent.streaming.mark_submission_dispatched",
             new=AsyncMock(return_value=None),
         ),
@@ -127,10 +141,10 @@ async def _run_stream(
         patch.object(streaming._stream_buffer, "append", AsyncMock()),
         patch.object(streaming._stream_buffer, "finish_stream", AsyncMock()),
     ):
-        async for _frame in streaming.stream_event_generator(
+        async for frame in streaming.stream_event_generator(
             body, request, current_user
         ):
-            pass
+            graph.frames.append(frame)
 
     return graph, body
 
@@ -171,3 +185,20 @@ async def test_owned_thread_id_still_reaches_the_graph_config() -> None:
     assert graph.initial_state["thread_id"] == VICTIM_THREAD_ID
     assert graph.initial_state["thread_persistence"] == "durable"
     assert VICTIM_THREAD_ID in started_streams
+
+
+@pytest.mark.asyncio
+async def test_no_workspace_stream_at_capacity_emits_rate_limited_without_graph() -> (
+    None
+):
+    graph, _body = await _run_stream(
+        None,
+        started_streams=[],
+        reserve=AsyncMock(side_effect=ActiveUserRunLimit()),
+    )
+    errors = frames_of_type(graph.frames, "error")
+    assert len(errors) == 1
+    payload = sse_data(errors[0])
+    assert payload["category"] == "rate_limited"
+    assert payload["error"] == ActiveUserRunLimit.client_message
+    assert graph.config is None

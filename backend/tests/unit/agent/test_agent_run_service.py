@@ -18,7 +18,7 @@ import uuid
 from dataclasses import FrozenInstanceError
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy import select
@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.sql import Select
 from sqlalchemy.sql.dml import Update
 
+from src.core.config import settings
 from src.models.agent_run import AgentRun
 from src.services.agent import agent_run_service as svc
 from src.shared.enums import JobStatus
@@ -132,6 +133,66 @@ async def test_upsert_rejects_a_second_active_run_for_the_thread(session_factory
                 user_id=USER_A,
                 thread_id=thread_id,
             )
+
+
+async def test_delegated_parent_owns_slot_and_child_does_not(
+    session_factory: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "AGENT_MAX_ACTIVE_RUNS_PER_USER", 1)
+    parent_id = _job_id()
+    async with session_factory() as db:
+        await svc.upsert_run(
+            db,
+            job_id=parent_id,
+            status=JobStatus.DELEGATED,
+            user_id=USER_A,
+            thread_id=uuid.uuid4(),
+        )
+        db.add(
+            AgentRun(
+                job_id=_job_id(),
+                user_id=USER_A,
+                parent_run_id=parent_id,
+                status=JobStatus.RUNNING.value,
+                execution_provider="codex",
+            )
+        )
+        await db.commit()
+        with pytest.raises(svc.ActiveUserRunLimit):
+            await svc.upsert_run(
+                db,
+                job_id=_job_id(),
+                status=JobStatus.QUEUED,
+                user_id=USER_A,
+                thread_id=uuid.uuid4(),
+            )
+        await svc.upsert_run(db, job_id=parent_id, status=JobStatus.COMPLETED)
+        admitted = await svc.upsert_run(
+            db,
+            job_id=_job_id(),
+            status=JobStatus.QUEUED,
+            user_id=USER_A,
+            thread_id=uuid.uuid4(),
+        )
+        assert admitted is not None
+
+
+async def test_admission_database_failure_does_not_create_run(
+    session_factory: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        svc,
+        "lock_user_run_admission",
+        AsyncMock(side_effect=RuntimeError("database unavailable")),
+    )
+    job_id = _job_id()
+    async with session_factory() as db:
+        with pytest.raises(RuntimeError, match="database unavailable"):
+            await svc.upsert_run(
+                db, job_id=job_id, status=JobStatus.QUEUED, user_id=USER_A
+            )
+        await db.rollback()
+        assert await db.get(AgentRun, job_id) is None
 
 
 @pytest.mark.parametrize("failure", ["active_thread", "missing_thread"])

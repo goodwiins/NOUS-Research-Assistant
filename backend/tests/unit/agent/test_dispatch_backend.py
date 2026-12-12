@@ -11,8 +11,8 @@ Covers the audit X1 dispatch-half contract:
   resolves to the run it already created instead of enqueueing twice;
 - enqueue failure marks the job failed (never falls back in-process next to a
   possibly-published message — that would double-run the turn);
-- row-write failure falls back to the in-process path (nothing was enqueued,
-  so in-process is safe).
+- row-write failure fails closed: without the database there is no shared
+  active-run admission decision.
 """
 
 import uuid
@@ -31,7 +31,7 @@ from src.api.agent.execute import (
     _resolve_dispatch_backend,
 )
 from src.models.agent_run import AgentRun
-from src.services.agent.agent_run_service import ActiveRunConflict
+from src.services.agent.agent_run_service import ActiveRunConflict, ActiveUserRunLimit
 
 pytestmark = pytest.mark.unit
 
@@ -247,8 +247,8 @@ async def test_dedup_is_tenant_scoped(session_factory):
 
 
 @pytest.mark.asyncio
-async def test_row_write_failure_falls_back_in_process(session_factory):
-    """Postgres down at dispatch time: nothing enqueued → in-process is safe."""
+async def test_row_write_failure_fails_closed(session_factory):
+    """Postgres down means the shared active-run cap cannot be checked."""
 
     def _boom():
         raise RuntimeError("pg down")
@@ -265,7 +265,7 @@ async def test_row_write_failure_falls_back_in_process(session_factory):
             _request(uuid.uuid4()),
             _user(),
         )
-    assert outcome == "fallback"
+    assert outcome == "unavailable"
     task.delay.assert_not_called()
     set_job_mock.assert_not_called()
 
@@ -296,6 +296,7 @@ class TestExecuteEndpointRouting:
         db.execute = AsyncMock(
             return_value=SimpleNamespace(scalar_one_or_none=lambda: None)
         )
+        db.scalar = AsyncMock(return_value=0)
         db.commit = AsyncMock()
         resolve_thread = AsyncMock(return_value=resolved_thread or (None, ""))
         with (
@@ -340,18 +341,9 @@ class TestExecuteEndpointRouting:
         background_tasks.add_task.assert_not_called()
         assert response.job_id == "job-from-celery"
 
-    async def test_celery_fallback_outcome_runs_in_process(self):
-        response, celery_dispatch, background_tasks, set_job = await self._call_execute(
-            "celery", dispatch_outcome=("fallback", "x")
-        )
-        celery_dispatch.assert_awaited_once()
-        background_tasks.add_task.assert_called_once()
-        set_job.assert_called_once()
-        assert response.job_id  # fresh id, not the fallback marker
-
     @pytest.mark.parametrize(
         ("outcome", "status_code"),
-        [("conflict", 409), ("unavailable", 503)],
+        [("conflict", 409), ("unavailable", 503), ("rate_limited", 429)],
     )
     async def test_celery_writer_slot_failures_are_http_errors(
         self, outcome, status_code
@@ -359,6 +351,35 @@ class TestExecuteEndpointRouting:
         with pytest.raises(HTTPException) as exc_info:
             await self._call_execute("celery", dispatch_outcome=(outcome, "x"))
         assert exc_info.value.status_code == status_code
+
+    async def test_background_active_user_limit_is_http_429(self):
+        from src.api.agent.execute import execute_agent
+
+        user = _user()
+        db = MagicMock()
+        background_tasks = MagicMock()
+        with (
+            patch(
+                "src.api.agent.execute._resolve_dispatch_backend",
+                return_value="background",
+            ),
+            patch(
+                "src.api.agent.execute._resolve_thread",
+                new=AsyncMock(return_value=(None, "")),
+            ),
+            patch("src.api.agent.execute._enforce_rate_limit", new=AsyncMock()),
+            patch(
+                "src.services.agent.agent_run_service.upsert_run",
+                new=AsyncMock(side_effect=ActiveUserRunLimit()),
+            ),
+            pytest.raises(HTTPException) as denied,
+        ):
+            await execute_agent(
+                _request(uuid.uuid4()), background_tasks, current_user=user, db=db
+            )
+        assert denied.value.status_code == 429
+        assert denied.value.detail == ActiveUserRunLimit.client_message
+        background_tasks.add_task.assert_not_called()
 
     async def test_background_mode_rejects_an_active_thread_writer(self):
         thread_id = str(uuid.uuid4())

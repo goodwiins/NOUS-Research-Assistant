@@ -11,8 +11,9 @@ import pytest
 
 from src.api.agent import streaming
 from src.services.agent.agent_execution_service import AgentThreadResolutionError
+from src.services.agent.agent_run_service import ActiveUserRunLimit
 from src.services.agent.confirmation_service import ApprovalExpired, pending_approval
-from tests.utils.agent_stream import frames_of_type
+from tests.utils.agent_stream import frames_of_type, sse_data
 
 pytestmark = pytest.mark.unit
 
@@ -79,7 +80,10 @@ class _EphemeralConfirmGraph:
 
 
 async def _run_confirm(
-    graph: _EphemeralConfirmGraph, *, claim_winner: bool = True
+    graph: _EphemeralConfirmGraph,
+    *,
+    claim_winner: bool = True,
+    reserve: Any = None,
 ) -> list[str]:
     try:
         approval = pending_approval(
@@ -123,9 +127,15 @@ async def _run_confirm(
             return_value=graph,
         ),
         patch.object(streaming, "AsyncSessionLocal", return_value=fake_db),
-        # A proven ephemeral checkpoint has no durable Thread or AgentRun. Any
-        # attempt to use either boundary must fail this flow, not be hidden by
-        # a permissive double.
+        patch.object(
+            streaming,
+            "start_ephemeral_stream_run",
+            new=reserve
+            or AsyncMock(return_value="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"),
+        ),
+        patch.object(streaming, "finish_ephemeral_stream_run", new=AsyncMock()),
+        # A proven ephemeral checkpoint has no durable Thread or checkpoint-
+        # owned AgentRun. Its separate capacity row never authorizes a resume.
         patch.object(
             streaming,
             "_resolve_thread",
@@ -222,6 +232,22 @@ async def test_ephemeral_confirmation_loser_cannot_double_resume() -> None:
     errors = frames_of_type(frames, "error")
     assert len(errors) == 1
     assert "already in progress" in errors[0]
+
+
+@pytest.mark.asyncio
+async def test_ephemeral_confirmation_at_user_capacity_is_rate_limited() -> None:
+    graph = _EphemeralConfirmGraph(
+        _snapshot(), _snapshot(pending=False, answer="should not run")
+    )
+    frames = await _run_confirm(
+        graph, reserve=AsyncMock(side_effect=ActiveUserRunLimit())
+    )
+    assert graph.resumed is False
+    errors = frames_of_type(frames, "error")
+    assert len(errors) == 1
+    payload = sse_data(errors[0])
+    assert payload["category"] == "rate_limited"
+    assert payload["error"] == ActiveUserRunLimit.client_message
 
 
 @pytest.mark.asyncio
