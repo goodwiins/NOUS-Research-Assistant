@@ -229,6 +229,11 @@ async def test_failed_new_ingests_do_not_starve_later_updates(
     assert update.await_count == 2
 
 
+# Mutation check (2026-12-12): disabling the shared-state reload at
+# backend/src/services/arxiv/arxiv_change_tracker.py:670-671 failed below
+# with cursor 10 instead of 8; restoring that guard passed (source diff empty).
+# Focused command (backend venv active):
+# pytest -q --tb=short backend/tests/unit/services/test_arxiv_tracking_budget.py::test_failed_apply_preserves_another_workers_scan_cursor
 @pytest.mark.asyncio
 async def test_failed_apply_preserves_another_workers_scan_cursor(
     tracker: ArXivChangeTracker, monkeypatch: pytest.MonkeyPatch
