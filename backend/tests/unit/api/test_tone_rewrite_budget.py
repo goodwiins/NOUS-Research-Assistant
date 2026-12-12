@@ -90,7 +90,7 @@ async def test_route_deadline_releases_capacity(
 ) -> None:
     slots = BoundedSemaphore(1)
 
-    async def slow_rewrite(**_):
+    async def slow_rewrite(**_kwargs: Any) -> None:
         await asyncio.sleep(1)
 
     provider = AsyncMock(side_effect=slow_rewrite)
