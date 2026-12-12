@@ -469,8 +469,19 @@ async def get_extraction_task_status(
         )
     ).scalar_one_or_none()
     if matrix is None:
-        raise HTTPException(status_code=404, detail="Extraction task not found")
-    await _validate_project_ownership(matrix.project_id, current_user, db)
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Extraction task not found",
+        )
+    try:
+        await _validate_project_ownership(matrix.project_id, current_user, db)
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_404_NOT_FOUND:
+            raise
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Extraction task not found",
+        ) from None
     return task_status
 
 
