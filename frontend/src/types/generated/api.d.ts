@@ -17710,6 +17710,17 @@ export interface components {
             /** Text */
             text?: string | null;
         };
+        /** GenerateRecommendationsRequest */
+        GenerateRecommendationsRequest: {
+            /**
+             * Days Back
+             * @default 30
+             */
+            days_back: number;
+            /** Focus Areas */
+            focus_areas?: components["schemas"]["RecommendationCategory"][];
+            priority_filter?: components["schemas"]["RecommendationPriority"] | null;
+        };
         /** GrantDecision */
         GrantDecision: {
             /** Approved */
@@ -20606,6 +20617,18 @@ export interface components {
             /** Task Id */
             task_id: string;
         };
+        /**
+         * RecommendationCategory
+         * @description Categories of quality improvement recommendations
+         * @enum {string}
+         */
+        RecommendationCategory: "content" | "search_algorithm" | "indexing" | "user_experience" | "infrastructure" | "monitoring";
+        /**
+         * RecommendationPriority
+         * @description Priority levels for recommendations
+         * @enum {string}
+         */
+        RecommendationPriority: "critical" | "high" | "medium" | "low";
         /** ReferenceMapping */
         ReferenceMapping: {
             /** Entry Sha256 */
@@ -27774,9 +27797,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["GenerateRecommendationsRequest"];
             };
         };
         responses: {
@@ -27788,6 +27809,13 @@ export interface operations {
                 content: {
                     "application/json": unknown;
                 };
+            };
+            /** @description Recommendation request body too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

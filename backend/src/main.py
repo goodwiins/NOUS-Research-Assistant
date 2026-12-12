@@ -132,6 +132,7 @@ from src.middleware.evidence_body_limit import EvidenceClassifyBodyLimitMiddlewa
 from src.middleware.multi_tenancy import MultiTenancyMiddleware
 from src.middleware.path_body_limit import (
     PROCESSING_BODY_LIMITS,
+    RECOMMENDATION_BODY_LIMITS,
     PathBodyLimitMiddleware,
 )
 from src.middleware.rate_limiting import ApiRateLimitMiddleware
@@ -546,6 +547,14 @@ app.add_middleware(
     PathBodyLimitMiddleware,
     limits=PROCESSING_BODY_LIMITS,
     detail="Processing request body too large",
+)
+
+# Recommendation criteria are tiny once bounded, but FastAPI otherwise parses
+# the full ingress body before the typed request and generation cap can run.
+app.add_middleware(
+    PathBodyLimitMiddleware,
+    limits=RECOMMENDATION_BODY_LIMITS,
+    detail="Recommendation request body too large",
 )
 
 # Add global API rate limiting middleware (audit I2/I3): every /api/ route is

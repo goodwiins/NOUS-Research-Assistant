@@ -15,6 +15,13 @@ PROCESSING_BODY_LIMITS: dict[str, int] = {
     "/api/v1/processing/retry": MAX_DIRECT_PROCESSING_BODY_BYTES,
 }
 
+# Six enum categories and the two scalar criteria fit well below this cap.
+# Bound the actual JSON bytes before FastAPI builds a request model from them.
+MAX_RECOMMENDATION_GENERATE_BODY_BYTES = 4 * 1024
+RECOMMENDATION_BODY_LIMITS: dict[str, int] = {
+    "/api/v1/analytics/recommendations/generate": MAX_RECOMMENDATION_GENERATE_BODY_BYTES,
+}
+
 
 class PathBodyLimitMiddleware:
     """Enforce exact-path byte caps for content-length and streamed requests."""
