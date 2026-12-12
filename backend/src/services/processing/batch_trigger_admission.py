@@ -6,7 +6,7 @@ import hashlib
 import hmac
 import json
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 import redis.asyncio as redis
@@ -97,22 +97,25 @@ async def lock_live_processing_actor(
     Call before any Document/ProcessingJob update lock to keep the lock order
     consistent with Trigger starts and account revocation.
     """
-    actor = (
-        await db.execute(
-            select(User)
-            .join(Organization, User.organization_id == Organization.id)
-            .where(
-                User.id == user_id,
-                User.organization_id == organization_id,
-                User.is_active.is_(True),
-                User.is_deleted.is_(False),
-                Organization.is_active.is_(True),
-                Organization.is_deleted.is_(False),
+    actor = cast(
+        User | None,
+        (
+            await db.execute(
+                select(User)
+                .join(Organization, User.organization_id == Organization.id)
+                .where(
+                    User.id == user_id,
+                    User.organization_id == organization_id,
+                    User.is_active.is_(True),
+                    User.is_deleted.is_(False),
+                    Organization.is_active.is_(True),
+                    Organization.is_deleted.is_(False),
+                )
+                .with_for_update(read=True, of=(User, Organization))
+                .execution_options(populate_existing=True)
             )
-            .with_for_update(read=True, of=(User, Organization))
-            .execution_options(populate_existing=True)
-        )
-    ).scalar_one_or_none()
+        ).scalar_one_or_none(),
+    )
     if actor is None:
         raise BatchAdmissionError(404, "Processing actor unavailable")
     return actor
