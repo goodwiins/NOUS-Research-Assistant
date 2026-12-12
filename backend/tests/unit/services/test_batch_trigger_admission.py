@@ -7,7 +7,7 @@ import socket
 import subprocess
 import time
 from types import SimpleNamespace
-from typing import Iterator
+from typing import Any, Iterator, cast
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
@@ -535,10 +535,12 @@ async def test_retry_route_fails_closed_when_five_shared_runs_are_spent(
                 processing_mod.RetryProcessingRequest(
                     job_ids=None, organization_wide=True
                 ),
-                current_user=actor,
-                organization=SimpleNamespace(id=organization_id),
-                processing_service=SimpleNamespace(queue_processing_job=queue),
-                db=db,
+                current_user=cast(Any, actor),
+                organization=cast(Any, SimpleNamespace(id=organization_id)),
+                processing_service=cast(
+                    Any, SimpleNamespace(queue_processing_job=queue)
+                ),
+                db=cast(Any, db),
             )
         assert error.value.status_code == 429
         queue.assert_not_awaited()

@@ -261,12 +261,17 @@ async def test_concurrent_admin_retry_claims_one_failed_job_once() -> None:
             setattr(first_db, "commit", pause_first_commit)
 
             async def invoke(db: Any) -> dict[str, Any]:
-                return await retry_failed_jobs(
-                    request,
-                    current_user=user,
-                    organization=org,
-                    processing_service=SimpleNamespace(queue_processing_job=queue),
-                    db=db,
+                return cast(
+                    dict[str, Any],
+                    await retry_failed_jobs(
+                        request,
+                        current_user=cast(Any, user),
+                        organization=cast(Any, org),
+                        processing_service=cast(
+                            Any, SimpleNamespace(queue_processing_job=queue)
+                        ),
+                        db=db,
+                    ),
                 )
 
             with patch(
