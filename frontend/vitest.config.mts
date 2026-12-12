@@ -51,19 +51,33 @@ export default defineConfig({
         'src/services/**/*.{ts,tsx}',
         'src/store/**/*.{ts,tsx}',
         'src/utils/**/*.{ts,tsx}',
+        'app/**/*.{ts,tsx}',
+        'src/stores/**/*.{ts,tsx}',
+        'src/lib/**/*.{ts,tsx}',
+        'src/contexts/**/*.{ts,tsx}',
+        'src/page-components/**/*.{ts,tsx}',
       ],
       exclude: [
         'src/**/*.d.ts',
         'src/**/*.stories.{ts,tsx}',
         'src/**/index.{ts,tsx}',
         'src/components/ui/**',
+        'app/**/*.d.ts',
+        'app/**/*.stories.{ts,tsx}',
+        'app/**/index.{ts,tsx}',
+        '**/*.test.{ts,tsx}',
+        '**/__tests__/**',
       ],
       // No thresholds here: the single source of truth for coverage floors
       // is frontend/quality-baseline.json, enforced by
       // scripts/ci/check_frontend_coverage.mjs against json-summary output.
     },
     reporters: process.env.CI
-      ? ['default', ['junit', { outputFile: 'coverage/junit-vitest.xml' }]]
+      ? [
+          'default',
+          ['junit', { outputFile: 'coverage/junit-vitest.xml' }],
+          './src/test/reporters/retry-reporter.ts',
+        ]
       : ['default'],
     typecheck: {
       tsconfig: './tsconfig.vitest.json',

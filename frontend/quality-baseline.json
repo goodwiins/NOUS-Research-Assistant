@@ -13,7 +13,7 @@
   ],
   "eslint": {
     "errors": 35,
-    "warnings": 1575,
+    "warnings": 1554,
     "rules": {
       "noExplicitAny": 438,
       "asUnknownAs": 258,
@@ -760,18 +760,6 @@
         "errors": 0,
         "warnings": 5
       },
-      "src/components/monitoring/AlertList.tsx": {
-        "errors": 0,
-        "warnings": 11
-      },
-      "src/components/monitoring/MetricCard.tsx": {
-        "errors": 0,
-        "warnings": 6
-      },
-      "src/components/monitoring/StatusGrid.tsx": {
-        "errors": 0,
-        "warnings": 4
-      },
       "src/components/notifications/BellPopover.tsx": {
         "errors": 0,
         "warnings": 2
@@ -1427,9 +1415,9 @@
     }
   },
   "coverage": {
-    "lines": 64.0,
-    "statements": 64.0,
-    "functions": 67.8,
-    "branches": 81.0
+    "lines": 67.06,
+    "statements": 67.06,
+    "functions": 66.43,
+    "branches": 82.40
   }
 }
