@@ -411,6 +411,14 @@ async def test_concurrent_requests_share_document_unit_quota(redis_url: str) -> 
 async def test_concurrent_trigger_and_direct_routes_share_one_atomic_quota(
     redis_url: str,
 ) -> None:
+    """Mutation proof for shared keys at
+    backend/src/services/processing/batch_trigger_admission.py:439.
+
+    Replace only reserve_direct's ``_work_quota_keys`` with distinct ``direct:``
+    document/run keys, then run
+    ``PYTHONPATH=backend pytest -q backend/tests/unit/services/test_batch_trigger_admission.py::test_concurrent_trigger_and_direct_routes_share_one_atomic_quota``.
+    Four reservations succeed instead of two; byte-identical restoration passes.
+    """
     admission = BatchTriggerAdmission(redis_url)
     user_id, organization_id = uuid4(), uuid4()
 

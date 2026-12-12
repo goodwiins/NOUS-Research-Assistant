@@ -66,6 +66,12 @@ async def test_actor_and_org_state_stays_locked_until_job_create_commit(
     PYTHONPATH=backend pytest -q backend/tests/integration/test_trigger_batch_start_postgres.py::test_actor_and_org_state_stays_locked_until_job_create_commit
     Both demotion and suspension fail with ``revocation passed the job-create
     lock``. Restore the source byte-for-byte; both cases pass.
+
+    Direct-start proof: remove ``with_for_update`` from
+    backend/src/services/processing/batch_trigger_admission.py:114, then run
+    ``PYTHONPATH=backend pytest -q backend/tests/integration/test_trigger_batch_start_postgres.py::test_actor_and_org_state_stays_locked_until_job_create_commit -k direct``.
+    Both direct cases fail with ``revocation passed the job-create lock``;
+    restoring the source byte-for-byte passes both.
     """
     dsn = os.getenv("ORCHESTRATION_TEST_DATABASE_URL")
     if not dsn:
@@ -189,11 +195,23 @@ async def test_actor_and_org_state_stays_locked_until_job_create_commit(
         await admin.dispose()
 
 
-async def test_concurrent_admin_retry_claims_one_failed_job_once() -> None:
+@pytest.mark.parametrize(
+    "job_type", [JobType.DOCUMENT_INGESTION, JobType.TEXT_EXTRACTION]
+)
+async def test_concurrent_admin_retry_claims_one_failed_job_once(
+    job_type: JobType,
+) -> None:
     """A second retry must refresh the failed job after the first row lock.
 
-    Without the per-job FOR UPDATE, both requests can read FAILED before the
-    first commit and publish the same job twice after the second stale write.
+    The non-ingestion case has no Document lock, so it isolates the per-job
+    FOR UPDATE. Without it, both requests can read FAILED before the first
+    commit and publish the same job twice after the second stale write.
+
+    Mutation proof: remove ``with_for_update(of=ProcessingJob)`` at
+    backend/src/api/documents/processing.py:832 and run
+    ``PYTHONPATH=backend pytest -q backend/tests/integration/test_trigger_batch_start_postgres.py::test_concurrent_admin_retry_claims_one_failed_job_once -k TEXT_EXTRACTION``.
+    The selected case fails with ``second retry passed the job row lock``;
+    byte-identical source restoration passes.
     """
     dsn = os.getenv("ORCHESTRATION_TEST_DATABASE_URL")
     if not dsn:
@@ -251,7 +269,7 @@ async def test_concurrent_admin_retry_claims_one_failed_job_once() -> None:
                     id=job_id,
                     organization_id=org_id,
                     document_id=doc_id,
-                    job_type=JobType.DOCUMENT_INGESTION,
+                    job_type=job_type,
                     status=JobStatus.FAILED,
                     retry_count=0,
                     max_retries=3,

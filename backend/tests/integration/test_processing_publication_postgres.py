@@ -55,6 +55,7 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
@@ -175,6 +176,52 @@ async def test_batch_admission_rejects_queued_ingestion_before_quota(
         job.status = JobStatus.FAILED
         await db.commit()
         assert await authorize_batch_documents(db, **kwargs) is True
+
+
+async def test_direct_single_foreign_document_never_reserves_or_starts(
+    publication_db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real document query excludes another tenant before any work debit.
+
+    Mutation proof: remove ``Document.organization_id == organization_id`` at
+    backend/src/services/processing/batch_trigger_admission.py:147 and run
+    ``PYTHONPATH=backend pytest -q backend/tests/integration/test_processing_publication_postgres.py::test_direct_single_foreign_document_never_reserves_or_starts``.
+    The route wrongly starts the foreign document; restoring source passes.
+    """
+    foreign_org_id = uuid4()
+    with publication_db.sync_factory() as setup:
+        job = setup.get(ProcessingJob, publication_db.job_id)
+        assert job is not None
+        job.status = JobStatus.FAILED
+        setup.execute(
+            text("INSERT INTO organizations VALUES (:id)"), {"id": foreign_org_id}
+        )
+        setup.commit()
+
+    reserve = AsyncMock(return_value=True)
+    start = AsyncMock(
+        return_value=SimpleNamespace(id=uuid4(), status=SimpleNamespace(value="queued"))
+    )
+    actor = SimpleNamespace(id=uuid4(), has_permission=lambda _role: True)
+    monkeypatch.setattr(
+        processing_mod.batch_trigger_admission, "reserve_direct", reserve
+    )
+    monkeypatch.setattr(
+        processing_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
+    )
+    async with publication_db.factory() as db:
+        with pytest.raises(HTTPException) as error:
+            await processing_mod.start_document_processing(
+                document_id=publication_db.doc_id,
+                current_user=cast(Any, actor),
+                organization=cast(Any, SimpleNamespace(id=foreign_org_id)),
+                processing_service=cast(Any, SimpleNamespace(process_document=start)),
+                db=db,
+            )
+    assert error.value.status_code == 400
+    assert error.value.detail == "Invalid processing request"
+    reserve.assert_not_awaited()
+    start.assert_not_awaited()
 
 
 @pytest.mark.parametrize("days", [0, -1])
