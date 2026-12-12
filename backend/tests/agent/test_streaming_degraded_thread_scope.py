@@ -15,7 +15,7 @@ and the control case pins that an owned thread still reaches the config.
 
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Callable
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import UUID
 
@@ -23,7 +23,12 @@ import pytest
 
 from src.api.agent import streaming
 from src.services.agent.agent_run_service import ActiveUserRunLimit
-from tests.utils.agent_stream import frames_of_type, make_stream_request, sse_data
+from tests.utils.agent_stream import (
+    frames_of_type,
+    make_stream_request,
+    sse_data,
+    sse_event_name,
+)
 
 # A thread id the streaming user does NOT own.
 VICTIM_THREAD_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
@@ -64,6 +69,8 @@ async def _run_stream(
     *,
     started_streams: list[str],
     reserve: Any = None,
+    finish: Any = None,
+    on_frame: Callable[[str], None] | None = None,
 ) -> tuple[_ConfigCapturingGraph, Any]:
     """Drive the generator with ``_resolve_thread`` returning ``thread_obj``."""
     graph = _ConfigCapturingGraph()
@@ -119,7 +126,7 @@ async def _run_stream(
         ),
         patch(
             "src.api.agent.streaming.finish_ephemeral_stream_run",
-            new=AsyncMock(),
+            new=finish or AsyncMock(),
         ),
         patch(
             "src.api.agent.streaming.mark_submission_dispatched",
@@ -145,6 +152,8 @@ async def _run_stream(
             body, request, current_user
         ):
             graph.frames.append(frame)
+            if on_frame is not None:
+                on_frame(frame)
 
     return graph, body
 
@@ -202,3 +211,23 @@ async def test_no_workspace_stream_at_capacity_emits_rate_limited_without_graph(
     assert payload["category"] == "rate_limited"
     assert payload["error"] == ActiveUserRunLimit.client_message
     assert graph.config is None
+
+
+@pytest.mark.asyncio
+async def test_no_workspace_slot_is_released_before_done_frame() -> None:
+    finish = AsyncMock()
+    seen_done = False
+
+    def on_frame(frame: str) -> None:
+        nonlocal seen_done
+        if sse_event_name(frame) == "done":
+            seen_done = True
+            finish.assert_awaited_once()
+
+    await _run_stream(
+        None,
+        started_streams=[],
+        finish=finish,
+        on_frame=on_frame,
+    )
+    assert seen_done

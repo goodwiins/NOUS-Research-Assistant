@@ -2145,6 +2145,26 @@ async def stream_event_generator(
     ephemeral_terminal_status = JobStatus.COMPLETED
     integration_context = None
     org_id = getattr(current_user, "organization_id", None)
+
+    async def finish_ephemeral_before_terminal() -> None:
+        """Release no-thread capacity before the client can start another turn."""
+        nonlocal ephemeral_run_id
+        if ephemeral_run_id is None:
+            return
+        try:
+            await finish_ephemeral_stream_run(
+                job_id=ephemeral_run_id,
+                status=ephemeral_terminal_status,
+                organization_id=org_id,
+                user_id=current_user.id,
+            )
+        except Exception:
+            # The finally block retries; the stale-run sweeper is the last
+            # resort if the database stays unavailable.
+            logger.error("Failed to terminalize ephemeral agent run", exc_info=True)
+        else:
+            ephemeral_run_id = None
+
     latest_user_message = next(
         (
             message
@@ -3257,6 +3277,7 @@ async def stream_event_generator(
                     AgentStreamEvent.CONFIRMATION,
                     confirmation_payload,
                 )
+                await finish_ephemeral_before_terminal()
                 terminal_frame_sent = True
                 if not client_disconnected:
                     yield frame
@@ -3452,6 +3473,7 @@ async def stream_event_generator(
                 await emitter.finish()
             return
         frame = await emitter.emit(AgentStreamEvent.DONE, done_payload)
+        await finish_ephemeral_before_terminal()
         terminal_frame_sent = True
         if not client_disconnected:
             yield frame
@@ -3532,6 +3554,7 @@ async def stream_event_generator(
                     AgentErrorCategory.CHECKPOINT_UNAVAILABLE,
                 ),
             )
+            await finish_ephemeral_before_terminal()
             if not client_disconnected:
                 yield frame
             await emitter.finish()
@@ -3580,6 +3603,7 @@ async def stream_event_generator(
             AgentStreamEvent.CONFIRMATION,
             confirmation_payload,
         )
+        await finish_ephemeral_before_terminal()
         terminal_frame_sent = True
         if not client_disconnected:
             yield frame
@@ -3638,6 +3662,7 @@ async def stream_event_generator(
                 frame = await emitter.emit(
                     AgentStreamEvent.ERROR, error_frame_payload(wire_error, category)
                 )
+                await finish_ephemeral_before_terminal()
                 if not client_disconnected:
                     yield frame
                 await emitter.finish()
@@ -3752,6 +3777,26 @@ async def stream_confirm_event_generator(
     active_run = None
     ephemeral_confirm_run_id: Optional[str] = None
     ephemeral_confirm_status = JobStatus.COMPLETED
+
+    async def finish_ephemeral_confirm_before_terminal() -> None:
+        """Release no-thread confirm capacity before publishing its result."""
+        nonlocal ephemeral_confirm_run_id
+        if ephemeral_confirm_run_id is None:
+            return
+        try:
+            await finish_ephemeral_stream_run(
+                job_id=ephemeral_confirm_run_id,
+                status=ephemeral_confirm_status,
+                organization_id=getattr(current_user, "organization_id", None),
+                user_id=current_user.id,
+            )
+        except Exception:
+            logger.error(
+                "Failed to terminalize ephemeral confirmation run", exc_info=True
+            )
+        else:
+            ephemeral_confirm_run_id = None
+
     # Declared out here, not in the try: the CancelledError cleanup below reads
     # it to link the cancelled run to its stopped partial row, and that handler
     # can fire before the try body has run.
@@ -4736,6 +4781,7 @@ async def stream_confirm_event_generator(
                 AgentStreamEvent.CONFIRMATION,
                 confirmation_payload,
             )
+            await finish_ephemeral_confirm_before_terminal()
             terminal_frame_sent = True
             if not client_disconnected:
                 yield frame
@@ -4948,6 +4994,7 @@ async def stream_confirm_event_generator(
             return
         # Completion and ownership release precede cancellation or publication.
         frame = await emitter.emit(AgentStreamEvent.DONE, done_payload)
+        await finish_ephemeral_confirm_before_terminal()
         terminal_frame_sent = True
         if not client_disconnected:
             yield frame
@@ -5088,6 +5135,7 @@ async def stream_confirm_event_generator(
                 else error_frame_payload(e)
             )
             frame = await emitter.emit(AgentStreamEvent.ERROR, wire_error)
+            await finish_ephemeral_confirm_before_terminal()
             if not client_disconnected:
                 yield frame
             await emitter.finish()

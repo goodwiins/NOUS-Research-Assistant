@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Callable
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -13,7 +13,7 @@ from src.api.agent import streaming
 from src.services.agent.agent_execution_service import AgentThreadResolutionError
 from src.services.agent.agent_run_service import ActiveUserRunLimit
 from src.services.agent.confirmation_service import ApprovalExpired, pending_approval
-from tests.utils.agent_stream import frames_of_type, sse_data
+from tests.utils.agent_stream import frames_of_type, sse_data, sse_event_name
 
 pytestmark = pytest.mark.unit
 
@@ -84,6 +84,8 @@ async def _run_confirm(
     *,
     claim_winner: bool = True,
     reserve: Any = None,
+    finish: Any = None,
+    on_frame: Callable[[str], None] | None = None,
 ) -> list[str]:
     try:
         approval = pending_approval(
@@ -133,7 +135,9 @@ async def _run_confirm(
             new=reserve
             or AsyncMock(return_value="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"),
         ),
-        patch.object(streaming, "finish_ephemeral_stream_run", new=AsyncMock()),
+        patch.object(
+            streaming, "finish_ephemeral_stream_run", new=finish or AsyncMock()
+        ),
         # A proven ephemeral checkpoint has no durable Thread or checkpoint-
         # owned AgentRun. Its separate capacity row never authorizes a resume.
         patch.object(
@@ -184,12 +188,14 @@ async def _run_confirm(
             new=AsyncMock(return_value=None),
         ),
     ):
-        return [
-            frame
-            async for frame in streaming.stream_confirm_event_generator(
-                body, request, current_user
-            )
-        ]
+        frames = []
+        async for frame in streaming.stream_confirm_event_generator(
+            body, request, current_user
+        ):
+            frames.append(frame)
+            if on_frame is not None:
+                on_frame(frame)
+        return frames
 
 
 @pytest.mark.asyncio
@@ -208,6 +214,24 @@ async def test_owned_pending_ephemeral_checkpoint_can_resume_without_db_thread()
     assert frames_of_type(frames, "token")
     assert frames_of_type(frames, "done")
     assert not frames_of_type(frames, "error")
+
+
+@pytest.mark.asyncio
+async def test_ephemeral_confirmation_slot_is_released_before_done_frame() -> None:
+    finish = AsyncMock()
+    seen_done = False
+
+    def on_frame(frame: str) -> None:
+        nonlocal seen_done
+        if sse_event_name(frame) == "done":
+            seen_done = True
+            finish.assert_awaited_once()
+
+    graph = _EphemeralConfirmGraph(
+        _snapshot(), _snapshot(pending=False, answer="confirmed")
+    )
+    await _run_confirm(graph, finish=finish, on_frame=on_frame)
+    assert seen_done
 
 
 @pytest.mark.asyncio
