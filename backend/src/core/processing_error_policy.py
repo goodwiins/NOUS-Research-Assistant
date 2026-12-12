@@ -6,7 +6,7 @@ provider responses, file paths, URLs, or credentials. Projecting at read time
 also covers rows written before this policy was introduced.
 """
 
-from typing import Any, Mapping
+from typing import Any, Mapping, cast
 
 PUBLIC_PROCESSING_ERROR = "Document processing failed. Please retry or contact support."
 
@@ -53,4 +53,4 @@ def public_processing_event_data(data: Mapping[str, Any]) -> dict[str, Any]:
             return [project(child) for child in value]
         return value
 
-    return project(dict(data))
+    return cast(dict[str, Any], project(dict(data)))
