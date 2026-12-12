@@ -27,7 +27,7 @@ def _mounted_limit() -> tuple[dict[str, int], str]:
             detail = registration.kwargs["detail"]
             assert isinstance(detail, str)
             return cast(dict[str, int], limits), detail
-    pytest.fail("recommendation generation has no preparse body limit")
+    raise AssertionError("recommendation generation has no preparse body limit")
 
 
 @pytest.mark.asyncio
