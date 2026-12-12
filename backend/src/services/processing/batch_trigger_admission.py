@@ -127,6 +127,30 @@ class BatchTriggerAdmission:
     """Atomic Redis quota and idempotency record shared by backend replicas."""
 
     _RESERVE = """
+    local function charge_window()
+        local docs = tonumber(redis.call('GET', KEYS[1]) or '0')
+        local runs = tonumber(redis.call('GET', KEYS[2]) or '0')
+        if docs + tonumber(ARGV[2]) > tonumber(ARGV[3]) or runs >= tonumber(ARGV[4]) then
+            return 'limited'
+        end
+        if docs == 0 then
+            redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[5])
+        else
+            redis.call('INCRBY', KEYS[1], ARGV[2])
+        end
+        if runs == 0 then
+            redis.call('SET', KEYS[2], 1, 'EX', ARGV[5])
+        else
+            redis.call('INCR', KEYS[2])
+        end
+        -- A request is charged only for this shared quota window. Joining a
+        -- nearly expired window must not grant a new 60-second replay bypass.
+        local ttl = math.min(redis.call('PTTL', KEYS[1]), redis.call('PTTL', KEYS[2]))
+        if ttl <= 0 then return 'unavailable' end
+        redis.call('SET', KEYS[6], '1', 'PX', ttl)
+        return 'charged'
+    end
+
     local existing = redis.call('GET', KEYS[3])
     if existing then
         local separator = string.find(existing, '|', 1, true)
@@ -144,6 +168,10 @@ class BatchTriggerAdmission:
             end
             local attempts = tonumber(redis.call('GET', KEYS[5]) or '0')
             if attempts >= tonumber(ARGV[10]) then return {'pending', ''} end
+            if redis.call('EXISTS', KEYS[6]) == 0 then
+                local charge = charge_window()
+                if charge ~= 'charged' then return {charge, ''} end
+            end
             if redis.call('EXISTS', KEYS[4]) == 0 then
                 redis.call('SET', KEYS[4], ARGV[8], 'EX', ARGV[9])
             end
@@ -157,21 +185,8 @@ class BatchTriggerAdmission:
         return {'existing', run_id}
     end
     if ARGV[7] ~= '1' then return {'unprocessable', ''} end
-    local docs = tonumber(redis.call('GET', KEYS[1]) or '0')
-    local runs = tonumber(redis.call('GET', KEYS[2]) or '0')
-    if docs + tonumber(ARGV[2]) > tonumber(ARGV[3]) or runs >= tonumber(ARGV[4]) then
-        return {'limited', ''}
-    end
-    if docs == 0 then
-        redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[5])
-    else
-        redis.call('INCRBY', KEYS[1], ARGV[2])
-    end
-    if runs == 0 then
-        redis.call('SET', KEYS[2], 1, 'EX', ARGV[5])
-    else
-        redis.call('INCR', KEYS[2])
-    end
+    local charge = charge_window()
+    if charge ~= 'charged' then return {charge, ''} end
     redis.call('SET', KEYS[3], ARGV[1] .. '||' .. ARGV[11], 'EX', ARGV[6])
     redis.call('SET', KEYS[4], ARGV[8], 'EX', ARGV[9])
     return {'new', ''}
@@ -295,6 +310,7 @@ class BatchTriggerAdmission:
                 f"{prefix}:request:{idempotency_key}",
                 _capability_key(token),
                 f"{prefix}:request:{idempotency_key}:replays",
+                f"{prefix}:request:{idempotency_key}:charged-window",
             ],
             [
                 fingerprint,
