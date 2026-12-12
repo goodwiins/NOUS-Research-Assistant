@@ -183,6 +183,57 @@ def test_retry_input_accepts_100_ids_but_rejects_101() -> None:
         processing_mod.RetryProcessingRequest(job_ids=ids)
 
 
+@pytest.mark.parametrize(
+    ("path", "field"),
+    [("/processing/batch", "document_ids"), ("/processing/retry", "job_ids")],
+)
+@pytest.mark.parametrize("bad_id", ["not-a-uuid", "x" * 2048])
+def test_direct_id_rejected_before_database_or_quota(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    field: str,
+    bad_id: str,
+) -> None:
+    reserve = AsyncMock()
+    monkeypatch.setattr(
+        processing_mod.batch_trigger_admission, "reserve_direct", reserve
+    )
+    db = client.app.dependency_overrides[get_db]()
+
+    response = client.post(path, json={field: [bad_id]})
+
+    assert response.status_code == 422
+    db.execute.assert_not_awaited()
+    reserve.assert_not_awaited()
+
+
+def test_batch_normalizes_uppercase_uuid_for_missing_response(
+    client: TestClient,
+) -> None:
+    document_id = str(uuid.uuid4())
+
+    response = client.post(
+        "/processing/batch", json={"document_ids": [document_id.upper()]}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["errors"] == [
+        {"document_id": document_id, "error": "Document not found"}
+    ]
+
+
+def test_batch_rejects_duplicate_uuid_case_variants(client: TestClient) -> None:
+    document_id = str(uuid.uuid4())
+
+    response = client.post(
+        "/processing/batch",
+        json={"document_ids": [document_id, document_id.upper()]},
+    )
+
+    assert response.status_code == 400
+
+
 def test_batch_processing_empty_request_keeps_noop_response(client: TestClient) -> None:
     response = client.post("/processing/batch", json={"document_ids": []})
     assert response.status_code == 200

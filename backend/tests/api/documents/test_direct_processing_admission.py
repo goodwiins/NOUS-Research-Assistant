@@ -1,5 +1,6 @@
 """GOO-1060: direct processing must reserve work before creating jobs."""
 
+import json
 from types import SimpleNamespace
 from typing import Any, Iterator, cast
 from unittest.mock import AsyncMock, MagicMock
@@ -14,6 +15,10 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from src.api.documents import processing as processing_mod
 from src.core.database import get_db
 from src.core.dependencies import get_current_organization, get_current_user
+from src.middleware.path_body_limit import (
+    MAX_DIRECT_PROCESSING_BODY_BYTES,
+    PathBodyLimitMiddleware,
+)
 from src.models.document import Document, DocumentType, ProcessingStatus
 from src.models.organization import Organization
 from src.models.user import User
@@ -53,6 +58,14 @@ def scenario(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
 
     monkeypatch.setattr(processing_mod, "lock_live_processing_actor", live_actor)
     app = FastAPI()
+    app.add_middleware(
+        PathBodyLimitMiddleware,
+        limits={
+            "/processing/batch": MAX_DIRECT_PROCESSING_BODY_BYTES,
+            "/processing/retry": MAX_DIRECT_PROCESSING_BODY_BYTES,
+        },
+        detail="Processing request body too large",
+    )
     app.include_router(processing_mod.router)
     app.dependency_overrides[get_current_user] = lambda: user
     app.dependency_overrides[get_current_organization] = lambda: organization
@@ -82,6 +95,41 @@ def _authorized_documents(
         )
         for _ in range(count)
     ]
+
+
+@pytest.mark.parametrize(
+    ("path", "field"),
+    [("/processing/batch", "document_ids"), ("/processing/retry", "job_ids")],
+)
+def test_oversized_direct_json_rejected_before_db_and_redis(
+    scenario: SimpleNamespace, path: str, field: str
+) -> None:
+    body = json.dumps({field: [str(uuid4())]}) + " " * MAX_DIRECT_PROCESSING_BODY_BYTES
+
+    response = scenario.client.post(
+        path, content=body, headers={"Content-Type": "application/json"}
+    )
+
+    assert response.status_code == 413
+    scenario.db.execute.assert_not_awaited()
+    scenario.reserve_direct.assert_not_awaited()
+
+
+def test_hundred_uuid_batch_fits_under_direct_body_cap(
+    scenario: SimpleNamespace,
+) -> None:
+    ids = [str(uuid4()) for _ in range(100)]
+    body = json.dumps({"document_ids": ids})
+    assert len(body.encode()) < MAX_DIRECT_PROCESSING_BODY_BYTES
+    scenario.result.all.return_value = []
+
+    response = scenario.client.post(
+        "/processing/batch", content=body, headers={"Content-Type": "application/json"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["total_requested"] == 100
+    scenario.reserve_direct.assert_not_awaited()
 
 
 def test_single_foreign_document_never_reserves_or_starts(

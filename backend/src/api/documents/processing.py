@@ -18,7 +18,7 @@ from fastapi import (
     Query,
     status,
 )
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -54,6 +54,19 @@ MAX_DIRECT_REQUEST_IDS = 100
 
 
 # Request/Response Models
+def _canonical_request_ids(values: List[str]) -> List[str]:
+    """Validate bounded UUID values while keeping the existing string schema."""
+    canonical: List[str] = []
+    for value in values:
+        if len(value) > 36:
+            raise ValueError("Invalid processing ID")
+        try:
+            canonical.append(str(UUID(value)))
+        except ValueError as exc:
+            raise ValueError("Invalid processing ID") from exc
+    return canonical
+
+
 class ProcessingJobResponse(BaseModel):
     id: UUID
     job_type: str
@@ -81,10 +94,20 @@ class BatchProcessingRequest(BaseModel):
     document_ids: List[str] = Field(..., max_length=MAX_DIRECT_REQUEST_IDS)
     priority: Optional[str] = "normal"
 
+    @field_validator("document_ids")
+    @classmethod
+    def validate_document_ids(cls, values: List[str]) -> List[str]:
+        return _canonical_request_ids(values)
+
 
 class RetryProcessingRequest(BaseModel):
     job_ids: Optional[List[str]] = Field(None, max_length=MAX_DIRECT_REQUEST_IDS)
     organization_wide: bool = False
+
+    @field_validator("job_ids")
+    @classmethod
+    def validate_job_ids(cls, values: Optional[List[str]]) -> Optional[List[str]]:
+        return _canonical_request_ids(values) if values is not None else None
 
 
 class BatchTriggerAdmissionRequest(BaseModel):
@@ -474,7 +497,11 @@ async def list_processing_jobs(
     }
 
 
-@router.post("/batch", response_model=dict)
+@router.post(
+    "/batch",
+    response_model=dict,
+    responses={413: {"description": "Processing request body too large"}},
+)
 async def start_batch_processing(
     request: BatchProcessingRequest,
     current_user: User = Depends(get_current_user),
@@ -483,7 +510,8 @@ async def start_batch_processing(
     db: AsyncSession = Depends(get_db),
 ):
     """Start batch processing for multiple documents"""
-    if len(set(request.document_ids)) != len(request.document_ids):
+    requested_ids = [str(document_id) for document_id in request.document_ids]
+    if len(set(requested_ids)) != len(requested_ids):
         raise HTTPException(
             status_code=400, detail="Duplicate document IDs are not allowed"
         )
@@ -507,7 +535,7 @@ async def start_batch_processing(
     documents = documents_result.all()
 
     found_document_ids = {str(doc.id) for doc in documents}
-    missing_document_ids = set(request.document_ids) - found_document_ids
+    missing_document_ids = set(requested_ids) - found_document_ids
 
     if missing_document_ids:
         errors.extend(
@@ -588,13 +616,17 @@ async def start_batch_processing(
         "message": f"Batch processing initiated for {len(results)} documents",
         "successful": results,
         "errors": errors,
-        "total_requested": len(request.document_ids),
+        "total_requested": len(requested_ids),
         "successful_count": len(results),
         "error_count": len(errors),
     }
 
 
-@router.post("/retry", response_model=dict)
+@router.post(
+    "/retry",
+    response_model=dict,
+    responses={413: {"description": "Processing request body too large"}},
+)
 async def retry_failed_jobs(
     request: RetryProcessingRequest,
     current_user: User = Depends(require_admin),
