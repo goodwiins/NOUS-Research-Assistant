@@ -232,12 +232,84 @@ def test_oversized_source_is_rejected_before_full_document_fetch(
     finally:
         event.remove(engine, "before_cursor_execute", capture_document_sql)
 
-    assert response.status_code == 413
-    assert response_message(response) == "Evidence source text exceeds analysis limit"
+    assert response.status_code == (400 if is_deleted else 413)
+    assert response_message(response) == (
+        "No active sources available for evidence analysis"
+        if is_deleted
+        else "Evidence source text exceeds analysis limit"
+    )
     assert len(document_selects) == 1
     assert "documents.title" not in document_selects[0].split("FROM", 1)[0]
     assert "substr" in document_selects[0]
     provider.assert_not_awaited()
+
+
+def test_source_loading_projects_only_classification_columns(
+    test_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = TestingSessionLocal()
+    document = seed_document(
+        db,
+        title="Small source with large unrelated fields",
+        content_text="Small source supports a grounded classification claim.",
+    )
+    document.content_summary = "s" * MAX_EVIDENCE_SOURCE_CHARS
+    document.document_metadata = {"large": "m" * MAX_EVIDENCE_SOURCE_CHARS}
+    document.processing_error = "e" * MAX_EVIDENCE_SOURCE_CHARS
+    db.commit()
+    document_id = document.id
+    db.close()
+    monkeypatch.setattr(
+        "src.api.evidence.router.cache_service.get_evidence_meter",
+        AsyncMock(
+            return_value={
+                "claim": "A grounded classification claim",
+                "claim_hash": "cached_claim_hash",
+                "total_sources": 1,
+                "supporting": 1,
+                "opposing": 0,
+                "neutral": 0,
+                "not_addressed": 0,
+                "consensus_level": "insufficient_data",
+                "average_confidence": 0.9,
+                "retracted_sources": 0,
+                "cached": True,
+                "reproducibility_hash": "cached_revisions",
+            }
+        ),
+    )
+    document_selects: list[str] = []
+
+    def capture_document_sql(
+        _conn, _cursor, statement, _parameters, _context, _executemany
+    ):
+        if "FROM documents" in statement:
+            document_selects.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture_document_sql)
+    try:
+        response = test_client.get(
+            "/api/v1/evidence/meter",
+            params={
+                "claim": "A grounded classification claim",
+                "source_ids": str(document_id),
+            },
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", capture_document_sql)
+
+    assert response.status_code == 200
+    assert response.json()["cached"] is True
+    assert len(document_selects) == 2
+    for statement in document_selects:
+        projection = statement.split("FROM", 1)[0]
+        for unrelated in (
+            "content_summary",
+            "document_metadata",
+            "processing_error",
+            "search_vector",
+        ):
+            assert unrelated not in projection
 
 
 class TestEvidenceMeterEndpoint:
@@ -839,7 +911,8 @@ class TestEvidenceMeterEndpoint:
         withdrawn = seed_document(
             db,
             title="Withdrawn source",
-            content_text="Withdrawn source contained old evidence.",
+            content_text="Withdrawn source contained old evidence."
+            + "x" * MAX_EVIDENCE_SOURCE_CHARS,
             is_deleted=True,
         )
         mock_cache.get_evidence_meter = AsyncMock(return_value=None)

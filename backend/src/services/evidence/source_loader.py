@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import TypedDict, cast
 from uuid import UUID
 
-from sqlalchemy import func
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from src.models.document import Document, ProcessingStatus
@@ -108,6 +108,14 @@ class SourceTooLargeError(EvidenceSourceError):
     """Raised before materializing extracted text too large for classification."""
 
 
+@dataclass(frozen=True)
+class _SourceState:
+    organization_id: UUID | None
+    is_deleted: bool
+    processing_status: ProcessingStatus
+    bounded_length: int | None
+
+
 class EvidenceSourceLoader:
     """Load caller-selected documents within one organization boundary."""
 
@@ -129,15 +137,21 @@ class EvidenceSourceLoader:
         if len(set(requested_ids)) != len(requested_ids):
             raise DuplicateSourceIdsError("Source IDs must be unique")
 
-        # Read only bounded lengths before selecting full Document rows. Keep
-        # the rows locked through the load so a concurrent update cannot grow
-        # content_text between the size check and full-row materialization.
+        bounded_length = func.length(
+            func.substr(Document.content_text, 1, MAX_EVIDENCE_SOURCE_CHARS + 1)
+        )
+        # Select only metadata and a bounded length for active rows. Withdrawn
+        # rows remain usable as retractions without reading their old text.
+        # PostgreSQL holds these rows through the text projection below.
         preflight_rows = (
             db.query(
                 Document.id,
-                func.length(
-                    func.substr(Document.content_text, 1, MAX_EVIDENCE_SOURCE_CHARS + 1)
-                ),
+                Document.organization_id,
+                Document.is_deleted,
+                Document.processing_status,
+                case(
+                    (Document.is_deleted.is_(False), bounded_length), else_=None
+                ).label("bounded_length"),
             )
             .filter(
                 Document.id.in_(requested_ids),
@@ -146,62 +160,83 @@ class EvidenceSourceLoader:
             .with_for_update(read=True)
             .all()
         )
-        if any(
-            bounded_length is not None and bounded_length > MAX_EVIDENCE_SOURCE_CHARS
-            for _, bounded_length in preflight_rows
-        ):
-            raise SourceTooLargeError("Evidence source text exceeds analysis limit")
-
-        documents = (
-            db.query(Document)
-            .filter(
-                Document.id.in_(requested_ids),
-                Document.organization_id == organization_id,
+        states = {
+            cast(UUID, source_id): _SourceState(
+                organization_id=cast(UUID | None, row_org),
+                is_deleted=bool(is_deleted),
+                processing_status=cast(ProcessingStatus, processing_status),
+                bounded_length=cast(int | None, size),
             )
-            .all()
-        )
-        requested_id_set = set(requested_ids)
-        returned_id_set = {cast(UUID, document.id) for document in documents}
-        if returned_id_set != requested_id_set or any(
-            document.organization_id != organization_id for document in documents
+            for source_id, row_org, is_deleted, processing_status, size in preflight_rows
+        }
+        if set(states) != set(requested_ids) or any(
+            state.organization_id != organization_id for state in states.values()
         ):
             raise SourceSetNotFoundError("Requested source set was not found")
 
-        documents_by_id: dict[UUID, Document] = {
-            cast(UUID, document.id): document for document in documents
-        }
         withdrawn_source_ids = tuple(
             str(source_id)
             for source_id in requested_ids
-            if documents_by_id[source_id].is_deleted
+            if states[source_id].is_deleted
         )
-        active_documents = [
-            documents_by_id[source_id]
-            for source_id in requested_ids
-            if not documents_by_id[source_id].is_deleted
+        active_ids = [
+            source_id for source_id in requested_ids if not states[source_id].is_deleted
         ]
-
-        for document in active_documents:
-            if (
-                document.processing_status != ProcessingStatus.COMPLETED
-                or not document.content_text
-                or not document.content_text.strip()
-            ):
-                raise SourceNotReadyError("One or more sources are not ready")
-
-        if not active_documents:
+        for source_id in active_ids:
+            size = states[source_id].bounded_length
+            if size is not None and size > MAX_EVIDENCE_SOURCE_CHARS:
+                raise SourceTooLargeError("Evidence source text exceeds analysis limit")
+        if not active_ids:
             raise NoActiveSourcesError("No active sources remain")
+        if any(
+            states[source_id].processing_status != ProcessingStatus.COMPLETED
+            for source_id in active_ids
+        ):
+            raise SourceNotReadyError("One or more sources are not ready")
 
-        sources = tuple(
-            self._build_source(document, claim) for document in active_documents
+        # The CASE keeps even a non-locking test database from returning large
+        # text if a row changes between the two statements. Project no other
+        # potentially unbounded Document fields into the application.
+        active_rows = (
+            db.query(
+                Document.id,
+                Document.title,
+                bounded_length.label("bounded_length"),
+                case(
+                    (
+                        bounded_length <= MAX_EVIDENCE_SOURCE_CHARS,
+                        Document.content_text,
+                    ),
+                    else_=None,
+                ).label("content_text"),
+            )
+            .filter(
+                Document.id.in_(active_ids),
+                Document.organization_id == organization_id,
+                Document.is_deleted.is_(False),
+            )
+            .all()
         )
+        active_by_id = {
+            cast(UUID, source_id): (cast(str, title), size, cast(str | None, content))
+            for source_id, title, size, content in active_rows
+        }
+        if set(active_by_id) != set(active_ids):
+            raise SourceSetNotFoundError("Requested source set was not found")
+        sources = []
+        for source_id in active_ids:
+            title, size, content = active_by_id[source_id]
+            if size is not None and size > MAX_EVIDENCE_SOURCE_CHARS:
+                raise SourceTooLargeError("Evidence source text exceeds analysis limit")
+            sources.append(self._build_source(source_id, title, content, claim))
         return EvidenceSourceSet(
-            sources=sources,
+            sources=tuple(sources),
             withdrawn_source_ids=withdrawn_source_ids,
         )
 
-    def _build_source(self, document: Document, claim: str) -> EvidenceSource:
-        content = cast(str | None, document.content_text)
+    def _build_source(
+        self, source_id: UUID, title: str, content: str | None, claim: str
+    ) -> EvidenceSource:
         if content is None or not content.strip():
             raise SourceNotReadyError("One or more sources are not ready")
 
@@ -210,8 +245,8 @@ class EvidenceSourceLoader:
             raise SourceNotReadyError("One or more sources are not ready")
 
         return EvidenceSource(
-            source_id=cast(UUID, document.id),
-            title=cast(str, document.title),
+            source_id=source_id,
+            title=title,
             excerpt=self._selector.select(claim, content),
             content_hash=content_hash,
         )

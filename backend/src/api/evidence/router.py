@@ -5,14 +5,15 @@ Evidence Agreement Meter API endpoints
 import asyncio
 import logging
 import time
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
 from typing import Annotated, Dict, List, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BeforeValidator
-from sqlalchemy import func
+from sqlalchemy import func, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from ...core.database import get_db_sync
@@ -105,6 +106,48 @@ PAID_CLASSIFICATION_MAX_SOURCES = 25
 PAID_CLASSIFICATION_SOURCES_PER_UNIT = 5
 METER_SOURCE_IDS_MAX_CHARS = 2048
 _paid_batch_slots = BoundedSemaphore(2)
+_source_load_slots = BoundedSemaphore(2)
+
+
+class _SourceLoadPermit:
+    """Transfer a reserved load slot to the worker without early release."""
+
+    def __init__(self, slots: BoundedSemaphore) -> None:
+        self._slots = slots
+        self._lock = Lock()
+        self._started = False
+        self._released = False
+
+    def start(self) -> bool:
+        """False if the request ended before this worker could start."""
+        with self._lock:
+            if self._released:
+                return False
+            self._started = True
+            return True
+
+    def release(self) -> None:
+        with self._lock:
+            if not self._released:
+                self._released = True
+                self._slots.release()
+
+    def cancel_if_unstarted(self) -> None:
+        """Return a slot only when no worker can be using it."""
+        with self._lock:
+            if not self._started and not self._released:
+                self._released = True
+                self._slots.release()
+
+
+def _reserve_source_load_slot() -> _SourceLoadPermit:
+    if not _source_load_slots.acquire(blocking=False):
+        raise HTTPException(
+            status_code=429,
+            detail="Evidence source loading is busy; retry shortly",
+            headers={"Retry-After": "5"},
+        )
+    return _SourceLoadPermit(_source_load_slots)
 
 
 def _reserve_paid_batch_slot() -> None:
@@ -169,24 +212,17 @@ async def _admit_paid_classification(user: object, source_count: int) -> None:
 
 
 async def _classify_with_budget(
-    *,
-    user: object,
-    claim: str,
-    claim_hash: str,
-    sources: List[Dict],
-    slot_reserved: bool = False,
+    *, user: object, claim: str, claim_hash: str, sources: List[Dict]
 ) -> List[Optional[Dict]]:
-    """Charge the org before provider fan-out; reserve a slot for direct callers."""
-    if not slot_reserved:
-        _reserve_paid_batch_slot()
+    """Reserve provider capacity and charge the org after a cache miss."""
+    _reserve_paid_batch_slot()
     try:
         await _admit_paid_classification(user, len(sources))
         return await stance_classifier.classify_sources_batch(
             claim=claim, claim_hash=claim_hash, sources=sources
         )
     finally:
-        if not slot_reserved:
-            _paid_batch_slots.release()
+        _paid_batch_slots.release()
 
 
 # GOO-643 / API-5: these routes use a sync Session. Its queries and commits run
@@ -194,15 +230,22 @@ async def _classify_with_budget(
 # loop; the session is used by one thread at a time, never concurrently.
 
 
-def _load_sources_and_release(db: Session, **kwargs):
+def _load_sources_and_release(db: Session, *, load_permit: _SourceLoadPermit, **kwargs):
     """Load the claim's sources, build classifier inputs, release the
     connection (blocking; run with ``asyncio.to_thread``)."""
+    if not load_permit.start():
+        raise RuntimeError("source load was cancelled before its worker started")
     try:
+        if db.get_bind().dialect.name == "postgresql":
+            db.execute(text("SET LOCAL lock_timeout = '2000ms'"))
         loaded = _load_sources_or_http_error(db, **kwargs)
         classifier_sources = [source.classifier_input() for source in loaded.sources]
         return loaded, classifier_sources
     finally:
-        db.rollback()
+        try:
+            db.rollback()
+        finally:
+            load_permit.release()
 
 
 def _save_and_commit(db: Session, **kwargs) -> int:
@@ -288,6 +331,15 @@ def _load_sources_or_http_error(
         raise HTTPException(
             status_code=413,
             detail="Evidence source text exceeds analysis limit",
+        ) from exc
+    except OperationalError as exc:
+        code = getattr(exc.orig, "pgcode", None) or getattr(exc.orig, "sqlstate", None)
+        if code != "55P03":
+            raise
+        raise HTTPException(
+            status_code=503,
+            detail="Evidence source is busy; retry shortly",
+            headers={"Retry-After": "2"},
         ) from exc
     except NoActiveSourcesError as exc:
         raise HTTPException(
@@ -423,7 +475,6 @@ async def get_evidence_meter(
     Returns aggregated stance statistics and consensus level
     """
 
-    slot_reserved = False
     try:
         # Parse source IDs if provided
         parsed_source_ids = []
@@ -450,16 +501,19 @@ async def get_evidence_meter(
                 status_code=400, detail=_batch_classification_limit_detail()
             ) from e
 
-        _reserve_paid_batch_slot()
-        slot_reserved = True
-        loaded, classifier_sources = await to_thread_finish_on_cancel(
-            _load_sources_and_release,
-            db,
-            guard_session=db,
-            organization_id=current_user.organization_id,
-            source_ids=parsed_source_ids,
-            claim=claim,
-        )
+        load_permit = _reserve_source_load_slot()
+        try:
+            loaded, classifier_sources = await to_thread_finish_on_cancel(
+                _load_sources_and_release,
+                db,
+                guard_session=db,
+                load_permit=load_permit,
+                organization_id=current_user.organization_id,
+                source_ids=parsed_source_ids,
+                claim=claim,
+            )
+        finally:
+            load_permit.cancel_if_unstarted()
         source_revisions = loaded.revisions
         retracted_source_ids = list(loaded.withdrawn_source_ids)
         claim_hash = consensus_calculator._generate_claim_hash(claim)
@@ -495,7 +549,6 @@ async def get_evidence_meter(
                 claim=claim,
                 claim_hash=claim_hash,
                 sources=classifier_sources,
-                slot_reserved=True,
             )
         except BatchClassificationLimitError:
             logger.warning("Batch classification limit exceeded", exc_info=True)
@@ -573,9 +626,6 @@ async def get_evidence_meter(
     except Exception:
         logger.error("Failed to generate evidence meter")
         raise HTTPException(status_code=500, detail="Failed to generate evidence meter")
-    finally:
-        if slot_reserved:
-            _paid_batch_slots.release()
 
 
 @router.get("/breakdown", response_model=EvidenceBreakdown)
@@ -734,7 +784,6 @@ async def classify_sources_for_claim(
     This is used by other services to trigger stance classification
     """
 
-    slot_reserved = False
     try:
         _validate_paid_request(claim, len(source_ids))
         try:
@@ -745,16 +794,19 @@ async def classify_sources_for_claim(
                 status_code=400, detail=_batch_classification_limit_detail()
             ) from e
 
-        _reserve_paid_batch_slot()
-        slot_reserved = True
-        _loaded, classifier_sources = await to_thread_finish_on_cancel(
-            _load_sources_and_release,
-            db,
-            guard_session=db,
-            organization_id=current_user.organization_id,
-            source_ids=source_ids,
-            claim=claim,
-        )
+        load_permit = _reserve_source_load_slot()
+        try:
+            _loaded, classifier_sources = await to_thread_finish_on_cancel(
+                _load_sources_and_release,
+                db,
+                guard_session=db,
+                load_permit=load_permit,
+                organization_id=current_user.organization_id,
+                source_ids=source_ids,
+                claim=claim,
+            )
+        finally:
+            load_permit.cancel_if_unstarted()
         claim_hash = consensus_calculator._generate_claim_hash(claim)
         classifier_version = _classifier_version()
 
@@ -765,7 +817,6 @@ async def classify_sources_for_claim(
                 claim=claim,
                 claim_hash=claim_hash,
                 sources=classifier_sources,
-                slot_reserved=True,
             )
         except BatchClassificationLimitError:
             logger.warning("Batch classification limit exceeded", exc_info=True)
@@ -804,9 +855,6 @@ async def classify_sources_for_claim(
         await to_thread_finish_on_cancel(db.rollback, guard_session=db)
         logger.error("Failed to classify sources")
         raise HTTPException(status_code=500, detail="Classification failed")
-    finally:
-        if slot_reserved:
-            _paid_batch_slots.release()
 
 
 # Health check endpoint

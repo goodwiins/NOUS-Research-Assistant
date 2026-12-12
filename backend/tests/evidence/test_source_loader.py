@@ -45,18 +45,34 @@ def _db_with_documents(*documents: SimpleNamespace) -> Mock:
             return [
                 (
                     document.id,
+                    document.organization_id,
+                    document.is_deleted,
+                    document.processing_status,
                     (
                         min(
                             len(document.content_text),
                             source_loader.MAX_EVIDENCE_SOURCE_CHARS + 1,
                         )
-                        if document.content_text is not None
+                        if not document.is_deleted and document.content_text is not None
                         else None
                     ),
                 )
                 for document in documents
             ]
-        return list(documents)
+        return [
+            (
+                document.id,
+                document.title,
+                (
+                    len(document.content_text)
+                    if document.content_text is not None
+                    else None
+                ),
+                document.content_text,
+            )
+            for document in documents
+            if not document.is_deleted
+        ]
 
     query.all.side_effect = query_rows
     return db
@@ -127,7 +143,7 @@ def test_loader_scopes_query_and_preserves_requested_order() -> None:
 
     assert [source.source_id for source in loaded.sources] == [second.id, first.id]
     db.query.return_value.with_for_update.assert_called_once_with(read=True)
-    filters = db.query.return_value.filter.call_args.args
+    filters = db.query.return_value.filter.call_args_list[0].args
     assert any(argument.left.key == "organization_id" for argument in filters)
     assert all(argument.left.key != "is_deleted" for argument in filters)
 

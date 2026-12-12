@@ -1,6 +1,7 @@
 """Paid evidence classification must be admitted before provider fan-out."""
 
 import asyncio
+from threading import BoundedSemaphore, Event
 from types import SimpleNamespace
 from typing import Awaitable, Callable
 from unittest.mock import AsyncMock, MagicMock
@@ -252,7 +253,7 @@ async def test_full_capacity_rejects_before_source_loading(
 ) -> None:
     slots = SimpleNamespace(acquire=MagicMock(return_value=False), release=MagicMock())
     loader = AsyncMock(side_effect=AssertionError("source loading must not start"))
-    monkeypatch.setattr(evidence, "_paid_batch_slots", slots)
+    monkeypatch.setattr(evidence, "_source_load_slots", slots)
     monkeypatch.setattr(evidence, "to_thread_finish_on_cancel", loader)
     source_id = uuid4()
 
@@ -282,12 +283,12 @@ async def test_full_capacity_rejects_before_source_loading(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("endpoint", ["meter", "classify"])
-async def test_cancelled_source_loading_releases_capacity(
+async def test_cancelled_unstarted_source_loading_releases_capacity(
     monkeypatch: pytest.MonkeyPatch, endpoint: str
 ) -> None:
     slots = SimpleNamespace(acquire=MagicMock(return_value=True), release=MagicMock())
     loader = AsyncMock(side_effect=asyncio.CancelledError)
-    monkeypatch.setattr(evidence, "_paid_batch_slots", slots)
+    monkeypatch.setattr(evidence, "_source_load_slots", slots)
     monkeypatch.setattr(evidence, "to_thread_finish_on_cancel", loader)
     source_id = uuid4()
 
@@ -322,10 +323,14 @@ def test_oversized_source_error_releases_loader_transaction(
         "load",
         MagicMock(side_effect=SourceTooLargeError("source too large")),
     )
+    slots = BoundedSemaphore(1)
+    assert slots.acquire(blocking=False)
+    permit = evidence._SourceLoadPermit(slots)
 
     with pytest.raises(HTTPException) as denied:
         evidence._load_sources_and_release(
             db,
+            load_permit=permit,
             organization_id=uuid4(),
             source_ids=[uuid4()],
             claim="A grounded classification claim",
@@ -333,3 +338,125 @@ def test_oversized_source_error_releases_loader_transaction(
 
     assert denied.value.status_code == 413
     db.rollback.assert_called_once_with()
+    assert slots.acquire(blocking=False)
+    slots.release()
+
+
+@pytest.mark.asyncio
+async def test_cached_meter_does_not_wait_for_paid_capacity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paid_slots = SimpleNamespace(
+        acquire=MagicMock(return_value=False), release=MagicMock()
+    )
+    load_slots = SimpleNamespace(
+        acquire=MagicMock(return_value=True), release=MagicMock()
+    )
+    loaded = SimpleNamespace(revisions=["revision"], withdrawn_source_ids=[])
+    monkeypatch.setattr(evidence, "_paid_batch_slots", paid_slots)
+    monkeypatch.setattr(evidence, "_source_load_slots", load_slots)
+    monkeypatch.setattr(
+        evidence,
+        "to_thread_finish_on_cancel",
+        AsyncMock(return_value=(loaded, _sources(1))),
+    )
+    monkeypatch.setattr(
+        evidence.cache_service,
+        "get_evidence_meter",
+        AsyncMock(
+            return_value={
+                "claim": "A grounded classification claim",
+                "claim_hash": "cached_claim_hash",
+                "total_sources": 1,
+                "supporting": 1,
+                "opposing": 0,
+                "neutral": 0,
+                "not_addressed": 0,
+                "consensus_level": "insufficient_data",
+                "average_confidence": 0.9,
+                "retracted_sources": 0,
+                "cached": True,
+                "reproducibility_hash": "cached_revisions",
+            }
+        ),
+    )
+
+    result = await evidence.get_evidence_meter(
+        claim="A grounded classification claim",
+        source_ids=str(uuid4()),
+        query_id=None,
+        _rate_limit=True,
+        current_user=_user(),
+        db=MagicMock(),
+    )
+
+    assert result.cached is True
+    paid_slots.acquire.assert_not_called()
+    load_slots.release.assert_called_once_with()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["meter", "classify"])
+async def test_abandoned_db_worker_keeps_source_load_capacity(
+    monkeypatch: pytest.MonkeyPatch, endpoint: str
+) -> None:
+    slots = BoundedSemaphore(1)
+    entered = Event()
+    unblock = Event()
+
+    def blocked_load(*_args, **_kwargs):
+        entered.set()
+        assert unblock.wait(2), "test worker was not released"
+        raise SourceTooLargeError("source too large")
+
+    real_offload = evidence.to_thread_finish_on_cancel
+
+    async def fast_cancel(fn, *args, **kwargs):
+        return await real_offload(fn, *args, max_wait=0.02, **kwargs)
+
+    monkeypatch.setattr(evidence, "_source_load_slots", slots)
+    monkeypatch.setattr(evidence, "to_thread_finish_on_cancel", fast_cancel)
+    monkeypatch.setattr(evidence.source_loader, "load", blocked_load)
+    source_id = uuid4()
+
+    async def route():
+        if endpoint == "meter":
+            return await evidence.get_evidence_meter(
+                claim="A grounded classification claim",
+                source_ids=str(source_id),
+                query_id=None,
+                _rate_limit=True,
+                current_user=_user(),
+                db=MagicMock(),
+            )
+        return await evidence.classify_sources_for_claim(
+            claim="A grounded classification claim",
+            source_ids=[source_id],
+            current_user=_user(),
+            db=MagicMock(),
+        )
+
+    task = asyncio.create_task(route())
+    try:
+        assert await asyncio.to_thread(entered.wait, 1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not slots.acquire(blocking=False)
+        with pytest.raises(HTTPException) as denied:
+            await route()
+        assert denied.value.status_code == 429
+    finally:
+        unblock.set()
+        if not task.done():
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    for _ in range(100):
+        if slots.acquire(blocking=False):
+            slots.release()
+            break
+        await asyncio.sleep(0.01)
+    else:
+        pytest.fail("worker did not release source-load capacity")
