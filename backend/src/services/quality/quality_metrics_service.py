@@ -12,6 +12,7 @@ from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import and_, func, or_, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from src.core.analytics_privacy import caller_bound_session_id
@@ -533,7 +534,29 @@ class QualityMetricsService:
                     referrer=referrer,
                     start_time=datetime.utcnow(),
                 )
-                db.add(session)
+                if caller_bound:
+                    try:
+                        # Concurrent first requests can insert the same
+                        # derived ID after both scoped lookups miss. Roll back
+                        # only the losing insert before rereading its winner.
+                        with db.begin_nested():
+                            db.add(session)
+                            db.flush()
+                    except IntegrityError:
+                        session = (
+                            db.query(SearchSession)
+                            .filter(
+                                SearchSession.session_id == session_id,
+                                SearchSession.organization_id == organization_id,
+                                SearchSession.user_id == session_user_id,
+                            )
+                            .first()
+                        )
+                        if session is None:
+                            raise
+                        session.updated_at = datetime.utcnow()
+                else:
+                    db.add(session)
 
             db.commit()
             db.refresh(session)
