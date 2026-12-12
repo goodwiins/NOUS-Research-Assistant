@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
@@ -10,9 +11,15 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from starlette.types import Message, Receive, Scope, Send
 
 from src.api.quality import performance_dashboard as dashboard
 from src.core.dependencies import get_current_user
+from src.middleware.path_body_limit import (
+    DASHBOARD_WIDGETS_PATH,
+    MAX_DASHBOARD_WIDGET_BODY_BYTES,
+    PathBodyLimitMiddleware,
+)
 from src.models.user import User, UserRole
 from src.services.quality.performance_dashboard_service import (
     PerformanceDashboardService,
@@ -36,6 +43,11 @@ def _config(
 
 def _client() -> TestClient:
     app = FastAPI()
+    app.add_middleware(
+        PathBodyLimitMiddleware,
+        limits={DASHBOARD_WIDGETS_PATH: MAX_DASHBOARD_WIDGET_BODY_BYTES},
+        detail="Widget request body too large",
+    )
     app.include_router(dashboard.router, prefix="/api/v1/analytics/performance")
     app.dependency_overrides[get_current_user] = lambda: cast(
         User,
@@ -85,6 +97,109 @@ def test_widget_request_accepts_the_exact_request_budget(
 
     assert response.status_code == 200
     create.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"title": "x" * 257},
+        {"id": "x" * 129},
+        {"position": {"x": {"nested": 1}}},
+        {"position": {f"key_{index}": index for index in range(9)}},
+        {"size": {"width": [1, 2, 3]}},
+    ],
+)
+def test_widget_request_rejects_unbounded_metadata(
+    monkeypatch: pytest.MonkeyPatch, change: dict[str, Any]
+) -> None:
+    create = AsyncMock(return_value=[])
+    monkeypatch.setattr(
+        dashboard.performance_dashboard_service, "create_dashboard_widgets", create
+    )
+
+    with _client() as client:
+        response = client.post(DASHBOARD_WIDGETS_PATH, json=[{**_config(), **change}])
+
+    assert response.status_code == 422
+    create.assert_not_awaited()
+
+
+def test_widget_request_rejects_large_valid_json_before_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    create = AsyncMock(return_value=[])
+    monkeypatch.setattr(
+        dashboard.performance_dashboard_service, "create_dashboard_widgets", create
+    )
+    body = " " * MAX_DASHBOARD_WIDGET_BODY_BYTES + json.dumps([_config()])
+
+    with _client() as client:
+        response = client.post(
+            DASHBOARD_WIDGETS_PATH,
+            content=body,
+            headers={"Content-Type": "application/json"},
+        )
+
+    assert response.status_code == 413
+    create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_widget_request_counts_chunked_bytes_without_content_length() -> None:
+    inner_called = False
+
+    async def inner(_scope: Scope, _receive: Receive, _send: Send) -> None:
+        nonlocal inner_called
+        inner_called = True
+
+    middleware = PathBodyLimitMiddleware(
+        inner,
+        limits={DASHBOARD_WIDGETS_PATH: MAX_DASHBOARD_WIDGET_BODY_BYTES},
+        detail="Widget request body too large",
+    )
+    chunks = iter(
+        [
+            {
+                "type": "http.request",
+                "body": b" " * MAX_DASHBOARD_WIDGET_BODY_BYTES,
+                "more_body": True,
+            },
+            {"type": "http.request", "body": b"[]", "more_body": False},
+        ]
+    )
+    sent: list[Message] = []
+
+    async def receive() -> Message:
+        return next(chunks)
+
+    async def send(message: Message) -> None:
+        sent.append(message)
+
+    await middleware(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": DASHBOARD_WIDGETS_PATH,
+            "headers": [],
+        },
+        receive,
+        send,
+    )
+
+    assert not inner_called
+    assert sent[0]["type"] == "http.response.start"
+    assert sent[0]["status"] == 413
+
+
+def test_main_app_registers_widget_body_limit() -> None:
+    from src.main import app
+
+    assert any(
+        middleware.cls is PathBodyLimitMiddleware
+        and middleware.kwargs.get("limits")
+        == {DASHBOARD_WIDGETS_PATH: MAX_DASHBOARD_WIDGET_BODY_BYTES}
+        for middleware in app.user_middleware
+    )
 
 
 @pytest.mark.asyncio

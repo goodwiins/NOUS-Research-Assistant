@@ -54,7 +54,9 @@ _MAX_METRIC_NAME_LENGTH = 128
 class WidgetRequest(BaseModel):
     """Bounded widget shape accepted before any analytics query is issued."""
 
-    title: str
+    title: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)
+    ]
     widget_type: DashboardWidgetType
     metrics: List[
         Annotated[
@@ -65,9 +67,13 @@ class WidgetRequest(BaseModel):
         ]
     ] = Field(min_length=1, max_length=_MAX_METRICS_PER_WIDGET)
     time_range: MetricTimeRange
-    position: Dict[str, Any]
-    size: Dict[str, Any]
-    id: Optional[str] = None
+    position: Dict[
+        Annotated[str, StringConstraints(min_length=1, max_length=32)], int
+    ] = Field(max_length=8)
+    size: Dict[Annotated[str, StringConstraints(min_length=1, max_length=32)], int] = (
+        Field(max_length=8)
+    )
+    id: Optional[Annotated[str, StringConstraints(min_length=1, max_length=128)]] = None
     refresh_interval: int = 300
 
     @field_validator("metrics")
@@ -417,11 +423,23 @@ async def get_metric_chart_data(
 
 @router.post(
     "/widgets",
-    responses={403: {"description": "Analytics role required for top query widgets"}},
+    responses={
+        403: {"description": "Analytics role required for top query widgets"},
+        413: {"description": "Widget request body too large"},
+    },
 )
 async def create_dashboard_widgets(
     widget_configs: Annotated[
-        List[Dict[str, Any]], Body(max_length=_MAX_WIDGETS_PER_REQUEST)
+        List[Dict[str, Any]],
+        Body(
+            max_length=_MAX_WIDGETS_PER_REQUEST,
+            description=(
+                "At most 12 widgets and 24 metric names per request. The JSON body "
+                "is limited to 32 KiB. Each title is at most 256 characters, each "
+                "optional ID at most 128 characters, and position/size maps have "
+                "at most eight integer-valued entries with keys up to 32 characters."
+            ),
+        ),
     ],
     current_user: User = Depends(get_current_user),
 ):
