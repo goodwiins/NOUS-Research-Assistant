@@ -706,22 +706,37 @@ async def retry_failed_jobs(
             .exists()
         )
         earlier = aliased(ProcessingJob)
-        earlier_retryable_sibling = (
-            select(earlier.id)
+        earlier_candidates = select(earlier.id).where(
+            earlier.organization_id == ProcessingJob.organization_id,
+            earlier.document_id == ProcessingJob.document_id,
+            earlier.id != ProcessingJob.id,
+            earlier.job_type == JobType.DOCUMENT_INGESTION,
+            earlier.is_deleted.is_(False),
+            earlier.status == JobStatus.FAILED,
+            earlier.retry_count < earlier.max_retries,
+            or_(
+                earlier.created_at < ProcessingJob.created_at,
+                and_(
+                    earlier.created_at == ProcessingJob.created_at,
+                    earlier.id < ProcessingJob.id,
+                ),
+            ),
+        )
+        if not request.organization_wide:
+            # An unrequested old failure must not hide an explicitly chosen
+            # newer failure for the same document.
+            earlier_candidates = earlier_candidates.where(
+                earlier.id.in_(request.job_ids or [])
+            )
+        earlier_retryable_sibling = earlier_candidates.correlate(ProcessingJob).exists()
+        retryable_document = (
+            select(Document.id)
             .where(
-                earlier.organization_id == ProcessingJob.organization_id,
-                earlier.document_id == ProcessingJob.document_id,
-                earlier.id != ProcessingJob.id,
-                earlier.job_type == JobType.DOCUMENT_INGESTION,
-                earlier.is_deleted.is_(False),
-                earlier.status == JobStatus.FAILED,
-                earlier.retry_count < earlier.max_retries,
-                or_(
-                    earlier.created_at < ProcessingJob.created_at,
-                    and_(
-                        earlier.created_at == ProcessingJob.created_at,
-                        earlier.id < ProcessingJob.id,
-                    ),
+                Document.id == ProcessingJob.document_id,
+                Document.organization_id == ProcessingJob.organization_id,
+                Document.is_deleted.is_(False),
+                Document.processing_status.in_(
+                    [ProcessingStatus.PENDING, ProcessingStatus.FAILED]
                 ),
             )
             .correlate(ProcessingJob)
@@ -738,6 +753,7 @@ async def retry_failed_jobs(
                 ProcessingJob.job_type != JobType.DOCUMENT_INGESTION,
                 and_(
                     ProcessingJob.document_id.is_not(None),
+                    retryable_document,
                     ~active_sibling,
                     ~earlier_retryable_sibling,
                 ),
@@ -799,7 +815,10 @@ async def retry_failed_jobs(
                         .execution_options(populate_existing=True)
                     )
                 ).scalar_one_or_none()
-                if document is None:
+                if document is None or document.processing_status not in (
+                    ProcessingStatus.PENDING,
+                    ProcessingStatus.FAILED,
+                ):
                     await db.rollback()
                     continue
             job = (

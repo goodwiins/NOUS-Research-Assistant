@@ -481,6 +481,147 @@ async def test_retry_two_failed_ingestion_jobs_for_one_document_reserves_one(
         assert later is not None and later.status == JobStatus.FAILED
 
 
+# Mutation proof: remove the requested-ID scope from earlier-sibling dedup;
+# the explicit later retry returns zero instead of one.
+async def test_retry_explicit_later_failed_job_is_not_hidden_by_unrequested_older(
+    publication_db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Dedup considers only the admin's requested job IDs for explicit retry."""
+    actor = SimpleNamespace(id=uuid4(), has_permission=lambda _: True)
+    reserve = AsyncMock(return_value=True)
+    queue = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        processing_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
+    )
+    monkeypatch.setattr(
+        processing_mod.batch_trigger_admission, "reserve_direct", reserve
+    )
+    async with publication_db.factory() as db:
+        older = await db.get(ProcessingJob, publication_db.job_id)
+        assert older is not None
+        older.status = JobStatus.FAILED
+        org_id, later_id = older.organization_id, uuid4()
+        await db.commit()
+        db.add(
+            ProcessingJob(
+                id=later_id,
+                organization_id=org_id,
+                document_id=publication_db.doc_id,
+                job_type=JobType.DOCUMENT_INGESTION,
+                status=JobStatus.FAILED,
+            )
+        )
+        await db.commit()
+        response = await processing_mod.retry_failed_jobs(
+            processing_mod.RetryProcessingRequest(job_ids=[str(later_id)]),
+            current_user=cast(Any, actor),
+            organization=cast(Any, SimpleNamespace(id=org_id)),
+            processing_service=cast(Any, SimpleNamespace(queue_processing_job=queue)),
+            db=db,
+        )
+        assert response["retried_count"] == 1
+        reserve.assert_awaited_once_with(
+            user_id=actor.id, organization_id=org_id, document_count=1
+        )
+        queue.assert_awaited_once_with(later_id)
+        await db.refresh(older)
+        later = await db.get(ProcessingJob, later_id)
+        assert older.status == JobStatus.FAILED
+        assert later is not None and later.status == JobStatus.RETRYING
+
+
+# Mutation proof: remove the retryable-document prefilter; the completed
+# document consumes a reservation before this test fails.
+async def test_retry_old_failure_skips_completed_document_before_quota(
+    publication_db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An old failed job cannot overwrite a newly completed document."""
+    actor = SimpleNamespace(id=uuid4(), has_permission=lambda _: True)
+    reserve = AsyncMock(return_value=True)
+    queue = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        processing_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
+    )
+    monkeypatch.setattr(
+        processing_mod.batch_trigger_admission, "reserve_direct", reserve
+    )
+    async with publication_db.factory() as db:
+        failed = await db.get(ProcessingJob, publication_db.job_id)
+        document = await db.get(Document, publication_db.doc_id)
+        assert failed is not None and document is not None
+        failed.status = JobStatus.FAILED
+        document.processing_status = ProcessingStatus.COMPLETED
+        org_id = failed.organization_id
+        db.add(
+            ProcessingJob(
+                id=uuid4(),
+                organization_id=org_id,
+                document_id=publication_db.doc_id,
+                job_type=JobType.DOCUMENT_INGESTION,
+                status=JobStatus.COMPLETED,
+            )
+        )
+        await db.commit()
+        response = await processing_mod.retry_failed_jobs(
+            processing_mod.RetryProcessingRequest(organization_wide=True),
+            current_user=cast(Any, actor),
+            organization=cast(Any, SimpleNamespace(id=org_id)),
+            processing_service=cast(Any, SimpleNamespace(queue_processing_job=queue)),
+            db=db,
+        )
+        assert response["retried_count"] == 0
+        reserve.assert_not_awaited()
+        queue.assert_not_awaited()
+        await db.refresh(failed)
+        assert failed.status == JobStatus.FAILED
+
+
+# Mutation proof: remove the locked document-state recheck; this test retries
+# the old failed job once after completion and fails.
+async def test_retry_rechecks_document_completion_after_reservation(
+    publication_db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Document state can change after selection but before its row lock."""
+    actor = SimpleNamespace(id=uuid4(), has_permission=lambda _: True)
+    queue = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        processing_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
+    )
+    async with publication_db.factory() as db:
+        failed = await db.get(ProcessingJob, publication_db.job_id)
+        assert failed is not None
+        failed.status = JobStatus.FAILED
+        org_id = failed.organization_id
+        await db.commit()
+
+        async def complete_document(**_kwargs: Any) -> bool:
+            async with publication_db.factory() as concurrent:
+                document = await concurrent.get(Document, publication_db.doc_id)
+                assert document is not None
+                document.processing_status = ProcessingStatus.COMPLETED
+                await concurrent.commit()
+            return True
+
+        reserve = AsyncMock(side_effect=complete_document)
+        monkeypatch.setattr(
+            processing_mod.batch_trigger_admission, "reserve_direct", reserve
+        )
+        response = await processing_mod.retry_failed_jobs(
+            processing_mod.RetryProcessingRequest(job_ids=[str(failed.id)]),
+            current_user=cast(Any, actor),
+            organization=cast(Any, SimpleNamespace(id=org_id)),
+            processing_service=cast(Any, SimpleNamespace(queue_processing_job=queue)),
+            db=db,
+        )
+        assert response["retried_count"] == 0
+        reserve.assert_awaited_once_with(
+            user_id=actor.id, organization_id=org_id, document_count=1
+        )
+        queue.assert_not_awaited()
+        await db.refresh(failed)
+        assert failed.status == JobStatus.FAILED
+
+
 # Mutation proof: bypass the locked sibling recheck in retry_failed_jobs;
 # this test fails with retried_count=1. Restoring the source makes it pass.
 async def test_retry_rechecks_new_ingestion_sibling_after_reservation(
