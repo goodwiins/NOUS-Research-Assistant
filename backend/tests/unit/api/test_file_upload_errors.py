@@ -361,6 +361,14 @@ async def test_upload_preserves_safe_http_error() -> None:
             "Archive uploads are not supported; extract and upload the files",
             "Archive uploads are not supported; extract and upload the files",
         ),
+        (
+            "Legacy XLS files are unsupported; save as XLSX or CSV",
+            "Legacy XLS files are unsupported; save as XLSX or CSV",
+        ),
+        (
+            "Spreadsheet exceeds the processing size limit",
+            "Spreadsheet exceeds the processing size limit",
+        ),
     ],
 )
 async def test_upload_validation_error_returns_curated_public_detail(
@@ -406,6 +414,11 @@ async def test_upload_validation_error_returns_curated_public_detail(
             "Archive uploads are not supported; extract and upload the files",
         ),
         ("tool.exe", 7, "File type is not allowed"),
+        (
+            "legacy.xls",
+            7,
+            "Legacy XLS files are unsupported; save as XLSX or CSV",
+        ),
     ],
 )
 def test_validate_file_sets_curated_public_detail(
