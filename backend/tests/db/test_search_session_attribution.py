@@ -230,6 +230,10 @@ async def test_concurrent_caller_session_creates_one_row_and_both_requests_succe
         sync_engine.dispose()
 
 
+# Mutation verified: disabling the derived-ID lookup at
+# backend/src/services/quality/quality_metrics_service.py:494 makes the
+# retry fail on search_sessions_session_id_key; restoring it passes.
+# Run from backend/: pytest -q tests/db/test_search_session_attribution.py::test_quality_route_hides_foreign_and_peer_session_id_existence
 async def test_quality_route_hides_foreign_and_peer_session_id_existence(
     db_session: AsyncSession,
     user_factory: Callable[..., Awaitable[User]],
