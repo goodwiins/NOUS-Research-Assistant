@@ -41031,7 +41031,7 @@
     },
     "/api/v1/chat/cache/clear": {
       "post": {
-        "description": "Clears all cached LLM responses. Requires platform operator access. This is a destructive operation.",
+        "description": "Clears all cached LLM responses. Requires platform operator access; limited to one global clear per 60-second window.",
         "operationId": "clear_cache_api_v1_chat_cache_clear_post",
         "responses": {
           "200": {
@@ -41047,6 +41047,12 @@
           },
           "403": {
             "description": "Platform operator access required"
+          },
+          "429": {
+            "description": "Global cache clear rate limit exceeded"
+          },
+          "503": {
+            "description": "Shared cache clear admission unavailable"
           }
         },
         "security": [

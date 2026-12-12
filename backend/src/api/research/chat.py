@@ -8,12 +8,14 @@ import hashlib
 import json
 import logging
 import re
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from src.core.config import settings
 from src.core.dependencies import get_current_user, require_platform_operator
 from src.models.search_schemas import (
     SearchQuery,  # Pydantic schema, not SQLAlchemy model
@@ -22,11 +24,15 @@ from src.models.user import User, UserRole
 from src.services.infrastructure.azure_openai_service import azure_openai_service
 from src.services.infrastructure.llm_response_cache import llm_response_cache
 from src.services.search.hybrid_search_service import hybrid_search_service
+from src.shared.utils import RateLimiter, RateLimiterUnavailable
 from src.utils.logging import truncate_for_logging
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/chat", tags=["chat"])
+
+_CACHE_CLEAR_WINDOW_SECONDS = 60
+_cache_clear_limiter = RateLimiter(settings.REDIS_URL, fail_open=False)
 
 
 class ChatMessage(BaseModel):
@@ -898,11 +904,13 @@ async def get_cache_stats(current_user: User = Depends(require_platform_operator
 @router.post(
     "/cache/clear",
     summary="Clear LLM cache",
-    description="Clears all cached LLM responses. Requires platform operator access. This is a destructive operation.",
+    description="Clears all cached LLM responses. Requires platform operator access; limited to one global clear per 60-second window.",
     responses={
         200: {"description": "Cache cleared successfully"},
         401: {"description": "Not authenticated"},
         403: {"description": "Platform operator access required"},
+        429: {"description": "Global cache clear rate limit exceeded"},
+        503: {"description": "Shared cache clear admission unavailable"},
     },
 )
 async def clear_cache(current_user: User = Depends(require_platform_operator)):
@@ -910,7 +918,36 @@ async def clear_cache(current_user: User = Depends(require_platform_operator)):
     Clear the global LLM response cache for a platform operator.
 
     This destructive operation affects all organizations' cache entries.
+    At most one clear is admitted globally per 60-second fixed window.
     """
+    try:
+        async with asyncio.timeout(2.0):
+            allowed = await _cache_clear_limiter.reserve_units(
+                "chat_cache_clear",
+                1,
+                _CACHE_CLEAR_WINDOW_SECONDS,
+                1,
+                identifier="global",
+            )
+    except (RateLimiterUnavailable, TimeoutError):
+        logger.error("Shared cache clear admission unavailable")
+        raise HTTPException(
+            status_code=503,
+            detail="Cache clear temporarily unavailable",
+            headers={"Retry-After": "5"},
+        ) from None
+    if not allowed:
+        retry_after = max(
+            1,
+            _CACHE_CLEAR_WINDOW_SECONDS
+            - int(time.time()) % _CACHE_CLEAR_WINDOW_SECONDS,
+        )
+        raise HTTPException(
+            status_code=429,
+            detail="Cache clear rate limit exceeded",
+            headers={"Retry-After": str(retry_after)},
+        )
+
     logger.warning(
         "Cache clear initiated",
         extra={"user_id": str(current_user.id), "platform_operator_action": True},

@@ -2592,7 +2592,7 @@ export interface paths {
         put?: never;
         /**
          * Clear LLM cache
-         * @description Clears all cached LLM responses. Requires platform operator access. This is a destructive operation.
+         * @description Clears all cached LLM responses. Requires platform operator access; limited to one global clear per 60-second window.
          */
         post: operations["clear_cache_api_v1_chat_cache_clear_post"];
         delete?: never;
@@ -30085,6 +30085,20 @@ export interface operations {
             };
             /** @description Platform operator access required */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Global cache clear rate limit exceeded */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Shared cache clear admission unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
