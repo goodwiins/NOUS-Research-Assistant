@@ -22,11 +22,14 @@ pytestmark = pytest.mark.unit
 
 
 def _request() -> RewriteRequest:
-    return RewriteRequest.model_validate(
-        {
-            "text": "These five words need a careful scholarly rewrite.",
-            "tone": ToneOption.ACADEMIC,
-        }
+    return cast(
+        RewriteRequest,
+        RewriteRequest.model_validate(
+            {
+                "text": "These five words need a careful scholarly rewrite.",
+                "tone": ToneOption.ACADEMIC,
+            }
+        ),
     )
 
 
