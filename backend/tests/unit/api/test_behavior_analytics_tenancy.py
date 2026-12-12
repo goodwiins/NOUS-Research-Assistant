@@ -374,6 +374,10 @@ def test_create_session_returns_callers_own_existing_session() -> None:
     assert resp == {"session_id": "tok", "status": "existing"}
 
 
+# Mutation verified: disabling the derived-ID ownership lookup at
+# backend/src/api/quality/user_behavior.py:171 changes a retry from `existing`
+# to `created`; restoring the guard passes.
+# Run from backend/: pytest -q tests/unit/api/test_behavior_analytics_tenancy.py::test_create_session_retry_uses_the_same_caller_bound_id
 def test_create_session_retry_uses_the_same_caller_bound_id() -> None:
     generated_id = ub._caller_session_id(_caller(USER_A, ORG_A), "tok")
     mine = SimpleNamespace(
@@ -383,6 +387,9 @@ def test_create_session_retry_uses_the_same_caller_bound_id() -> None:
     )
     db = _sessions_db(None)
     db.query.return_value.filter.return_value.first.side_effect = [None, mine]
+    db.refresh.side_effect = lambda session: setattr(
+        session, "created_at", datetime(2026, 12, 10)
+    )
 
     response = ub.create_search_session(
         session_data={"session_id": "tok"},
