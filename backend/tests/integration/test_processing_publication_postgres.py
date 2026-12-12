@@ -158,7 +158,15 @@ def _pipeline(db: Any) -> ProcessingPipeline:
 async def test_trigger_batch_retry_recovers_committed_job_after_ambiguous_publish(
     publication_db: Any,
 ) -> None:
-    """The durable cap hash survives a producer timeout without a second job."""
+    """The durable cap hash survives a producer timeout without a second job.
+
+    Mutation proof: force the previous-job return guard at
+    backend/src/services/processing/processing_service.py:177 to false.
+    With INGESTION_TEST_DATABASE_URL set to disposable PostgreSQL 16, run:
+    PYTHONPATH=backend pytest -q backend/tests/integration/test_processing_publication_postgres.py::test_trigger_batch_retry_recovers_committed_job_after_ambiguous_publish
+    The retry publishes again and fails with ``TimeoutError: broker outcome
+    unknown``. Restore the source byte-for-byte; the same selector passes.
+    """
     actor_id = uuid4()
     cap_hash = "a" * 64
     async with publication_db.factory() as db:

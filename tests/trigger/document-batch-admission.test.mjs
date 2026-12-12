@@ -54,17 +54,18 @@ test("worker validates the batch cap before any backend call", async () => {
 });
 
 test("worker sends only its scoped capability to the backend", async () => {
-  let calls = 0;
+  // The worker catches fetch errors, so inspect the request after it returns.
+  const requests = [];
   globalThis.fetch = async (url, init) => {
-    calls++;
-    assert.equal(new URL(url).pathname, `/api/v1/processing/trigger-batch/documents/${documentId}/process`);
-    assert.equal(init.headers["X-Trigger-Batch-Capability"], capability);
-    assert.equal(init.headers.Authorization, undefined);
+    requests.push({ url, headers: { ...init.headers } });
     return Response.json({ detail: "Invalid processing request" }, { status: 400 });
   };
   const result = await batchProcessDocuments.run(payload);
   assert.equal(result.status, "failed");
-  assert.equal(calls, 1);
+  assert.equal(requests.length, 1);
+  assert.equal(new URL(requests[0].url).pathname, `/api/v1/processing/trigger-batch/documents/${documentId}/process`);
+  assert.equal(requests[0].headers["X-Trigger-Batch-Capability"], capability);
+  assert.equal(requests[0].headers.Authorization, undefined);
 });
 
 test("worker carries only the scoped capability into child polling", async () => {
@@ -78,17 +79,17 @@ test("worker carries only the scoped capability into child polling", async () =>
 });
 
 test("child polling uses the job-scoped capability", async () => {
-  let calls = 0;
+  const requests = [];
   globalThis.fetch = async (url, init) => {
-    calls++;
-    assert.equal(new URL(url).pathname, "/api/v1/processing/trigger-batch/jobs/job_123");
-    assert.equal(init.headers["X-Trigger-Batch-Capability"], capability);
-    assert.equal(init.headers.Authorization, undefined);
+    requests.push({ url, headers: { ...init.headers } });
     return Response.json({ detail: "Processing job not found" }, { status: 404 });
   };
   const result = await orchestrateDocumentProcessing.run({
     jobId: "job_123", documentId, capability,
   });
   assert.equal(result.status, "not_found");
-  assert.equal(calls, 1);
+  assert.equal(requests.length, 1);
+  assert.equal(new URL(requests[0].url).pathname, "/api/v1/processing/trigger-batch/jobs/job_123");
+  assert.equal(requests[0].headers["X-Trigger-Batch-Capability"], capability);
+  assert.equal(requests[0].headers.Authorization, undefined);
 });
