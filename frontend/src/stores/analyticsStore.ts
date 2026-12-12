@@ -1,8 +1,6 @@
 import { create } from 'zustand';
 import { subscribeWithSelector } from 'zustand/middleware';
 import {
-  RAGTriadMetrics,
-  PerformanceAnalytics,
   TimeRange,
   AnalyticsFilters
 } from '@/types';
@@ -11,13 +9,6 @@ interface AnalyticsState {
   // Time range and filters
   timeRange: TimeRange;
   filters: AnalyticsFilters;
-
-  // Real-time data
-  realTimeMetrics: RAGTriadMetrics | null;
-  isRealTimeConnected: boolean;
-
-  // Performance data
-  performanceData: PerformanceAnalytics | null;
 
   // UI state
   selectedMetrics: string[];
@@ -28,9 +19,6 @@ interface AnalyticsState {
   // Actions
   setTimeRange: (timeRange: TimeRange) => void;
   setFilters: (filters: Partial<AnalyticsFilters>) => void;
-  setRealTimeMetrics: (metrics: RAGTriadMetrics) => void;
-  setRealTimeConnection: (connected: boolean) => void;
-  setPerformanceData: (data: PerformanceAnalytics) => void;
   updateSelectedMetrics: (metric: string, selected: boolean) => void;
   setChartView: (view: 'overview' | 'detailed' | 'comparison') => void;
   toggleAutoRefresh: () => void;
@@ -55,9 +43,6 @@ export const useAnalyticsStore = create<AnalyticsState>()(
         contextual_relevancy: 70,
       },
     },
-    realTimeMetrics: null,
-    isRealTimeConnected: false,
-    performanceData: null,
     selectedMetrics: ['answer_relevancy', 'faithfulness', 'contextual_relevancy'],
     chartView: 'overview',
     autoRefresh: true,
@@ -70,12 +55,6 @@ export const useAnalyticsStore = create<AnalyticsState>()(
       const currentFilters = get().filters;
       set({ filters: { ...currentFilters, ...newFilters } });
     },
-
-    setRealTimeMetrics: (metrics) => set({ realTimeMetrics: metrics }),
-
-    setRealTimeConnection: (connected) => set({ isRealTimeConnected: connected }),
-
-    setPerformanceData: (data) => set({ performanceData: data }),
 
     updateSelectedMetrics: (metric, selected) => {
       const { selectedMetrics } = get();
@@ -110,8 +89,6 @@ export const useAnalyticsStore = create<AnalyticsState>()(
 // Selector hooks for specific data
 export const useTimeRange = () => useAnalyticsStore((state) => state.timeRange);
 export const useAnalyticsFilters = () => useAnalyticsStore((state) => state.filters);
-export const useRealTimeMetrics = () => useAnalyticsStore((state) => state.realTimeMetrics);
-export const usePerformanceData = () => useAnalyticsStore((state) => state.performanceData);
 export const useSelectedMetrics = () => useAnalyticsStore((state) => state.selectedMetrics);
 export const useChartView = () => useAnalyticsStore((state) => state.chartView);
 export const useAutoRefresh = () => useAnalyticsStore((state) => state.autoRefresh);

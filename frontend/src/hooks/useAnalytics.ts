@@ -102,7 +102,6 @@ export const useUsageAnalytics = (timeRange?: TimeRange) => {
 // Real-time Metrics Hook
 export const useRealTimeMetrics = () => {
   const queryClient = useQueryClient();
-  const { setRealTimeMetrics, setRealTimeConnection } = useAnalyticsStore();
   const wsConnectedRef = React.useRef(false);
 
   const query = useQuery({
@@ -115,16 +114,6 @@ export const useRealTimeMetrics = () => {
   });
 
   React.useEffect(() => {
-    if (query.data) {
-      setRealTimeMetrics(query.data);
-      setRealTimeConnection(true);
-    }
-    if (query.error) {
-      setRealTimeConnection(false);
-    }
-  }, [query.data, query.error, setRealTimeMetrics, setRealTimeConnection]);
-
-  React.useEffect(() => {
     let ws: WebSocket | null = null;
     let reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
 
@@ -133,18 +122,15 @@ export const useRealTimeMetrics = () => {
 
       ws.onopen = () => {
         wsConnectedRef.current = true;
-        setRealTimeConnection(true);
       };
 
       ws.onmessage = (event) => {
         const data = JSON.parse(event.data);
-        setRealTimeMetrics(data);
         queryClient.setQueryData(['real-time-metrics'], data);
       };
 
       ws.onclose = () => {
         wsConnectedRef.current = false;
-        setRealTimeConnection(false);
         reconnectTimeout = setTimeout(connectWs, 5000);
       };
     };
@@ -155,7 +141,9 @@ export const useRealTimeMetrics = () => {
       if (reconnectTimeout) clearTimeout(reconnectTimeout);
       if (ws) ws.close();
     };
-  }, [queryClient, setRealTimeMetrics, setRealTimeConnection]);
+  }, [queryClient]);
+
+  return query;
 };
 
 // Historical Trends Hook
