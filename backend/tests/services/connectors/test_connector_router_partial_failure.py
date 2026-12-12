@@ -95,6 +95,10 @@ def _request(query: str, connectors: list[str] | None = None) -> SearchRequest:
 
 
 @pytest.mark.unit
+# Mutation verified: replacing WeakKeyDictionary at
+# backend/src/api/connectors/router.py:50 with a strong dict makes this test
+# fail because the closed loop remains reachable. Restored: passes.
+# Run: pytest -q tests/services/connectors/test_connector_router_partial_failure.py::test_shared_slots_do_not_retain_closed_event_loops
 def test_shared_slots_do_not_retain_closed_event_loops() -> None:
     """A contended semaphore binds its loop; the pool must not leak that loop."""
     loop_ref = None
@@ -351,6 +355,10 @@ async def test_implicit_search_limits_concurrent_connectors() -> None:
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+# Mutation verified: raising MAX_CONCURRENT_SEARCHES from 3 to 5 at
+# backend/src/api/connectors/router.py:33 makes this test fail (peak 5, not 3).
+# Restored: passes.
+# Run: pytest -q tests/services/connectors/test_connector_router_partial_failure.py::test_connector_slots_are_shared_across_requests
 async def test_connector_slots_are_shared_across_requests() -> None:
     active = 0
     peak = 0
@@ -402,6 +410,11 @@ async def test_connector_slots_are_shared_across_requests() -> None:
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+# Mutation verified: removing hold_slot_until_worker_finishes at
+# backend/src/services/connectors/bioservices_bridge.py:137 makes this test
+# fail (six workers start while the first three are still blocked).
+# Restored: passes.
+# Run: pytest -q tests/services/connectors/test_connector_router_partial_failure.py::test_cancelled_bioservices_workers_keep_shared_slots
 async def test_cancelled_bioservices_workers_keep_shared_slots(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
