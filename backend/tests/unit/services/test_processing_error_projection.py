@@ -1,0 +1,222 @@
+"""Processing diagnostics stay in storage, not client status payloads."""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
+
+import pytest
+
+from src.core.processing_error_policy import PUBLIC_PROCESSING_ERROR
+from src.models.document import ProcessingStatus
+from src.models.processing import JobStatus
+from src.services.documents import document_realtime_service as drs
+from src.services.infrastructure import status_update_service as sus
+from src.services.processing import processing_integration as pis
+
+pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+SECRET = "synthetic-storage-secret-do-not-send"
+
+
+def _session_for(row: object):
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = row
+    session = SimpleNamespace(execute=AsyncMock(return_value=result))
+
+    @asynccontextmanager
+    async def _session():
+        yield session
+
+    return _session
+
+
+async def test_document_broadcast_projects_stored_and_progress_errors() -> None:
+    document = SimpleNamespace(
+        id=uuid4(),
+        title="A document",
+        filename="file.pdf",
+        document_type=SimpleNamespace(value="pdf"),
+        processing_started_at=None,
+        processing_completed_at=None,
+        processing_error=SECRET,
+        processing_retry_count=1,
+        organization_id=uuid4(),
+        uploaded_by_user_id=uuid4(),
+    )
+    progress = sus.ProcessingProgress(
+        document_id=str(document.id),
+        current_step="text extraction",
+        total_steps=1,
+        completed_steps=0,
+        progress_percentage=0,
+        estimated_remaining_seconds=None,
+        current_operation="text extraction",
+        step_details={"error": SECRET},
+        warnings=[],
+        errors=[SECRET],
+    )
+    service = sus.StatusUpdateService()
+    service._queue_update = AsyncMock()
+    service._log_status_update = AsyncMock()
+
+    with (
+        patch.object(sus, "get_async_session", _session_for(document)),
+        patch.object(sus, "connection_manager") as manager,
+    ):
+        manager.broadcast_to_user = AsyncMock()
+        await service.broadcast_document_update(
+            str(document.id), ProcessingStatus.FAILED, progress=progress, error=SECRET
+        )
+
+    message = manager.broadcast_to_user.await_args.args[1]
+    assert message.data["processing_error"] == PUBLIC_PROCESSING_ERROR
+    assert message.data["errors"] == [PUBLIC_PROCESSING_ERROR]
+    assert message.data["step_details"]["error"] == PUBLIC_PROCESSING_ERROR
+    assert SECRET not in repr(message.data)
+    assert SECRET not in repr(service._queue_update.await_args.args[2])
+    assert SECRET not in repr(
+        service._log_status_update.await_args.kwargs["update_data"]
+    )
+    assert document.processing_error == SECRET
+
+
+async def test_job_broadcast_projects_explicit_and_stored_errors() -> None:
+    job = SimpleNamespace(
+        id=uuid4(),
+        job_type=SimpleNamespace(value="text_extraction"),
+        priority=SimpleNamespace(value=2),
+        progress_percentage=0,
+        current_step=None,
+        total_steps=1,
+        completed_steps=0,
+        started_at=None,
+        completed_at=None,
+        duration_seconds=None,
+        error_message=SECRET,
+        retry_count=0,
+        document=None,
+        organization_id=uuid4(),
+        created_by_user_id=uuid4(),
+    )
+    service = sus.StatusUpdateService()
+    service._queue_update = AsyncMock()
+    service._log_status_update = AsyncMock()
+
+    with (
+        patch.object(sus, "get_async_session", _session_for(job)),
+        patch.object(sus, "connection_manager") as manager,
+    ):
+        manager.broadcast_to_user = AsyncMock()
+        await service.broadcast_job_update(str(job.id), JobStatus.FAILED, error=SECRET)
+
+    message = manager.broadcast_to_user.await_args.args[1]
+    assert message.data["error_message"] == PUBLIC_PROCESSING_ERROR
+    assert SECRET not in repr(message.data)
+    assert SECRET not in repr(service._queue_update.await_args.args[2])
+    assert job.error_message == SECRET
+
+
+async def test_event_broadcast_and_history_project_old_error_fields() -> None:
+    event = drs.ProcessingEvent(
+        event_id=str(uuid4()),
+        event_type=drs.ProcessingEventType.PROCESSING_FAILED,
+        document_id=str(uuid4()),
+        user_id=str(uuid4()),
+        organization_id=str(uuid4()),
+        data={
+            "error": SECRET,
+            "errors": [SECRET],
+            "step_details": {"error": SECRET},
+        },
+        metadata={"error_message": SECRET},
+    )
+    service = drs.DocumentRealtimeService()
+    service._log_event_to_database = AsyncMock()
+
+    with patch.object(drs, "connection_manager") as manager:
+        manager.broadcast_to_user = AsyncMock()
+        manager.broadcast_to_organization = AsyncMock()
+        await service._process_event(event)
+
+    manager.broadcast_to_user.assert_awaited_once()
+    message = manager.broadcast_to_organization.await_args.args[1]
+    assert SECRET not in repr(message.data)
+    assert message.data["event"]["data"]["error"] == PUBLIC_PROCESSING_ERROR
+    assert message.data["event"]["data"]["errors"] == [PUBLIC_PROCESSING_ERROR]
+    assert message.data["event"]["metadata"]["error_message"] == PUBLIC_PROCESSING_ERROR
+    history = await service.get_document_event_history(event.document_id)
+    assert SECRET not in repr(history)
+    assert event.data["error"] == SECRET
+
+
+async def test_processing_notifications_are_tenant_scoped_and_safe() -> None:
+    document_id = str(uuid4())
+    organization_id = uuid4()
+    service = pis.ProcessingIntegrationService()
+    steps = [pis.ProcessingStep("text_extraction", "Extracting text", 1.0, 1.0)]
+
+    with (
+        patch.object(pis, "get_async_session", _session_for(organization_id)),
+        patch.object(sus, "connection_manager") as manager,
+        patch.object(
+            pis.status_update_service,
+            "broadcast_document_update",
+            new_callable=AsyncMock,
+        ) as document_update,
+        patch.object(
+            pis.status_update_service, "_log_status_update", new_callable=AsyncMock
+        ) as log_update,
+    ):
+        manager.broadcast_to_organization = AsyncMock()
+        manager.broadcast_to_channel = AsyncMock()
+
+        await service._broadcast_processing_start(
+            document_id, {"processing_steps": steps}
+        )
+        await service._broadcast_step_completion(
+            document_id,
+            {"completed_step": steps[0].name, "step_description": steps[0].description},
+        )
+        await service._broadcast_processing_warning(document_id, SECRET, {})
+        await service._broadcast_processing_error(document_id, SECRET, {})
+        await service._broadcast_processing_completion(document_id, {})
+
+    assert manager.broadcast_to_organization.await_count == 5
+    assert manager.broadcast_to_channel.await_count == 0
+    assert log_update.await_count == 5
+    assert document_update.await_count == 3
+    assert document_update.await_args_list[1].kwargs["error"] == PUBLIC_PROCESSING_ERROR
+    for call in manager.broadcast_to_organization.await_args_list:
+        assert call.args[0] == str(organization_id)
+        assert SECRET not in repr(call.args[1].data)
+    for call in log_update.await_args_list:
+        assert call.kwargs["target_organizations"] == [str(organization_id)]
+        assert SECRET not in repr(call.kwargs["update_data"])
+
+
+async def test_processing_notification_skips_missing_organization() -> None:
+    document_id = str(uuid4())
+    service = pis.ProcessingIntegrationService()
+
+    with (
+        patch.object(pis, "get_async_session", _session_for(None)),
+        patch.object(sus, "connection_manager") as manager,
+        patch.object(
+            pis.status_update_service,
+            "broadcast_document_update",
+            new_callable=AsyncMock,
+        ),
+        patch.object(
+            pis.status_update_service, "_log_status_update", new_callable=AsyncMock
+        ) as log_update,
+    ):
+        manager.broadcast_to_organization = AsyncMock()
+        manager.broadcast_to_channel = AsyncMock()
+        await service._broadcast_processing_error(document_id, SECRET, None)
+
+    manager.broadcast_to_organization.assert_not_awaited()
+    manager.broadcast_to_channel.assert_not_awaited()
+    log_update.assert_not_awaited()

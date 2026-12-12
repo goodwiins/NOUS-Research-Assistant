@@ -23,6 +23,11 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import relationship
 
+from src.core.processing_error_policy import (
+    public_processing_error,
+    public_processing_event_data,
+)
+
 from .base import GUID, BaseModel
 from .utils import StringArray
 
@@ -313,6 +318,9 @@ class ProcessingJob(BaseModel):
         data["job_type"] = self.job_type.value if self.job_type else None
         data["status"] = self.status.value if self.status else None
         data["priority"] = self.priority.value if self.priority else None
+        data["error_message"] = public_processing_error(self.error_message)
+        if isinstance(self.result, dict):
+            data["result"] = public_processing_event_data(self.result)
 
         # Add computed fields
         data["is_finished"] = self.is_finished

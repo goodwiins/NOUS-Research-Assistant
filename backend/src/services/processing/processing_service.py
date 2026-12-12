@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import settings
 from src.core.database import get_db
+from src.core.processing_error_policy import public_processing_error
 from src.models.document import Document, DocumentType, ProcessingStatus
 from src.models.entity import Entity, EntityType, ExtractionMethod
 from src.models.processing import JobPriority, JobStatus, JobType, ProcessingJob
@@ -906,7 +907,7 @@ class ProcessingPipeline:
             "processing_status": document.processing_status.value,
             "is_embedded": document.is_embedded,
             "is_indexed": document.is_indexed,
-            "processing_error": document.processing_error,
+            "processing_error": public_processing_error(document.processing_error),
             "jobs": [job.to_dict() for job in jobs],
         }
 
