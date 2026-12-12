@@ -2,10 +2,11 @@
 
 import json
 from typing import Any, Dict, List, Optional
+from typing import cast as type_cast
 from uuid import UUID
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import Text, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.research_pipeline import ResearchPipeline
@@ -14,6 +15,9 @@ logger = structlog.get_logger()
 
 TOTAL_STEPS = 5
 MAX_PIPELINE_STATE_BYTES = 256 * 1024
+# PostgreSQL's JSONB text has extra whitespace. Allow a small margin before
+# loading a legacy row, then apply the exact compact-JSON limit in Python.
+MAX_PIPELINE_PREFETCH_BYTES = MAX_PIPELINE_STATE_BYTES + 64 * 1024
 _STEP_KEYS = frozenset(str(step) for step in range(TOTAL_STEPS))
 
 
@@ -62,6 +66,31 @@ def _validate_state(
         raise PipelineStateLimitError("Pipeline state exceeds the size limit")
 
 
+async def _reject_large_stored_state(db: AsyncSession, project_id: UUID) -> None:
+    """Reject a pre-upgrade oversized row before transferring its JSONB value."""
+    result = await db.execute(
+        select(
+            func.octet_length(cast(ResearchPipeline.step_data, Text)),
+            func.cardinality(ResearchPipeline.completed_steps),
+            func.cardinality(ResearchPipeline.skipped_steps),
+            func.cardinality(ResearchPipeline.invalidated_steps),
+        ).where(
+            ResearchPipeline.project_id == project_id,
+            ResearchPipeline.is_deleted == False,  # noqa: E712
+        )
+    )
+    stored = result.one_or_none()
+    if stored is None:
+        return
+    state_bytes, *step_counts = stored
+    if (
+        state_bytes is None
+        or state_bytes > MAX_PIPELINE_PREFETCH_BYTES
+        or any(count is None or count > TOTAL_STEPS for count in step_counts)
+    ):
+        raise PipelineStateLimitError("Stored pipeline state exceeds the size limit")
+
+
 class PipelineService:
     """Service for research pipeline CRUD and state transitions."""
 
@@ -70,6 +99,7 @@ class PipelineService:
         db: AsyncSession, project_id: UUID, *, create_if_missing: bool = True
     ) -> ResearchPipeline:
         """Get existing pipeline for a project, or create one."""
+        await _reject_large_stored_state(db, project_id)
         result = await db.execute(
             select(ResearchPipeline).where(
                 ResearchPipeline.project_id == project_id,
@@ -97,6 +127,13 @@ class PipelineService:
                 pipeline_id=str(pipeline.id),
             )
 
+        _validate_state(
+            current_step=type_cast(int, pipeline.current_step),
+            completed_steps=list(pipeline.completed_steps or []),
+            skipped_steps=list(pipeline.skipped_steps or []),
+            invalidated_steps=list(pipeline.invalidated_steps or []),
+            step_data=dict(pipeline.step_data or {}),
+        )
         return pipeline
 
     @staticmethod
@@ -111,6 +148,7 @@ class PipelineService:
     ) -> ResearchPipeline:
         """Update pipeline state. Auto-invalidates downstream steps when
         navigating back to a completed step."""
+        await _reject_large_stored_state(db, project_id)
         result = await db.execute(
             select(ResearchPipeline).where(
                 ResearchPipeline.project_id == project_id,

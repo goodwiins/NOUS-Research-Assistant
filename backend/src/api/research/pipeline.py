@@ -105,6 +105,11 @@ async def get_pipeline(
         pipeline = await PipelineService.get_or_create(
             db, project_id, create_if_missing=can_create
         )
+    except PipelineStateLimitError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="Stored pipeline state is invalid or too large; ask an editor to reset it",
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail="Pipeline not found") from exc
     await db.commit()
