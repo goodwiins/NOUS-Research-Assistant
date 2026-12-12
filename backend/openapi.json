@@ -41031,7 +41031,7 @@
     },
     "/api/v1/chat/cache/clear": {
       "post": {
-        "description": "Clears all cached LLM responses. **Requires ADMIN role.** This is a destructive operation.",
+        "description": "Clears all cached LLM responses. Requires platform operator access; limited to one global clear per 60-second window.",
         "operationId": "clear_cache_api_v1_chat_cache_clear_post",
         "responses": {
           "200": {
@@ -41046,7 +41046,13 @@
             "description": "Not authenticated"
           },
           "403": {
-            "description": "Insufficient permissions (requires ADMIN role)"
+            "description": "Platform operator access required"
+          },
+          "429": {
+            "description": "Global cache clear rate limit exceeded"
+          },
+          "503": {
+            "description": "Shared cache clear admission unavailable"
           }
         },
         "security": [
@@ -41062,7 +41068,7 @@
     },
     "/api/v1/chat/cache/stats": {
       "get": {
-        "description": "Returns cache hit/miss rates and entry counts. Requires authentication.",
+        "description": "Returns global cache hit/miss rates and entry counts. Requires platform operator access.",
         "operationId": "get_cache_stats_api_v1_chat_cache_stats_get",
         "responses": {
           "200": {
@@ -41075,6 +41081,9 @@
           },
           "401": {
             "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Platform operator access required"
           }
         },
         "security": [
