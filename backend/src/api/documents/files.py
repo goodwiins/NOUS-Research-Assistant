@@ -35,6 +35,7 @@ from src.services.documents.file_service import (
     FileService,
     FileStorageError,
     FileValidationError,
+    UploadTransferPermit,
     get_file_service,
 )
 from src.shared.enums import ApiDocumentStatus
@@ -72,17 +73,18 @@ _UPLOAD_SLOTS = BoundedSemaphore(4)
 
 
 @contextmanager
-def _admit_upload() -> Iterator[None]:
+def _admit_upload() -> Iterator[UploadTransferPermit]:
     if not _UPLOAD_SLOTS.acquire(blocking=False):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many concurrent uploads",
             headers={"Retry-After": "1"},
         )
+    permit = UploadTransferPermit(_UPLOAD_SLOTS)
     try:
-        yield
+        yield permit
     finally:
-        _UPLOAD_SLOTS.release()
+        permit.release_request()
 
 
 def _escape_like(value: str) -> str:
@@ -241,7 +243,7 @@ async def upload_file(
             tag_list = [tag.strip() for tag in tags.split(",") if tag.strip()]
 
         # Upload file
-        with _admit_upload():
+        with _admit_upload() as upload_permit:
             document = await file_service.upload_file(
                 file=file,
                 title=title,
@@ -249,6 +251,7 @@ async def upload_file(
                 organization=organization,
                 tags=tag_list,
                 is_public=is_public,
+                upload_permit=upload_permit,
             )
         logger.info(
             "file_upload_stored",

@@ -4,10 +4,11 @@ import asyncio
 import io
 import logging
 from datetime import datetime, timezone
-from threading import BoundedSemaphore
+from pathlib import Path
+from threading import BoundedSemaphore, Event
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -15,7 +16,11 @@ from fastapi import HTTPException, status
 
 from src.api.documents import files as files_module
 from src.models.document import DocumentType, ProcessingStatus
-from src.services.documents.file_service import FileStorageError, FileValidationError
+from src.services.documents.file_service import (
+    FileService,
+    FileStorageError,
+    FileValidationError,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -91,6 +96,62 @@ async def test_upload_slots_reject_excess_and_release_after_cancel(
         await active
     assert files_module._UPLOAD_SLOTS.acquire(blocking=False)
     files_module._UPLOAD_SLOTS.release()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_cloud_worker_keeps_slot_after_offload_wait_expires(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A cancelled request cannot admit another transfer until its worker ends."""
+    monkeypatch.setattr(files_module, "_UPLOAD_SLOTS", BoundedSemaphore(1))
+    monkeypatch.setenv("THREAD_OFFLOAD_CANCEL_MAX_WAIT_SECONDS", "0.02")
+    spool = tmp_path / "upload.bin"
+    spool.write_bytes(b"content")
+    entered = Event()
+    release = Event()
+    cleaned = Event()
+    service = object.__new__(FileService)
+    service._delete_stored_object = Mock(side_effect=lambda *_args: cleaned.set())
+
+    def slow_upload(_file: Any) -> str:
+        entered.set()
+        release.wait(5)
+        return "stored-key"
+
+    async def submit() -> None:
+        with files_module._admit_upload() as permit:
+            await service._upload_off_loop(
+                lambda key: ("supabase", key, f"supabase://{key}"),
+                str(spool),
+                slow_upload,
+                upload_permit=permit,
+            )
+
+    active = asyncio.create_task(submit())
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        active.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await active
+
+        with pytest.raises(HTTPException) as exc_info:
+            with files_module._admit_upload():
+                pass
+        assert exc_info.value.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+
+        release.set()
+        assert await asyncio.to_thread(cleaned.wait, 5)
+        for _ in range(100):
+            try:
+                with files_module._admit_upload():
+                    break
+            except HTTPException:
+                await asyncio.sleep(0.01)
+        else:
+            pytest.fail("worker completion did not release the upload slot")
+        service._delete_stored_object.assert_called_once()
+    finally:
+        release.set()
 
 
 @pytest.mark.asyncio

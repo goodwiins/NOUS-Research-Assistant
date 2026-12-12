@@ -12,6 +12,7 @@ import uuid
 import uuid as uuid_module
 from dataclasses import dataclass
 from pathlib import Path
+from threading import BoundedSemaphore, Lock
 from typing import Any, BinaryIO, Callable, Dict, List, Optional, Tuple
 
 import aiofiles
@@ -52,6 +53,38 @@ logger = logging.getLogger(__name__)
 # Partial unique index on documents(organization_id, checksum_sha256) WHERE live;
 # see alembic/versions/uq_documents_org_checksum.py (INDEX_NAME).
 _CHECKSUM_UNIQUE_INDEX = "uq_documents_org_checksum_live"
+
+
+class UploadTransferPermit:
+    """Keep one upload slot with its cloud worker after request cancellation.
+
+    The route owns the permit through validation and spooling. Once the
+    blocking transfer starts, the worker owns it until transfer and any
+    cancellation cleanup finish, even if the request stops waiting.
+    """
+
+    def __init__(self, semaphore: BoundedSemaphore) -> None:
+        self._semaphore = semaphore
+        self._lock = Lock()
+        self._owner = "request"
+
+    def hand_to_worker(self) -> None:
+        with self._lock:
+            if self._owner != "request":
+                raise RuntimeError("upload permit is no longer request-owned")
+            self._owner = "worker"
+
+    def _release(self, owner: str) -> None:
+        with self._lock:
+            if self._owner == owner:
+                self._owner = "released"
+                self._semaphore.release()
+
+    def release_request(self) -> None:
+        self._release("request")
+
+    def release_worker(self) -> None:
+        self._release("worker")
 
 
 def _duplicate_conflict() -> HTTPException:
@@ -504,6 +537,7 @@ class FileService:
         organization: Organization,
         tags: List[str] = None,
         is_public: bool = False,
+        upload_permit: Optional[UploadTransferPermit] = None,
     ) -> Document:
         """Process and store uploaded file"""
         # Track what durably landed so a mid-upload failure can be compensated.
@@ -552,6 +586,7 @@ class FileService:
                         self.s3_helper.upload_fileobj,
                         s3_key,
                         mime_type,
+                        upload_permit=upload_permit,
                     )
                 finally:
                     try:
@@ -601,6 +636,7 @@ class FileService:
                         bucket,
                         key,
                         mime_type,
+                        upload_permit=upload_permit,
                     )
                 finally:
                     try:
@@ -1035,6 +1071,7 @@ class FileService:
         spool_path: str,
         upload: Any,
         *args: Any,
+        upload_permit: Optional[UploadTransferPermit] = None,
     ) -> Any:
         """Run a blocking ``upload_fileobj`` in a worker thread.
 
@@ -1047,14 +1084,40 @@ class FileService:
         """
 
         def _delete_landed(result: Any) -> None:
-            self._delete_stored_object(*identity(result))
+            try:
+                self._delete_stored_object(*identity(result))
+            finally:
+                if upload_permit is not None:
+                    upload_permit.release_worker()
+
+        def _transfer() -> Any:
+            try:
+                return self._upload_spool(spool_path, upload, *args)
+            except BaseException:
+                if upload_permit is not None:
+                    upload_permit.release_worker()
+                raise
 
         # Waits through any number of cancellations (a second one used to
         # skip the delete, GOO-693) and logs a failed delete: the object is
         # then recoverable by a later sweep.
-        return await to_thread_finish_on_cancel(
-            self._upload_spool, spool_path, upload, *args, on_cancel=_delete_landed
-        )
+        if upload_permit is not None:
+            upload_permit.hand_to_worker()
+        try:
+            result = await to_thread_finish_on_cancel(
+                _transfer, on_cancel=_delete_landed
+            )
+        except asyncio.CancelledError:
+            # An abandoned transfer or cleanup owns the slot until its worker
+            # exits. The request's context manager must not release it here.
+            raise
+        except Exception:
+            if upload_permit is not None:
+                upload_permit.release_worker()
+            raise
+        if upload_permit is not None:
+            upload_permit.release_worker()
+        return result
 
     @staticmethod
     def _upload_spool(spool_path: str, upload: Any, *args: Any) -> Any:
