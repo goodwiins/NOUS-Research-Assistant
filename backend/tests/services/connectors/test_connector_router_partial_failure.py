@@ -9,6 +9,8 @@ failure and returns the failed connector names in `failed_connectors`.
 
 import asyncio
 import gc
+import json
+import threading
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, cast
 from unittest.mock import AsyncMock
@@ -34,6 +36,7 @@ from src.services.connectors.base import (
     ConnectorResult,
     ExternalDBConnector,
 )
+from src.services.connectors.bioservices_bridge import BioServicesBridgeConnector
 
 
 def _info(name: str) -> ConnectorInfo:
@@ -325,6 +328,151 @@ async def test_connector_slots_are_shared_across_requests() -> None:
             connector_registry._connectors.pop(name, None)
 
     assert peak == 3
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_cancelled_bioservices_workers_keep_shared_slots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cancellation of to_thread awaits must not admit more outbound workers."""
+    monkeypatch.setattr(
+        "src.services.connectors.bioservices_bridge._bioservices_available",
+        lambda: True,
+    )
+    connector = BioServicesBridgeConnector()
+    original_connector = connector_registry.get("bioservices")
+    release = threading.Event()
+    lock = threading.Lock()
+    entered = 0
+    active = 0
+    peak = 0
+
+    def blocked_sync_search(*_args: Any) -> List[ConnectorResult]:
+        nonlocal entered, active, peak
+        with lock:
+            entered += 1
+            active += 1
+            peak = max(peak, active)
+        try:
+            assert release.wait(timeout=3)
+            return []
+        finally:
+            with lock:
+                active -= 1
+
+    monkeypatch.setattr(connector, "_sync_search", blocked_sync_search)
+    connector_registry.register(connector)
+    first: list[asyncio.Task[SearchResponse]] = []
+    second: list[asyncio.Task[SearchResponse]] = []
+    try:
+        first = [
+            asyncio.create_task(
+                _search(_request(query="hello", connectors=["bioservices"]))
+            )
+            for _ in range(3)
+        ]
+        async with asyncio.timeout(1):
+            while entered < 3:
+                await asyncio.sleep(0.001)
+        for task in first:
+            task.cancel()
+        await asyncio.gather(*first, return_exceptions=True)
+
+        second = [
+            asyncio.create_task(
+                _search(_request(query="hello", connectors=["bioservices"]))
+            )
+            for _ in range(3)
+        ]
+        await asyncio.sleep(0.05)
+        with lock:
+            assert entered == 3
+            assert active == 3
+
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*second), timeout=2)
+        with lock:
+            assert entered == 6
+            assert peak <= 3
+    finally:
+        release.set()
+        await asyncio.gather(*first, *second, return_exceptions=True)
+        if original_connector is None:
+            connector_registry._connectors.pop("bioservices", None)
+        else:
+            connector_registry.register(original_connector)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_search_and_fetch_project_untrusted_provider_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    info = _info("good_conn")
+    info.capabilities.append(ConnectorCapability.FETCH)
+
+    class _FetchConn(_GoodConn):
+        @property
+        def info(self) -> ConnectorInfo:
+            return info
+
+    connector = _FetchConn()
+    huge = "X" * 1_000_000
+    result = ConnectorResult(
+        id=huge,
+        title=huge,
+        source="good_conn",
+        url=huge,
+        content=huge,
+        authors=[huge] * 20,
+        metadata={"raw": {"blob": huge}, "useful": "kept", "oversize": huge},
+    )
+    monkeypatch.setattr(connector, "search", AsyncMock(return_value=[result]))
+    monkeypatch.setattr(connector, "fetch_by_id", AsyncMock(return_value=result))
+    connector_registry.register(connector)
+    try:
+        response = await _search(_request(query="hello", connectors=["good_conn"]))
+        fetched = await fetch_record("good_conn", "123", current_user=_USER)
+    finally:
+        connector_registry._connectors.pop("good_conn", None)
+
+    assert response.total_results == 1
+    assert response.results[0].metadata["useful"] == "kept"
+    assert "raw" not in response.results[0].metadata
+    assert len(response.model_dump_json().encode("utf-8")) < 10_000
+    assert fetched["metadata"]["useful"] == "kept"
+    assert "raw" not in fetched["metadata"]
+    assert len(json.dumps(fetched).encode("utf-8")) < 80_000
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_aggregate_search_response_has_byte_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connector = _GoodConn()
+    results = [
+        ConnectorResult(
+            id=str(index),
+            title="T" * 1000,
+            source="good_conn",
+            url="https://example.com/" + "u" * 1000,
+            content="C" * 1000,
+            authors=["A" * 1000] * 8,
+            metadata={f"field_{key}": "M" * 1000 for key in range(16)},
+        )
+        for index in range(100)
+    ]
+    monkeypatch.setattr(connector, "search", AsyncMock(return_value=results))
+    connector_registry.register(connector)
+    try:
+        response = await _search(_request(query="hello", connectors=["good_conn"]))
+    finally:
+        connector_registry._connectors.pop("good_conn", None)
+
+    assert 0 < response.total_results < 100
+    assert len(response.model_dump_json().encode("utf-8")) < 270_000
 
 
 @pytest.mark.unit

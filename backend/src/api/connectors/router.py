@@ -7,7 +7,10 @@ and fetch individual records.
 from __future__ import annotations
 
 import asyncio
+import json
+import math
 import threading
+from itertools import islice
 from typing import Any, Dict, List, Optional
 from weakref import ReferenceType, WeakKeyDictionary, ref
 
@@ -19,6 +22,7 @@ from src.core.dependencies import get_current_user
 from src.models.user import User
 from src.services.connectors import connector_registry
 from src.services.connectors.base import ConnectorCapability, ConnectorDomain
+from src.services.connectors.outbound_permit import run_with_connector_slot
 from src.services.connectors.pubmed import is_valid_pubmed_id
 from src.services.expensive_work_admission import require_expensive_work_admission
 
@@ -27,6 +31,12 @@ logger = structlog.get_logger(__name__)
 MAX_CONNECTOR_NAMES = 12
 MAX_CONCURRENT_SEARCHES = 3
 MAX_AGGREGATE_RESULTS = 100
+MAX_AGGREGATE_RESULT_BYTES = 256 * 1024
+MAX_RESULT_FIELD_CHARS = 512
+MAX_METADATA_FIELDS = 16
+MAX_METADATA_VALUE_CHARS = 256
+MAX_AUTHORS = 8
+MAX_FETCH_CONTENT_CHARS = 64 * 1024
 SEARCH_DEADLINE_SECONDS = 30
 
 # One outbound slot pool per API worker event loop, shared by concurrent
@@ -109,6 +119,50 @@ class SearchResponse(BaseModel):
     # (auth/upstream error) is distinguishable from "searched and found nothing"
     # instead of being silently swallowed.
     failed_connectors: List[str] = Field(default_factory=list)
+
+
+def _bounded_metadata(metadata: Dict[str, Any]) -> Dict[str, Any]:
+    """Keep useful scalar provider fields without returning raw records."""
+    bounded: Dict[str, Any] = {}
+    for key, value in islice(metadata.items(), MAX_METADATA_FIELDS):
+        if not isinstance(key, str) or key == "raw":
+            continue
+        key = key[:MAX_RESULT_FIELD_CHARS]
+        if isinstance(value, str):
+            bounded[key] = value[:MAX_METADATA_VALUE_CHARS]
+        elif value is None or isinstance(value, (bool, int)):
+            bounded[key] = value
+        elif isinstance(value, float) and math.isfinite(value):
+            bounded[key] = value
+        elif isinstance(value, list):
+            bounded[key] = [
+                item[:MAX_METADATA_VALUE_CHARS] if isinstance(item, str) else item
+                for item in value[:MAX_AUTHORS]
+                if isinstance(item, (str, bool, int))
+                or isinstance(item, float)
+                and math.isfinite(item)
+            ]
+    return bounded
+
+
+def _bounded_result(result: Any, *, content_chars: int) -> SearchResultItem:
+    return SearchResultItem(
+        id=result.id[:MAX_RESULT_FIELD_CHARS],
+        title=result.title[:MAX_RESULT_FIELD_CHARS],
+        source=result.source[:MAX_RESULT_FIELD_CHARS],
+        url=result.url[:MAX_RESULT_FIELD_CHARS],
+        content=result.content[:content_chars],
+        authors=[
+            author[:MAX_RESULT_FIELD_CHARS] for author in result.authors[:MAX_AUTHORS]
+        ],
+        published_date=(
+            result.published_date[:MAX_RESULT_FIELD_CHARS]
+            if result.published_date is not None
+            else None
+        ),
+        metadata=_bounded_metadata(result.metadata),
+        document_type=result.document_type[:MAX_RESULT_FIELD_CHARS],
+    )
 
 
 # ---- Endpoints ----
@@ -197,16 +251,17 @@ async def search_connectors(
     # names and an oversized implicit selection perform no outbound work.
     await require_expensive_work_admission(current_user)
 
-    # Bound each request's concurrent outbound work, including the implicit
-    # all-available and domain selections. Slots are shared by every request
-    # on this worker loop; a timeout includes slot wait and cancels work.
+    # Slots are shared by requests on this worker loop. The permit stays with
+    # still-running connector work after a request timeout or cancellation.
     semaphore = _shared_connector_slots()
 
     async def search_one(connector: Any) -> Any:
-        async with semaphore:
-            return await connector.search(
+        return await run_with_connector_slot(
+            semaphore,
+            lambda: connector.search(
                 body.query, max_results=body.max_results, filters=body.filters
-            )
+            ),
+        )
 
     try:
         async with asyncio.timeout(SEARCH_DEADLINE_SECONDS):
@@ -219,6 +274,7 @@ async def search_connectors(
         ) from None
 
     merged: List[SearchResultItem] = []
+    result_bytes = 0
     searched: List[str] = []
     failed: List[str] = []
     from src.core.async_utils import reraise_if_cancelled
@@ -240,19 +296,14 @@ async def search_connectors(
             failed.append(connector.info.name)
             continue
         for r in result[: max(0, MAX_AGGREGATE_RESULTS - len(merged))]:
-            merged.append(
-                SearchResultItem(
-                    id=r.id,
-                    title=r.title,
-                    source=r.source,
-                    url=r.url,
-                    content=r.content[:500],
-                    authors=r.authors,
-                    published_date=r.published_date,
-                    metadata=r.metadata,
-                    document_type=r.document_type,
-                )
+            item = _bounded_result(r, content_chars=500)
+            encoded_bytes = len(
+                json.dumps(item.model_dump(), ensure_ascii=True).encode("utf-8")
             )
+            if result_bytes + encoded_bytes > MAX_AGGREGATE_RESULT_BYTES:
+                continue
+            merged.append(item)
+            result_bytes += encoded_bytes
 
     return SearchResponse(
         query=body.query,
@@ -292,8 +343,9 @@ async def fetch_record(  # type: ignore[no-untyped-def]
     await require_expensive_work_admission(current_user)
     try:
         async with asyncio.timeout(SEARCH_DEADLINE_SECONDS):
-            async with _shared_connector_slots():
-                result = await connector.fetch_by_id(record_id)
+            result = await run_with_connector_slot(
+                _shared_connector_slots(), lambda: connector.fetch_by_id(record_id)
+            )
     except TimeoutError:
         raise HTTPException(
             status_code=503, detail="Connector fetch timed out"
@@ -304,14 +356,4 @@ async def fetch_record(  # type: ignore[no-untyped-def]
             detail=f"Record '{record_id}' not found in {connector_name}",
         )
 
-    return {
-        "id": result.id,
-        "title": result.title,
-        "source": result.source,
-        "url": result.url,
-        "content": result.content,
-        "authors": result.authors,
-        "published_date": result.published_date,
-        "metadata": result.metadata,
-        "document_type": result.document_type,
-    }
+    return _bounded_result(result, content_chars=MAX_FETCH_CONTENT_CHARS).model_dump()
