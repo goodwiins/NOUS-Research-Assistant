@@ -77,8 +77,7 @@ def test_archive_extensions_rejected() -> None:
 # R2-L12 — streamed spool, not full read()
 def test_upload_streams_via_spool() -> None:
     src = _read("src/services/documents/file_service.py")
-    assert "_spool_and_hash" in src
-    body = src[src.find("_spool_and_hash") :]
+    body = src[src.index("async def _spool_and_hash(") :]
     assert "await file.read(1024 * 1024)" in body[:900]
     # no full-buffer upload reads left on the s3/supabase paths
     assert (
