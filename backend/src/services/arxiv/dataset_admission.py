@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from typing import Protocol, cast
 
 import redis.asyncio as redis
 
@@ -21,16 +22,29 @@ return 0
 """
 
 
+class _AsyncDatasetRedis(Protocol):
+    """The async Redis calls used here; redis-py's stubs include sync unions."""
+
+    async def set(self, key: str, token: str, *, ex: int, nx: bool) -> bool: ...
+
+    async def eval(self, script: str, numkeys: int, key: str, token: str) -> int: ...
+
+    async def aclose(self) -> None: ...
+
+
 def _key(organization_id: object) -> str:
     return f"arxiv:dataset:active:org:{organization_id}"
 
 
-def _redis_client() -> redis.Redis:
-    return redis.from_url(
-        get_settings().REDIS_URL,
-        decode_responses=True,
-        socket_connect_timeout=DATASET_REDIS_IO_TIMEOUT_SECONDS,
-        socket_timeout=DATASET_REDIS_IO_TIMEOUT_SECONDS,
+def _redis_client() -> _AsyncDatasetRedis:
+    return cast(
+        _AsyncDatasetRedis,
+        redis.from_url(
+            get_settings().REDIS_URL,
+            decode_responses=True,
+            socket_connect_timeout=DATASET_REDIS_IO_TIMEOUT_SECONDS,
+            socket_timeout=DATASET_REDIS_IO_TIMEOUT_SECONDS,
+        ),
     )
 
 

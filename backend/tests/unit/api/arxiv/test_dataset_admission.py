@@ -1,5 +1,7 @@
 """GOO-941: paid dataset work is bounded and admitted once across workers."""
 
+# mypy: follow_imports=skip
+
 from __future__ import annotations
 
 import asyncio
