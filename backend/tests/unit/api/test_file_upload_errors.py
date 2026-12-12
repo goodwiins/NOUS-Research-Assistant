@@ -1,4 +1,14 @@
-"""Safe public error handling for the file upload endpoint."""
+"""Safe public error handling for the file upload endpoint.
+
+Mutation verification (2026-12-12, backend cwd; guards restored afterward):
+- file_service.py:97, replace the nonblocking slot acquire with ``if False``.
+  ``python -m pytest -q tests/unit/api/test_file_upload_errors.py::test_upload_slots_reject_excess_and_release_after_cancel``
+  fails ``assert 2 == 1``: a second transfer enters the service.
+- file_service.py:1125, replace ``upload_permit.hand_to_worker()`` with ``pass``.
+  ``python -m pytest -q tests/unit/api/test_file_upload_errors.py::test_cancelled_cloud_worker_keeps_slot_after_offload_wait_expires``
+  fails ``DID NOT RAISE HTTPException`` while the worker still runs.
+Both focused tests pass again with the source guards restored.
+"""
 
 import asyncio
 import io
@@ -16,6 +26,7 @@ from fastapi import HTTPException, status
 
 from src.api.documents import files as files_module
 from src.models.document import DocumentType, ProcessingStatus
+from src.services.documents import file_service as file_service_module
 from src.services.documents.file_service import (
     FileService,
     FileStorageError,
@@ -59,7 +70,7 @@ async def test_upload_slots_reject_excess_and_release_after_cancel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A saturated process never starts another storage transfer."""
-    monkeypatch.setattr(files_module, "_UPLOAD_SLOTS", BoundedSemaphore(1))
+    monkeypatch.setattr(file_service_module, "_UPLOAD_SLOTS", BoundedSemaphore(1))
     entered = asyncio.Event()
 
     async def paused_upload(**_kwargs: object) -> None:
@@ -87,15 +98,15 @@ async def test_upload_slots_reject_excess_and_release_after_cancel(
     await asyncio.wait_for(entered.wait(), timeout=5)
     with pytest.raises(HTTPException) as exc_info:
         await asyncio.wait_for(submit(), timeout=1)
+    assert service.upload_file.await_count == 1
     assert exc_info.value.status_code == status.HTTP_429_TOO_MANY_REQUESTS
     assert exc_info.value.detail == "Too many concurrent uploads"
-    assert service.upload_file.await_count == 1
 
     active.cancel()
     with pytest.raises(asyncio.CancelledError):
         await active
-    assert files_module._UPLOAD_SLOTS.acquire(blocking=False)
-    files_module._UPLOAD_SLOTS.release()
+    assert file_service_module._UPLOAD_SLOTS.acquire(blocking=False)
+    file_service_module._UPLOAD_SLOTS.release()
 
 
 @pytest.mark.asyncio
@@ -103,7 +114,7 @@ async def test_cancelled_cloud_worker_keeps_slot_after_offload_wait_expires(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A cancelled request cannot admit another transfer until its worker ends."""
-    monkeypatch.setattr(files_module, "_UPLOAD_SLOTS", BoundedSemaphore(1))
+    monkeypatch.setattr(file_service_module, "_UPLOAD_SLOTS", BoundedSemaphore(1))
     monkeypatch.setenv("THREAD_OFFLOAD_CANCEL_MAX_WAIT_SECONDS", "0.02")
     spool = tmp_path / "upload.bin"
     spool.write_bytes(b"content")
@@ -119,7 +130,7 @@ async def test_cancelled_cloud_worker_keeps_slot_after_offload_wait_expires(
         return "stored-key"
 
     async def submit() -> None:
-        with files_module._admit_upload() as permit:
+        with file_service_module.admit_upload_transfer() as permit:
             await service._upload_off_loop(
                 lambda key: ("supabase", key, f"supabase://{key}"),
                 str(spool),
@@ -135,7 +146,7 @@ async def test_cancelled_cloud_worker_keeps_slot_after_offload_wait_expires(
             await active
 
         with pytest.raises(HTTPException) as exc_info:
-            with files_module._admit_upload():
+            with file_service_module.admit_upload_transfer():
                 pass
         assert exc_info.value.status_code == status.HTTP_429_TOO_MANY_REQUESTS
 
@@ -143,7 +154,7 @@ async def test_cancelled_cloud_worker_keeps_slot_after_offload_wait_expires(
         assert await asyncio.to_thread(cleaned.wait, 5)
         for _ in range(100):
             try:
-                with files_module._admit_upload():
+                with file_service_module.admit_upload_transfer():
                     break
             except HTTPException:
                 await asyncio.sleep(0.01)

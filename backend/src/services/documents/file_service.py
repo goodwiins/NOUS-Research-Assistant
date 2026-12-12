@@ -10,10 +10,11 @@ import os
 import time
 import uuid
 import uuid as uuid_module
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from threading import BoundedSemaphore, Lock
-from typing import Any, BinaryIO, Callable, Dict, List, Optional, Tuple
+from typing import Any, BinaryIO, Callable, Dict, Iterator, List, Optional, Tuple
 
 import aiofiles
 import magic
@@ -85,6 +86,25 @@ class UploadTransferPermit:
 
     def release_worker(self) -> None:
         self._release("worker")
+
+
+# Native and alphaXiv uploads use the same process-wide storage-transfer pool.
+_UPLOAD_SLOTS = BoundedSemaphore(4)
+
+
+@contextmanager
+def admit_upload_transfer() -> Iterator[UploadTransferPermit]:
+    if not _UPLOAD_SLOTS.acquire(blocking=False):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many concurrent uploads",
+            headers={"Retry-After": "1"},
+        )
+    permit = UploadTransferPermit(_UPLOAD_SLOTS)
+    try:
+        yield permit
+    finally:
+        permit.release_request()
 
 
 def _duplicate_conflict() -> HTTPException:

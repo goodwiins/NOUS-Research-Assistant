@@ -5,10 +5,8 @@ File upload and management API endpoints
 import logging
 import os
 import uuid
-from contextlib import contextmanager
 from datetime import datetime
-from threading import BoundedSemaphore
-from typing import AsyncIterator, Iterator, List, Optional
+from typing import AsyncIterator, List, Optional
 from urllib.parse import quote
 
 import httpx
@@ -35,7 +33,7 @@ from src.services.documents.file_service import (
     FileService,
     FileStorageError,
     FileValidationError,
-    UploadTransferPermit,
+    admit_upload_transfer,
     get_file_service,
 )
 from src.shared.enums import ApiDocumentStatus
@@ -65,26 +63,6 @@ _SAFE_FILE_VALIDATION_DETAILS = frozenset(
 
 # documents.title and documents.filename are String(500) (models/document.py).
 _MAX_DOCUMENT_NAME_CHARS = 500
-
-# Each active storage transfer reads at most 1 MiB at a time. Reject excess
-# work before starting another transfer so one API process has a fixed upload
-# buffer budget even when many authenticated clients submit files together.
-_UPLOAD_SLOTS = BoundedSemaphore(4)
-
-
-@contextmanager
-def _admit_upload() -> Iterator[UploadTransferPermit]:
-    if not _UPLOAD_SLOTS.acquire(blocking=False):
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Too many concurrent uploads",
-            headers={"Retry-After": "1"},
-        )
-    permit = UploadTransferPermit(_UPLOAD_SLOTS)
-    try:
-        yield permit
-    finally:
-        permit.release_request()
 
 
 def _escape_like(value: str) -> str:
@@ -243,7 +221,7 @@ async def upload_file(
             tag_list = [tag.strip() for tag in tags.split(",") if tag.strip()]
 
         # Upload file
-        with _admit_upload() as upload_permit:
+        with admit_upload_transfer() as upload_permit:
             document = await file_service.upload_file(
                 file=file,
                 title=title,
