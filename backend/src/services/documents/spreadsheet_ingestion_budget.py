@@ -12,9 +12,10 @@ import posixpath
 import zipfile
 from pathlib import Path
 from typing import Iterable
-from xml.sax.handler import ContentHandler
-from xml.sax.xmlreader import AttributesImpl
+from xml.sax.handler import ContentHandler, feature_namespaces
+from xml.sax.xmlreader import AttributesImpl, AttributesNSImpl
 
+from defusedxml.sax import make_parser as make_xml_parser
 from defusedxml.sax import parse as parse_xml
 
 MAX_SPREADSHEET_INPUT_BYTES = 8 * 1024 * 1024
@@ -27,10 +28,18 @@ MAX_SPREADSHEET_ROWS_PER_SHEET = 5_000
 MAX_SPREADSHEET_COLUMNS = 100
 MAX_SPREADSHEET_CELLS = 50_000
 MAX_XLSX_XML_ELEMENTS = 300_000
+MAX_XLSX_STYLE_RECORDS = 50_000
 MAX_SPREADSHEET_CELL_BYTES = 64 * 1024
 MAX_SPREADSHEET_TEXT_BYTES = 1_000_000
 SHARED_STRINGS_CONTENT_TYPE = (
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"
+)
+STYLES_CONTENT_TYPE = (
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"
+)
+SHEET_MAIN_NAMESPACE = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+RELATIONSHIP_NAMESPACE = (
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 )
 
 
@@ -60,68 +69,115 @@ class _XmlNodeBudget:
             raise SpreadsheetLimitExceeded("Spreadsheet XML has too many elements")
 
 
-class _ContentTypes(ContentHandler):
+class _AllXmlNodes(ContentHandler):
     def __init__(self, nodes: _XmlNodeBudget) -> None:
         super().__init__()
         self.nodes = nodes
-        self.shared_string_parts: list[str] = []
 
     def startElement(self, name: str, attrs: AttributesImpl) -> None:
         self.nodes.count()
-        if (
-            _local_name(name) == "Override"
-            and attrs.get("ContentType") == SHARED_STRINGS_CONTENT_TYPE
-        ):
-            part_name = attrs.get("PartName", "")
-            if (
-                not part_name.startswith("/")
-                or ".." in part_name.split("/")
-                or not part_name.endswith(".xml")
-            ):
-                raise SpreadsheetExtractionError("Spreadsheet strings are malformed")
-            self.shared_string_parts.append(part_name[1:])
+
+
+def _scan_xml_nodes(archive: zipfile.ZipFile) -> None:
+    """Bound SAX nodes across every XML member before object-building parsers."""
+    nodes = _XmlNodeBudget()
+    for info in archive.infolist():
+        if info.is_dir() or not info.filename.lower().endswith((".xml", ".rels")):
+            continue
+        with archive.open(info) as xml:
+            parse_xml(xml, _AllXmlNodes(nodes), forbid_dtd=True)
+
+
+def _manifest_part(part_name: str, kind: str) -> str:
+    if (
+        not part_name.startswith("/")
+        or ".." in part_name.split("/")
+        or not part_name.endswith(".xml")
+    ):
+        raise SpreadsheetExtractionError(f"Spreadsheet {kind} are malformed")
+    return part_name[1:]
+
+
+class _ContentTypes(ContentHandler):
+    def __init__(self) -> None:
+        super().__init__()
+        self.shared_string_parts: list[str] = []
+        self.style_parts: list[str] = []
+
+    def startElement(self, name: str, attrs: AttributesImpl) -> None:
+        if _local_name(name) != "Override":
+            return
+        content_type = attrs.get("ContentType")
+        if content_type == SHARED_STRINGS_CONTENT_TYPE:
+            self.shared_string_parts.append(
+                _manifest_part(attrs.get("PartName", ""), "strings")
+            )
+        elif content_type == STYLES_CONTENT_TYPE:
+            self.style_parts.append(_manifest_part(attrs.get("PartName", ""), "styles"))
 
 
 class _SharedStrings(ContentHandler):
-    def __init__(self, nodes: _XmlNodeBudget) -> None:
+    def __init__(self) -> None:
         super().__init__()
-        self.nodes = nodes
         self.strings = 0
 
     def startElement(self, name: str, attrs: AttributesImpl) -> None:
-        self.nodes.count()
         if _local_name(name) == "si":
             self.strings += 1
             if self.strings > MAX_SPREADSHEET_CELLS:
                 raise SpreadsheetLimitExceeded("Spreadsheet has too many strings")
 
 
-class _WorkbookSheets(ContentHandler):
-    def __init__(self, nodes: _XmlNodeBudget) -> None:
+class _Styles(ContentHandler):
+    _RECORD_TAGS = {
+        "numFmt",
+        "font",
+        "fill",
+        "border",
+        "xf",
+        "cellStyle",
+        "dxf",
+        "tableStyle",
+        "rgbColor",
+    }
+
+    def __init__(self) -> None:
         super().__init__()
-        self.nodes = nodes
-        self.sheet_ids: list[str] = []
+        self.records = 0
 
     def startElement(self, name: str, attrs: AttributesImpl) -> None:
-        self.nodes.count()
-        if _local_name(name) == "sheet":
+        if _local_name(name) in self._RECORD_TAGS:
+            self.records += 1
+            if self.records > MAX_XLSX_STYLE_RECORDS:
+                raise SpreadsheetLimitExceeded("Spreadsheet has too many styles")
+
+
+class _WorkbookSheets(ContentHandler):
+    def __init__(self) -> None:
+        super().__init__()
+        self.sheet_ids: list[str] = []
+
+    def startElementNS(
+        self,
+        name: tuple[str | None, str],
+        qname: str | None,
+        attrs: AttributesNSImpl,
+    ) -> None:
+        if name == (SHEET_MAIN_NAMESPACE, "sheet"):
             if len(self.sheet_ids) >= MAX_SPREADSHEET_SHEETS:
                 raise SpreadsheetLimitExceeded("Spreadsheet has too many sheets")
-            relationship_id = next(
-                (attrs[key] for key in attrs.keys() if key.endswith(":id")), None
-            )
-            self.sheet_ids.append(relationship_id or "")
+            # The prefix is arbitrary. Only the OOXML relationship namespace
+            # identifies the worksheet that openpyxl will later parse.
+            self.sheet_ids.append(attrs.get((RELATIONSHIP_NAMESPACE, "id"), ""))
 
 
 class _WorkbookRelationships(ContentHandler):
-    def __init__(self, sheet_ids: set[str], nodes: _XmlNodeBudget) -> None:
+    def __init__(self, sheet_ids: set[str]) -> None:
         super().__init__()
-        self.nodes = nodes
         self.sheet_ids = sheet_ids
         self.targets: dict[str, tuple[str, str, str]] = {}
 
     def startElement(self, name: str, attrs: AttributesImpl) -> None:
-        self.nodes.count()
         if _local_name(name) != "Relationship":
             return
         relationship_id = attrs.get("Id")
@@ -137,15 +193,13 @@ class _WorkbookRelationships(ContentHandler):
 
 
 class _WorksheetCells(ContentHandler):
-    def __init__(self, total_cells: int, nodes: _XmlNodeBudget) -> None:
+    def __init__(self, total_cells: int) -> None:
         super().__init__()
-        self.nodes = nodes
         self.total_cells = total_cells
         self.rows = 0
         self.row_cells = 0
 
     def startElement(self, name: str, attrs: AttributesImpl) -> None:
-        self.nodes.count()
         local_name = _local_name(name)
         # openpyxl recognizes row tags anywhere in worksheet XML, so do not
         # rely on an attacker-controlled sheetData wrapper for this count.
@@ -178,22 +232,29 @@ def _worksheet_part(target: str) -> str:
 
 def _check_worksheet_cells(archive: zipfile.ZipFile) -> None:
     """Count parser-visible XML nodes with SAX before openpyxl allocates them."""
-    nodes = _XmlNodeBudget()
     with archive.open("xl/workbook.xml") as workbook_xml:
-        sheets = _WorkbookSheets(nodes)
-        parse_xml(workbook_xml, sheets, forbid_dtd=True)
+        sheets = _WorkbookSheets()
+        parser = make_xml_parser()
+        parser.setFeature(feature_namespaces, True)
+        parser.forbid_dtd = True
+        parser.setContentHandler(sheets)
+        parser.parse(workbook_xml)
     if not all(sheets.sheet_ids):
         raise SpreadsheetExtractionError("Spreadsheet sheet is malformed")
 
     with archive.open("[Content_Types].xml") as content_types_xml:
-        content_types = _ContentTypes(nodes)
+        content_types = _ContentTypes()
         parse_xml(content_types_xml, content_types, forbid_dtd=True)
+    strings = _SharedStrings()
     for part in set(content_types.shared_string_parts):
         with archive.open(part) as strings_xml:
-            strings = _SharedStrings(nodes)
             parse_xml(strings_xml, strings, forbid_dtd=True)
+    styles = _Styles()
+    for part in set(content_types.style_parts):
+        with archive.open(part) as styles_xml:
+            parse_xml(styles_xml, styles, forbid_dtd=True)
     with archive.open("xl/_rels/workbook.xml.rels") as relationships_xml:
-        relationships = _WorkbookRelationships(set(sheets.sheet_ids), nodes)
+        relationships = _WorkbookRelationships(set(sheets.sheet_ids))
         parse_xml(relationships_xml, relationships, forbid_dtd=True)
 
     total_cells = 0
@@ -214,7 +275,7 @@ def _check_worksheet_cells(archive: zipfile.ZipFile) -> None:
             raise SpreadsheetExtractionError("Spreadsheet sheet is malformed")
         scanned_parts.add(part)
         with archive.open(part) as worksheet_xml:
-            cells = _WorksheetCells(total_cells, nodes)
+            cells = _WorksheetCells(total_cells)
             parse_xml(worksheet_xml, cells, forbid_dtd=True)
             total_cells = cells.total_cells
 
@@ -275,6 +336,7 @@ def _check_xlsx_archive(file_path: str) -> None:
             if actual != info.file_size:
                 raise SpreadsheetExtractionError("Spreadsheet archive is malformed")
 
+        _scan_xml_nodes(archive)
         _check_worksheet_cells(archive)
 
 

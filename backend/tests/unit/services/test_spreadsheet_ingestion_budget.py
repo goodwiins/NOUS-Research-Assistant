@@ -120,13 +120,54 @@ def test_duplicate_cells_in_related_worksheet_rejected_before_parser(
     assert path.stat().st_size < 1_000_000
 
     with patch("openpyxl.load_workbook") as parser:
+        with pytest.raises(budget.SpreadsheetLimitExceeded, match="XML"):
+            budget.extract_bounded_spreadsheet_text(str(path))
+    parser.assert_not_called()
+
+
+def test_spoofed_sheet_relationship_cannot_hide_duplicate_cells(
+    tmp_path: Path,
+) -> None:
+    base = tmp_path / "base.xlsx"
+    path = tmp_path / "spoofed-relation.xlsx"
+    _workbook(base, [[1]])
+    with (
+        zipfile.ZipFile(base) as source,
+        zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive,
+    ):
+        for name in source.namelist():
+            content = source.read(name)
+            if name == "xl/workbook.xml":
+                content = content.replace(
+                    b'r:id="rId1"',
+                    b'xmlns:x="urn:attacker" x:id="rIdSafe" r:id="rId1"',
+                )
+            elif name == "xl/_rels/workbook.xml.rels":
+                content = content.replace(
+                    b"</Relationships>",
+                    b'<Relationship Type="http://schemas.openxmlformats.org/'
+                    b'officeDocument/2006/relationships/worksheet" '
+                    b'Target="/xl/worksheets/safe.xml" Id="rIdSafe"/>'
+                    b"</Relationships>",
+                )
+            elif name == "xl/worksheets/sheet1.xml":
+                archive.writestr("xl/worksheets/safe.xml", content)
+                content = (
+                    b'<worksheet xmlns="http://schemas.openxmlformats.org/'
+                    b'spreadsheetml/2006/main"><sheetData><row r="1">'
+                    + b'<c r="A1"><v>1</v></c>' * (budget.MAX_SPREADSHEET_COLUMNS + 1)
+                    + b"</row></sheetData></worksheet>"
+                )
+            archive.writestr(name, content)
+
+    with patch("openpyxl.load_workbook") as parser:
         with pytest.raises(budget.SpreadsheetLimitExceeded, match="columns"):
             budget.extract_bounded_spreadsheet_text(str(path))
     parser.assert_not_called()
 
 
 def test_unused_shared_strings_in_manifest_rejected_before_parser(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     base = tmp_path / "base.xlsx"
     path = tmp_path / "unused-strings.xlsx"
@@ -163,7 +204,80 @@ def test_unused_shared_strings_in_manifest_rejected_before_parser(
     assert path.stat().st_size < 1_000_000
 
     with patch("openpyxl.load_workbook") as parser:
+        with pytest.raises(budget.SpreadsheetLimitExceeded, match="XML"):
+            budget.extract_bounded_spreadsheet_text(str(path))
+        # The string count also independently bounds a smaller XML budget.
+        monkeypatch.setattr(budget, "MAX_XLSX_XML_ELEMENTS", 1_000_000)
         with pytest.raises(budget.SpreadsheetLimitExceeded, match="strings"):
+            budget.extract_bounded_spreadsheet_text(str(path))
+    parser.assert_not_called()
+
+
+def test_unused_styles_in_manifest_rejected_before_parser(tmp_path: Path) -> None:
+    base = tmp_path / "base.xlsx"
+    path = tmp_path / "unused-styles.xlsx"
+    _workbook(base, [[1]])
+    styles = b"".join(
+        b'<xf numFmtId="' + str(number).encode() + b'"/>' for number in range(100_000)
+    )
+    with (
+        zipfile.ZipFile(base) as source,
+        zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive,
+    ):
+        for name in source.namelist():
+            content = source.read(name)
+            if name == "xl/styles.xml":
+                before, separator, remaining = content.partition(b'<cellXfs count="1">')
+                assert separator
+                _, separator, after = remaining.partition(b"</cellXfs>")
+                assert separator
+                content = (
+                    before
+                    + b'<cellXfs count="100001"><xf numFmtId="0"/>'
+                    + styles
+                    + b"</cellXfs>"
+                    + after
+                )
+            archive.writestr(name, content)
+
+    with zipfile.ZipFile(path) as archive:
+        member = archive.getinfo("xl/styles.xml")
+        assert member.file_size < budget.MAX_XLSX_MEMBER_BYTES
+        assert (
+            member.file_size < member.compress_size * budget.MAX_XLSX_COMPRESSION_RATIO
+        )
+    assert path.stat().st_size < 1_000_000
+
+    with patch("openpyxl.load_workbook") as parser:
+        with pytest.raises(budget.SpreadsheetLimitExceeded, match="styles"):
+            budget.extract_bounded_spreadsheet_text(str(path))
+    parser.assert_not_called()
+
+
+def test_xml_node_budget_covers_unreferenced_xml_member(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = tmp_path / "base.xlsx"
+    path = tmp_path / "extra-xml.xlsx"
+    _workbook(base, [[1]])
+    monkeypatch.setattr(budget, "MAX_XLSX_XML_ELEMENTS", 1_000)
+    with (
+        zipfile.ZipFile(base) as source,
+        zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive,
+    ):
+        for name in source.namelist():
+            archive.writestr(name, source.read(name))
+        archive.writestr(
+            "xl/custom/extra.xml",
+            b"<root>"
+            + b"".join(
+                b'<n id="' + str(number).encode() + b'"/>' for number in range(1_000)
+            )
+            + b"</root>",
+        )
+
+    with patch("openpyxl.load_workbook") as parser:
+        with pytest.raises(budget.SpreadsheetLimitExceeded, match="XML"):
             budget.extract_bounded_spreadsheet_text(str(path))
     parser.assert_not_called()
 
