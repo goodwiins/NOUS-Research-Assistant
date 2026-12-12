@@ -237,7 +237,7 @@ async def test_concurrent_quality_session_creates_one_caller_owned_row(
 
 
 # Mutation verified: disabling the IntegrityError scoped-reread fallback at
-# backend/src/api/quality/user_behavior.py:194 makes one request return 500;
+# backend/src/api/quality/user_behavior.py:182 makes one request return 500;
 # restoring it passes.
 # Run from backend/: pytest -q tests/db/test_search_session_attribution.py::test_concurrent_caller_session_creates_one_row_and_both_requests_succeed
 async def test_concurrent_caller_session_creates_one_row_and_both_requests_succeed(
