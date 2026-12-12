@@ -440,8 +440,7 @@ async def test_concurrent_trigger_and_direct_routes_share_one_atomic_quota(
         assert await direct() is False
         assert await trigger() is False
     finally:
-        if admission._redis is not None:
-            await admission._redis.aclose()
+        await _close_admission(admission)
 
 
 @pytest.mark.parametrize("first_count", [26, 50])
@@ -473,8 +472,7 @@ async def test_direct_reservation_accepts_26_to_50_and_debits_atomically(
         assert admission._redis is not None
         assert await admission._redis.get(f"trigger_batch:{user_id}:documents") == "50"
     finally:
-        if admission._redis is not None:
-            await admission._redis.aclose()
+        await _close_admission(admission)
 
 
 @pytest.mark.asyncio
@@ -500,8 +498,7 @@ async def test_single_direct_starts_share_the_trigger_run_limit(redis_url: str) 
             user_id=user_id, organization_id=organization_id, document_count=1
         )
     finally:
-        if admission._redis is not None:
-            await admission._redis.aclose()
+        await _close_admission(admission)
 
 
 @pytest.mark.asyncio
@@ -545,8 +542,7 @@ async def test_retry_route_fails_closed_when_five_shared_runs_are_spent(
         assert error.value.status_code == 429
         queue.assert_not_awaited()
     finally:
-        if admission._redis is not None:
-            await admission._redis.aclose()
+        await _close_admission(admission)
 
 
 @pytest.mark.asyncio
@@ -565,8 +561,7 @@ async def test_org_move_cannot_reset_existing_user_quota_keys(redis_url: str) ->
         assert await admission._redis.get(f"trigger_batch:{user_id}:documents") == "5"
         assert await admission._redis.get(f"trigger_batch:{user_id}:runs") == "5"
     finally:
-        if admission._redis is not None:
-            await admission._redis.aclose()
+        await _close_admission(admission)
 
 
 @pytest.mark.asyncio
