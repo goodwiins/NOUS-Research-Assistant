@@ -187,7 +187,7 @@ EOF
 check_ports() {
     print_status "Checking if required ports are available..."
 
-    ports=(3001 9090 16686 3100 4317 4318 6379)
+    ports=(3001 9090 16686 4317 4318 6379)
     unavailable_ports=()
 
     for port in "${ports[@]}"; do
@@ -297,7 +297,6 @@ display_access_info() {
     echo "  Grafana:       http://localhost:3001 (credentials in monitoring/.env)"
     echo "  Prometheus:    http://localhost:9090"
     echo "  Jaeger:        http://localhost:16686"
-    echo "  Loki:          http://localhost:3100"
     echo
     echo "Service Endpoints:"
     echo "  OpenTelemetry Collector:"
