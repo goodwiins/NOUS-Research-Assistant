@@ -328,7 +328,10 @@ async def upload_file(
             )
         )
     except FileValidationError as exc:
-        logger.warning("Compatibility upload validation failed", exc_info=True)
+        logger.warning(
+            "Compatibility upload validation failed",
+            extra={"error_type": type(exc).__name__},
+        )
         reason = exc.public_detail
         if reason in {
             "File exceeds the maximum allowed size",
@@ -342,22 +345,23 @@ async def upload_file(
             raise CompatibilityError(
                 409, "Identical file already exists in this organization"
             ) from exc
-        # The native detail may carry internal text; log it, answer generically.
+        # Native details may contain private metadata; log only the status.
         if exc.status_code >= 500:
             logger.error(
                 "Compatibility upload failed in FileService (status=%s)",
                 exc.status_code,
-                exc_info=True,
             )
             raise CompatibilityError(503, "File upload failed") from exc
         logger.warning(
             "Compatibility upload rejected by FileService (status=%s)",
             exc.status_code,
-            exc_info=True,
         )
         raise CompatibilityError(400, "File upload failed") from exc
     except FileStorageError as exc:
-        logger.exception("Compatibility file storage failed")
+        logger.error(
+            "Compatibility file storage failed",
+            extra={"error_type": type(exc).__name__},
+        )
         raise CompatibilityError(503, "File upload failed") from exc
     finally:
         await upload.close()

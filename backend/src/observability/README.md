@@ -80,7 +80,7 @@ Wrap request-scoped context in `correlation_context(correlation_id, user_id, ...
 
 ## Sentry
 
-Call `init_sentry()` before constructing the FastAPI app. It is a no-op when `SENTRY_DSN` is absent. Traces sample rate defaults to 0.1 in production, 1.0 elsewhere. Auth tokens and cookies are stripped by a `before_send` hook.
+Call `init_sentry()` before constructing the FastAPI app. It is a no-op when `SENTRY_DSN` is absent. Traces sample rate defaults to 0.1 in production, 1.0 elsewhere. The send hooks strip request bodies, filename and credential headers, cookies, and stack-frame local variables from error and transaction events.
 
 ## SLO targets (defaults)
 

@@ -1,14 +1,18 @@
 """Safe public error handling for the file upload endpoint."""
 
 import io
+import logging
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException, status
 
 from src.api.documents import files as files_module
+from src.models.document import DocumentType, ProcessingStatus
 from src.services.documents.file_service import FileStorageError, FileValidationError
 
 pytestmark = pytest.mark.unit
@@ -41,6 +45,91 @@ def _organization() -> SimpleNamespace:
         storage_available_gb=10.0,
         can_upload_file=lambda _size: True,
     )
+
+
+@pytest.mark.asyncio
+async def test_private_upload_metadata_stays_out_of_info_logs(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    user = _user()
+    user.email = "private-uploader@example.test"
+    user.organization.name = "Private research group"
+    title = "Confidential acquisition plan"
+    description = "Target company and secret pricing"
+    tags = "secret-project,internal-only"
+    document = SimpleNamespace(
+        id=uuid4(),
+        title=title,
+        filename="sample.txt",
+        document_type=DocumentType.TEXT,
+        file_size_bytes=7,
+        file_size_mb=0.000007,
+        mime_type="text/plain",
+        processing_status=ProcessingStatus.PENDING,
+        created_at=datetime(2026, 12, 10, tzinfo=timezone.utc),
+    )
+    service = SimpleNamespace(upload_file=AsyncMock(return_value=document))
+
+    with caplog.at_level(logging.INFO, logger=files_module.logger.name):
+        response = await files_module.upload_file(
+            file=cast(Any, _upload()),
+            title=title,
+            description=description,
+            tags=tags,
+            is_public=False,
+            processing_priority="normal",
+            enable_quality_check=True,
+            custom_metadata=None,
+            current_user=cast(Any, user),
+            db=MagicMock(),
+            file_service=cast(Any, service),
+        )
+
+    assert response.document_id == str(document.id)
+    service.upload_file.assert_awaited_once()
+    for private_value in (title, description, tags, user.email, user.organization.name):
+        assert private_value not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error_type", [FileValidationError, FileStorageError, RuntimeError]
+)
+async def test_private_upload_failure_metadata_stays_out_of_logs(
+    caplog: pytest.LogCaptureFixture, error_type: type[Exception]
+) -> None:
+    user = _user()
+    user.email = "private-uploader@example.test"
+    user.organization.name = "Private research group"
+    title = "Confidential acquisition plan"
+    description = "Target company and secret pricing"
+    tags = "secret-project,internal-only"
+    private_values = (title, description, tags, user.email, user.organization.name)
+    service = SimpleNamespace(
+        upload_file=AsyncMock(side_effect=error_type(" ".join(private_values)))
+    )
+
+    with caplog.at_level(logging.WARNING, logger=files_module.logger.name):
+        with pytest.raises(HTTPException) as exc_info:
+            await files_module.upload_file(
+                file=cast(Any, _upload()),
+                title=title,
+                description=description,
+                tags=tags,
+                is_public=False,
+                processing_priority="normal",
+                enable_quality_check=True,
+                custom_metadata=None,
+                current_user=cast(Any, user),
+                db=MagicMock(),
+                file_service=cast(Any, service),
+            )
+
+    assert exc_info.value.status_code == status.HTTP_400_BAD_REQUEST
+    assert caplog.records
+    assert all(record.exc_info is None for record in caplog.records)
+    for private_value in private_values:
+        assert private_value not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -181,10 +270,8 @@ async def test_upload_validation_error_returns_curated_public_detail(
     assert exc_info.value.status_code == status.HTTP_400_BAD_REQUEST
     assert exc_info.value.detail == expected
     assert "private" not in exc_info.value.detail
-    assert any(
-        record.exc_info and str(record.exc_info[1]) == "private"
-        for record in caplog.records
-    )
+    assert "private" not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
 
 
 @pytest.mark.parametrize(

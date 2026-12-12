@@ -16,6 +16,12 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+import sentry_sdk
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi.testclient import TestClient
+from sentry_sdk.integrations.fastapi import FastApiIntegration
+from sentry_sdk.integrations.logging import LoggingIntegration
+from sentry_sdk.integrations.starlette import StarletteIntegration
 
 from src.observability import sentry
 
@@ -110,7 +116,100 @@ def test_init_uses_the_sampler_and_the_celery_integration(
         type(integration).__name__ == "CeleryIntegration"
         for integration in kwargs["integrations"]
     )
+    assert kwargs["before_send"] is sentry._scrub_sensitive
+    assert kwargs["before_send_transaction"] is sentry._scrub_sensitive
+    assert kwargs["include_local_variables"] is False
     sentry.sentry_sdk.set_tag.assert_called_with("service", "nous-celery-beat")
+
+
+def test_sentry_scrubs_frame_locals_if_an_integration_supplies_them() -> None:
+    event = {
+        "request": {
+            "data": {"title": "private-title-marker"},
+            "headers": {"X-Filename": "private-filename-marker.txt"},
+        },
+        "exception": {
+            "values": [{"stacktrace": {"frames": [{"vars": {"x_filename": "secret"}}]}}]
+        },
+        "threads": {
+            "values": [{"stacktrace": {"frames": [{"vars": {"title": "secret"}}]}}]
+        },
+        "stacktrace": {"frames": [{"vars": {"headers": "secret"}}]},
+    }
+
+    result = sentry._scrub_sensitive(event, {})
+
+    assert "private-title-marker" not in repr(result)
+    assert "private-filename-marker" not in repr(result)
+    assert "secret" not in repr(result)
+
+
+def test_upload_error_telemetry_drops_multipart_data_and_filename_header() -> None:
+    """Safe log text must not acquire private upload fields via Sentry context."""
+    events: list[dict[str, Any]] = []
+    app = FastAPI()
+
+    @app.post("/api/v1/files/upload")
+    async def native_upload(
+        file: UploadFile = File(...), title: str = Form(...)
+    ) -> None:
+        logging.getLogger("upload-telemetry-test").error("File upload failed")
+        raise HTTPException(status_code=400, detail="File upload failed")
+
+    @app.post("/v1/assistant/upload-file")
+    async def compatibility_upload(
+        request: Request, x_filename: str = Header(...)
+    ) -> None:
+        await request.body()
+        logging.getLogger("upload-telemetry-test").error(
+            "Compatibility file storage failed"
+        )
+        raise HTTPException(status_code=503, detail="File upload failed")
+
+    with sentry_sdk.init(
+        dsn="https://public@example.invalid/1",
+        transport=events.append,
+        integrations=[
+            StarletteIntegration(),
+            FastApiIntegration(),
+            LoggingIntegration(level=logging.INFO, event_level=logging.ERROR),
+        ],
+        default_integrations=False,
+        send_default_pii=False,
+        before_send=sentry._scrub_sensitive,
+        before_send_transaction=sentry._scrub_sensitive,
+    ):
+        with TestClient(app) as client:
+            native = client.post(
+                "/api/v1/files/upload",
+                files={"file": ("private-file-marker.txt", b"data")},
+                data={"title": "private-title-marker"},
+            )
+            compatibility = client.post(
+                "/v1/assistant/upload-file",
+                headers={"X-Filename": "private-filename-marker.txt"},
+                content=b"data",
+            )
+        sentry_sdk.flush(timeout=2)
+
+    assert native.status_code == 400
+    assert compatibility.status_code == 503
+    upload_events = [event for event in events if event.get("request")]
+    assert len(upload_events) >= 2
+    assert all(
+        event["request"].get("data", "[Filtered]") == "[Filtered]"
+        for event in upload_events
+    )
+    assert all(
+        value == "[Filtered]"
+        for event in upload_events
+        for key, value in event["request"].get("headers", {}).items()
+        if key.lower() == "x-filename"
+    )
+    captured = repr(upload_events)
+    assert "private-title-marker" not in captured
+    assert "private-file-marker" not in captured
+    assert "private-filename-marker" not in captured
 
 
 @pytest.mark.parametrize(

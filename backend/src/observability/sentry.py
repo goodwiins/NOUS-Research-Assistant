@@ -72,9 +72,7 @@ def _float_env(name: str, default: float) -> float:
 
 
 def _scrub_sensitive(event: dict[str, Any], _hint: dict[str, Any]) -> dict[str, Any]:
-    """Strip auth headers/cookies before send. send_default_pii=False already
-    drops most PII; this guarantees we never leak bearer tokens.
-    """
+    """Keep request bodies, filenames, and credentials out of telemetry."""
     request = event.get("request") or {}
     headers = request.get("headers") or {}
     for key in list(headers.keys()):
@@ -82,11 +80,37 @@ def _scrub_sensitive(event: dict[str, Any], _hint: dict[str, Any]) -> dict[str, 
             "authorization",
             "cookie",
             "x-api-key",
+            "x-filename",
             "proxy-authorization",
         }:
             headers[key] = "[Filtered]"
     if "cookies" in request:
         request["cookies"] = "[Filtered]"
+    # LoggingIntegration can emit handled upload errors. FastAPI supplies the
+    # multipart form to Sentry as request.data even with send_default_pii=False,
+    # exposing private titles, tags and filenames alongside an otherwise safe
+    # log message. Request bodies are never needed to identify the failing
+    # route, so strip them for errors and sampled transactions alike.
+    if "data" in request:
+        request["data"] = "[Filtered]"
+
+    # SDK stack-frame locals can hold FastAPI's parsed form fields and the
+    # complete request.headers scope. Strip them from exception, logging, and
+    # thread stack traces even if an integration supplies them despite the
+    # client-level include_local_variables=False setting.
+    def strip_frame_vars(stacktrace: Any) -> None:
+        if not isinstance(stacktrace, dict):
+            return
+        for frame in stacktrace.get("frames") or []:
+            if isinstance(frame, dict):
+                frame.pop("vars", None)
+
+    strip_frame_vars(event.get("stacktrace"))
+    for section in ("exception", "threads"):
+        values = (event.get(section) or {}).get("values") or []
+        for value in values:
+            if isinstance(value, dict):
+                strip_frame_vars(value.get("stacktrace"))
     return event
 
 
@@ -138,7 +162,9 @@ def init_sentry(service: str = "nous-backend") -> bool:
         profiles_sample_rate=profiles_sample_rate,
         send_default_pii=False,
         attach_stacktrace=True,
+        include_local_variables=False,
         before_send=_scrub_sensitive,
+        before_send_transaction=_scrub_sensitive,
         integrations=[
             StarletteIntegration(transaction_style="endpoint"),
             FastApiIntegration(transaction_style="endpoint"),

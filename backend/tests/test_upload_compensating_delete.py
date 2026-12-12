@@ -18,6 +18,7 @@ Lost commit acknowledgements preserve backing storage and the durable state.
 """
 
 import asyncio
+import logging
 import sqlite3
 import uuid
 from types import SimpleNamespace
@@ -167,6 +168,29 @@ async def test_first_commit_failure_deletes_object_only(quota_deltas, soft_delet
     svc._delete_stored_object.assert_called_once()  # no orphaned object
     assert soft_deleted == []  # nothing committed to soft-delete
     assert quota_deltas == []  # neither forward nor revert
+
+
+@pytest.mark.asyncio
+async def test_failed_orphan_cleanup_does_not_log_private_filename_suffix(
+    quota_deltas, caplog
+):
+    db = _FakeDB(fail_commits={1})
+    svc = _make_service(db)
+    svc._delete_stored_object.side_effect = RuntimeError("private cleanup detail")
+    org, user = _org_user()
+
+    with caplog.at_level(logging.WARNING):
+        with pytest.raises(FileStorageError):
+            await svc.upload_file(
+                _FakeUpload(b"hello world", filename="brief.private-marker"),
+                "Doc",
+                user,
+                org,
+            )
+
+    assert "orphaned storage object" in caplog.text
+    assert "private-marker" not in caplog.text
+    assert "private cleanup detail" not in caplog.text
 
 
 @pytest.mark.asyncio

@@ -186,44 +186,16 @@ async def upload_file(
             ),
         )
 
-    # Debug logging
-    logger.info(f"📤 Upload Request Debug:")
-    logger.info(f"  - User ID: {current_user.id}")
-    logger.info(f"  - User Email: {current_user.email}")
-    logger.info(
-        f"  - User Role: {current_user.role.value if current_user.role else 'None'}"
-    )
-    logger.info(f"  - User Active: {current_user.is_active}")
-    logger.info(f"  - Can Upload: {current_user.can_upload_documents()}")
-    logger.info(f"  - Title: {title}")
-    logger.info(f"  - Description: {description}")
-    logger.info(f"  - Tags: {tags}")
-    logger.info(f"  - Processing Priority: {processing_priority}")
-    logger.info(f"  - Enable Quality Check: {enable_quality_check}")
-
     try:
         # Get user's organization
         from src.core.dependencies import get_current_organization
 
         organization = get_current_organization(current_user)
-        logger.info(
-            f"  - Organization ID: {organization.id if organization else 'None'}"
-        )
-        logger.info(
-            f"  - Organization Name: {organization.name if organization else 'None'}"
-        )
-
-        # Manual permission check for debugging
         if not current_user.can_upload_documents():
-            logger.error(
-                f"❌ Permission check failed! User {current_user.email} cannot upload documents"
-            )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Insufficient permissions. User role: {current_user.role.value if current_user.role else 'None'}, Required: USER or higher",
             )
-
-        logger.info(f"✅ Permission check passed!")
 
         # Get file size for quota check
         if hasattr(file, "size") and file.size:
@@ -255,6 +227,13 @@ async def upload_file(
             tags=tag_list,
             is_public=is_public,
         )
+        logger.info(
+            "file_upload_stored",
+            extra={
+                "document_id": str(document.id),
+                "organization_id": str(organization.id),
+            },
+        )
 
         # Map backend status to the public API vocabulary
         frontend_status = ApiDocumentStatus.from_db(document.processing_status)
@@ -280,10 +259,10 @@ async def upload_file(
         # R2-M10: intentional 4xx (validation/quota) must not be re-wrapped.
         raise
     except FileValidationError as exc:
-        # I8: raw exception text stays out of client responses (it goes to the
-        # log); validate public_detail against the authoritative allowlist here,
+        # Keep raw exception text out of responses and shared logs. Validate
+        # public_detail against the authoritative allowlist here,
         # even if a future raise site supplies an arbitrary string.
-        logger.warning("File validation failed", exc_info=True)
+        logger.warning("File validation failed")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
@@ -293,13 +272,15 @@ async def upload_file(
             ),
         )
     except FileStorageError:
-        logger.error("File upload failed", exc_info=True)
+        logger.error("File upload failed")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="File upload failed",
         )
-    except Exception:
-        logger.error("Unexpected file upload failure", exc_info=True)
+    except Exception as exc:
+        logger.error(
+            "Unexpected file upload failure", extra={"error_type": type(exc).__name__}
+        )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="File upload failed",
