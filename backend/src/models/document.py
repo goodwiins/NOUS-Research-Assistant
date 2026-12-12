@@ -283,7 +283,9 @@ class Document(BaseModel):
 
     def get_metadata(self):
         """Get document metadata as dict"""
-        return self.document_metadata or {}
+        return (
+            self.document_metadata if isinstance(self.document_metadata, dict) else {}
+        )
 
     def set_metadata(self, value):
         """Set document metadata"""
@@ -407,6 +409,10 @@ class Document(BaseModel):
             data["document_metadata"] = public_processing_event_data(
                 self.document_metadata
             )
+        elif self.document_metadata is not None:
+            # Older JSON rows can have a scalar or array; neither is a valid
+            # metadata object, and both may contain private diagnostics.
+            data["document_metadata"] = {}
 
         # Add computed fields
         data["file_size_mb"] = self.file_size_mb

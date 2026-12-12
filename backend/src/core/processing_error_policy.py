@@ -50,7 +50,11 @@ def public_processing_event_data(data: Mapping[str, Any]) -> dict[str, Any]:
             if isinstance(value, str):
                 return public_processing_error(value)
             return PUBLIC_PROCESSING_ERROR
-        if key in {"warning", "warnings"}:
+        if key and (
+            key in {"warning", "warnings"}
+            or key.endswith("_warning")
+            or key.endswith("_warnings")
+        ):
             if isinstance(value, list):
                 return [PUBLIC_PROCESSING_WARNING for _ in value]
             if type(value) in (int, float) or value is None:

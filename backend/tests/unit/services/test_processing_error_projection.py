@@ -11,12 +11,13 @@ from uuid import uuid4
 
 import pytest
 
+from src.api.documents import files as files_api
 from src.api.documents.processing import ProcessingJobResponse
 from src.core.processing_error_policy import (
     PUBLIC_PROCESSING_ERROR,
     public_processing_event_data,
 )
-from src.models.document import ProcessingStatus
+from src.models.document import Document, DocumentType, ProcessingStatus
 from src.models.processing import JobPriority, JobStatus, JobType, ProcessingJob
 from src.services.documents import document_realtime_service as drs
 from src.services.infrastructure import status_update_service as sus
@@ -79,8 +80,11 @@ async def test_warning_fields_fail_closed_without_changing_counters() -> None:
     stored: dict[str, Any] = {
         "warning": SECRET,
         "warnings": [SECRET, {"detail": SECRET}],
+        "processing_warnings": [SECRET, {"detail": SECRET}],
+        "provider_warning": SECRET,
         "nested": {"warnings": {"opaque": SECRET}},
         "numeric": {"warnings": 2},
+        "numeric_suffix": {"processing_warnings": 2},
         "boolean": {"warnings": True},
     }
 
@@ -88,8 +92,11 @@ async def test_warning_fields_fail_closed_without_changing_counters() -> None:
 
     assert public["warning"] == SAFE_WARNING
     assert public["warnings"] == [SAFE_WARNING, SAFE_WARNING]
+    assert public["processing_warnings"] == [SAFE_WARNING, SAFE_WARNING]
+    assert public["provider_warning"] == SAFE_WARNING
     assert public["nested"]["warnings"] == SAFE_WARNING
     assert public["numeric"]["warnings"] == 2
+    assert public["numeric_suffix"]["processing_warnings"] == 2
     assert public["boolean"]["warnings"] == SAFE_WARNING
     assert SECRET not in repr(public)
     assert stored["nested"]["warnings"]["opaque"] == SECRET
@@ -119,6 +126,53 @@ async def test_job_public_serializer_hides_non_dict_result(
     assert response.result == {"error": PUBLIC_PROCESSING_ERROR}
     assert SECRET not in repr(public)
     assert job.result == stored_result
+
+
+@pytest.mark.parametrize(
+    ("stored_metadata", "expected_metadata"),
+    [
+        ({"processing_warnings": [SECRET]}, {"processing_warnings": [SAFE_WARNING]}),
+        ([{"error": SECRET}], {}),
+    ],
+)
+async def test_file_routes_hide_historical_document_metadata(
+    stored_metadata: Any, expected_metadata: dict[str, Any]
+) -> None:
+    document = Document(
+        id=uuid4(),
+        title="Report",
+        filename="report.pdf",
+        file_path="private/report.pdf",
+        file_size_bytes=2048,
+        mime_type="application/pdf",
+        document_type=DocumentType.PDF,
+        processing_status=ProcessingStatus.COMPLETED,
+        tags=[],
+        is_public=False,
+        content_text="body",
+        document_metadata=stored_metadata,
+        organization_id=uuid4(),
+        uploaded_by_user_id=uuid4(),
+        processing_retry_count=0,
+    )
+    query_result = MagicMock()
+    query_result.scalars.return_value.first.return_value = document
+    db = SimpleNamespace(execute=AsyncMock(return_value=query_result))
+    organization = SimpleNamespace(id=document.organization_id)
+    user = SimpleNamespace(id=document.uploaded_by_user_id)
+
+    file_response = await files_api.get_file_info(
+        document.id, current_user=user, organization=organization, db=db
+    )
+    metadata_response = await files_api.get_file_metadata(
+        document.id, current_user=user, organization=organization, db=db
+    )
+
+    assert file_response["file"]["document_metadata"] == expected_metadata
+    assert metadata_response["metadata"] == expected_metadata
+    assert SECRET not in repr(file_response)
+    assert SECRET not in repr(metadata_response)
+    assert document.document_metadata == stored_metadata
 
 
 def _session_for(
