@@ -12,7 +12,7 @@ import gc
 import threading
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from weakref import ref
 
 import pytest
@@ -20,8 +20,10 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from src.api.connectors.router import (
+    MAX_AGGREGATE_RESULT_BYTES,
     SearchRequest,
     SearchResponse,
+    _bounded_result,
     _shared_connector_slots,
     fetch_record,
     router,
@@ -587,17 +589,23 @@ async def test_search_and_fetch_project_untrusted_provider_bytes(
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_oversized_url_is_skipped_without_truncation(
+async def test_oversized_id_or_url_is_skipped_before_projection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     connector = _GoodConn()
-    oversized_url = "https://example.com/" + "u" * 300_000
+    oversized_value = "u" * (MAX_AGGREGATE_RESULT_BYTES + 1)
     results = [
         ConnectorResult(
-            id="oversized-url",
-            title="oversized",
+            id=oversized_value,
+            title="oversized id",
             source="good_conn",
-            url=oversized_url,
+            url="https://example.com/oversized-id",
+        ),
+        ConnectorResult(
+            id="oversized-url",
+            title="oversized url",
+            source="good_conn",
+            url=oversized_value,
         ),
         ConnectorResult(
             id="usable",
@@ -607,6 +615,8 @@ async def test_oversized_url_is_skipped_without_truncation(
         ),
     ]
     monkeypatch.setattr(connector, "search", AsyncMock(return_value=results))
+    projection = MagicMock(wraps=_bounded_result)
+    monkeypatch.setattr("src.api.connectors.router._bounded_result", projection)
     connector_registry.register(connector)
     try:
         response = await _search(_request(query="hello", connectors=["good_conn"]))
@@ -614,7 +624,9 @@ async def test_oversized_url_is_skipped_without_truncation(
         connector_registry._connectors.pop("good_conn", None)
 
     assert [item.id for item in response.results] == ["usable"]
-    assert len(response.model_dump_json().encode("utf-8")) < 256 * 1024
+    projection.assert_called_once()
+    assert projection.call_args.args[0] is results[-1]
+    assert len(response.model_dump_json().encode("utf-8")) < MAX_AGGREGATE_RESULT_BYTES
 
 
 @pytest.mark.unit

@@ -300,6 +300,13 @@ async def search_connectors(
             failed.append(connector.info.name)
             continue
         for r in result[: max(0, MAX_AGGREGATE_RESULTS - len(merged))]:
+            # An ID or URL this long cannot fit the byte budget. Check before
+            # projecting or serializing provider-controlled strings.
+            if (
+                len(r.id) > MAX_AGGREGATE_RESULT_BYTES
+                or len(r.url) > MAX_AGGREGATE_RESULT_BYTES
+            ):
+                continue
             item = _bounded_result(r, content_chars=500)
             encoded_bytes = len(
                 json.dumps(item.model_dump(), ensure_ascii=True).encode("utf-8")
