@@ -1,0 +1,30 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=$(jq -r '.tool_input.file_path // empty'); b=$(basename \"$f\"); case \"$b\" in *.example) exit 0;; .env|.env.*|pnpm-lock.yaml|package-lock.json) echo \"Blocked: $f is protected (secrets file or lockfile). Ask the user to edit it, or regenerate the lockfile with pnpm/npm.\" >&2; exit 2;; esac; exit 0",
+            "timeout": 5,
+            "statusMessage": "Checking protected files"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=$(jq -r '.tool_input.file_path // empty'); case \"$f\" in \"$CLAUDE_PROJECT_DIR\"/backend/*.py) v=\"$CLAUDE_PROJECT_DIR/backend/.venv/bin\"; [ -x \"$v/black\" ] && [ -x \"$v/isort\" ] || exit 0; \"$v/isort\" -q --settings-path \"$CLAUDE_PROJECT_DIR\" \"$f\"; \"$v/black\" -q \"$f\";; esac; exit 0",
+            "timeout": 30,
+            "statusMessage": "Formatting Python (isort, black)"
+          }
+        ]
+      }
+    ]
+  }
+}
