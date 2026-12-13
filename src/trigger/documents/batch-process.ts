@@ -1,19 +1,28 @@
 import { logger, task, metadata } from "@trigger.dev/sdk";
 import { orchestrateDocumentProcessing } from "./process-document";
 import { backendClient } from "../_lib/backend-client";
-import type { BatchProcessPayload } from "../_lib/schemas";
+import {
+  BatchProcessPayloadSchema,
+  JobStartResponseSchema,
+  type BatchProcessPayload,
+} from "../_lib/schemas";
 
 export const batchProcessDocuments = task({
   id: "batch-process-documents",
   maxDuration: 3600,
   retry: {
-    maxAttempts: 2,
+    // Job creation is a non-idempotent backend write. Never replay a partially
+    // completed batch after a later child or polling failure.
+    maxAttempts: 1,
     minTimeoutInMs: 5000,
     maxTimeoutInMs: 30000,
     factor: 2,
   },
   run: async (payload: BatchProcessPayload) => {
-    const { documentIds, priority } = payload;
+    // Trigger payload types are compile-time only. Validate again before any
+    // backend request so a direct or stale producer cannot bypass the cap.
+    const { documentIds, priority, capability } =
+      BatchProcessPayloadSchema.parse(payload);
 
     logger.info("Starting batch document processing", {
       count: documentIds.length,
@@ -27,11 +36,14 @@ export const batchProcessDocuments = task({
 
     for (const documentId of documentIds) {
       try {
-        // POST /api/v1/processing/documents/{document_id}/process takes no
-        // body (and no priority); it returns the new job's id.
+        // Worker-only backend route checks a one-use, document-scoped
+        // capability and returns the new job's ID.
         const result = await backendClient.post<{ job_id: string }>(
-          `/api/v1/processing/documents/${encodeURIComponent(documentId)}/process`,
+          `/api/v1/processing/trigger-batch/documents/${encodeURIComponent(documentId)}/process`,
           undefined,
+          JobStartResponseSchema,
+          { "X-Trigger-Batch-Capability": capability },
+          { omitServiceAuth: true },
         );
         jobs.push({ jobId: result.job_id, documentId });
       } catch (err) {
@@ -54,7 +66,7 @@ export const batchProcessDocuments = task({
 
     const results = await orchestrateDocumentProcessing.batchTriggerAndWait(
       jobs.map(({ jobId, documentId }) => ({
-        payload: { jobId, documentId },
+        payload: { jobId, documentId, capability },
       })),
     );
 

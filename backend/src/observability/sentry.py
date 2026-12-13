@@ -81,6 +81,7 @@ def _scrub_sensitive(event: dict[str, Any], _hint: dict[str, Any]) -> dict[str, 
             "cookie",
             "x-api-key",
             "x-filename",
+            "x-trigger-batch-capability",
             "proxy-authorization",
         }:
             headers[key] = "[Filtered]"
