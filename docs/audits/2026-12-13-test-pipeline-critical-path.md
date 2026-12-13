@@ -138,15 +138,22 @@ Dates are committer dates in UTC.
 
 - **Queue time is inside elapsed time.** `run_started_at` is set when the run starts, not when its first job gets a runner. Across the sample, the median wait from `run_started_at` to the start of CI Plan is 3 s. But 11 of the 62 runs waited more than 5 minutes. The longest wait was 23.0 minutes, in [run 48564083848](https://github.com/goodwiins/NOUS-Research-Assistant/actions/runs/48564083848). The slowest run, 48876550164, started at 21:11:08Z, and its CI Plan job started at 21:33:40Z. This measurement does not separate runner queueing from waiting behind an earlier `develop` run in the workflow's concurrency group (**UNVERIFIED** which one applies).
 - **Push runs only.** pull_request runs are not measured. Their CI plan can select fewer jobs, and their concurrency group cancels in-progress runs.
-- **One week, and less in practice.** The window is one week, but the sample covers only 2026-12-10T07:41Z to 2026-12-12T23:51Z, because `develop` had one run before 2026-12-10 and it failed.
+- **One week, and less in practice.** The window is one week, but the sample covers only 2026-12-10T07:41Z to 2026-12-12T23:51Z, because the window's first two runs (2026-12-08T02:08:58Z and 2026-12-10T03:10:30Z) failed.
 - **The workflow changed before and during the window.** See [the commit list](#comparison-with-the-earlier-figures). Runs early and late in the window did not run the same workflow file.
 - Job medians are taken per job over all sample runs. They do not add up to the run median, because jobs run in parallel and the run time also includes the wait between jobs.
 
 ## Reproducible commands
 
-Run these from the repository root with `gh` signed in and `jq` 1.6 or later. They make GET requests only. They write their data under `tp-measure/` (untracked; delete it afterwards). A run deleted after 2026-12-13 is the only accepted difference from the numbers above.
+Run these from the repository root with `gh` signed in and `jq` 1.6 or later. They make GET requests only. They write their data under `tp-measure/` (untracked; delete it afterwards).
 
-List the runs (one GitHub API page holds 100 runs; `--paginate` fetches the rest):
+**Audit-time records.** The run listing returns each run's current record. A later re-run of a listed run changes its `run_attempt`, `conclusion`, `run_started_at` and `updated_at`. It does not change its `created_at`, so the population stays the same, but the exclusions, `n` and the statistics can change. Two checks protect a later replay:
+
+- **Fingerprint.** At the measurement, the 97 window records from the listing had the fingerprint `966ff45f8824c5ba6b94f48318172aff96646df346dc7f4f8e5bf997426cbe6c` (command below). If a fresh listing gives the same value, its records are unchanged, and every number above repeats exactly. The audit-time records are kept outside the repository, with this fingerprint.
+- **Attempt-1 replay.** If the fingerprint differs, rebuild `tp-measure/runs.json` from each run's attempt-1 record (`/actions/runs/<id>/attempts/1`), and then run the later blocks unchanged. A re-run adds a new attempt and leaves the attempt-1 record as it was. For example, pull_request [run 48937227266](https://github.com/goodwiins/NOUS-Research-Assistant/actions/runs/48937227266) was re-run on 2026-12-12, and its attempt-1 record still reports `failure`, from 05:37:50Z to 05:56:30Z. At the measurement, every population run was at attempt 1 (rule 4 matched 0 runs), so the attempt-1 records are the audit-time state. The replay also prints every population run that has a later attempt, with that attempt's `created_at`. Each one must be after the measurement (2026-12-13T19:24:56Z). In 11 of the 97 attempt-1 records, `created_at` or `updated_at` is 1 s later than in the listing. On the audit-time data, the replay gives the same output as the listing for every number in this document (checked). Its fingerprint at the measurement was `b38f3dc0fde0a68f02cee1757cac0ff0082d6ff0ed96dceae35cf2ad57b6da09`.
+
+Only a run deleted after the measurement changes the replayed numbers.
+
+List the runs (one GitHub API page holds 100 runs; `--paginate` fetches the rest), and print the fingerprint of the window records:
 
 ```bash
 mkdir -p tp-measure/jobs
@@ -154,6 +161,46 @@ gh api --paginate \
   'repos/goodwiins/NOUS-Research-Assistant/actions/workflows/test-pipeline.yml/runs?branch=develop&created=2026-12-05..2026-12-13&per_page=100' \
   --jq '.workflow_runs[] | {id, event, status, conclusion, head_branch, head_sha, run_attempt, created_at, run_started_at, updated_at}' \
   | jq -s '.' > tp-measure/runs.json
+
+# Fingerprint of the window records, sorted by run ID.
+jq -S -c '[ .[] | select(.head_branch == "develop"
+                         and .created_at >= "2026-12-06T00:00:00Z"
+                         and .created_at < "2026-12-13T00:00:00Z") ] | sort_by(.id)' \
+  tp-measure/runs.json | shasum -a 256
+```
+
+Replay only, when the fingerprint differs. Rebuild `tp-measure/runs.json` from the attempt-1 records, check that no run was re-run before the measurement, and print the replay fingerprint:
+
+```bash
+mkdir -p tp-measure/jobs
+gh api --paginate \
+  'repos/goodwiins/NOUS-Research-Assistant/actions/workflows/test-pipeline.yml/runs?branch=develop&created=2026-12-05..2026-12-13&per_page=100' \
+  --jq '.workflow_runs[] | select(.head_branch == "develop"
+          and .created_at >= "2026-12-06T00:00:00Z"
+          and .created_at < "2026-12-13T00:00:00Z") | [.id, .run_attempt] | @tsv' \
+  > tp-measure/ids.tsv
+(
+  set -o pipefail
+  while read -r id attempt; do
+    gh api "repos/goodwiins/NOUS-Research-Assistant/actions/runs/$id/attempts/1" \
+      --jq '{id, event, status, conclusion, head_branch, head_sha, run_attempt, created_at, run_started_at, updated_at}' \
+      || echo "FAILED: attempt-1 record of run $id" >&2
+  done < tp-measure/ids.tsv | jq -s '.' > tp-measure/runs.json
+)
+
+# Population runs with a later attempt: each created_at printed here must be
+# after 2026-12-13T19:24:56Z. No output means no run was re-run.
+while read -r id attempt; do
+  if [ "$attempt" -gt 1 ]; then
+    gh api "repos/goodwiins/NOUS-Research-Assistant/actions/runs/$id/attempts/2" \
+      --jq '[.id, .run_attempt, .created_at] | @tsv'
+  fi
+done < tp-measure/ids.tsv
+
+# Record count (must equal the number of IDs) and the replay fingerprint.
+wc -l < tp-measure/ids.tsv
+jq 'length' tp-measure/runs.json
+jq -S -c 'sort_by(.id)' tp-measure/runs.json | shasum -a 256
 ```
 
 Apply the window and the exclusion rules, then print the population total, the exclusion counts and `n`:
@@ -171,10 +218,18 @@ jq '
        else null end)})
 ' tp-measure/runs.json > tp-measure/classified.json
 
-# Population total, exclusion count per rule, and the sample count n.
-jq '{total: length,
-     exclusions: (map(select(.excluded != null)) | group_by(.excluded)
-                  | map({rule: .[0].excluded, count: length})),
+# Population total, the count of every rule (0 when it matched nothing),
+# the rule 3 counts per conclusion, the total excluded and the sample count n.
+jq 'def count($p): map(select((.excluded // "") | startswith($p))) | length;
+    {total: length,
+     "1: event != push": count("1:"),
+     "2: status != completed": count("2:"),
+     "3: conclusion != success": count("3:"),
+     "3 by conclusion": (map(select((.excluded // "") | startswith("3:")))
+                         | group_by(.conclusion)
+                         | map({key: .[0].conclusion, value: length}) | from_entries),
+     "4: run_attempt > 1": count("4:"),
+     excluded: (map(select(.excluded != null)) | length),
      n: (map(select(.excluded == null)) | length)}' tp-measure/classified.json
 
 # Every excluded run, oldest first.
@@ -236,16 +291,30 @@ gh api repos/goodwiins/NOUS-Research-Assistant/actions/runs/48703527075 \
   --jq '[.run_started_at, .updated_at, .run_attempt, .conclusion]'
 ```
 
-Fetch the attempt-1 jobs of every sample run:
+Fetch the attempt-1 jobs of every sample run, then check that every response is complete before you use it:
 
 ```bash
-for id in $(jq -r '.[].id' tp-measure/sample.json); do
-  gh api --paginate \
-    "repos/goodwiins/NOUS-Research-Assistant/actions/runs/$id/attempts/1/jobs?per_page=100" \
-    --jq '.jobs[] | {name, conclusion, started_at, completed_at}' \
-    | jq -s '.' > "tp-measure/jobs/$id.json"
-done
+rm -f tp-measure/jobs/*.json
+(
+  set -o pipefail
+  for id in $(jq -r '.[].id' tp-measure/sample.json); do
+    gh api --paginate \
+      "repos/goodwiins/NOUS-Research-Assistant/actions/runs/$id/attempts/1/jobs?per_page=100" \
+      --jq '.jobs[] | {name, conclusion, started_at, completed_at}' \
+      | jq -s '.' > "tp-measure/jobs/$id.json" \
+      || echo "FAILED: jobs of run $id" >&2
+  done
+)
+
+# One file per sample run, each with the full job list. At the measurement
+# this printed {"sample_runs": 62, "files": 62, "min_jobs": 16, "max_jobs": 16}.
+jq -s --slurpfile s tp-measure/sample.json \
+  '{sample_runs: ($s[0] | length), files: length,
+    min_jobs: (map(length) | min), max_jobs: (map(length) | max)}' \
+  tp-measure/jobs/*.json
 ```
+
+If a line starts with `FAILED`, or the counts differ, fetch again before you go on. A missing jobs response would otherwise give that run an empty critical path.
 
 Walk the critical paths, then print the chains and the job table:
 
