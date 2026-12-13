@@ -2,8 +2,9 @@
 
 These run a copy of the real ``run-ci.sh``, ``scripts/ci/utils.sh`` and
 ``scripts/ci/detect-changes.sh`` with a stub ``scripts/ci/stages.sh`` in a
-throwaway git repository, with logging ``docker``/``docker-compose`` fakes
-first on ``PATH``. Help and usage errors must never reach the cleanup's
+throwaway git repository. The child ``PATH`` holds only logging
+``docker``/``docker-compose`` fakes and links to a few host tools, and both
+names are checked to resolve to the fakes before the script starts. Help and usage errors must never reach the cleanup's
 ``compose down -v``/``stop``/``rm``; a run that reaches setup still does.
 Nothing here calls real Docker.
 """
@@ -46,6 +47,10 @@ CLEANUP_CALLS = (
 # Bash reads these at startup, so an inherited one could put another docker
 # ahead of the fakes (BASH_ENV changing PATH, an exported docker function).
 SHELL_HOOKS = ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "CDPATH")
+# The host programs run-ci.sh and the helpers it sources run on these paths.
+# The child PATH holds links to these and the fakes, never a host PATH entry,
+# so no host docker can be found.
+HOST_TOOLS = ("git", "date", "grep", "head", "tail", "cat", "awk")
 
 
 def _clean_env(**extra: str) -> dict[str, str]:
@@ -144,12 +149,13 @@ def repo(tmp_path: Path) -> Path:
 
 
 def _fakes(tmp_path: Path) -> Path:
+    assert BASH is not None
     bin_dir = tmp_path / "fakes"
     bin_dir.mkdir(exist_ok=True)
     for tool in ("docker", "docker-compose"):
         fake = bin_dir / tool
         fake.write_text(
-            "#!/usr/bin/env bash\n"
+            f"#!{BASH}\n"
             f'printf "%s\\n" "{tool} $*" >> "$FAKE_DOCKER_LOG"\n'
             "exit 0\n",
             encoding="utf-8",
@@ -158,20 +164,58 @@ def _fakes(tmp_path: Path) -> Path:
     return bin_dir
 
 
+def _host_tools(tmp_path: Path) -> Path:
+    tools = tmp_path / "tools"
+    tools.mkdir(exist_ok=True)
+    for tool in HOST_TOOLS:
+        found = shutil.which(tool)
+        link = tools / tool
+        if found and not link.is_symlink():
+            link.symlink_to(found)
+    return tools
+
+
+def _child_path(tmp_path: Path) -> tuple[Path, str]:
+    fakes = _fakes(tmp_path)
+    return fakes, f"{fakes}{os.pathsep}{_host_tools(tmp_path)}"
+
+
+def _assert_fakes_resolve(env: dict[str, str], fakes: Path) -> None:
+    """Abort before run-ci.sh starts unless both names resolve to the fakes."""
+    assert BASH is not None
+    probe = subprocess.run(
+        [BASH, "-c", "command -v docker; command -v docker-compose"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    expected = [str(fakes / "docker"), str(fakes / "docker-compose")]
+    if probe.stdout.splitlines() != expected:
+        pytest.fail(
+            f"aborted before run-ci.sh: docker resolves to {probe.stdout.split()},"
+            f" not the fakes {expected}",
+            pytrace=False,
+        )
+
+
 def run_ci(
     cwd: Path, tmp_path: Path, *args: str, env: dict[str, str] | None = None
 ) -> Run:
     assert BASH is not None
     log = tmp_path / "docker.log"
+    fakes, path = _child_path(tmp_path)
+    child_env = _clean_env(
+        PATH=path,
+        FAKE_DOCKER_LOG=str(log),
+        NO_COLOR="1",
+        **(env or {}),
+    )
+    _assert_fakes_resolve(child_env, fakes)
     result = subprocess.run(
         [BASH, "run-ci.sh", *args],
         cwd=cwd,
-        env=_clean_env(
-            PATH=f"{_fakes(tmp_path)}{os.pathsep}{os.environ['PATH']}",
-            FAKE_DOCKER_LOG=str(log),
-            NO_COLOR="1",
-            **(env or {}),
-        ),
+        env=child_env,
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -298,7 +342,7 @@ def test_inherited_bash_hooks_cannot_bypass_the_fakes(
     decoy.mkdir()
     hit = tmp_path / "decoy.log"
     (decoy / "docker").write_text(
-        f'#!/usr/bin/env bash\necho "decoy $*" >> "{hit}"\nexit 0\n',
+        f'#!{BASH}\necho "decoy $*" >> "{hit}"\nexit 0\n',
         encoding="utf-8",
     )
     (decoy / "docker").chmod(0o755)
@@ -312,3 +356,29 @@ def test_inherited_bash_hooks_cannot_bypass_the_fakes(
     assert run.returncode == 0, run.output
     assert not hit.exists(), hit.read_text(encoding="utf-8")
     _assert_cleanup(run)
+
+
+@needs_bash
+def test_the_child_path_holds_only_the_fakes_and_host_tools(tmp_path: Path) -> None:
+    fakes, path = _child_path(tmp_path)
+    tools = tmp_path / "tools"
+
+    assert path.split(os.pathsep) == [str(fakes), str(tools)]
+    assert sorted(p.name for p in fakes.iterdir()) == ["docker", "docker-compose"]
+    assert {p.name for p in tools.iterdir()} <= set(HOST_TOOLS)
+
+
+@needs_bash
+@needs_git
+def test_a_colon_in_the_fakes_path_aborts_before_run_ci_starts(
+    repo: Path, tmp_path: Path
+) -> None:
+    """PATH would split the fakes folder in two, so docker would not resolve
+    to a fake; the run must stop before run-ci.sh starts."""
+    split = tmp_path / "ci:smoke"
+    split.mkdir()
+
+    with pytest.raises(pytest.fail.Exception, match="aborted before run-ci.sh"):
+        run_ci(repo, split, "lint-backend")
+
+    assert not (split / "docker.log").exists()
