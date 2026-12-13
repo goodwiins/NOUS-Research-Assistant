@@ -117,11 +117,13 @@ spec:
             timeoutSeconds: {{ .Values.celeryWorker.livenessProbe.timeoutSeconds | default 90 }}
             failureThreshold: {{ .Values.celeryWorker.livenessProbe.failureThreshold | default 10 }}
           # Same local-node ping as liveness (a stuck consumer stops answering), but
-          # with -b "$REDIS_URL" instead of -A: no app import. `-A src.tasks.celery_app`
+          # with a tiny Redis URL policy wrapper instead of -A: no app import.
+          # `-A src.tasks.celery_app`
           # runs src/tasks/__init__.py, which loads the task modules, models and DB
           # engine: several hundred MB and seconds of CPU per probe, too much to add
-          # every minute to a pod sized close to its memory limit. A rediss:// broker
-          # gets the same no-verify TLS the app sets (Kombu's default for the scheme).
+          # every minute to a pod sized close to its memory limit. The wrapper
+          # forces certificate and hostname verification for rediss://, matching
+          # the app even when the secret's URL contains insecure query options.
           # `timeout 40` ends a hung ping before the 45 s probe timeout.
           # Gates rollout availability; the worker has no Service. It depends on the
           # broker: an outage marks every worker not ready. The worker PDB sets
@@ -131,7 +133,7 @@ spec:
               command:
                 - sh
                 - -c
-                - timeout 40 celery -b "$REDIS_URL" inspect ping -d celery@$HOSTNAME --timeout={{ .Values.celeryWorker.readinessProbe.commandTimeout }}
+                - timeout 40 python -m src.core.redis_tls inspect ping -d celery@$HOSTNAME --timeout={{ .Values.celeryWorker.readinessProbe.commandTimeout }}
             initialDelaySeconds: {{ .Values.celeryWorker.readinessProbe.initialDelaySeconds }}
             periodSeconds: {{ .Values.celeryWorker.readinessProbe.periodSeconds }}
             timeoutSeconds: {{ .Values.celeryWorker.readinessProbe.timeoutSeconds }}

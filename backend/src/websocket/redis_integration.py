@@ -17,6 +17,8 @@ from typing import Any, Callable, Dict, List, Optional, Set, Union
 import redis.asyncio as redis
 from redis.asyncio import ConnectionPool
 
+from src.core.redis_url_policy import verified_rediss_url
+
 logger = logging.getLogger(__name__)
 
 
@@ -120,7 +122,7 @@ class WebSocketRedisManager:
         try:
             # Create connection pool
             self._redis_pool = ConnectionPool.from_url(
-                self.redis_config.url,
+                verified_rediss_url(self.redis_config.url),
                 max_connections=self.redis_config.max_connections,
                 retry_on_timeout=self.redis_config.retry_on_timeout,
                 socket_timeout=self.redis_config.socket_timeout,

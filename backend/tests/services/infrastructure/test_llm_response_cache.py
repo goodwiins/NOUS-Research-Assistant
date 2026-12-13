@@ -82,6 +82,7 @@ def test_semantic_match_is_organization_scoped() -> None:
             model="gpt-4o",
             temperature=0.7,
             organization_id="org-a",
+            semantic_scope="user:a|conv:|sys:",
         )
         # Near-identical text (different hash → skips exact tier, forces semantic)
         cross_tenant = await cache.get(
@@ -90,6 +91,7 @@ def test_semantic_match_is_organization_scoped() -> None:
             temperature=0.7,
             use_semantic=True,
             organization_id="org-b",
+            semantic_scope="user:a|conv:|sys:",
         )
         assert cross_tenant is None
 
@@ -99,10 +101,125 @@ def test_semantic_match_is_organization_scoped() -> None:
             temperature=0.7,
             use_semantic=True,
             organization_id="org-a",
+            semantic_scope="user:a|conv:|sys:",
         )
         assert own_org is not None
         assert own_org["cache_type"] == "semantic"
         assert own_org["content"] == "org a answer"
+
+    asyncio.run(scenario())
+
+
+def test_semantic_match_does_not_cross_user_context() -> None:
+    """A perfect vector match does not authorize reuse of a private answer."""
+    from src.models.vector import EmbeddingResponse
+    from src.services.infrastructure.llm_response_cache import (
+        LLMCacheConfig,
+        LLMResponseCache,
+    )
+
+    class _SameEmbeddingService:
+        async def generate_embedding(self, request: Any) -> Any:
+            return EmbeddingResponse(
+                embedding=[1.0, 0.0, 0.0],
+                model="test",
+                dimension=3,
+                processing_time=0.0,
+            )
+
+    async def scenario() -> None:
+        cache = LLMResponseCache(config=LLMCacheConfig(use_redis=False))
+        cache._embedding_service = _SameEmbeddingService()  # type: ignore[assignment]
+        await cache.set(
+            query="org:org-a|user:victim|what did I say?||conv:private",
+            response_content="victim's private answer",
+            model="gpt-4o",
+            temperature=0.7,
+            organization_id="org-a",
+            semantic_scope="user:victim|conv:private|sys:private",
+        )
+        coworker = await cache.get(
+            query="org:org-a|user:coworker|what did I say?||conv:other",
+            model="gpt-4o",
+            temperature=0.7,
+            organization_id="org-a",
+            semantic_scope="user:coworker|conv:other|sys:private",
+        )
+        assert coworker is None
+        changed_context = await cache.get(
+            query="org:org-a|user:victim|what did I say again?||conv:new",
+            model="gpt-4o",
+            temperature=0.7,
+            organization_id="org-a",
+            semantic_scope="user:victim|conv:new|sys:private",
+        )
+        assert changed_context is None
+        changed_prompt = await cache.get(
+            query="org:org-a|user:victim|remind me?||conv:private",
+            model="gpt-4o",
+            temperature=0.7,
+            organization_id="org-a",
+            semantic_scope="user:victim|conv:private|sys:new",
+        )
+        assert changed_prompt is None
+        same_context = await cache.get(
+            query="org:org-a|user:victim|what did I say again?||conv:private",
+            model="gpt-4o",
+            temperature=0.7,
+            organization_id="org-a",
+            semantic_scope="user:victim|conv:private|sys:private",
+        )
+        assert same_context is not None
+        assert same_context["cache_type"] == "semantic"
+        assert same_context["content"] == "victim's private answer"
+
+    asyncio.run(scenario())
+
+
+def test_unscoped_legacy_entry_remains_exact_only() -> None:
+    """Old cache entries may be read exactly but never by a vector neighbor."""
+    from src.models.vector import EmbeddingResponse
+    from src.services.infrastructure.llm_response_cache import (
+        LLMCacheConfig,
+        LLMCacheEntry,
+        LLMResponseCache,
+    )
+
+    class _SameEmbeddingService:
+        async def generate_embedding(self, request: Any) -> Any:
+            return EmbeddingResponse(
+                embedding=[1.0, 0.0, 0.0],
+                model="test",
+                dimension=3,
+                processing_time=0.0,
+            )
+
+    async def scenario() -> None:
+        cache = LLMResponseCache(config=LLMCacheConfig(use_redis=False))
+        cache._embedding_service = _SameEmbeddingService()  # type: ignore[assignment]
+        await cache.set(
+            query="legacy exact question",
+            response_content="legacy answer",
+            organization_id="org-a",
+            semantic_scope="user:victim|conv:|sys:",
+        )
+        key = next(iter(cache._memory_cache))
+        serialized = cache._memory_cache[key].to_dict()
+        serialized.pop("semantic_scope")
+        cache._memory_cache[key] = LLMCacheEntry.from_dict(serialized)
+
+        exact = await cache.get(
+            query="legacy exact question",
+            organization_id="org-a",
+            semantic_scope="user:victim|conv:|sys:",
+        )
+        assert exact is not None and exact["cache_type"] == "exact"
+        neighbor = await cache.get(
+            query="legacy exact question?",
+            organization_id="org-a",
+            semantic_scope="user:victim|conv:|sys:",
+        )
+        assert neighbor is None
 
     asyncio.run(scenario())
 

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Mock } from 'vitest';
-import type { QueryClient } from '@tanstack/react-query';
+import type { Mock, MockInstance } from 'vitest';
+import { QueryClient } from '@tanstack/react-query';
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@/test/test-utils';
 import { resetAccountSession } from '@/lib/account-session';
@@ -431,17 +431,20 @@ describe('ProjectDetailPage agent sync', () => {
   });
 
   describe('linking wizard uploads to the project', () => {
-    let invalidateQueries: Mock;
+    let invalidateQueries: MockInstance<QueryClient['invalidateQueries']>;
 
     beforeEach(() => {
-      // A fresh spy client per test so call counts never leak between cases.
-      invalidateQueries = vi.fn().mockResolvedValue(undefined);
-      setAppQueryClient({ invalidateQueries } as unknown as QueryClient);
+      // A fresh spied client per test so call counts never leak between cases.
+      const client = new QueryClient();
+      invalidateQueries = vi
+        .spyOn(client, 'invalidateQueries')
+        .mockResolvedValue(undefined);
+      setAppQueryClient(client);
     });
 
     afterEach(() => {
-      // The registry has no reset; restore the "not mounted" state.
-      setAppQueryClient(null as unknown as QueryClient);
+      // Restore the "not mounted" state.
+      setAppQueryClient(null);
     });
 
     const openWizardAndFinish = async (): Promise<void> => {

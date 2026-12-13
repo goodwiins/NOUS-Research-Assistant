@@ -21,7 +21,7 @@ import pytest
 from openai import RateLimitError
 
 from src.api.agent.streaming import _stream_failure_category, _stream_failure_message
-from src.services.agent.agent_run_service import ActiveRunConflict
+from src.services.agent.agent_run_service import ActiveRunConflict, ActiveUserRunLimit
 from src.services.integrations.context import (
     DeviceBoundToAnotherChat,
     DeviceNotConnectedToProject,
@@ -287,6 +287,12 @@ def test_stream_catch_all_maps_transient_provider_failures() -> None:
     assert (
         _stream_failure_category(TimeoutError()) is AgentErrorCategory.UPSTREAM_TIMEOUT
     )
+
+
+def test_active_user_run_limit_has_stable_rate_limited_stream_error() -> None:
+    denied = ActiveUserRunLimit()
+    assert _stream_failure_category(denied) is AgentErrorCategory.RATE_LIMITED
+    assert _stream_failure_message(denied) == ActiveUserRunLimit.client_message
 
 
 def test_missing_user_message_rejection_is_invalid_request_not_internal() -> None:

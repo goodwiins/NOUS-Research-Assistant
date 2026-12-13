@@ -45,6 +45,7 @@ assert_not_contains() {
 }
 
 assert_contains "${backend_env}" '- MAX_FILE_SIZE_MB=${MAX_FILE_SIZE_MB:-100}'
+assert_contains "${backend_env}" '- TRUSTED_PROXY_ENABLED=false'
 assert_contains "${backend_env}" '- LLM_CACHE_ENABLED=${LLM_CACHE_ENABLED:-true}'
 assert_contains "${backend_env}" '- LLM_CACHE_TTL_SECONDS=${LLM_CACHE_TTL_SECONDS:-3600}'
 assert_contains "${worker_env}" '- LLM_CACHE_ENABLED=${LLM_CACHE_ENABLED:-true}'

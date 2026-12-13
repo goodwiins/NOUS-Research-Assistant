@@ -72,6 +72,11 @@ export async function pollForApproval(
     const data = await res.json();
 
     if (data.status === 'approved') {
+      if (typeof data.token !== 'string' || !data.token) {
+        throw new Error(
+          'Login credential unavailable. Run ./nous login again.'
+        );
+      }
       return {
         token: data.token,
         user_email: data.user_email,
@@ -87,6 +92,11 @@ export async function pollForApproval(
     }
     if (data.status === 'cancelled') {
       throw new Error('Login cancelled. Run ./nous login again.');
+    }
+    if (data.status === 'consumed') {
+      throw new Error(
+        'Login credential already retrieved. Run ./nous login again.'
+      );
     }
     if (data.status !== 'pending') {
       throw new Error('Unexpected login status. Run ./nous login again.');
@@ -123,6 +133,7 @@ export async function login(): Promise<void> {
     expires_at: result.expires_at,
     thread_id: null,
     api_url: apiBase,
+    token_api_url: apiBase,
   });
 
   console.log(`\n✓ Logged in as ${result.user_email}`);

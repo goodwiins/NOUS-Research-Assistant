@@ -58,6 +58,22 @@ def pod_specs(
 
 
 class DeploymentConsistency(unittest.TestCase):
+    def test_dev_keda_redis_scaler_requests_verified_tls(self) -> None:
+        docs = render(overlay="dev")
+        scaler = next(doc for doc in docs if doc["kind"] == "ScaledObject")
+        authentication = next(
+            doc for doc in docs if doc["kind"] == "TriggerAuthentication"
+        )
+        for trigger in scaler["spec"]["triggers"]:
+            self.assertEqual(trigger["type"], "redis")
+            self.assertEqual(trigger["metadata"]["enableTLS"], "true")
+            self.assertEqual(trigger["metadata"]["unsafeSsl"], "false")
+            self.assertNotIn("password", trigger["metadata"])
+        self.assertEqual(
+            authentication["spec"]["secretTargetRef"][0]["parameter"],
+            "password",
+        )
+
     def test_migration_completes_before_all_new_consumers(self) -> None:
         application_path = CHART.parents[1] / "argocd/applications/aws-dev.yaml"
         application = yaml.safe_load(application_path.read_text())
@@ -260,15 +276,15 @@ class DeploymentConsistency(unittest.TestCase):
         # A hung ping ends before the 45 s probe timeout.
         self.assertTrue(
             worker["readinessProbe"]["exec"]["command"][-1].startswith(
-                "timeout 40 celery"
+                "timeout 40 python -m src.core.redis_tls"
             ),
             readiness,
         )
         self.assertIn("inspect ping -d celery@$HOSTNAME", readiness)
         # Readiness must not import the app (src.tasks loads the whole task
-        # graph); it reaches the broker through the container's REDIS_URL.
+        # graph); the small wrapper reads and secures REDIS_URL.
         self.assertNotIn("src.tasks", readiness)
-        self.assertIn('-b "$REDIS_URL"', readiness)
+        self.assertIn("src.core.redis_tls inspect ping", readiness)
         self.assertIn("--timeout=30", readiness)
         self.assertEqual(
             {

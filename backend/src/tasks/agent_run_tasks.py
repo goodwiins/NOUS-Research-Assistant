@@ -212,6 +212,7 @@ async def _mark_job_running(
             {
                 "status": JobStatus.RUNNING,
                 "tool_executions": [],
+                "thread_id": request_payload.get("thread_id"),
                 "user_id": str(user.id),
                 "organization_id": (
                     str(user.organization_id)
@@ -285,14 +286,18 @@ async def _execute_agent_job(
     # path, whose request-scoped user is detached by the time it runs.
     from src.core.database import AsyncSessionLocal
     from src.models.user import User
+    from src.services.agent.actor_access import is_live_agent_actor
 
+    actor_live = False
     try:
         async with AsyncSessionLocal() as db:
             user = await db.get(User, uuid.UUID(user_id))
+            if user is not None:
+                actor_live = await is_live_agent_actor(db, user.id)
     except Exception:
         logger.exception("run_agent_job: failed to load user for job %s", job_id)
         user = None
-    if user is None or not getattr(user, "is_active", True):
+    if user is None or not actor_live:
         await _fail_job_record(job_id, "Agent run owner unavailable.", user_id=user_id)
         return {"job_id": job_id, "outcome": "user-unavailable"}
 
