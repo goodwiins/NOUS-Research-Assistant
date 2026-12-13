@@ -40,10 +40,13 @@ def test_parser_failure_keeps_private_path_and_exception_out_of_logs(
         else "/tmp/private-client-acquisition.pptx"
     )
     if document_type == DocumentType.SPREADSHEET:
-        fake_pandas = MagicMock()
-        fake_pandas.read_excel.side_effect = ValueError(PRIVATE_DETAIL)
-        monkeypatch.setattr(fs_mod, "PANDAS_AVAILABLE", True)
-        monkeypatch.setattr(fs_mod, "pd", fake_pandas)
+
+        def fail_spreadsheet(_path: str) -> str:
+            raise ValueError(PRIVATE_DETAIL)
+
+        monkeypatch.setattr(
+            fs_mod, "extract_bounded_spreadsheet_text", fail_spreadsheet
+        )
     else:
         fake_pptx = types.ModuleType("pptx")
 
@@ -82,7 +85,9 @@ def test_file_service_outer_failure_keeps_private_exception_out_of_logs(
         FileService, "_extract_text_from_path", staticmethod(fail_parser)
     )
     service = FileService.__new__(FileService)
-    document = cast(Document, SimpleNamespace(id="doc-1"))
+    document = cast(
+        Document, SimpleNamespace(id="doc-1", document_type=DocumentType.PDF)
+    )
 
     with caplog.at_level(logging.WARNING, logger=fs_mod.logger.name):
         with pytest.raises(ValueError, match=PRIVATE_DETAIL):

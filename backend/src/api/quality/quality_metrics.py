@@ -85,15 +85,16 @@ async def record_search_metrics(
         )
 
         # Track search session
-        await quality_metrics_service.track_search_session(
+        tracked_session = await quality_metrics_service.track_search_session(
             session_id=session_id,
             user_id=authenticated_user_id,
             organization_id=str(current_user.organization_id),
+            caller_bound=True,
         )
 
         # Record search event
         await quality_metrics_service.record_search_event(
-            session_id=session_id,
+            session_id=tracked_session.session_id,
             query=search_query,
             search_type=search_type,
             results_count=search_response.total_results,
@@ -131,10 +132,8 @@ async def record_search_metrics(
         ]
 
     except ValueError:
-        # track_search_session raises ValueError when the client-supplied
-        # session_id belongs to another organization — a client conflict, not a
-        # server fault. Surface 409 so legitimate cross-tenant rejections don't
-        # page as 5xx.
+        # A caller-bound token never reveals whether a raw ID exists in a
+        # different organization. Other validation conflicts remain 409.
         logger.warning("Rejected search-metrics record", exc_info=True)
         raise HTTPException(status_code=409, detail="Search metrics record rejected")
     except Exception as e:

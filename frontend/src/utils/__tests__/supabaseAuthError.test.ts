@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import {
   AUTH_SERVICE_UNAVAILABLE,
+  AuthServiceUnavailableError,
   isOpaqueAuthMessage,
-  supabaseAuthErrorMessage,
+  supabaseAuthError,
 } from '@/utils/supabaseAuthError';
 
 describe('isOpaqueAuthMessage', () => {
@@ -34,8 +35,32 @@ describe('isOpaqueAuthMessage', () => {
   );
 });
 
-describe('supabaseAuthErrorMessage', () => {
+describe('supabaseAuthError', () => {
   const fallback = 'Could not create your account. Please try again.';
+
+  it.each([
+    ['AuthRetryableFetchError', 0, 'Load failed (example.supabase.co)'],
+    ['AuthRetryableFetchError', undefined, 'Failed to fetch'],
+    ['AuthApiError', 0, 'Network request failed'],
+    ['AuthRetryableFetchError', 526, 'HTTP 526'],
+    ['AuthApiError', 503, 'upstream service failed'],
+  ])('hides %s %i details (%s)', (name, status, message) => {
+    const error = supabaseAuthError({ name, status, message }, fallback);
+    expect(error).toBeInstanceOf(AuthServiceUnavailableError);
+    expect(error.message).toBe(AUTH_SERVICE_UNAVAILABLE);
+  });
+
+  it.each([
+    [400, 'Invalid login credentials'],
+    [429, 'Too many requests. Please try again later.'],
+  ])('preserves actionable %i messages', (status, message) => {
+    const error = supabaseAuthError(
+      { name: 'AuthApiError', status, message },
+      fallback
+    );
+    expect(error).not.toBeInstanceOf(AuthServiceUnavailableError);
+    expect(error.message).toBe(message);
+  });
 
   it('passes a real GoTrue message through', () => {
     const error = {
@@ -44,17 +69,15 @@ describe('supabaseAuthErrorMessage', () => {
       message: 'User already registered',
     };
 
-    expect(supabaseAuthErrorMessage(error, fallback)).toBe(
+    expect(supabaseAuthError(error, fallback).message).toBe(
       'User already registered'
     );
   });
 
   it('trims a real message', () => {
     expect(
-      supabaseAuthErrorMessage(
-        { message: '  Invalid login credentials  ' },
-        fallback
-      )
+      supabaseAuthError({ message: '  Invalid login credentials  ' }, fallback)
+        .message
     ).toBe('Invalid login credentials');
   });
 
@@ -69,31 +92,31 @@ describe('supabaseAuthErrorMessage', () => {
     };
 
     expect(error.message).toBe('{}');
-    expect(supabaseAuthErrorMessage(error, fallback)).toBe(
+    expect(supabaseAuthError(error, fallback).message).toBe(
       AUTH_SERVICE_UNAVAILABLE
     );
   });
 
   it('reports a 5xx AuthApiError as unavailable', () => {
     expect(
-      supabaseAuthErrorMessage(
+      supabaseAuthError(
         { name: 'AuthApiError', status: 500, message: '{}' },
         fallback
-      )
+      ).message
     ).toBe(AUTH_SERVICE_UNAVAILABLE);
   });
 
   it('uses the caller fallback for an opaque non-5xx failure', () => {
     expect(
-      supabaseAuthErrorMessage(
+      supabaseAuthError(
         { name: 'AuthApiError', status: 400, message: '{}' },
         fallback
-      )
+      ).message
     ).toBe(fallback);
   });
 
   it('uses the caller fallback when there is no error object at all', () => {
-    expect(supabaseAuthErrorMessage(null, fallback)).toBe(fallback);
-    expect(supabaseAuthErrorMessage(undefined, fallback)).toBe(fallback);
+    expect(supabaseAuthError(null, fallback).message).toBe(fallback);
+    expect(supabaseAuthError(undefined, fallback).message).toBe(fallback);
   });
 });

@@ -68,9 +68,13 @@ class ObservabilityMiddleware(BaseHTTPMiddleware):
         # Generate correlation ID
         correlation_id = request.headers.get("x-correlation-id") or get_correlation_id()
 
-        # Extract user and tenant information
-        user_id = request.headers.get("x-user-id")
-        tenant_id = request.headers.get("x-tenant-id")
+        # MultiTenancyMiddleware runs before this middleware and places the
+        # verified identity on request.state. Public routes have neither field.
+        # Caller-supplied x-user-id/x-tenant-id headers are never identity.
+        verified_user_id = getattr(request.state, "user_id", None)
+        verified_tenant_id = getattr(request.state, "tenant_id", None)
+        user_id = str(verified_user_id) if verified_user_id is not None else None
+        tenant_id = str(verified_tenant_id) if verified_tenant_id is not None else None
         request_id = request.headers.get("x-request-id")
 
         # Start correlation context
@@ -118,9 +122,8 @@ class ObservabilityMiddleware(BaseHTTPMiddleware):
                         "status_code": str(status_code),
                         "status_class": f"{status_code // 100}xx",
                     }
-                    # user_id / tenant_id stay in logs and the correlation
-                    # context, not metric labels: they come from client
-                    # headers, so as labels they are unbounded and caller-set.
+                    # User and tenant stay out of metric labels to preserve
+                    # bounded cardinality; logs use verified request state.
 
                     record_histogram(
                         "http_request_duration_seconds", duration, attributes

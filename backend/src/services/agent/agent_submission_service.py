@@ -96,6 +96,8 @@ from src.schemas.integration_context import IntegrationContext
 from src.services.agent.agent_run_service import (
     ActiveRunConflict,
     HandoffInProgress,
+    ensure_user_run_capacity,
+    lock_user_run_admission,
     top_level_run,
 )
 from src.services.agent.run_event_store import RunAlreadyTerminalError, append_event
@@ -927,6 +929,12 @@ async def accept_submission(
 
     branch_binding = None
     try:
+        user_uuid = _coerce_uuid(current_user.id)
+        if user_uuid is None:
+            raise ValueError("accept_submission requires an authenticated user")
+        # Acquire the per-user admission lock before the thread row lock. Two
+        # different threads can otherwise both observe a free user slot.
+        await lock_user_run_admission(db, user_uuid)
         # Selection and all submission paths serialize on the same thread.
         # The later run index remains the independent active-writer guard.
         locked_thread = (
@@ -948,7 +956,7 @@ async def accept_submission(
                 raise BranchAccessError(422, "Unsupported PDF branch submission")
             branch_binding = await prepare_branch_submission(
                 db,
-                actor_id=_coerce_uuid(current_user.id),
+                actor_id=user_uuid,
                 thread_id=thread_uuid,
                 document_id=branch_document_id,
                 parent_message_id=_coerce_uuid(
@@ -973,7 +981,7 @@ async def accept_submission(
             user_id=current_user.id,
         )
         if existing is not None:
-            return await _replayed_submission(
+            replayed = await _replayed_submission(
                 db,
                 existing,
                 thread_id=thread_uuid,
@@ -981,6 +989,8 @@ async def accept_submission(
                 request=request,
                 integration_context=integration_context,
             )
+            await db.rollback()
+            return replayed
 
     job_id = str(uuid4())
     try:
@@ -997,7 +1007,7 @@ async def accept_submission(
                     user_id=current_user.id,
                 )
                 if existing is not None:
-                    return await _replayed_submission(
+                    replayed = await _replayed_submission(
                         db,
                         existing,
                         thread_id=thread_uuid,
@@ -1005,7 +1015,10 @@ async def accept_submission(
                         request=request,
                         integration_context=integration_context,
                     )
+                    await db.rollback()
+                    return replayed
             raise
+        await ensure_user_run_capacity(db, user_uuid)
         if branch_binding is not None:
             await reserve_branch_reply_capacity(
                 db,

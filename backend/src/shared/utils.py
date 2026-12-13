@@ -257,8 +257,26 @@ class AsyncCache:
             await self._redis.close()
 
 
+class RateLimiterUnavailable(RuntimeError):
+    """The shared budget store did not confirm an admission decision."""
+
+
 class RateLimiter:
     """Async rate limiter using Redis"""
+
+    _RESERVE_UNITS_SCRIPT = """
+local current = tonumber(redis.call('GET', KEYS[1]) or '0')
+local units = tonumber(ARGV[1])
+local limit = tonumber(ARGV[2])
+if current + units > limit then
+    return 0
+end
+redis.call('INCRBY', KEYS[1], units)
+if redis.call('TTL', KEYS[1]) < 0 then
+    redis.call('EXPIRE', KEYS[1], tonumber(ARGV[3]))
+end
+return 1
+"""
 
     def __init__(self, redis_url: str, *, fail_open: bool = True):
         self.redis_url = verified_rediss_url(redis_url)
@@ -321,6 +339,52 @@ class RateLimiter:
                 "remaining": limit if self.fail_open else 0,
                 "reset_time": int(time.time()) + window,
             }
+
+    async def reserve_units(
+        self,
+        key: str,
+        limit: int,
+        window: int,
+        units: int,
+        identifier: Optional[str] = None,
+    ) -> bool:
+        """Atomically reserve units and preserve the existing boolean API."""
+        allowed, _ = await self.reserve_units_with_reset(
+            key, limit, window, units, identifier
+        )
+        return allowed
+
+    async def reserve_units_with_reset(
+        self,
+        key: str,
+        limit: int,
+        window: int,
+        units: int,
+        identifier: Optional[str] = None,
+    ) -> tuple[bool, int]:
+        """Reserve units and return the selected fixed window's reset epoch.
+
+        A denied reservation does not increment the shared counter. The reset
+        epoch is captured with the Redis key, so a delayed response cannot
+        report the following window's deadline.
+        """
+        if type(units) is not int or units < 1 or units > limit:
+            return False, 0
+        reset_at = 0
+        try:
+            redis_client = await self._get_redis()
+            bucket = int(time.time()) // window
+            reset_at = (bucket + 1) * window
+            full_key = f"rate_limit:{key}:{identifier or 'anonymous'}:{bucket}"
+            reserved = await redis_client.eval(
+                self._RESERVE_UNITS_SCRIPT, 1, full_key, units, limit, window
+            )
+            return bool(reserved), reset_at
+        except Exception as exc:
+            logger.error("Rate limiter reservation error: %s", type(exc).__name__)
+            if not self.fail_open:
+                raise RateLimiterUnavailable("Shared budget store unavailable") from exc
+            return True, reset_at
 
     async def close(self):
         """Close Redis connection"""

@@ -18,6 +18,7 @@ Lost commit acknowledgements preserve backing storage and the durable state.
 """
 
 import asyncio
+import io
 import logging
 import sqlite3
 import uuid
@@ -41,11 +42,13 @@ from src.services.documents.file_service import FileService, FileStorageError
 class _FakeUpload:
     def __init__(self, content: bytes, filename: str = "test.pdf"):
         self.filename = filename
-        self._content = content
-        self.file = MagicMock()  # .seek(0) is a no-op
+        self.file = io.BytesIO(content)
 
-    async def read(self) -> bytes:
-        return self._content
+    async def read(self, size: int = -1) -> bytes:
+        return self.file.read(size)
+
+    async def seek(self, offset: int) -> None:
+        self.file.seek(offset)
 
 
 class _FakeDB:

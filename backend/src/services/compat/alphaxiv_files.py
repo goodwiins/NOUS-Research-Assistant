@@ -32,6 +32,7 @@ from src.services.documents.file_service import (
     FileService,
     FileStorageError,
     FileValidationError,
+    admit_upload_transfer,
 )
 from src.services.threads.workspace_access import filter_owned_document_ids
 from src.shared.enums import ApiDocumentStatus
@@ -312,14 +313,16 @@ async def upload_file(
             raise CompatibilityError(
                 400, "File signature does not match its content type"
             )
-        document = await service.upload_file(
-            file=upload,
-            title=filename,
-            user=actor,
-            organization=organization,
-            tags=[],
-            is_public=False,
-        )
+        with admit_upload_transfer() as upload_permit:
+            document = await service.upload_file(
+                file=upload,
+                title=filename,
+                user=actor,
+                organization=organization,
+                tags=[],
+                is_public=False,
+                upload_permit=upload_permit,
+            )
         return AlphaXivUploadResponse(
             data=AlphaXivUploadedFile(
                 url=file_url(document.id).lstrip("/"),
@@ -340,6 +343,13 @@ async def upload_file(
             raise CompatibilityError(413, reason) from exc
         raise CompatibilityError(400, "File validation failed") from exc
     except HTTPException as exc:
+        if exc.status_code == 429:
+            # A full shared transfer pool is a retryable capacity response.
+            raise HTTPException(
+                status_code=429,
+                detail="Too many concurrent uploads",
+                headers={"Retry-After": "1"},
+            ) from exc
         # Preserve the native duplicate result, never arbitrary internal detail.
         if exc.status_code == 409:
             raise CompatibilityError(

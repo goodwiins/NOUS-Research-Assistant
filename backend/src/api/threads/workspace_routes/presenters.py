@@ -22,6 +22,7 @@ from src.models.collection import Collection
 from src.models.conversation import Conversation
 from src.models.message_attachment import MessageAttachment
 from src.models.thread import Thread
+from src.models.user import User
 from src.models.workspace import Workspace, WorkspaceMember
 from src.schemas.chat import (
     ChatMessageResponse,
@@ -83,10 +84,10 @@ def _workspace_to_response(
 
 
 def _workspace_to_detail_response(
-    workspace: Workspace, viewer_user_id: UUID
+    workspace: Workspace, viewer: User
 ) -> WorkspaceDetailResponse:
     """Show the member roster only to the owner or an active member."""
-    show_members = workspace_access.workspace_trust(workspace, viewer_user_id) in (
+    show_members = workspace_access.workspace_trust(workspace, viewer.id) in (
         "owner",
         "member",
     )
@@ -106,15 +107,22 @@ def _workspace_to_detail_response(
         created_at=workspace.created_at,
         updated_at=workspace.updated_at,
         members=(
-            [_member_to_response(m) for m in workspace.members if not m.is_deleted]
+            [
+                _member_to_response(m, viewer)
+                for m in workspace.members
+                if not m.is_deleted
+            ]
             if show_members
             else []
         ),
     )
 
 
-def _member_to_response(member: WorkspaceMember) -> WorkspaceMemberResponse:
+def _member_to_response(
+    member: WorkspaceMember, viewer: User
+) -> WorkspaceMemberResponse:
     """Convert WorkspaceMember model to response schema"""
+    user_email, user_name = workspace_access.member_profile_for_viewer(member, viewer)
     return WorkspaceMemberResponse(
         id=member.id,
         workspace_id=member.workspace_id,
@@ -124,8 +132,8 @@ def _member_to_response(member: WorkspaceMember) -> WorkspaceMemberResponse:
         invited_by_id=member.invited_by_id,
         created_at=member.created_at,
         updated_at=member.updated_at,
-        user_email=member.user.email if member.user else None,
-        user_name=member.user.full_name if member.user else None,
+        user_email=user_email,
+        user_name=user_name,
     )
 
 

@@ -18,7 +18,7 @@ from src.services.research.extraction_forms_service import (
     append_machine_observations,
     document_source_hash,
 )
-from src.services.research.source_anchors import read_whole_text
+from src.services.research.source_anchors import read_whole_text, text_sha256
 from src.services.research_engine.project_access import lock_active_project
 
 logger = structlog.get_logger()
@@ -175,7 +175,8 @@ class ExtractionMatrixService:
         form_version_id: Optional[UUID] = None,
         initiated_by_user_id: Optional[UUID] = None,
         source_hashes: Optional[Dict[str, str]] = None,
-    ) -> None:
+        text_hashes: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
         """Append machine observations per document, in its own DB session.
 
         ``columns`` is ignored: the prompt comes from the pinned form version.
@@ -196,16 +197,22 @@ class ExtractionMatrixService:
             },
         )
 
-        async def bump(counter: str) -> None:
+        document_results: Dict[str, str] = {}
+
+        async def bump(counter: str, document_id: UUID) -> None:
             count = _extraction_status[task_id].get(counter, 0) + 1
             await self.set_extraction_status(task_id, {counter: count})
+            document_results[str(document_id)] = counter
 
         if form_version_id is None or initiated_by_user_id is None:
             # Filling in an actor or a form would invent provenance.
             await self.set_extraction_status(
                 task_id, {"status": "failed", "error": PREDATES_FORMS}
             )
-            return
+            return {
+                "status": "failed",
+                "documents": {str(doc_id): "failed" for doc_id in document_ids},
+            }
         pinned = source_hashes or {}
 
         try:
@@ -217,7 +224,10 @@ class ExtractionMatrixService:
             await self.set_extraction_status(
                 task_id, {"status": "failed", "error": str(e)}
             )
-            return
+            return {
+                "status": "failed",
+                "documents": {str(doc_id): "failed" for doc_id in document_ids},
+            }
 
         async with AsyncSessionLocal() as db:
             row = (
@@ -238,13 +248,13 @@ class ExtractionMatrixService:
             for doc_id in document_ids:
                 try:
                     if row is None:
-                        await bump("skipped")  # matrix deleted since enqueue
+                        await bump("skipped", doc_id)  # matrix deleted since enqueue
                         continue
                     matrix, version = row
                     key = f"{task_id}:{doc_id}"
                     already = await db.execute(_already_observed_query(matrix_id, key))
                     if already.first() is not None:
-                        await bump("completed")  # Celery retry: already recorded
+                        await bump("completed", doc_id)  # retry: already recorded
                         continue
                     # Scoped to the matrix's project: a foreign id is never read.
                     document = (
@@ -253,12 +263,24 @@ class ExtractionMatrixService:
                         )
                     ).scalar_one_or_none()
                     expected = pinned.get(str(doc_id))
+                    source_hash = (
+                        document_source_hash(document) if document is not None else None
+                    )
+                    text_hash = (
+                        text_sha256(document.content_text or "")
+                        if document is not None
+                        else None
+                    )
                     if (
                         document is None
                         or expected is None
-                        or document_source_hash(document) != expected
+                        or source_hash != expected
+                        or (
+                            text_hashes is not None
+                            and text_hash != text_hashes.get(str(doc_id))
+                        )
                     ):
-                        await bump("skipped")
+                        await bump("skipped", doc_id)
                         logger.info(
                             "bg_extraction_skip",
                             task_id=task_id,
@@ -297,7 +319,7 @@ class ExtractionMatrixService:
                         model=model,
                     )
                     await db.commit()
-                    await bump("completed")
+                    await bump("completed", doc_id)
 
                 except Exception as e:
                     await db.rollback()
@@ -307,7 +329,7 @@ class ExtractionMatrixService:
                         document_id=str(doc_id),
                         error=str(e),
                     )
-                    await bump("failed")
+                    await bump("failed", doc_id)
 
         # Honest outcome (same rule as kg_extract_entities_job): a run that
         # recorded nothing because every document failed (revoked key, quota,
@@ -338,6 +360,10 @@ class ExtractionMatrixService:
             failed=_extraction_status[task_id]["failed"],
             skipped=_extraction_status[task_id]["skipped"],
         )
+        return {
+            "status": _extraction_status[task_id]["status"],
+            "documents": document_results,
+        }
 
     def _build_extraction_prompt(
         self, columns: List[Dict[str, Any]], document_text: str
