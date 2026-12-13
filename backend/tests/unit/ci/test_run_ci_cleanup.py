@@ -43,12 +43,27 @@ CLEANUP_CALLS = (
     "docker stop backend-local-ci frontend-local-ci",
     "docker rm backend-local-ci frontend-local-ci",
 )
+# Bash reads these at startup, so an inherited one could put another docker
+# ahead of the fakes (BASH_ENV changing PATH, an exported docker function).
+SHELL_HOOKS = ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "CDPATH")
+
+
+def _clean_env(**extra: str) -> dict[str, str]:
+    """os.environ without Bash startup hooks, exported functions or GIT_*."""
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in SHELL_HOOKS and not key.startswith(("BASH_FUNC_", "GIT_"))
+    }
+    env.update(extra)
+    return env
 
 
 def _bash_ok(candidate: str) -> bool:
     try:
         result = subprocess.run(
             [candidate, "-c", 'echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"'],
+            env=_clean_env(),
             capture_output=True,
             text=True,
             timeout=10,
@@ -70,8 +85,9 @@ def _find_bash() -> str | None:
         "/usr/local/bin/bash",
     ]
     for candidate in candidates:
-        if candidate and _bash_ok(candidate):
-            return candidate
+        found = shutil.which(candidate) if candidate else None
+        if found and _bash_ok(os.path.abspath(found)):
+            return os.path.abspath(found)
     return None
 
 
@@ -92,7 +108,12 @@ class Run:
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(repo), *args],
+        env=_clean_env(),
+        check=True,
+        capture_output=True,
+    )
 
 
 def _stub_stages(fail: bool) -> str:
@@ -145,13 +166,12 @@ def run_ci(
     result = subprocess.run(
         [BASH, "run-ci.sh", *args],
         cwd=cwd,
-        env={
-            **os.environ,
-            "PATH": f"{_fakes(tmp_path)}{os.pathsep}{os.environ['PATH']}",
-            "FAKE_DOCKER_LOG": str(log),
-            "NO_COLOR": "1",
+        env=_clean_env(
+            PATH=f"{_fakes(tmp_path)}{os.pathsep}{os.environ['PATH']}",
+            FAKE_DOCKER_LOG=str(log),
+            NO_COLOR="1",
             **(env or {}),
-        },
+        ),
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -264,4 +284,31 @@ def test_a_failing_run_still_cleans_up(tmp_path: Path) -> None:
 
     assert run.returncode == 1, run.output
     assert "stub stage_lint_backend" in run.output
+    _assert_cleanup(run)
+
+
+@needs_bash
+@needs_git
+def test_inherited_bash_hooks_cannot_bypass_the_fakes(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A BASH_ENV that prepends PATH, or an exported docker function, would
+    beat the fakes; the child must start without them."""
+    decoy = tmp_path / "decoy"
+    decoy.mkdir()
+    hit = tmp_path / "decoy.log"
+    (decoy / "docker").write_text(
+        f'#!/usr/bin/env bash\necho "decoy $*" >> "{hit}"\nexit 0\n',
+        encoding="utf-8",
+    )
+    (decoy / "docker").chmod(0o755)
+    bash_env = tmp_path / "bash_env.sh"
+    bash_env.write_text(f'export PATH="{decoy}:$PATH"\n', encoding="utf-8")
+    monkeypatch.setenv("BASH_ENV", str(bash_env))
+    monkeypatch.setenv("BASH_FUNC_docker%%", f'() {{ echo "func $*" >> "{hit}"; }}')
+
+    run = run_ci(repo, tmp_path, "lint-backend")
+
+    assert run.returncode == 0, run.output
+    assert not hit.exists(), hit.read_text(encoding="utf-8")
     _assert_cleanup(run)
