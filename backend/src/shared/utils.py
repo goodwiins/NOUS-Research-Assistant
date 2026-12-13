@@ -348,26 +348,43 @@ return 1
         units: int,
         identifier: Optional[str] = None,
     ) -> bool:
-        """Atomically reserve multiple units in the same fixed-window key.
+        """Atomically reserve units and preserve the existing boolean API."""
+        allowed, _ = await self.reserve_units_with_reset(
+            key, limit, window, units, identifier
+        )
+        return allowed
 
-        A denied reservation does not increment the shared counter. This is
-        used for paid batches whose cost is known before any provider call.
+    async def reserve_units_with_reset(
+        self,
+        key: str,
+        limit: int,
+        window: int,
+        units: int,
+        identifier: Optional[str] = None,
+    ) -> tuple[bool, int]:
+        """Reserve units and return the selected fixed window's reset epoch.
+
+        A denied reservation does not increment the shared counter. The reset
+        epoch is captured with the Redis key, so a delayed response cannot
+        report the following window's deadline.
         """
         if type(units) is not int or units < 1 or units > limit:
-            return False
+            return False, 0
+        reset_at = 0
         try:
             redis_client = await self._get_redis()
             bucket = int(time.time()) // window
+            reset_at = (bucket + 1) * window
             full_key = f"rate_limit:{key}:{identifier or 'anonymous'}:{bucket}"
             reserved = await redis_client.eval(
                 self._RESERVE_UNITS_SCRIPT, 1, full_key, units, limit, window
             )
-            return bool(reserved)
+            return bool(reserved), reset_at
         except Exception as exc:
             logger.error("Rate limiter reservation error: %s", type(exc).__name__)
             if not self.fail_open:
                 raise RateLimiterUnavailable("Shared budget store unavailable") from exc
-            return True
+            return True, reset_at
 
     async def close(self):
         """Close Redis connection"""

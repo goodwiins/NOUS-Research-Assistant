@@ -8,14 +8,19 @@ point delete the marker.
 """
 
 import re
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
 import pytest
 from httpx import AsyncClient, Response
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.core.processing_error_policy import PUBLIC_PROCESSING_ERROR
 from src.models import Collection, CollectionDocument, Document
+from src.models.document import ProcessingStatus
+from src.models.processing import JobPriority, JobStatus, JobType, ProcessingJob
 from tests.integration.two_account.conftest import (
     Clients,
     _citation,
@@ -80,6 +85,145 @@ async def test_same_org_colleague_reads_shared_document(
     """C shares org-b with B, so B's private document is readable (org-scoped)."""
     r = await clients("C").get(route.format(id=sid("b-doc")))
     assert r.status_code == 200
+
+
+async def test_processing_diagnostics_are_private_across_status_routes(
+    clients: Clients, test_db: AsyncSession
+) -> None:
+    """Old stored exceptions remain internal even for an org member."""
+    secret = "synthetic-provider-token-very-private"
+    job_id = sid("b-processing-error-job")
+    await test_db.execute(
+        update(Document)
+        .where(Document.id == sid("b-doc"))
+        .values(
+            processing_status=ProcessingStatus.FAILED,
+            processing_error=secret,
+            document_metadata={
+                "extraction_error": secret,
+                "processing_results": {"errors": [secret], "attempt": 2},
+            },
+        )
+    )
+    test_db.add(
+        ProcessingJob(
+            id=job_id,
+            document_id=sid("b-doc"),
+            organization_id=sid("org-b"),
+            created_by_user_id=sid("user-b"),
+            job_type=JobType.TEXT_EXTRACTION,
+            status=JobStatus.FAILED,
+            priority=JobPriority.NORMAL,
+            error_message=secret,
+            result={"extraction_error": secret, "errors": 2, "entities_found": 4},
+        )
+    )
+    await test_db.commit()
+
+    own_routes = (
+        f"/api/v1/documents/{sid('b-doc')}",
+        f"/api/v1/documents/{sid('b-doc')}/status",
+        f"/api/v1/processing/documents/{sid('b-doc')}/status",
+        f"/api/v1/processing/jobs/{job_id}",
+        f"/api/v1/files/{sid('b-doc')}",
+        f"/api/v1/files/{sid('b-doc')}/metadata",
+        f"/api/v2/realtime/documents/{sid('b-doc')}/status",
+    )
+    for route in own_routes:
+        own = await clients("C").get(route)
+        assert own.status_code == 200, route
+        assert secret not in own.text, route
+        assert PUBLIC_PROCESSING_ERROR in own.text, route
+
+        foreign = await clients("A").get(route)
+        assert foreign.status_code == 404, route
+        assert secret not in foreign.text, route
+
+    failed_realtime = await clients("C").get(
+        f"/api/v2/realtime/documents/{sid('b-doc')}/status"
+    )
+    assert failed_realtime.json()["can_retry"] is True
+    assert failed_realtime.json()["actions"]["retry"] is True
+    assert failed_realtime.json()["stages"][0]["error"] == PUBLIC_PROCESSING_ERROR
+
+    job_status = await clients("C").get(f"/api/v1/processing/jobs/{job_id}")
+    assert job_status.json()["result"]["extraction_error"] == PUBLIC_PROCESSING_ERROR
+    assert job_status.json()["result"]["errors"] == 2
+    assert job_status.json()["result"]["entities_found"] == 4
+
+    file_metadata = await clients("C").get(f"/api/v1/files/{sid('b-doc')}/metadata")
+    assert file_metadata.json()["metadata"]["processing_results"]["errors"] == [
+        PUBLIC_PROCESSING_ERROR
+    ]
+    assert file_metadata.json()["metadata"]["processing_results"]["attempt"] == 2
+
+    no_job_realtime = await clients("A").get(
+        f"/api/v2/realtime/documents/{sid('a-doc')}/status"
+    )
+    assert no_job_realtime.status_code == 200
+    assert no_job_realtime.json()["can_retry"] is False
+
+    for route in (
+        "/api/v1/processing/jobs",
+        "/api/v1/files/",
+    ):
+        own = await clients("C").get(route)
+        assert own.status_code == 200, route
+        assert secret not in own.text, route
+        assert PUBLIC_PROCESSING_ERROR in own.text, route
+
+        foreign = await clients("A").get(route)
+        assert foreign.status_code == 200, route
+        assert secret not in foreign.text, route
+
+    bulk_route = "/api/v2/realtime/documents/bulk/status"
+    body = {"document_ids": [str(sid("b-doc"))]}
+    own_bulk = await clients("C").post(bulk_route, json=body)
+    assert own_bulk.status_code == 200
+    assert PUBLIC_PROCESSING_ERROR in own_bulk.text
+    assert secret not in own_bulk.text
+    foreign_bulk = await clients("A").post(bulk_route, json=body)
+    assert foreign_bulk.status_code == 200
+    assert foreign_bulk.json()["found_count"] == 0
+    assert secret not in foreign_bulk.text
+
+    # Response projection must not erase operator diagnostics at rest.
+    stored_doc = await test_db.get(Document, sid("b-doc"))
+    assert stored_doc is not None
+    await test_db.refresh(stored_doc)
+    assert stored_doc.processing_error == secret
+    assert stored_doc.get_metadata()["extraction_error"] == secret
+    assert (await test_db.get(ProcessingJob, job_id)).error_message == secret
+    assert (await test_db.get(ProcessingJob, job_id)).result[
+        "extraction_error"
+    ] == secret
+
+    # An old retryable failure must not offer retry after a newer successful
+    # attempt has completed the document.
+    await test_db.execute(
+        update(Document)
+        .where(Document.id == sid("b-doc"))
+        .values(processing_status=ProcessingStatus.COMPLETED)
+    )
+    test_db.add(
+        ProcessingJob(
+            id=sid("b-successful-processing-job"),
+            document_id=sid("b-doc"),
+            organization_id=sid("org-b"),
+            created_by_user_id=sid("user-b"),
+            job_type=JobType.TEXT_EXTRACTION,
+            status=JobStatus.COMPLETED,
+            priority=JobPriority.NORMAL,
+            created_at=datetime.now(timezone.utc) + timedelta(minutes=1),
+        )
+    )
+    await test_db.commit()
+    completed_realtime = await clients("C").get(
+        f"/api/v2/realtime/documents/{sid('b-doc')}/status"
+    )
+    assert completed_realtime.status_code == 200
+    assert completed_realtime.json()["can_retry"] is False
+    assert completed_realtime.json()["actions"]["retry"] is False
 
 
 # --- D3: deleted documents disappear everywhere ---------------------------

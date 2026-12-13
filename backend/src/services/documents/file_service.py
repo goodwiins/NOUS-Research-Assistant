@@ -24,6 +24,7 @@ from pypdf import PdfReader
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from src.core.config import settings
 from src.core.database import get_db
@@ -850,6 +851,15 @@ class FileService:
             reversal_ok = not document_committed
             if document_committed and document is not None:
                 try:
+                    if quota_committed:
+                        # Match processing's Organization -> Document/Job order.
+                        # A pending ORM change must not flush before this lock.
+                        await self.db.execute(
+                            select(Organization.id)
+                            .where(Organization.id == organization_id)
+                            .with_for_update(key_share=True, of=Organization)
+                            .execution_options(autoflush=False)
+                        )
                     # A committed job may survive reload, enqueue, or cancellation
                     # failure; drop it before deleting the document's object.
                     if processing_job_committed and processing_job is not None:
@@ -1381,7 +1391,8 @@ class FileService:
         """Soft-delete live documents, cancel their unfinished jobs and release
         their quota, in one committed transaction.
 
-        Rows are locked Document -> ProcessingJob and re-read, so a concurrent
+        Rows are locked Organization -> Document -> ProcessingJob and re-read,
+        matching processing's actor-lock order. A concurrent
         delete of the same document waits, then finds it already deleted and
         releases nothing twice. ``cascade`` additionally soft-deletes the
         documents' entities and jobs; unfinished jobs are cancelled either way.
@@ -1397,6 +1408,15 @@ class FileService:
         try:
             if user is not None and user.organization_id != organization_id:
                 raise HTTPException(status_code=404, detail="Document not found")
+            # Processing holds an Organization SHARE lock before its Document
+            # lock. Take the conflicting storage-update lock in that same order
+            # so deletion cannot hold a Document while waiting for Organization.
+            await self.db.execute(
+                select(Organization.id)
+                .where(Organization.id == organization_id)
+                .with_for_update(key_share=True, of=Organization)
+                .execution_options(autoflush=False)
+            )
             documents = list(
                 (
                     await self.db.execute(
@@ -1602,6 +1622,18 @@ class FileService:
         document = (
             await self.db.execute(
                 select(Document)
+                .options(
+                    load_only(
+                        Document.id,
+                        Document.organization_id,
+                        Document.uploaded_by_user_id,
+                        Document.processing_status,
+                        Document.file_path,
+                        Document.document_type,
+                        Document.mime_type,
+                        raiseload=True,
+                    )
+                )
                 .where(
                     Document.id == document_id,
                     Document.organization_id == organization_id,
