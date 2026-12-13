@@ -19,6 +19,10 @@ from sqlalchemy.orm import selectinload
 
 from src.core.config import settings
 from src.core.database import get_async_session
+from src.core.processing_error_policy import (
+    public_processing_error,
+    public_processing_event_data,
+)
 from src.models.document import Document, ProcessingStatus
 from src.models.organization import Organization
 from src.models.processing import JobStatus, JobType, ProcessingJob
@@ -215,7 +219,9 @@ class StatusUpdateService(BaseService):
                         if document.processing_completed_at
                         else None
                     ),
-                    "processing_error": error or document.processing_error,
+                    "processing_error": public_processing_error(
+                        error or document.processing_error
+                    ),
                     "processing_retry_count": document.processing_retry_count,
                     "updated_at": datetime.now(dt_timezone.utc).isoformat(),
                 }
@@ -230,9 +236,16 @@ class StatusUpdateService(BaseService):
                             "completed_steps": progress.completed_steps,
                             "current_operation": progress.current_operation,
                             "estimated_remaining_seconds": progress.estimated_remaining_seconds,
-                            "step_details": progress.step_details,
-                            "warnings": progress.warnings,
-                            "errors": progress.errors,
+                            "step_details": public_processing_event_data(
+                                progress.step_details or {}
+                            ),
+                            "warnings": public_processing_event_data(
+                                {"warnings": progress.warnings or []}
+                            )["warnings"],
+                            "errors": [
+                                public_processing_error(item)
+                                for item in (progress.errors or [])
+                            ],
                         }
                     )
 
@@ -331,7 +344,9 @@ class StatusUpdateService(BaseService):
                         job.completed_at.isoformat() if job.completed_at else None
                     ),
                     "duration_seconds": job.duration_seconds,
-                    "error_message": error or job.error_message,
+                    "error_message": public_processing_error(
+                        error or job.error_message
+                    ),
                     "retry_count": job.retry_count,
                     "updated_at": datetime.now(dt_timezone.utc).isoformat(),
                 }
