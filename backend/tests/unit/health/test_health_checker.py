@@ -11,13 +11,14 @@ because both checks opened their own DIY connections:
   prepending ``redis://``, so the scheme token was parsed as the host
   ("Error -2 connecting to rediss:6379").
 
-The fixes reuse the app's async SQLAlchemy engine and pass the Redis URL
-straight to ``from_url``.
+The fixes reuse the app's async SQLAlchemy engine and retain the Redis TLS
+scheme while requiring peer and hostname verification.
 """
 
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi import HTTPException
@@ -132,7 +133,7 @@ async def test_check_database_missing_url_is_unknown():
 
 
 # --------------------------------------------------------------------------- #
-# BUG 2 — check_redis passes the rediss:// URL through untouched
+# BUG 2 — check_redis keeps the rediss:// scheme and verifies its peer
 # --------------------------------------------------------------------------- #
 def _fake_redis_client():
     client = MagicMock()
@@ -141,21 +142,28 @@ def _fake_redis_client():
     return client
 
 
-async def test_check_redis_passes_full_rediss_url_to_from_url(monkeypatch):
+async def test_check_redis_requires_peer_validation_without_mangling_url(monkeypatch):
     client = _fake_redis_client()
     from_url_mock = MagicMock(return_value=client)
     monkeypatch.setattr("src.health.checker.aioredis.from_url", from_url_mock)
 
-    url = "rediss://default:secret@db-redis.example.com:6379/0"
+    url = (
+        "rediss://default:secret@db-redis.example.com:6379/0?"
+        "ssl_cert_reqs=none&ssl_check_hostname=false"
+    )
     checker = HealthChecker({"redis_url": url})
     result = await checker.check_redis()
 
     assert result.status is HealthStatus.HEALTHY
     from_url_mock.assert_called_once()
-    # The TLS URL is passed verbatim as the first positional arg — no
-    # "redis://" prefix mangling that would turn "rediss" into the host.
     args, _kwargs = from_url_mock.call_args
-    assert args[0] == url
+    parsed = urlsplit(args[0])
+    assert parsed.scheme == "rediss"
+    assert parsed.netloc == "default:secret@db-redis.example.com:6379"
+    assert parse_qs(parsed.query) == {
+        "ssl_cert_reqs": ["required"],
+        "ssl_check_hostname": ["true"],
+    }
     client.ping.assert_awaited_once()
     client.close.assert_awaited_once()
 

@@ -52,7 +52,7 @@ Run `ls backend/src/models` for the authoritative list; each file declares its o
 | Artifacts and project content | `artifact.py`, `artifact_share.py`, `project_memory.py`, `project_skill.py`, `project_thread.py`, `message_attachment.py`, `native_artifact_intent.py` |
 | Research engine | `research_blueprint.py`, `research_protocol.py`, `research_run.py`, `research_step.py`, `research_stage_review.py`, `research_review_version.py`, `research_rerun.py`, `research_source.py`, `research_fulltext.py`, `research_import.py`, `research_search_update.py`, `research_appraisal.py`, `research_evidence_table.py`, `research_synthesis.py`, `research_experiment.py`, `research_decision.py`, `research_report.py`, `research_pipeline.py`, `research_project_role.py` |
 | Claims, review and release | `research_claim.py`, `peer_review.py`, `manuscript_release.py`, `manuscript_statements.py`, `research_deposit.py`, `draft_release.py`, `draft_review.py`, `draft_citation.py`, `draft_task_result.py`, `citation_relationship.py`, `extraction_matrix.py`, `screening.py`, `integrity_score.py`, `evidence.py` |
-| Retrieval | `document_embedding.py` (pgvector `document_embeddings`, used only when the semantic-search flags are on), `search_feedback.py`, `ranking.py`, `query.py` |
+| Retrieval | `document_embedding.py` (pgvector `document_embeddings`, used only when the semantic-search flags are on), `search_feedback.py` |
 | Evaluation and quality | `evaluation.py`, `quality.py`, `quality_metrics.py`, `performance_log.py` |
 
 ## Retrieval storage

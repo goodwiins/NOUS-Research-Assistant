@@ -103,10 +103,11 @@ export function ProtocolPanel(props: ProtocolPanelProps): ReactElement {
 
   const questionOptions = questions.data ?? [];
   const protocolOptions = protocols.data ?? [];
-  // A brief shows only its own protocol and the question behind its draft,
-  // never an unrelated record from the same project. A brief saved before the
-  // fixed name existed keeps the protocol whose approved version or draft is
-  // bound to the saved blueprint.
+  // A brief defaults to its own protocol and the question behind that
+  // protocol's draft, or its approved version when there is no draft. The
+  // record selects still let the user pick another record. A brief saved
+  // before the fixed name existed keeps the protocol whose approved version or
+  // draft is bound to the saved blueprint.
   const protocol =
     protocolOptions.find((candidate) => candidate.id === selectedProtocolId) ??
     (props.dailyBrief

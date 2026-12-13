@@ -70,3 +70,27 @@ async def test_active_generation_conflict_is_stable_409() -> None:
     assert (
         raised.value.detail == "A draft generation is already active for this project."
     )
+
+
+async def test_paid_generation_budget_is_stable_429() -> None:
+    service = MagicMock()
+    service.generate_draft = AsyncMock(
+        return_value={"error_category": "draft_generation_rate_limited"}
+    )
+    with (
+        patch.object(api, "_validate_project_ownership", new=AsyncMock()),
+        patch.object(api, "DraftGenerationService", return_value=service),
+        pytest.raises(HTTPException) as raised,
+    ):
+        await api.generate_draft(
+            project_id=uuid4(),
+            themes=["topic"],
+            document_ids=None,
+            style="academic",
+            max_sections=5,
+            include_abstract=True,
+            current_user=cast(User, SimpleNamespace(id=uuid4())),
+            db=MagicMock(),
+        )
+    assert raised.value.status_code == 429
+    assert raised.value.detail == "Draft generation budget reached; retry later."

@@ -330,6 +330,10 @@ class AgentStreamEvent(StrEnum):
     ERROR = "error"
     # ID-only announcement that an artifact version was committed for this run.
     ARTIFACT = "artifact"
+    # Integer-only context-window reading per user-facing model call, and the
+    # tool-result compaction fact relayed from ``compactor_node``.
+    CONTEXT_USAGE = "context.usage"
+    CONTEXT_COMPACTED = "context.compacted"
 
 
 class AgentErrorCategory(StrEnum):

@@ -31,6 +31,7 @@ beforeEach(() => {
     organization_id: "org",
     expires_at: "2099-01-01",
     thread_id: "thread-1",
+    token_api_url: "https://nous.invalid/api/v1",
   });
 });
 afterEach(() => {

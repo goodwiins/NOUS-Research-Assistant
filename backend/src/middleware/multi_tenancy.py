@@ -35,7 +35,12 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from src.core.database import AsyncSessionLocal
 from src.core.probes import PROBE_EXEMPT_PATHS
-from src.core.security import TokenData, verify_token, verify_token_async
+from src.core.security import (
+    TokenData,
+    cli_token_exceeds_max_age,
+    verify_token,
+    verify_token_async,
+)
 from src.core.user_provisioning import SupabaseEmailLookupError, ensure_user_and_org
 from src.exceptions.analytics_exceptions import PermissionDeniedException
 from src.middleware.responses import error_response
@@ -71,6 +76,13 @@ _SKIP_PATH_REGEXES = (
     # /api/v1/cli-auth/* — CLI device-flow router (api/auth/cli_auth.py) is
     # pre-auth by design; every route under it starts an unauthenticated flow.
     re.compile(r"^/api/v1/cli-auth/"),
+)
+
+_UUID_CANONICAL_PATH = r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}"
+# Match exactly the UUID spellings accepted by the worker routes' parser.
+_UUID_PATH = (
+    rf"(?:{_UUID_CANONICAL_PATH}|[0-9a-fA-F]{{32}}|"
+    rf"[{{]{_UUID_CANONICAL_PATH}[}}]|urn:uuid:{_UUID_CANONICAL_PATH})"
 )
 
 # Routes exempt from middleware tenant resolution because they perform their
@@ -121,6 +133,12 @@ _MIDDLEWARE_EXEMPT_PATH_REGEXES = (
     # GET /api/v1/search/authenticated/health — same endpoint-level API-key
     # auth contract as /authenticated/hybrid.
     re.compile(r"^/api/v1/search/authenticated/health$"),
+    # Trigger batch workers authenticate with an opaque, Redis-backed header
+    # capability scoped to the admitted user, org, and document IDs. The
+    # process route claims each document once; poll requires its bound job.
+    # They cannot carry the user's JWT in a persisted Trigger payload.
+    re.compile(rf"^/api/v1/processing/trigger-batch/documents/{_UUID_PATH}/process$"),
+    re.compile(rf"^/api/v1/processing/trigger-batch/jobs/{_UUID_PATH}$"),
 )
 
 
@@ -166,6 +184,13 @@ async def _verified_token_data(request: Request) -> Optional[TokenData]:
         return None
     if not token_data or not token_data.user_id:
         return None
+    if cli_token_exceeds_max_age(token_data):
+        return None
+    if getattr(token_data, "is_cli", False) is True:
+        from src.core.cli_token_revocation import is_cli_token_revoked
+
+        if await is_cli_token_revoked(token_data.user_id, token_data.issued_at):
+            return None
     return token_data
 
 

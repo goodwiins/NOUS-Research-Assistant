@@ -15,7 +15,7 @@ function stringList(value: unknown): string[] {
 }
 
 /**
- * Map confirmed Daily Research Brief parameters to the protocol snapshot the
+ * Map saved Daily Research Brief parameters to the protocol snapshot the
  * supervisor approves. Every section is a non-empty object, as the backend
  * `ProtocolSnapshot` contract requires.
  */

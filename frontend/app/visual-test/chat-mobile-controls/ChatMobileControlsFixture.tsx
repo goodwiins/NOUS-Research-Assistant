@@ -27,6 +27,17 @@ import { useAgentActivityStore } from '@/stores/agentActivityStore';
 const THREAD_ID = 'visual-thread';
 const WORKSPACE_ID = 'visual-workspace';
 const LIVE_MESSAGE_TIMESTAMP = Date.now();
+// `?context=<state>` seeds the composer context meter for screenshots.
+const CONTEXT_FIXTURES = {
+  meter: { used: 15000, budget: 24000, reserved: 1500, compaction: null },
+  compacted: {
+    used: 15000,
+    budget: 24000,
+    reserved: 1500,
+    compaction: { round: 1, tokensBefore: 9000, tokensAfter: 800 },
+  },
+  below: { used: 6000, budget: 24000, reserved: 1500, compaction: null },
+} as const;
 const LONG_TITLE =
   'Mobile evidence synthesis across retrieval quality, source provenance, research workflows, document ingestion, citation verification, collaboration notes, and a deliberately long conversation title that must share space with every available chat action';
 
@@ -150,6 +161,20 @@ function FixtureShell(): ReactElement {
       },
       workspaces: [visualWorkspace],
     });
+    const contextState = new URLSearchParams(window.location.search).get(
+      'context'
+    );
+    if (
+      contextState &&
+      Object.prototype.hasOwnProperty.call(CONTEXT_FIXTURES, contextState)
+    ) {
+      useChatStore.setState({
+        contextUsage: {
+          [THREAD_ID]:
+            CONTEXT_FIXTURES[contextState as keyof typeof CONTEXT_FIXTURES],
+        },
+      });
+    }
 
     const activity = useAgentActivityStore.getState();
     activity.startRun(
@@ -171,6 +196,7 @@ function FixtureShell(): ReactElement {
         currentThreadId: null,
         messagePagination: {},
         currentWorkspaceId: null,
+        contextUsage: {},
       });
     };
   }, []);

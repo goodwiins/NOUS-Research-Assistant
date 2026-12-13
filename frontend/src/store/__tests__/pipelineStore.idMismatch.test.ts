@@ -192,6 +192,35 @@ describe('pipelineStore id mismatch (GOO-778)', () => {
     }
   );
 
+  it('keeps the loaded pipeline and a safe error when the backend rejects oversized step data', async () => {
+    const loaded = makePipeline(LOWER, 1);
+    getPipeline.mockResolvedValueOnce(loaded);
+    await state().fetchPipeline(LOWER);
+    updatePipeline.mockRejectedValueOnce(
+      new Error('HTTP 422: private oversized step_data')
+    );
+
+    await state().updateStepData(LOWER, 1, { notes: 'too large' });
+
+    expect(updatePipeline).toHaveBeenCalledWith(LOWER, {
+      step_data: { '1': { notes: 'too large' } },
+    });
+    expect(state().pipeline).toBe(loaded);
+    expect(state().error).toBe(PIPELINE_ERRORS.updateData);
+    expect(state().error).not.toContain('private oversized');
+  });
+
+  it('does not send an invalid skip update for a required wizard step', async () => {
+    getPipeline.mockResolvedValueOnce(makePipeline(LOWER, 0));
+    await state().fetchPipeline(LOWER);
+
+    await state().skipStep(LOWER);
+
+    expect(updatePipeline).not.toHaveBeenCalled();
+    expect(state().pipeline?.current_step).toBe(0);
+    expect(state().error).toBeNull();
+  });
+
   // M7. Mutation check: delete the `if (pipelineRequestToken !== requestToken)
   // return;` line in the catch of `mutate` (pipelineStore.ts) and this test
   // fails, because the stale failure overwrites the newer fetch's state.

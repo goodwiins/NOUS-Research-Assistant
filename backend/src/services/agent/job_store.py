@@ -571,7 +571,12 @@ def _apply_durable_decision(
                 f"Durable status scope mismatched for job {job_id}"
             )
         if value is None:
-            data.pop(field, None)
+            # An explicit null thread binding means a genuine threadless run;
+            # absence means the binding is unknown and polling must 404.
+            if field in data:
+                data[field] = None
+            else:
+                data.pop(field, None)
         else:
             data[field] = value
     data["status"] = authorized_status
@@ -625,6 +630,8 @@ async def set_job(
             and existing.get("organization_id")
         ):
             data["organization_id"] = existing["organization_id"]
+        if "thread_id" not in data and existing is not None and "thread_id" in existing:
+            data["thread_id"] = existing["thread_id"]
 
     requested_status = _status_value(data)
     strict_projection = require_durable_decision or bool(

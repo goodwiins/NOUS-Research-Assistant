@@ -2,9 +2,12 @@
 
 import AuthScenePanel from '@/components/auth/AuthScenePanel';
 import { useAuth } from '@/hooks/useAuth';
+import { checkAuthHealth } from '@/lib/supabase/client';
 import { cn } from '@/lib/utils';
 import { downloadStoredNousCliAuth } from '@/services/nousCliAuth';
 import { getSafeAuthRedirect } from '@/utils/authRedirect';
+import { AuthServiceUnavailableError } from '@/utils/supabaseAuthError';
+import { useQuery } from '@tanstack/react-query';
 import { Lock, Mail } from 'lucide-react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
@@ -86,6 +89,29 @@ function describeAuthCallbackError(code: string | null): string {
   }
 }
 
+function SignInServiceStatus(): React.JSX.Element {
+  // Only retry the public health check. The user decides when to resubmit.
+  const health = useQuery({
+    queryKey: ['supabase', 'auth-health'],
+    queryFn: ({ signal }) => checkAuthHealth(signal),
+    retry: 8,
+    retryDelay: (attempt) => Math.min(5000 * 2 ** attempt, 60000),
+    staleTime: 0,
+    gcTime: 0,
+  });
+
+  return (
+    <div
+      role="status"
+      className="rounded-(--nous-radius-md) border border-(--nous-sol)/30 bg-(--nous-sol)/10 p-3 text-sm text-(--nous-titan)"
+    >
+      {health.isSuccess && health.isFetchedAfterMount
+        ? 'The sign-in service is responding again. Try signing in now.'
+        : 'We couldn’t reach the sign-in service. Check your connection and try again in a moment.'}
+    </div>
+  );
+}
+
 function LoginPageContent(): React.JSX.Element | null {
   const { login, isAuthenticated, isLoading } = useAuth();
   const router = useRouter();
@@ -103,7 +129,9 @@ function LoginPageContent(): React.JSX.Element | null {
     password: '',
     downloadCliAuth: false,
   });
-  const [error, setError] = useState<string>(callbackError);
+  const [error, setError] = useState<string | AuthServiceUnavailableError>(
+    callbackError
+  );
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [mounted, setMounted] = useState(false);
@@ -137,6 +165,10 @@ function LoginPageContent(): React.JSX.Element | null {
       router.push(nextPath);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (err instanceof AuthServiceUnavailableError) {
+        setError(err);
+        return;
+      }
       setError(err instanceof Error ? err.message : 'Authentication failed');
     } finally {
       setIsSubmitting(false);
@@ -217,14 +249,16 @@ function LoginPageContent(): React.JSX.Element | null {
                 </div>
               ) : null}
 
-              {error && (
+              {error instanceof AuthServiceUnavailableError ? (
+                <SignInServiceStatus />
+              ) : error ? (
                 <div
                   role="alert"
                   className="rounded-(--nous-radius-md) border border-(--nous-mars)/40 bg-(--nous-mars)/10 p-3"
                 >
                   <p className="text-sm text-(--nous-mars)">{error}</p>
                 </div>
-              )}
+              ) : null}
 
               {/* Email */}
               <div className="space-y-1.5">

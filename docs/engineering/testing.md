@@ -106,14 +106,13 @@ over the others.
 | `lint-frontend` | Lint Frontend | Type check and the frontend quality ratchet; full lint is advisory. |
 | `migration-check` | Alembic Migration Check | Alembic head and migration checks. |
 | `openapi-contract` | OpenAPI Contract Ratchet | `backend/openapi.json` drift and breaking-change checks. |
-| `unit-tests` | Unit Tests | Backend unit suite. |
+| `unit-tests` | Unit Tests | Backend unit suite without the `requires_postgres` tests; those run in the PostgreSQL lane of the integration job. |
 | `golden-replay` | Golden Replay | Deterministic replay of `backend/tests/eval/test_agent_regression.py`, no credentials. |
 | `integration-tests` | Integration Tests (sharded) | Backend integration tests. |
 | `resilience-tests` | Resilience Tests | Retry, circuit-breaker and bulkhead tests. |
 | `frontend-tests` | Frontend Tests | Vitest suite. On PRs only, also the credential-free Playwright configs in [Pull-request browser checks](#pull-request-browser-checks). |
 | `security-scan` | Security Scan | Bandit on `backend/src` and `safety` on `backend/requirements-cpu-lock.txt`. |
 | `e2e-tests` | E2E Tests | `tests/e2e` Playwright tests on the docker stack (backend, frontend, GoTrue, seeded users). PRs run only the `@smoke` tests of the `chromium` project; pushes run the whole `chromium` project. |
-| `performance-tests` | Performance Tests | Performance benchmarks; not listed in the Release Gate `needs`. |
 | `test-summary` | Release Gate | Requires the selected jobs to pass and validates every skip. |
 
 Every `continue-on-error: true` and `|| true` in `test-pipeline.yml` must carry
@@ -159,9 +158,13 @@ These spec groups stay out of the PR lane:
 
 - Live keys or a live deployment: `nous-flows/chat-terminal-reconciliation.spec.ts`,
   `nous-flows/research-journey.live.spec.ts`, `agent-qa/live-agent-qa*.spec.ts`,
-  `smoke/agent-chat-smoke.spec.ts` and
-  `research-engine/daily-research-brief.spec.ts`. Each self-skips when its
-  credentials are absent.
+  and `smoke/agent-chat-smoke.spec.ts`. Each self-skips when its credentials
+  are absent.
+- Local backend services: `research-engine/daily-research-brief.spec.ts`
+  starts a local uvicorn FastAPI fixture from `backend/` that needs a
+  disposable PostgreSQL database in `ORCHESTRATION_TEST_DATABASE_URL`, and it
+  reads an E2E auth session cookie after login. It does not self-skip: without
+  them it fails.
 - Seeded backend stack: `nous-flows/nous-critical-flows.spec.ts` and the
   `tests/e2e` `accessibility` project log in as seeded users.
 - Separate mock proxy: `nous-flows/research-project-identity.spec.ts` needs

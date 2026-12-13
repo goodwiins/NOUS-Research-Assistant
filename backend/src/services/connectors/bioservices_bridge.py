@@ -21,6 +21,7 @@ from .base import (
     ConnectorResult,
     ExternalDBConnector,
 )
+from .outbound_permit import hold_slot_until_worker_finishes
 
 logger = structlog.get_logger(__name__)
 
@@ -126,12 +127,16 @@ class BioServicesBridgeConnector(ExternalDBConnector):
             return []
 
         try:
-            # Bound the caller so a hung upstream cannot block this coroutine
-            # forever. (wait_for stops the await; _sync_search additionally sets
-            # the service's own HTTP timeout so the worker thread is freed too.)
+            # Bound the caller's wait. Shield the thread-backed task so its
+            # shared outbound permit stays held until the worker truly exits,
+            # even when this request times out or is canceled. The underlying
+            # BioServices HTTP timeout remains a best-effort second bound.
+            worker = asyncio.create_task(
+                asyncio.to_thread(self._sync_search, service_name, query, max_results)
+            )
+            hold_slot_until_worker_finishes(worker)
             results = await asyncio.wait_for(
-                asyncio.to_thread(self._sync_search, service_name, query, max_results),
-                timeout=_BIOSERVICES_TIMEOUT_SECONDS,
+                asyncio.shield(worker), timeout=_BIOSERVICES_TIMEOUT_SECONDS
             )
             return results
         except asyncio.TimeoutError:

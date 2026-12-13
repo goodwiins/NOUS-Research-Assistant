@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # run-ci.sh — Local CI Pipeline Runner
 # Mirrors the GitHub Actions test pipeline locally
-# See: specs/005-local-ci-pipeline/ for full specification
+# See: docs/archive/specs/005-local-ci-pipeline/ for full specification
 set -uo pipefail
 
 # ─── Project Root Detection ───────────────────────────────────────────────────
