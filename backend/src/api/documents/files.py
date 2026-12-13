@@ -6,7 +6,7 @@ import logging
 import os
 import uuid
 from datetime import datetime
-from typing import AsyncIterator, List, Optional
+from typing import AsyncIterator, List, Optional, cast
 from urllib.parse import quote
 
 import httpx
@@ -24,6 +24,7 @@ from src.core.dependencies import (
     get_current_user,
     has_storage_quota,
 )
+from src.core.processing_error_policy import public_processing_event_data
 from src.models.document import Document, DocumentType, ProcessingStatus
 from src.models.organization import Organization
 from src.models.processing import JobStatus, ProcessingJob
@@ -33,7 +34,13 @@ from src.services.documents.file_service import (
     FileService,
     FileStorageError,
     FileValidationError,
+    admit_upload_transfer,
     get_file_service,
+)
+from src.services.processing.batch_trigger_admission import (
+    BatchAdmissionError,
+    batch_trigger_admission,
+    lock_live_processing_actor,
 )
 from src.shared.enums import ApiDocumentStatus
 from src.shared.pagination import Page, PaginationParams
@@ -56,6 +63,9 @@ _SAFE_FILE_VALIDATION_DETAILS = frozenset(
         "Insufficient storage quota",
         "Archive uploads are not supported; extract and upload the files",
         "File type is not allowed",
+        "Document exceeds the text processing size limit",
+        "Legacy XLS files are unsupported; save as XLSX or CSV",
+        "Spreadsheet exceeds the processing size limit",
     }
 )
 
@@ -219,14 +229,16 @@ async def upload_file(
             tag_list = [tag.strip() for tag in tags.split(",") if tag.strip()]
 
         # Upload file
-        document = await file_service.upload_file(
-            file=file,
-            title=title,
-            user=current_user,
-            organization=organization,
-            tags=tag_list,
-            is_public=is_public,
-        )
+        with admit_upload_transfer() as upload_permit:
+            document = await file_service.upload_file(
+                file=file,
+                title=title,
+                user=current_user,
+                organization=organization,
+                tags=tag_list,
+                is_public=is_public,
+                upload_permit=upload_permit,
+            )
         logger.info(
             "file_upload_stored",
             extra={
@@ -683,7 +695,7 @@ async def get_file_metadata(
         # registry, not the document's JSON metadata — returning it makes
         # jsonable_encoder raise and the endpoint 500 on every call. The JSON
         # column is `document_metadata`, exposed via get_metadata().
-        "metadata": document.get_metadata(),
+        "metadata": public_processing_event_data(document.get_metadata()),
         "file_info": {
             "id": str(document.id),
             "title": document.title,
@@ -794,13 +806,34 @@ async def reprocess_file(
     """Trigger reprocessing of a file"""
     from src.services.documents.file_service import FileService
 
+    try:
+        actor = await lock_live_processing_actor(
+            db,
+            user_id=cast(uuid.UUID, current_user.id),
+            organization_id=cast(uuid.UUID, organization.id),
+        )
+    except BatchAdmissionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     document = await FileService(db).lock_document_for_reprocessing(
         file_id,
         organization.id,
-        current_user,
+        actor,
         not_found_detail="File not found",
         forbidden_detail="Can only reprocess your own files or require admin role",
     )
+
+    # Authorization is checked by the document lock; spend one shared unit
+    # before mutating status or creating a new ingestion job.
+    try:
+        admitted = await batch_trigger_admission.reserve_direct(
+            user_id=cast(uuid.UUID, actor.id),
+            organization_id=cast(uuid.UUID, organization.id),
+            document_count=1,
+        )
+    except BatchAdmissionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    if not admitted:
+        raise HTTPException(status_code=429, detail="Processing work limit exceeded")
 
     try:
         # Reset processing status
@@ -825,7 +858,7 @@ async def reprocess_file(
             priority=JobPriority.NORMAL,
             document_id=document.id,
             organization_id=organization.id,
-            created_by_user_id=current_user.id,
+            created_by_user_id=actor.id,
             parameters={
                 "document_id": str(document.id),
                 "file_path": document.file_path,

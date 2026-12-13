@@ -5605,7 +5605,7 @@ async def _tool_forget_memory(
             organization_id=organization_id,
         )
     except Exception as exc:  # noqa: BLE001
-        logger.error("forget_memory tool failed", exc_info=exc)
+        logger.error("forget_memory tool failed (%s)", type(exc).__name__)
         return tool_error_payload("forget_memory", exc)
     return {
         "status": "completed",

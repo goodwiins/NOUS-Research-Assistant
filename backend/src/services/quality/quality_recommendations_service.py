@@ -6,11 +6,12 @@ Provides AI-powered recommendations for improving search quality and user experi
 import json
 import logging
 import statistics
+import threading
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, TypeVar
 
 from sqlalchemy import and_, asc, desc, func, or_, text
 from sqlalchemy.exc import DisconnectionError, InterfaceError, OperationalError
@@ -104,6 +105,13 @@ class RecommendationTrackingUnavailable(RuntimeError):
     """Raised when a write the service cannot persist is requested."""
 
 
+class RecommendationCapacityExceeded(RuntimeError):
+    """Too many recommendation or insight generations are active."""
+
+
+_GenerationResult = TypeVar("_GenerationResult")
+
+
 @dataclass
 class QualityInsight:
     """Insight about quality metrics"""
@@ -128,6 +136,75 @@ class QualityRecommendationsService:
         self.recommendation_cache = {}
         self.insight_cache = {}
         self.cache_ttl = 3600  # 1 hour
+        self._generation_lock = threading.Lock()
+        self._cache_lock = threading.Lock()
+        self._active_generations = 0
+
+    _MAX_CACHE_ENTRIES = 64
+    _MAX_CACHE_ENTRY_BYTES = 128 * 1024
+    _MAX_ACTIVE_GENERATIONS = 8
+
+    async def _run_admitted(
+        self, operation: Callable[[], Awaitable[_GenerationResult]]
+    ) -> _GenerationResult:
+        """Hold one shared slot until the generation coroutine finishes."""
+        # This short lock also protects a process shared by multiple event loops.
+        with self._generation_lock:
+            if self._active_generations >= self._MAX_ACTIVE_GENERATIONS:
+                raise RecommendationCapacityExceeded()
+            self._active_generations += 1
+        try:
+            return await operation()
+        finally:
+            with self._generation_lock:
+                self._active_generations -= 1
+
+    def _get_cached_items(
+        self, cache: Dict[str, Dict[str, Any]], key: str, field: str
+    ) -> Optional[list]:
+        with self._cache_lock:
+            entry = cache.get(key)
+            if entry is None:
+                return None
+            cache.pop(key)
+            if (
+                datetime.utcnow() - entry["timestamp"]
+            ).total_seconds() >= self.cache_ttl:
+                return None
+            cache[key] = entry  # Refresh LRU order.
+            return entry[field]
+
+    def _store_bounded_cache(
+        self, cache: Dict[str, Dict[str, Any]], key: str, field: str, items: list
+    ) -> None:
+        # Limit retained request-derived keys and database-derived values.
+        with self._cache_lock:
+            now = datetime.utcnow()
+            for old_key, entry in list(cache.items()):
+                if (now - entry["timestamp"]).total_seconds() >= self.cache_ttl:
+                    cache.pop(old_key, None)
+
+        try:
+            payload_bytes = len(
+                json.dumps([asdict(item) for item in items], default=str).encode(
+                    "utf-8"
+                )
+            ) + len(key.encode("utf-8"))
+        except (TypeError, ValueError, OverflowError, RecursionError):
+            # A cache-size estimate must never make a valid response fail.
+            return
+        if payload_bytes > self._MAX_CACHE_ENTRY_BYTES:
+            return
+
+        with self._cache_lock:
+            now = datetime.utcnow()
+            for old_key, entry in list(cache.items()):
+                if (now - entry["timestamp"]).total_seconds() >= self.cache_ttl:
+                    cache.pop(old_key, None)
+            cache.pop(key, None)
+            while len(cache) >= self._MAX_CACHE_ENTRIES:
+                cache.pop(next(iter(cache)))
+            cache[key] = {field: items, "timestamp": now, "bytes": payload_bytes}
 
     async def generate_recommendations(
         self,
@@ -145,14 +222,56 @@ class QualityRecommendationsService:
         pass it only for platform operators (GOO-672, same gate as #2197).
         """
 
+        normalized_focus_areas = tuple(
+            sorted(set(focus_areas or ()), key=lambda area: area.value)
+        )
         cache_key = (
-            f"{organization_id}_{focus_areas}_{priority_filter}_{days_back}"
+            f"{organization_id}_{','.join(area.value for area in normalized_focus_areas)}_"
+            f"{priority_filter.value if priority_filter else ''}_{days_back}"
             f"_host={include_host_metrics}"
         )
-        if cache_key in self.recommendation_cache:
-            cached_data = self.recommendation_cache[cache_key]
-            if (datetime.utcnow() - cached_data["timestamp"]).seconds < self.cache_ttl:
-                return cached_data["recommendations"]
+        cached_recommendations = self._get_cached_items(
+            self.recommendation_cache, cache_key, "recommendations"
+        )
+        if cached_recommendations is not None:
+            return cached_recommendations
+
+        try:
+            return await self._run_admitted(
+                lambda: self._generate_recommendations_admitted(
+                    organization_id=organization_id,
+                    focus_areas=normalized_focus_areas,
+                    priority_filter=priority_filter,
+                    days_back=days_back,
+                    cache_key=cache_key,
+                    include_host_metrics=include_host_metrics,
+                )
+            )
+        except RecommendationCapacityExceeded:
+            # Another request may have filled this key before our slot check.
+            cached_recommendations = self._get_cached_items(
+                self.recommendation_cache, cache_key, "recommendations"
+            )
+            if cached_recommendations is not None:
+                return cached_recommendations
+            raise
+
+    async def _generate_recommendations_admitted(
+        self,
+        organization_id: str,
+        focus_areas: Tuple[RecommendationCategory, ...],
+        priority_filter: Optional[RecommendationPriority],
+        days_back: int,
+        cache_key: str,
+        *,
+        include_host_metrics: bool,
+    ) -> List[QualityRecommendation]:
+        """Build a cache miss while holding a generation slot."""
+        cached_recommendations = self._get_cached_items(
+            self.recommendation_cache, cache_key, "recommendations"
+        )
+        if cached_recommendations is not None:
+            return cached_recommendations
 
         recommendations = []
 
@@ -220,18 +339,41 @@ class QualityRecommendationsService:
 
         # Cache the results, unless they rest on incomplete insights
         if complete:
-            self.recommendation_cache[cache_key] = {
-                "recommendations": recommendations,
-                "timestamp": datetime.utcnow(),
-            }
+            self._store_bounded_cache(
+                self.recommendation_cache, cache_key, "recommendations", recommendations
+            )
 
         return recommendations
 
     async def analyze_quality_insights(
         self, organization_id: str, days_back: int = 30
     ) -> List[QualityInsight]:
-        """Analyze quality metrics to generate insights"""
+        """Analyze quality metrics to generate insights."""
+        cache_key = f"insights_{organization_id}_{days_back}"
+        cached_insights = self._get_cached_items(
+            self.insight_cache, cache_key, "insights"
+        )
+        if cached_insights is not None:
+            return cached_insights
 
+        try:
+            return await self._run_admitted(
+                lambda: self._analyze_quality_insights_admitted(
+                    organization_id, days_back
+                )
+            )
+        except RecommendationCapacityExceeded:
+            # A concurrent generation may have filled this key at admission.
+            cached_insights = self._get_cached_items(
+                self.insight_cache, cache_key, "insights"
+            )
+            if cached_insights is not None:
+                return cached_insights
+            raise
+
+    async def _analyze_quality_insights_admitted(
+        self, organization_id: str, days_back: int
+    ) -> List[QualityInsight]:
         insights, _complete = await self._collect_insights(organization_id, days_back)
         return insights
 
@@ -244,10 +386,11 @@ class QualityRecommendationsService:
         cached, so the outage does not pin empty insights for an hour.
         """
         cache_key = f"insights_{organization_id}_{days_back}"
-        if cache_key in self.insight_cache:
-            cached_data = self.insight_cache[cache_key]
-            if (datetime.utcnow() - cached_data["timestamp"]).seconds < self.cache_ttl:
-                return cached_data["insights"], True
+        cached_insights = self._get_cached_items(
+            self.insight_cache, cache_key, "insights"
+        )
+        if cached_insights is not None:
+            return cached_insights, True
 
         insights: List[QualityInsight] = []
         complete = True
@@ -265,10 +408,9 @@ class QualityRecommendationsService:
                 complete = False
 
         if complete:
-            self.insight_cache[cache_key] = {
-                "insights": insights,
-                "timestamp": datetime.utcnow(),
-            }
+            self._store_bounded_cache(
+                self.insight_cache, cache_key, "insights", insights
+            )
         return insights, complete
 
     async def track_recommendation_progress(

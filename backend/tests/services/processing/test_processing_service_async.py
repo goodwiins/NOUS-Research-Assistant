@@ -31,6 +31,7 @@ pytestmark = pytest.mark.unit
 def _async_db() -> MagicMock:
     db = MagicMock()
     db.execute = AsyncMock()
+    db.scalar = AsyncMock(return_value=None)
     db.commit = AsyncMock()
     db.refresh = AsyncMock()
     db.rollback = AsyncMock()
