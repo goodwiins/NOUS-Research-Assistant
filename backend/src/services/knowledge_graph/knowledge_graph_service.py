@@ -951,7 +951,10 @@ class KnowledgeGraphService:
                 resolved_id = node["resolved_id"]
                 processing_time = time.time() - start_time
                 logger.info(
-                    f"Upserted entity: {request.name} ({resolved_id}) in {processing_time:.3f}s"
+                    "Upserted entity %s (%s) in %.3fs",
+                    resolved_id,
+                    request.entity_type.value,
+                    processing_time,
                 )
 
                 return EntityResponse(
@@ -969,7 +972,12 @@ class KnowledgeGraphService:
                 )
 
         except Exception as e:
-            logger.error(f"Error creating entity {request.name}: {e}")
+            logger.error(
+                "Error creating entity %s (%s): %s",
+                entity_id,
+                request.entity_type.value,
+                type(e).__name__,
+            )
             raise
 
     def get_entity(
@@ -1971,7 +1979,7 @@ class KnowledgeGraphService:
                     updated_at=datetime.utcnow(),
                 )
         except Exception as e:
-            logger.error(f"Error creating relationship: {e}")
+            logger.error("Error creating relationship: %s", type(e).__name__)
             raise
 
     def get_relationships(
@@ -2773,7 +2781,7 @@ class KnowledgeGraphService:
         except GraphMutationPermissionError:
             raise
         except Exception as e:
-            logger.error(f"Error in batch processing: {e}")
+            logger.error("Error in batch processing: %s", type(e).__name__)
             response.processing_time = time.time() - start_time
             response.errors.append({"type": "batch_processing_error", "error": str(e)})
             return response
@@ -2875,7 +2883,8 @@ class KnowledgeGraphService:
             raise
         except Exception as e:
             logger.warning(
-                "Batch UNWIND entity merge failed, falling back per-entity: %s", e
+                "Batch UNWIND entity merge failed, falling back per-entity: %s",
+                type(e).__name__,
             )
             return None
         out = []
@@ -3556,7 +3565,7 @@ class KnowledgeGraphService:
             result = self.create_entity(request, extractor=extractor)
             return result.id if result else None
         except Exception as e:
-            logger.error(f"Error in create_entity_node adapter: {e}")
+            logger.error("Error in create_entity_node adapter: %s", type(e).__name__)
             return None
 
 

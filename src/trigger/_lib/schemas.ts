@@ -24,7 +24,10 @@ export const ToolExecutionSchema = z.object({
 export const JobStatusResponseSchema = z.object({
   status: z.enum(["running", "completed", "awaiting_confirmation", "failed"]),
   result: z.record(z.string(), z.unknown()).nullable().optional(),
-  tool_executions: z.array(z.record(z.string(), z.unknown())).nullable().optional(),
+  tool_executions: z
+    .array(z.record(z.string(), z.unknown()))
+    .nullable()
+    .optional(),
   error: z.string().nullable().optional(),
   confirmation: z.record(z.string(), z.unknown()).nullable().optional(),
   thread_id: z.string().nullable().optional(),
@@ -87,9 +90,13 @@ export const ArxivSearchResponseSchema = z.array(
 );
 
 export const BatchProcessPayloadSchema = z.object({
-  documentIds: z.array(z.string()).min(1).max(100),
+  documentIds: z
+    .array(z.uuid())
+    .min(1)
+    .max(25)
+    .refine((ids) => new Set(ids).size === ids.length),
   priority: z.enum(["low", "normal", "high"]).default("normal"),
-  userId: z.string(),
+  capability: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
 });
 
 export const CacheWarmPayloadSchema = z.object({

@@ -185,6 +185,12 @@ async def _run_luna(
         patch.object(streaming_mod, "accept_submission", new=accept),
         patch.object(
             streaming_mod,
+            "start_ephemeral_stream_run",
+            new=AsyncMock(return_value="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"),
+        ),
+        patch.object(streaming_mod, "finish_ephemeral_stream_run", new=AsyncMock()),
+        patch.object(
+            streaming_mod,
             "mark_submission_dispatched",
             new=AsyncMock(return_value=None),
         ),
@@ -493,6 +499,12 @@ async def _run_graph_route(
         ),
         patch.object(streaming_mod, "_accept_eligible", new=lambda _t: accepted),
         patch.object(streaming_mod, "accept_submission", new=accept),
+        patch.object(
+            streaming_mod,
+            "start_ephemeral_stream_run",
+            new=AsyncMock(return_value="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"),
+        ),
+        patch.object(streaming_mod, "finish_ephemeral_stream_run", new=AsyncMock()),
         patch.object(
             streaming_mod,
             "mark_submission_dispatched",

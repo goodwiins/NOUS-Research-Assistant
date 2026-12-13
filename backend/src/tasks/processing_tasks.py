@@ -382,7 +382,7 @@ class ProcessingTask(Task):
 
     def on_failure(self, exc, task_id, args, kwargs, einfo):
         """Handle task failure"""
-        logger.error(f"Task {task_id} failed: {str(exc)}")
+        logger.error("Task %s failed (%s)", task_id, type(exc).__name__)
 
         # Update job status if this is a processing job
         if args and len(args) > 0:
@@ -410,7 +410,7 @@ class ProcessingTask(Task):
                         task_id,
                     )
             except Exception as e:
-                logger.error(f"Failed to update job status: {str(e)}")
+                logger.error("Failed to update job status (%s)", type(e).__name__)
             finally:
                 db.close()
 
@@ -985,9 +985,8 @@ def extract_entities(self, job_id: str):
         # Surface it instead of reporting unqualified success.
         if extraction_result.error:
             logger.warning(
-                "Entity extraction for document %s was partial: %s",
+                "Entity extraction for document %s was partial",
                 document.id,
-                extraction_result.error,
             )
 
         # Save entities
@@ -1050,13 +1049,15 @@ def extract_entities(self, job_id: str):
         }
 
     except Exception as e:
-        logger.error(f"Entity extraction failed for job {job_id}: {str(e)}")
+        logger.error(
+            "Entity extraction failed for job %s (%s)", job_id, type(e).__name__
+        )
         # Roll back a possibly-poisoned session before writing fail state.
         db.rollback()
         if job:
-            job.fail_job(str(e))
+            job.fail_job("Entity extraction failed")
             db.commit()
-        raise
+        raise RuntimeError("Entity extraction failed") from None
 
     finally:
         db.close()
@@ -1205,13 +1206,13 @@ def index_in_graph(self, job_id: str):
         }
 
     except Exception as e:
-        logger.error(f"Graph indexing failed for job {job_id}: {str(e)}")
+        logger.error("Graph indexing failed for job %s (%s)", job_id, type(e).__name__)
         # Roll back a possibly-poisoned session before writing fail state.
         db.rollback()
         if job:
-            job.fail_job(str(e))
+            job.fail_job("Graph indexing failed")
             db.commit()
-        raise
+        raise RuntimeError("Graph indexing failed") from None
 
     finally:
         db.close()
@@ -1425,9 +1426,8 @@ def kg_extract_entities_job(self, job_id: str, document_index: int | None = None
             if extraction_result.error:
                 extraction_errors_total += 1
                 logger.warning(
-                    "Entity extraction partial for document %s in KG job: %s",
+                    "Entity extraction partial for document %s in KG job",
                     document.id,
-                    extraction_result.error,
                 )
 
             extracted_entities = extraction_result.entities
@@ -1569,7 +1569,7 @@ def kg_extract_entities_job(self, job_id: str, document_index: int | None = None
                     logger.warning(
                         "Graph reconcile failed for document %s in KG job: %s",
                         document.id,
-                        reconcile_error,
+                        type(reconcile_error).__name__,
                     )
 
         result = {
@@ -1654,9 +1654,11 @@ def kg_extract_entities_job(self, job_id: str, document_index: int | None = None
         if "job" in locals() and job:
             if document_index is not None:
                 job.result = None
-            job.fail_job(str(e), error_type=type(e).__name__)
+            job.fail_job(
+                "Knowledge graph extraction failed", error_type=type(e).__name__
+            )
             db.commit()
-        raise
+        raise RuntimeError("Knowledge graph extraction failed") from None
     finally:
         db.close()
 

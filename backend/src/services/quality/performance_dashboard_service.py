@@ -805,11 +805,16 @@ class PerformanceDashboardService:
         """Create dashboard widgets with data"""
 
         widgets = []
+        # One request may ask for the same series in several widgets. Keep
+        # query results local to this call so no data crosses tenant requests.
+        query_cache: Dict[tuple[str, str, str], Any] = {}
 
         for config in widget_configs:
             try:
                 # Get widget data based on type and metrics
-                widget_data = await self._get_widget_data(organization_id, config)
+                widget_data = await self._get_widget_data(
+                    organization_id, config, query_cache=query_cache
+                )
 
                 widget = DashboardWidget(
                     id=config.get("id", str(uuid.uuid4())),
@@ -838,20 +843,40 @@ class PerformanceDashboardService:
         return widgets
 
     async def _get_widget_data(
-        self, organization_id: str, config: Dict[str, Any]
+        self,
+        organization_id: str,
+        config: Dict[str, Any],
+        *,
+        query_cache: Optional[Dict[tuple[str, str, str], Any]] = None,
     ) -> Dict[str, Any]:
         """Get data for a specific widget"""
 
         widget_type = config["widget_type"]
         metrics = config["metrics"]
         time_range = MetricTimeRange(config["time_range"])
+        cache = query_cache if query_cache is not None else {}
+
+        async def chart(metric_name: str) -> Any:
+            key = ("chart", metric_name, time_range.value)
+            if key in cache:
+                cached = cache[key]
+                if isinstance(cached, Exception):
+                    raise cached
+                return cached
+            try:
+                data = await self.get_metric_chart_data(
+                    organization_id, metric_name, time_range
+                )
+            except Exception as exc:
+                cache[key] = exc
+                raise
+            cache[key] = data
+            return data
 
         if widget_type == "stat_card":
             # Single metric value with trend
             metric_name = metrics[0]
-            chart_data = await self.get_metric_chart_data(
-                organization_id, metric_name, time_range
-            )
+            chart_data = await chart(metric_name)
 
             if chart_data:
                 current_value = chart_data[-1]["value"]
@@ -877,9 +902,7 @@ class PerformanceDashboardService:
             # Time series data
             all_data = {}
             for metric in metrics:
-                chart_data = await self.get_metric_chart_data(
-                    organization_id, metric, time_range
-                )
+                chart_data = await chart(metric)
                 all_data[metric] = chart_data
 
             return {"series": all_data}
@@ -887,6 +910,9 @@ class PerformanceDashboardService:
         elif widget_type == "pie_chart":
             # Distribution data
             if metrics[0] == "search_types":
+                key = ("pie", "search_types", time_range.value)
+                if key in cache:
+                    return cache[key]
                 async with get_async_session() as db:
                     cutoff_date = self._get_cutoff_date(time_range)
                     result = await db.execute(
@@ -904,18 +930,25 @@ class PerformanceDashboardService:
                     )
                     data = result.fetchall()
 
-                    return {
+                    result = {
                         "labels": [row.search_type for row in data],
                         "values": [row.count for row in data],
                     }
+                    cache[key] = result
+                    return result
 
         elif widget_type == "table":
             # Tabular data
             if metrics[0] == "top_queries":
+                key = ("table", "top_queries", time_range.value)
+                if key in cache:
+                    return cache[key]
                 search_performance = await self.get_search_performance_metrics(
                     organization_id, time_range
                 )
-                return {"rows": search_performance.top_queries}
+                result = {"rows": search_performance.top_queries}
+                cache[key] = result
+                return result
 
         return {"data": []}
 

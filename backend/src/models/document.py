@@ -21,6 +21,11 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlalchemy.orm import joinedload, relationship, selectinload
 
+from src.core.processing_error_policy import (
+    public_processing_error,
+    public_processing_event_data,
+)
+
 from .base import GUID, BaseModel
 from .utils import StringArray
 
@@ -278,7 +283,9 @@ class Document(BaseModel):
 
     def get_metadata(self):
         """Get document metadata as dict"""
-        return self.document_metadata or {}
+        return (
+            self.document_metadata if isinstance(self.document_metadata, dict) else {}
+        )
 
     def set_metadata(self, value):
         """Set document metadata"""
@@ -397,6 +404,15 @@ class Document(BaseModel):
         data["processing_status"] = ApiDocumentStatus.from_db(
             self.processing_status
         ).value
+        data["processing_error"] = public_processing_error(self.processing_error)
+        if isinstance(self.document_metadata, dict):
+            data["document_metadata"] = public_processing_event_data(
+                self.document_metadata
+            )
+        elif self.document_metadata is not None:
+            # Older JSON rows can have a scalar or array; neither is a valid
+            # metadata object, and both may contain private diagnostics.
+            data["document_metadata"] = {}
 
         # Add computed fields
         data["file_size_mb"] = self.file_size_mb

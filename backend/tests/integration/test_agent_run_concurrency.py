@@ -18,6 +18,7 @@ from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.sql.dml import Update
 
+from src.core.config import settings
 from src.models.agent_outbox import AgentOutbox
 from src.models.agent_run import AgentRun
 from src.models.agent_run_event import AgentRunEvent
@@ -137,6 +138,190 @@ async def _postgres_run_schema(
         async with admin_engine.begin() as conn:
             await conn.exec_driver_sql(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
         await admin_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_user_active_run_admission_serializes_distinct_threads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The second worker must see the first worker's committed live slot.
+
+    Mutation check: removing the PostgreSQL advisory lock lets the second
+    writer commit while the first is paused before its INSERT commit.
+    """
+    dsn = os.getenv("ORCHESTRATION_TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("ORCHESTRATION_TEST_DATABASE_URL is not configured")
+    monkeypatch.setattr(settings, "AGENT_MAX_ACTIVE_RUNS_PER_USER", 1)
+
+    class PauseFirstInsert:
+        def __init__(self, db: AsyncSession) -> None:
+            self._db = db
+            self.reached = asyncio.Event()
+            self.release = asyncio.Event()
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._db, name)
+
+        async def commit(self) -> None:
+            if self._db.new:
+                self.reached.set()
+                await self.release.wait()
+            await self._db.commit()
+
+    async with _postgres_run_schema(dsn) as (
+        factory,
+        user_id,
+        organization_id,
+        conversation_id,
+        first_thread,
+    ):
+        second_thread = uuid.uuid4()
+        async with factory() as setup:
+            setup.add(
+                Thread(
+                    id=second_thread,
+                    conversation_id=conversation_id,
+                    created_by_id=user_id,
+                    status=ThreadStatus.ACTIVE,
+                )
+            )
+            await setup.commit()
+
+        first_job, second_job = str(uuid.uuid4()), str(uuid.uuid4())
+        async with factory() as first_db, factory() as second_db:
+            paused = PauseFirstInsert(first_db)
+            first = asyncio.create_task(
+                svc.upsert_run(
+                    cast(AsyncSession, paused),
+                    job_id=first_job,
+                    status=JobStatus.QUEUED,
+                    organization_id=organization_id,
+                    user_id=user_id,
+                    thread_id=str(first_thread),
+                    idempotency_key="user-slot-first",
+                )
+            )
+            await asyncio.wait_for(paused.reached.wait(), timeout=3)
+            second = asyncio.create_task(
+                svc.upsert_run(
+                    second_db,
+                    job_id=second_job,
+                    status=JobStatus.QUEUED,
+                    organization_id=organization_id,
+                    user_id=user_id,
+                    thread_id=str(second_thread),
+                )
+            )
+            try:
+                # The first row has not committed. Without the shared user
+                # lock the other thread sees a free slot and admits itself.
+                with pytest.raises(asyncio.TimeoutError):
+                    await asyncio.wait_for(asyncio.shield(second), timeout=0.2)
+            finally:
+                paused.release.set()
+                first_result, second_result = await asyncio.wait_for(
+                    asyncio.gather(first, second, return_exceptions=True), timeout=5
+                )
+            assert first_result.job_id == first_job
+            assert isinstance(second_result, svc.ActiveUserRunLimit)
+
+            # A retry of the same turn attaches to the existing run even
+            # while the user is at capacity.
+            replay = await svc.upsert_run(
+                second_db,
+                job_id=str(uuid.uuid4()),
+                status=JobStatus.QUEUED,
+                organization_id=organization_id,
+                user_id=user_id,
+                thread_id=str(first_thread),
+                idempotency_key="user-slot-first",
+            )
+            assert replay is None
+            assert (
+                await svc.get_run_by_idempotency_key(
+                    second_db,
+                    "user-slot-first",
+                    organization_id=organization_id,
+                    user_id=user_id,
+                )
+            ).job_id == first_job
+
+            await svc.upsert_run(
+                first_db,
+                job_id=first_job,
+                status=JobStatus.COMPLETED,
+                organization_id=organization_id,
+                user_id=user_id,
+            )
+            next_run = await svc.upsert_run(
+                second_db,
+                job_id=second_job,
+                status=JobStatus.QUEUED,
+                organization_id=organization_id,
+                user_id=user_id,
+                thread_id=str(second_thread),
+            )
+            assert next_run is not None
+
+            # The stale-run sweeper's terminal transition frees the same
+            # committed slot after worker loss.
+            await svc.terminalize_stale_run(
+                second_db,
+                job_id=second_job,
+                status=JobStatus.FAILED,
+                organization_id=organization_id,
+                user_id=user_id,
+                error="worker lost",
+            )
+            recovered = await svc.upsert_run(
+                first_db,
+                job_id=str(uuid.uuid4()),
+                status=JobStatus.QUEUED,
+                organization_id=organization_id,
+                user_id=user_id,
+                thread_id=str(first_thread),
+            )
+            assert recovered is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "terminal_status", [JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED]
+)
+async def test_no_workspace_stream_uses_the_same_live_slot(
+    monkeypatch: pytest.MonkeyPatch, terminal_status: JobStatus
+) -> None:
+    dsn = os.getenv("ORCHESTRATION_TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("ORCHESTRATION_TEST_DATABASE_URL is not configured")
+    monkeypatch.setattr(settings, "AGENT_MAX_ACTIVE_RUNS_PER_USER", 1)
+    async with _postgres_run_schema(dsn) as (
+        factory,
+        user_id,
+        organization_id,
+        _conversation_id,
+        _thread_id,
+    ):
+        async with factory() as first_db, factory() as second_db:
+            first = await svc.start_ephemeral_stream_run(
+                first_db, organization_id=organization_id, user_id=user_id
+            )
+            with pytest.raises(svc.ActiveUserRunLimit):
+                await svc.start_ephemeral_stream_run(
+                    second_db, organization_id=organization_id, user_id=user_id
+                )
+            with patch("src.core.database.AsyncSessionLocal", factory):
+                await svc.finish_ephemeral_stream_run(
+                    job_id=first,
+                    status=terminal_status,
+                    organization_id=organization_id,
+                    user_id=user_id,
+                )
+            second = await svc.start_ephemeral_stream_run(
+                second_db, organization_id=organization_id, user_id=user_id
+            )
+            assert second != first
 
 
 async def test_postgres_conditional_transition_preserves_terminal_winner() -> None:

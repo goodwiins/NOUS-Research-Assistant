@@ -14,10 +14,16 @@ from src.api.connectors.router import fetch_record
 async def test_pubmed_route_rejects_invalid_id_before_connector_lookup(
     record_id: str,
 ) -> None:
-    with patch("src.api.connectors.router.connector_registry.get") as lookup:
+    with (
+        patch("src.api.connectors.router.connector_registry.get") as lookup,
+        patch(
+            "src.api.connectors.router.require_expensive_work_admission"
+        ) as admission,
+    ):
         with pytest.raises(HTTPException) as error:
             await fetch_record("pubmed", record_id)
 
     assert error.value.status_code == 422
     assert error.value.detail == "Expected one numeric PubMed ID"
     lookup.assert_not_called()
+    admission.assert_not_awaited()

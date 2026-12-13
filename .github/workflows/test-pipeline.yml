@@ -86,6 +86,8 @@ jobs:
         run: pip install pytest pytest-cov PyYAML
       - name: Directory docs lint
         run: python3 scripts/docs/check_dir_docs.py
+      - name: Shellcheck nous-home deployer
+        run: shellcheck -x -P SCRIPTDIR deployment/nous-home/*.sh
       # Syntax-checks fenced python/bash blocks in the living docs: only the
       # changed Markdown on PRs, every in-scope doc on pushes. The checker
       # drops out-of-scope paths itself; it falls back to a full run on an
@@ -1081,6 +1083,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
           DATABASE_URL: "postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/test_db"
+          MATRIX_EXTRACTION_ADMISSION_TEST_DATABASE_URL: "postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/test_db"
           # These suites also fall back to ORCHESTRATION_TEST_DATABASE_URL;
           # their own variables keep them enrolled on their own. The third is
           # the retention-purge FK regression (HO-2).
@@ -1328,7 +1331,10 @@ jobs:
   # ==========================================================================
   e2e-tests:
     name: E2E Tests
-    runs-on: ubuntu-latest
+    # `playwright install --with-deps` needs Ubuntu's font packages; the
+    # rolling ubuntu-26.04 image (20261207) left apt with no usable sources
+    # (GOO-1032), so keep this job on 24.04 like the integration shards.
+    runs-on: ubuntu-24.04
     # Run on both push and PR, but use different test suites
     needs: [ci-plan, integration-tests, frontend-tests]
     if: >-

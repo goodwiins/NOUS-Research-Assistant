@@ -32,6 +32,7 @@ from src.services.documents.file_service import (
     FileService,
     FileStorageError,
     FileValidationError,
+    admit_upload_transfer,
 )
 from src.services.threads.workspace_access import filter_owned_document_ids
 from src.shared.enums import ApiDocumentStatus
@@ -312,14 +313,16 @@ async def upload_file(
             raise CompatibilityError(
                 400, "File signature does not match its content type"
             )
-        document = await service.upload_file(
-            file=upload,
-            title=filename,
-            user=actor,
-            organization=organization,
-            tags=[],
-            is_public=False,
-        )
+        with admit_upload_transfer() as upload_permit:
+            document = await service.upload_file(
+                file=upload,
+                title=filename,
+                user=actor,
+                organization=organization,
+                tags=[],
+                is_public=False,
+                upload_permit=upload_permit,
+            )
         return AlphaXivUploadResponse(
             data=AlphaXivUploadedFile(
                 url=file_url(document.id).lstrip("/"),
@@ -328,7 +331,10 @@ async def upload_file(
             )
         )
     except FileValidationError as exc:
-        logger.warning("Compatibility upload validation failed", exc_info=True)
+        logger.warning(
+            "Compatibility upload validation failed",
+            extra={"error_type": type(exc).__name__},
+        )
         reason = exc.public_detail
         if reason in {
             "File exceeds the maximum allowed size",
@@ -337,27 +343,35 @@ async def upload_file(
             raise CompatibilityError(413, reason) from exc
         raise CompatibilityError(400, "File validation failed") from exc
     except HTTPException as exc:
+        if exc.status_code == 429:
+            # A full shared transfer pool is a retryable capacity response.
+            raise HTTPException(
+                status_code=429,
+                detail="Too many concurrent uploads",
+                headers={"Retry-After": "1"},
+            ) from exc
         # Preserve the native duplicate result, never arbitrary internal detail.
         if exc.status_code == 409:
             raise CompatibilityError(
                 409, "Identical file already exists in this organization"
             ) from exc
-        # The native detail may carry internal text; log it, answer generically.
+        # Native details may contain private metadata; log only the status.
         if exc.status_code >= 500:
             logger.error(
                 "Compatibility upload failed in FileService (status=%s)",
                 exc.status_code,
-                exc_info=True,
             )
             raise CompatibilityError(503, "File upload failed") from exc
         logger.warning(
             "Compatibility upload rejected by FileService (status=%s)",
             exc.status_code,
-            exc_info=True,
         )
         raise CompatibilityError(400, "File upload failed") from exc
     except FileStorageError as exc:
-        logger.exception("Compatibility file storage failed")
+        logger.error(
+            "Compatibility file storage failed",
+            extra={"error_type": type(exc).__name__},
+        )
         raise CompatibilityError(503, "File upload failed") from exc
     finally:
         await upload.close()

@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from src.core.config import settings
 from src.core.database import Base, get_db
+from src.core.redis_url_policy import verified_rediss_url
 from src.core.security import RateLimiter
 from src.models.api_key import APIKey, APIKeyUsageLog  # noqa: F401 — re-export (R6-L12)
 from src.models.organization import Organization
@@ -192,7 +193,7 @@ class RedisRateLimiter:
     """
 
     def __init__(self, redis_url: str = None):
-        self.redis_url = redis_url or settings.REDIS_URL
+        self.redis_url = verified_rediss_url(redis_url or settings.REDIS_URL)
         self._redis: Optional[redis.Redis] = None
 
     async def _get_redis(self) -> redis.Redis:

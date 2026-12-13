@@ -603,6 +603,7 @@ AGENT_TOOLS = [
                     "instructions": {
                         "type": "string",
                         "description": "The requested changes. Do not include draft content.",
+                        "maxLength": 8000,
                     },
                     "base_version": {
                         "type": "integer",
@@ -5131,12 +5132,15 @@ async def _tool_create_draft(
             style=style,
             **native_kwargs,
         )
-        if result.get("error_category") == "draft_generation_conflict":
+        if result.get("error_category") in {
+            "draft_generation_conflict",
+            "draft_generation_rate_limited",
+        }:
             return {
                 **result,
                 "automatic_retry_allowed": False,
                 "retry_guidance": (
-                    "Wait for the active generation to finish, then use its status before starting another draft."
+                    "Wait before starting another draft generation; check an active task's status if available."
                 ),
             }
         task_id = str(result.get("task_id", ""))
@@ -5222,6 +5226,8 @@ async def _tool_revise_draft(
         return {"error": "project_id is required"}
     if not instructions:
         return {"error": "Revision instructions are required"}
+    if len(instructions) > 8_000:
+        return {"error": "Revision instructions exceed 8000 characters"}
     if base_version is not None and (
         not isinstance(base_version, int)
         or isinstance(base_version, bool)
@@ -5244,6 +5250,7 @@ async def _tool_revise_draft(
 
         result = await DraftGenerationService(db).revise_draft(
             project_id=project.id,
+            actor_user_id=current_user.id,
             instructions=instructions,
             base_version=base_version,
             mode=mode,
@@ -5598,7 +5605,7 @@ async def _tool_forget_memory(
             organization_id=organization_id,
         )
     except Exception as exc:  # noqa: BLE001
-        logger.error("forget_memory tool failed", exc_info=exc)
+        logger.error("forget_memory tool failed (%s)", type(exc).__name__)
         return tool_error_payload("forget_memory", exc)
     return {
         "status": "completed",

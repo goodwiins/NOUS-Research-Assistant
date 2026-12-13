@@ -81,6 +81,27 @@ def workspace_trust(workspace: Workspace, user_id: UUID) -> Optional[WorkspaceTr
     return None
 
 
+def member_profile_for_viewer(
+    member: WorkspaceMember, viewer: User
+) -> tuple[Optional[str], Optional[str]]:
+    """Show a member's contact profile only to themself or their organization.
+
+    Workspace membership may cross organizations, but knowing a user's UUID
+    and adding them to a workspace must not reveal their email or full name.
+    A missing organization on either side is not a shared organization.
+    """
+    user = member.user
+    if user is None:
+        return None, None
+    viewer_organization_id = viewer.organization_id
+    if str(member.user_id) == str(viewer.id) or (
+        viewer_organization_id is not None
+        and str(user.organization_id) == str(viewer_organization_id)
+    ):
+        return user.email, user.full_name
+    return None, None
+
+
 def user_can_access_workspace(workspace: Workspace, user_id: Optional[UUID]) -> bool:
     """Canonical workspace access predicate.
 
@@ -604,11 +625,13 @@ async def visible_message_document_ids(
 def citation_visible_to_viewer(
     citation: Citation, visible_document_ids: frozenset[UUID]
 ) -> bool:
-    """Keep verified document citations and identifiable external references.
+    """Keep live verified document citations and identifiable external references.
 
     An unlinked citation without an external reference may still carry a
     persisted private-document snippet, so its provenance cannot be proven.
     """
+    if citation.is_deleted is True:
+        return False
     if citation.document_id is not None:
         return citation.document_id in visible_document_ids
     return bool(citation.external_reference_id)
