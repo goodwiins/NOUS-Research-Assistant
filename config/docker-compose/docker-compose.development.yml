@@ -25,6 +25,9 @@ services:
       # Generate with: openssl rand -base64 32
       - JWT_SECRET_KEY=${JWT_SECRET_KEY:-dev-jwt-persistent-secret-key-32chars!}
       - ENVIRONMENT=development
+      # This service publishes port 8000 directly, without a trusted ingress.
+      # Keep the CLI start limiter keyed to the transport peer, not caller XFF.
+      - TRUSTED_PROXY_ENABLED=false
       - DEBUG=true
       - LOG_LEVEL=DEBUG
       - CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000

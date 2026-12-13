@@ -71,7 +71,18 @@ pytest -q backend/tests/unit/api backend/tests/api/threads
 pytest -q backend/tests/unit/services/threads
 pnpm --dir frontend test
 pnpm --dir tests/e2e exec playwright test --project=chromium
+make docs-snippets   # or: python3 scripts/docs/check_doc_snippets.py [--strict] [PATH ...]
 ```
+
+`make docs-snippets` is a report-only syntax check of the `python` and
+`bash`/`sh`/`shell` blocks in the living docs (`README.md`, `docs/guides/`,
+`docs/api/`, `docs/engineering/`); a block whose info string carries `notest`
+is skipped. In CI it is the `Doc snippet syntax (report-only)` step of the
+`lightweight-checks` job in `.github/workflows/test-pipeline.yml`: on pull
+requests it checks only the changed Markdown files (listed with
+`scripts/ci/changed_source_files.py --kind markdown`), on pushes it checks all
+in-scope docs, and it writes its output to the job summary. It is report-only
+there too: no `--strict`, and the step never fails the job.
 
 `backend/pytest.ini` applies to every `pytest ... backend/...` run. It sets
 `--strict-markers`, so use only registered markers (`unit`, `integration`,
@@ -90,19 +101,18 @@ over the others.
 | Job id | Display name | Covers |
 | --- | --- | --- |
 | `ci-plan` | CI Plan | Chooses the CI profile that decides which jobs are required. |
-| `lightweight-checks` | Lightweight Checks | Directory docs lint, feature-map upkeep, script/NOUS instruction contracts, CI selection regressions. |
+| `lightweight-checks` | Lightweight Checks | Directory docs lint, doc snippet syntax check (report-only), feature-map upkeep, script/NOUS instruction contracts, CI selection regressions. |
 | `lint-backend` | Lint Backend | ruff (blocking), black, isort and mypy on changed files; directory docs lint. |
 | `lint-frontend` | Lint Frontend | Type check and the frontend quality ratchet; full lint is advisory. |
 | `migration-check` | Alembic Migration Check | Alembic head and migration checks. |
 | `openapi-contract` | OpenAPI Contract Ratchet | `backend/openapi.json` drift and breaking-change checks. |
-| `unit-tests` | Unit Tests | Backend unit suite. |
+| `unit-tests` | Unit Tests | Backend unit suite without the `requires_postgres` tests; those run in the PostgreSQL lane of the integration job. |
 | `golden-replay` | Golden Replay | Deterministic replay of `backend/tests/eval/test_agent_regression.py`, no credentials. |
 | `integration-tests` | Integration Tests (sharded) | Backend integration tests. |
 | `resilience-tests` | Resilience Tests | Retry, circuit-breaker and bulkhead tests. |
 | `frontend-tests` | Frontend Tests | Vitest suite. On PRs only, also the credential-free Playwright configs in [Pull-request browser checks](#pull-request-browser-checks). |
 | `security-scan` | Security Scan | Bandit on `backend/src` and `safety` on `backend/requirements-cpu-lock.txt`. |
 | `e2e-tests` | E2E Tests | `tests/e2e` Playwright tests on the docker stack (backend, frontend, GoTrue, seeded users). PRs run only the `@smoke` tests of the `chromium` project; pushes run the whole `chromium` project. |
-| `performance-tests` | Performance Tests | Performance benchmarks; not listed in the Release Gate `needs`. |
 | `test-summary` | Release Gate | Requires the selected jobs to pass and validates every skip. |
 
 Every `continue-on-error: true` and `|| true` in `test-pipeline.yml` must carry

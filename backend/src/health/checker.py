@@ -8,6 +8,8 @@ from typing import Any, Dict
 import redis.asyncio as aioredis
 from prometheus_client import Counter, Gauge
 
+from src.core.redis_url_policy import verified_rediss_url
+
 HEALTH_CHECK_TOTAL = Counter(
     "health_checks_total", "Total health checks", ["component", "status"]
 )
@@ -112,7 +114,9 @@ class HealthChecker:
                 )
 
             redis = aioredis.from_url(
-                redis_url, encoding="utf-8", decode_responses=True
+                verified_rediss_url(redis_url),
+                encoding="utf-8",
+                decode_responses=True,
             )
             try:
                 result = await redis.ping()

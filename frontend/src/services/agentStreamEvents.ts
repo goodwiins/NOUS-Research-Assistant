@@ -27,6 +27,8 @@ export const AGENT_STREAM_EVENTS = [
   'done',
   'error',
   'artifact',
+  'context.usage',
+  'context.compacted',
 ] as const;
 
 /** Union of every agent SSE event name (mirror of backend `AgentStreamEvent`). */

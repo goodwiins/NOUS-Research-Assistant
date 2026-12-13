@@ -64,6 +64,10 @@ def _make_mock_user(
 
 def _make_mock_db():
     db = AsyncMock()
+    db.get_bind = Mock(
+        return_value=SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
+    )
+    db.scalar = AsyncMock(return_value=0)
     db.execute = AsyncMock(
         return_value=MagicMock(scalar_one_or_none=Mock(return_value=None))
     )
@@ -157,6 +161,8 @@ class TestJobOwnershipEndpoints:
                 "status": "running",
                 "tool_executions": [],
                 "user_id": str(mock_user_a.id),
+                "organization_id": str(mock_user_a.organization_id),
+                "thread_id": None,
             },
         )
 
@@ -340,6 +346,10 @@ class TestResumePersistence:
         monkeypatch.setattr(
             "src.services.threads.workspace_access.get_thread",
             editable_thread_getter(),
+        )
+        monkeypatch.setattr(
+            "src.services.agent.agent_execution_service.is_live_agent_actor",
+            AsyncMock(return_value=True),
         )
 
     async def test_resume_persists_assistant_only(self):
@@ -651,6 +661,14 @@ class TestSSEStreamPersistence:
             patch(
                 "src.api.agent.streaming._resolve_thread",
                 new=AsyncMock(return_value=(None, None)),
+            ),
+            patch(
+                "src.api.agent.streaming.start_ephemeral_stream_run",
+                new=AsyncMock(return_value=str(uuid4())),
+            ),
+            patch(
+                "src.api.agent.streaming.finish_ephemeral_stream_run",
+                new=AsyncMock(),
             ),
         ):
             mock_graph = MagicMock()

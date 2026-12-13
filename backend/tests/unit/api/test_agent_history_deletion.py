@@ -4,7 +4,7 @@ No app server, credentials, model calls, or external database are used.
 """
 
 from collections.abc import AsyncIterator
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
@@ -26,6 +26,10 @@ from src.models.conversation import Conversation
 from src.models.thread import Thread
 from src.models.user import User
 from src.models.workspace import Workspace, WorkspaceMember
+from src.services.agent.agent_execution_service import (
+    _chat_user_row_count,
+    build_thread_seed_messages,
+)
 from src.services.threads import workspace_access
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -137,6 +141,36 @@ async def test_deleted_message_is_absent_from_agent_history(
     result = await read_history(history, limit)
     assert result.messages == []
     assert result.total == 0
+
+
+async def test_deleted_rows_do_not_fill_agent_seed_window_or_turn_count(
+    history: SimpleNamespace,
+) -> None:
+    """A new editor's empty checkpoint never sees a deleted prior turn."""
+    start = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    history.message.created_at = start
+    history.db.add_all(
+        ChatMessage(
+            id=uuid4(),
+            thread_id=history.thread.id,
+            user_id=history.user.id,
+            role=MessageRole.USER,
+            content=f"deleted-secret-{index}",
+            created_at=start + timedelta(minutes=index + 1),
+            is_deleted=True,
+        )
+        for index in range(40)
+    )
+    await history.db.commit()
+
+    seed = await build_thread_seed_messages(history.db, str(history.thread.id))
+    assert [message.content for message in seed] == [history.message.content]
+    assert (
+        await _chat_user_row_count(
+            history.db, str(history.thread.id), owner_id=history.user.id
+        )
+        == 1
+    )
 
 
 @pytest.mark.parametrize("limit", [None, 50], ids=["full", "paged"])

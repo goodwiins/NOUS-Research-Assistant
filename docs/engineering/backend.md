@@ -222,3 +222,40 @@ python scripts/ci/generate_openapi.py --check
   only when runtime code imports it, or when it is a documented CLI, driver or
   security-floor pin (for example `flower`, `gunicorn`, `aiosqlite`).
   `backend/tests/unit/ci/test_requirements_layout.py` guards this layout.
+
+## Integrity classifier process budget
+
+Each API worker admits one document integrity check by default. Set
+`INTEGRITY_CLASSIFIER_WORKERS=2` only after raising the pod memory limit and
+verifying peak usage; values above two fail startup. Each admitted slot lazily
+starts one spawned classifier process that caches a RoBERTa model for later
+requests. There is no waiting request queue. The
+60-second wall-clock budget includes process startup, model load, tokenization,
+and every forward call. A timed-out, cancelled, or failed child is terminated
+and reaped before its capacity is reused. A child that cannot be reaped keeps
+its slot unavailable rather than allowing a third classifier to run.
+
+Weights load from the canonical Hugging Face repository
+`openai-community/roberta-base-openai-detector`; the persisted `method` remains
+`roberta-base-openai-detector`. The bare model alias can resolve tokenizers but
+fail to fetch weights, so cache the canonical repository for offline starts.
+
+Plan pod memory for **one model copy per API worker by default**, or two when
+explicitly configured. Multiply the model-copy count and memory budget by
+`GUNICORN_WORKERS` (the production entrypoint defaults to one). In a local
+offline Apple Silicon probe, an API-imported parent plus one loaded child used
+785 + 822 = 1,608 MiB summed RSS. Two-child runs ranged from 1,947 to
+2,279 MiB summed RSS. The production Helm backend's 2Gi limit is unsafe for
+the two-child setting. **4Gi is a floor for a pod with one API worker** before
+opting into two children; increase it for more Gunicorn workers and verify
+peak cgroup memory. Summed RSS can double-count shared pages and is not a
+cgroup peak measurement. A cold child loads the model on its first request,
+so pre-cache model files in the image and measure first-request latency.
+`integrity_classifier_busy_workers`,
+`integrity_classifier_capacity_rejected_total`,
+`integrity_classifier_timeouts_total`, and
+`integrity_classifier_worker_restarts_total{reason=...}` expose bounded
+capacity and recovery signals without document or user labels. Timeout,
+worker failure, and capacity saturation return retryable 503 responses; the
+route writes a score only after a complete result and a fresh organization /
+deletion recheck.

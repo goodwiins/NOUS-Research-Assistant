@@ -12,6 +12,8 @@ from typing import Any
 
 import httpx
 
+from src.core.redis_url_policy import verified_rediss_url
+
 logger = logging.getLogger(__name__)
 _INTERVAL = {"openalex": 0.1, "semantic_scholar": 1.0, "pubmed": 0.34, "crossref": 1.0}
 _next_slot: dict[str, float] = {}
@@ -49,7 +51,9 @@ async def wait_for_slot(provider: str) -> None:
             import redis.asyncio as redis
 
             async with redis.from_url(
-                redis_url, socket_connect_timeout=1, socket_timeout=1
+                verified_rediss_url(redis_url),
+                socket_connect_timeout=1,
+                socket_timeout=1,
             ) as client:
                 delay_ms = await client.eval(
                     _RESERVE,

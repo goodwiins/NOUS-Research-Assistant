@@ -34,12 +34,13 @@ Design notes:
 
 from __future__ import annotations
 
-import ssl
 from typing import Iterable, Optional
 
 import structlog
 from prometheus_client import REGISTRY
 from prometheus_client.core import GaugeMetricFamily
+
+from src.core.redis_tls import redis_tls_options, verified_redis_url
 
 logger = structlog.get_logger(__name__)
 
@@ -67,17 +68,10 @@ _registered_collector: Optional["CeleryQueueDepthCollector"] = None
 
 
 def _build_redis_client(redis_url: str):
-    """Create a sync Redis client, mirroring celery_app's TLS handling.
-
-    DO Managed Redis uses ``rediss://`` (TLS); Celery is configured with
-    ``ssl_cert_reqs=CERT_NONE`` for it, so we match that here to avoid cert
-    verification failures against the managed endpoint.
-    """
+    """Create a sync Redis client with Celery's verified TLS policy."""
     import redis
 
-    if redis_url.startswith("rediss://"):
-        return redis.from_url(redis_url, ssl_cert_reqs=ssl.CERT_NONE)
-    return redis.from_url(redis_url)
+    return redis.from_url(verified_redis_url(redis_url), **redis_tls_options(redis_url))
 
 
 class CeleryQueueDepthCollector:

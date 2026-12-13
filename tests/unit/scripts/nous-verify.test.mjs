@@ -107,6 +107,17 @@ test('parseFeatureMap rejects a map without version 1 and a features list', () =
   assert.throws(() => parseFeatureMap('version: 1\n'), /features list/);
 });
 
+test('parseFeatureMap rejects a feature status other than covered or planned, or none', () => {
+  assert.throws(
+    () => parseFeatureMap('version: 1\nfeatures:\n  - id: odd-feature\n    status: partial\n    scenarios: [smoke.x]\n'),
+    /odd-feature: status must be one of covered, planned/,
+  );
+  assert.throws(
+    () => parseFeatureMap('version: 1\nfeatures:\n  - id: no-status\n    scenarios: [smoke.x]\n'),
+    /no-status: status must be one of covered, planned/,
+  );
+});
+
 test('loadFeatureMap reads YAML from disk', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'nous-verify-'));
   try {

@@ -7,23 +7,24 @@ import asyncio
 import hashlib
 import json
 import re
+import secrets
 import threading
 import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple, cast
 from uuid import UUID
 from weakref import WeakValueDictionary
 
 import structlog
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import String, case, cast, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only, selectinload
 
 from src.core.database import AsyncSessionLocal
 from src.models.citation import Citation
-from src.models.collection import Collection
+from src.models.collection import Collection, CollectionDocument
 from src.models.document import Document
 from src.models.draft_citation import DraftCitation
 from src.models.draft_release import DraftRelease
@@ -31,6 +32,7 @@ from src.models.draft_review import DraftReview
 from src.models.draft_task_result import DraftTaskResult
 from src.models.generated_draft import GeneratedDraft
 from src.models.manuscript_release import ManuscriptRelease
+from src.models.organization import Organization
 from src.models.peer_review import (
     PeerReviewComment,
     PeerReviewResponse,
@@ -283,8 +285,17 @@ class DraftGenerationService:
 
     _BIBLIOGRAPHY_FORMATS = frozenset({"bibtex", "biblatex", "apa", "ieee", "mla"})
     _DOCUMENT_CONTEXT_BUDGET = 32_000
+    # A source is ranked before the final prompt is trimmed. Keep both SQL
+    # transfer and Python passage scoring bounded for each selected document.
+    _MAX_SOURCE_TEXT_CHARS = 32_000
+    _MAX_SOURCE_SUMMARY_CHARS = 8_000
+    _MAX_SOURCE_METADATA_CHARS = 16_000
     _MAX_SOURCE_DOCUMENTS = 50
     _MAX_INSTRUCTIONS_CHARS = 8_000
+    _MAX_THEMES = 10
+    _MAX_THEME_CHARS = 500
+    _MAX_USER_DRAFTS_PER_HOUR = 10
+    _MAX_ORG_DRAFTS_PER_HOUR = 50
     _SOURCE_SCOPE_VERSION = 1
     _CITATION_RE = re.compile(r"\[Doc (\d+)\]")
     _REFUSAL_RE = re.compile(
@@ -355,6 +366,17 @@ class DraftGenerationService:
         Returns:
             Generation status with task ID
         """
+        # REST validates these bounds, but agent tools and direct service
+        # callers reach this paid prompt without going through that route.
+        if (
+            not isinstance(themes, list)
+            or not 1 <= len(themes) <= self._MAX_THEMES
+            or any(
+                not isinstance(theme, str) or len(theme) > self._MAX_THEME_CHARS
+                for theme in themes
+            )
+        ):
+            raise ValueError("Invalid draft themes")
         style = self._normalize_style(style)
         normalized_ids = self._normalize_document_selection(document_ids)
         if instructions is not None and (
@@ -367,14 +389,16 @@ class DraftGenerationService:
 
         # Resolve the exact authorized project snapshot before publishing a
         # task or starting model work. Explicit selections must match in full.
-        source_query = self._build_project_documents_query(project_id, normalized_ids)
+        source_query = self._build_project_documents_query(
+            project_id, normalized_ids
+        ).with_only_columns(Document.id)
         if normalized_ids is None:
             # A project snapshot is an effective selection too. Read only one
             # past the cap so oversized projects fail closed without loading
             # an unbounded list just to discover that they cannot be used.
             source_query = source_query.limit(self._MAX_SOURCE_DOCUMENTS + 1)
         selected_documents = list((await self.db.execute(source_query)).scalars().all())
-        resolved_ids = sorted(str(document.id) for document in selected_documents)
+        resolved_ids = sorted(str(document_id) for document_id in selected_documents)
         if (
             not resolved_ids
             or len(resolved_ids) > self._MAX_SOURCE_DOCUMENTS
@@ -408,10 +432,9 @@ class DraftGenerationService:
                     project_id, user_id=user_id, active_only=True
                 )
                 if active is None:
-                    # Use MD5 for non-security task ID generation (usedforsecurity=False)
-                    task_id = hashlib.md5(
-                        f"{project_id}:{time.time()}".encode(), usedforsecurity=False
-                    ).hexdigest()[:12]
+                    task_id = secrets.token_hex(6)
+                    while task_id in _generation_status:
+                        task_id = secrets.token_hex(6)
                     _generation_status[task_id] = {
                         "status": DraftGenerationStatus.PENDING,
                         "progress": 0,
@@ -455,14 +478,17 @@ class DraftGenerationService:
             return existing
         # GOO-297: the task is never fired without its retained row.
         try:
-            await start_task(
-                self.db,
+            shared_result = await self._register_shared_task(
                 task_id=task_id,
-                collection_id=project_id,
-                actor_user_id=user_id,
-                request_fingerprint=request_hash,
+                project_id=project_id,
+                user_id=user_id,
+                request_hash=request_hash,
+                selection_mode=selection_mode,
+                document_ids=normalized_ids,
             )
-            await self.db.commit()
+            if shared_result is not None:
+                _generation_status.pop(task_id, None)
+                return shared_result
         except BaseException:
             _generation_status.pop(task_id, None)
             raise
@@ -497,6 +523,145 @@ class DraftGenerationService:
             "selection_mode": selection_mode,
             "document_ids": list(normalized_ids),
         }
+
+    async def _register_shared_task(
+        self,
+        *,
+        task_id: str,
+        project_id: UUID,
+        user_id: UUID,
+        request_hash: str,
+        selection_mode: str,
+        document_ids: List[str],
+    ) -> Optional[Dict[str, Any]]:
+        """Accept under durable project and organization locks before model work.
+
+        The route normally owns the project lock already. Taking it here also
+        protects agent-tool and other service callers. A retained running row
+        is the cross-worker lease; its heartbeat determines when a dead worker
+        may be replaced. The organization row serializes hourly paid-work
+        reservations across different projects in the same tenant.
+        """
+        from src.services.research_engine.project_access import lock_active_project
+
+        await lock_active_project(self.db, project_id)
+        # Heartbeats update DraftTaskResult without taking the project lock.
+        # Lock every running row before deciding whether it is fresh: a stale
+        # heartbeat that commits between the fresh-row read and interruption
+        # would otherwise let two running tasks be accepted for this project.
+        (
+            await self.db.execute(
+                select(DraftTaskResult.task_id)
+                .where(
+                    DraftTaskResult.collection_id == project_id,
+                    DraftTaskResult.state == "running",
+                )
+                .with_for_update(of=DraftTaskResult)
+            )
+        ).scalars().all()
+        threshold = _utcnow() - timedelta(seconds=_DRAFT_ACTIVE_STALE_SECONDS)
+        active = (
+            (
+                await self.db.execute(
+                    select(DraftTaskResult)
+                    .where(
+                        DraftTaskResult.collection_id == project_id,
+                        DraftTaskResult.state == "running",
+                        DraftTaskResult.heartbeat_at >= threshold,
+                    )
+                    .order_by(DraftTaskResult.started_at.desc())
+                    .limit(1)
+                )
+            )
+            .scalars()
+            .first()
+        )
+        if active is not None:
+            active_task_id = active.task_id
+            matches_request = (
+                active.actor_user_id == user_id
+                and active.request_fingerprint == request_hash
+            )
+            await self.db.rollback()
+            if matches_request:
+                return {
+                    "task_id": active_task_id,
+                    "status": DraftGenerationStatus.PENDING,
+                    "message": "Matching draft generation already in progress",
+                    "selection_mode": selection_mode,
+                    "document_ids": list(document_ids),
+                }
+            return {
+                "error": "A different draft generation is already in progress for this project.",
+                "error_category": "draft_generation_conflict",
+            }
+        await self.db.execute(
+            update(DraftTaskResult)
+            .where(
+                DraftTaskResult.collection_id == project_id,
+                DraftTaskResult.state == "running",
+                DraftTaskResult.heartbeat_at < threshold,
+            )
+            .values(
+                state="interrupted", error_code="process_lost", terminal_at=_utcnow()
+            )
+        )
+
+        organization_id = await self.db.scalar(
+            select(User.organization_id).where(User.id == user_id)
+        )
+        if organization_id is not None:
+            await self.db.execute(
+                select(Organization.id)
+                .where(Organization.id == organization_id)
+                .with_for_update(of=Organization)
+            )
+        else:
+            # Legacy unassigned users still receive a per-user paid budget.
+            await self.db.execute(
+                select(User.id).where(User.id == user_id).with_for_update(of=User)
+            )
+        since = _utcnow() - timedelta(hours=1)
+        user_count = await self.db.scalar(
+            select(func.count())
+            .select_from(DraftTaskResult)
+            .where(
+                DraftTaskResult.actor_user_id == user_id,
+                DraftTaskResult.started_at >= since,
+            )
+        )
+        org_count = 0
+        if organization_id is not None:
+            org_count = (
+                await self.db.scalar(
+                    select(func.count())
+                    .select_from(DraftTaskResult)
+                    .join(User, User.id == DraftTaskResult.actor_user_id)
+                    .where(
+                        User.organization_id == organization_id,
+                        DraftTaskResult.started_at >= since,
+                    )
+                )
+                or 0
+            )
+        if (user_count or 0) >= self._MAX_USER_DRAFTS_PER_HOUR or (
+            organization_id is not None and org_count >= self._MAX_ORG_DRAFTS_PER_HOUR
+        ):
+            await self.db.rollback()
+            return {
+                "error": "Draft generation budget reached; retry later.",
+                "error_category": "draft_generation_rate_limited",
+            }
+
+        await start_task(
+            self.db,
+            task_id=task_id,
+            collection_id=project_id,
+            actor_user_id=user_id,
+            request_fingerprint=request_hash,
+        )
+        await self.db.commit()
+        return None
 
     @classmethod
     def _normalize_document_selection(
@@ -572,6 +737,50 @@ class DraftGenerationService:
             query = query.where(Document.id.in_(document_ids))
         return query
 
+    @classmethod
+    def _bounded_project_documents_query(cls, project_id, document_ids):
+        """Fetch only the source fields and bounded text used by draft/review.
+
+        Preserve the canonical project/organization predicates. The SQL
+        substring happens before transfer, so a large stored text value never
+        reaches this worker in full.
+        """
+        metadata_length = func.length(cast(Document.document_metadata, String))
+        bounded_metadata = case(
+            (
+                metadata_length <= cls._MAX_SOURCE_METADATA_CHARS,
+                Document.document_metadata,
+            ),
+            else_=None,
+        )
+        return cls._build_project_documents_query(
+            project_id, document_ids
+        ).with_only_columns(
+            Document.id,
+            Document.title,
+            bounded_metadata,
+            metadata_length > cls._MAX_SOURCE_METADATA_CHARS,
+            func.substr(Document.content_text, 1, cls._MAX_SOURCE_TEXT_CHARS),
+            func.substr(Document.content_summary, 1, cls._MAX_SOURCE_SUMMARY_CHARS),
+        )
+
+    @staticmethod
+    def _bounded_documents(rows):
+        # Detached, transient source snapshots keep citation identity and
+        # metadata without an ORM lazy load of the unbounded text column.
+        if any(oversized for _, _, _, oversized, _, _ in rows):
+            raise ValueError("Draft source metadata exceeds 16000 characters")
+        return [
+            Document(
+                id=document_id,
+                title=title,
+                document_metadata=metadata,
+                content_text=text,
+                content_summary=summary,
+            )
+            for document_id, title, metadata, _, text, summary in rows
+        ]
+
     @staticmethod
     async def _lock_project_for_draft_version(
         db: AsyncSession, project_id: UUID
@@ -580,6 +789,42 @@ class DraftGenerationService:
         from src.services.research_engine.project_access import lock_active_project
 
         await lock_active_project(db, project_id)
+
+    @staticmethod
+    async def _require_live_editor(
+        db: AsyncSession, project_id: UUID, actor_user_id: UUID
+    ) -> None:
+        """Revalidate the actor before detached source bytes leave or persist."""
+        from src.services.research_engine.project_access import (
+            ResearchAction,
+            resolve_project,
+        )
+
+        actor_org = await db.scalar(
+            select(User.organization_id).where(
+                User.id == actor_user_id,
+                User.is_active.is_(True),
+                User.is_deleted.is_(False),
+            )
+            # A concurrent account deactivation must serialize with the final
+            # review/draft commit, just as the workspace lock serializes a
+            # membership removal. Short pre-call transactions release this.
+            .with_for_update(read=True, of=User)
+        )
+        if actor_org is None:
+            raise ValueError("Draft actor is unavailable")
+        active_org = await db.scalar(
+            select(Organization.id)
+            .where(
+                Organization.id == actor_org,
+                Organization.is_active.is_(True),
+                Organization.is_deleted.is_(False),
+            )
+            .with_for_update(read=True, of=Organization)
+        )
+        if active_org is None:
+            raise ValueError("Draft organization is unavailable")
+        await resolve_project(db, project_id, actor_user_id, ResearchAction.EDIT)
 
     async def _generate_draft_async(
         self,
@@ -631,12 +876,12 @@ class DraftGenerationService:
                 # drops any id not actually in this project. (Previously the
                 # document_ids branch fetched by id with no scope → cross-tenant
                 # document-content leak into the generated draft.)
-                docs_query = self._build_project_documents_query(
+                docs_query = self._bounded_project_documents_query(
                     project_id, document_ids
                 )
 
                 result = await db.execute(docs_query)
-                documents = result.scalars().all()
+                documents = self._bounded_documents(result.all())
                 document_count = len(documents)
 
                 if not documents or (
@@ -675,18 +920,19 @@ class DraftGenerationService:
             # the exact active project membership again directly before model
             # dispatch. A partial result is never treated as a smaller scope.
             async with AsyncSessionLocal() as db:
+                await self._require_live_editor(db, project_id, user_id)
                 latest_sources = list(
                     (
                         await db.execute(
                             self._build_project_documents_query(
                                 project_id, document_ids
-                            )
+                            ).with_only_columns(Document.id)
                         )
                     )
                     .scalars()
                     .all()
                 )
-                if sorted(str(document.id) for document in latest_sources) != sorted(
+                if sorted(str(document_id) for document_id in latest_sources) != sorted(
                     str(document_id) for document_id in document_ids or []
                 ):
                     await self._fail_task(
@@ -734,9 +980,58 @@ class DraftGenerationService:
                     85,
                     "Verifying citations",
                 )
-                citation_review = await self._review_citations(
-                    db, draft_content, documents
+                await self._require_live_editor(db, project_id, user_id)
+                # The verifier can send detached excerpts to an external LLM.
+                # Recheck exact live scope after draft generation and release
+                # this short read transaction before that external call.
+                review_source_ids = (
+                    (
+                        await db.execute(
+                            self._build_project_documents_query(
+                                project_id, document_ids
+                            ).with_only_columns(Document.id)
+                        )
+                    )
+                    .scalars()
+                    .all()
                 )
+                if sorted(str(source_id) for source_id in review_source_ids) != sorted(
+                    str(source_id) for source_id in document_ids or []
+                ):
+                    raise ValueError("Selected project documents are unavailable")
+                await db.commit()
+                citation_review = await self._review_citations(
+                    db,
+                    draft_content,
+                    documents,
+                    project_id=project_id,
+                    actor_user_id=user_id,
+                    source_ids=document_ids or [],
+                )
+                # The review includes candidate_content. Validate live source
+                # scope under the same locks/transaction as review and draft
+                # persistence, before exposing either artifact.
+                await self._require_live_editor(db, project_id, user_id)
+                await self._lock_project_for_draft_version(db, project_id)
+                latest_sources = (
+                    (
+                        await db.execute(
+                            self._build_project_documents_query(
+                                project_id, document_ids
+                            ).with_only_columns(Document.id)
+                            # Canonical EDIT already holds Workspace SHARE and
+                            # Collection UPDATE. Re-locking joined parents here
+                            # can deadlock two concurrent same-project drafts.
+                            .with_for_update(of=(Document, CollectionDocument))
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                if sorted(str(source_id) for source_id in latest_sources) != sorted(
+                    str(source_id) for source_id in document_ids or []
+                ):
+                    raise ValueError("Selected project documents are unavailable")
                 review_record = await self._persist_draft_review(
                     db,
                     project_id=project_id,
@@ -747,35 +1042,22 @@ class DraftGenerationService:
                         int(citation["citation_index"]) for citation in citations_data
                     ],
                 )
-                self._require_passing_citation_review(
-                    citation_review,
-                    [int(citation["citation_index"]) for citation in citations_data],
-                )
+                if review_record.outcome == "blocked":
+                    await db.commit()  # Valid source scope; retain failed review.
+                    self._require_passing_citation_review(
+                        citation_review,
+                        [
+                            int(citation["citation_index"])
+                            for citation in citations_data
+                        ],
+                    )
+                    raise ValueError("Citation review blocked persistence")
                 self._apply_review_evidence(citations_data, citation_review)
 
                 # Phase 4: Finalizing
                 await self._set_status(
                     task_id, DraftGenerationStatus.FINALIZING, 90, "Finalizing draft"
                 )
-
-                await self._lock_project_for_draft_version(db, project_id)
-
-                if document_ids is not None:
-                    latest_sources = list(
-                        (
-                            await db.execute(
-                                self._build_project_documents_query(
-                                    project_id, document_ids
-                                ).with_for_update()
-                            )
-                        )
-                        .scalars()
-                        .all()
-                    )
-                    if sorted(
-                        str(document.id) for document in latest_sources
-                    ) != sorted(str(document_id) for document_id in document_ids):
-                        raise ValueError("Selected project documents are unavailable")
 
                 # Get next version number
                 version_query = select(func.max(GeneratedDraft.version)).where(
@@ -1433,6 +1715,7 @@ class DraftGenerationService:
         self,
         *,
         project_id: UUID,
+        actor_user_id: UUID,
         instructions: str,
         base_version: Optional[int] = None,
         mode: Literal["revise", "citations_only"] = "revise",
@@ -1440,6 +1723,8 @@ class DraftGenerationService:
         """Synchronously revise a durable base and promote only a valid result."""
         if not instructions.strip():
             raise ValueError("Revision instructions are required")
+        if len(instructions) > self._MAX_INSTRUCTIONS_CHARS:
+            raise ValueError("Revision instructions exceed 8000 characters")
         if mode not in {"revise", "citations_only"}:
             raise ValueError("Revision mode must be 'revise' or 'citations_only'")
 
@@ -1460,14 +1745,12 @@ class DraftGenerationService:
         scoped_ids, selection_mode, base_generation_params = (
             self._revision_source_scope(base)
         )
-        documents = list(
+        documents = self._bounded_documents(
             (
                 await self.db.execute(
-                    self._build_project_documents_query(project_id, scoped_ids)
+                    self._bounded_project_documents_query(project_id, scoped_ids)
                 )
-            )
-            .scalars()
-            .all()
+            ).all()
         )
         if sorted(str(document.id) for document in documents) != sorted(
             str(document_id) for document_id in scoped_ids
@@ -1481,6 +1764,32 @@ class DraftGenerationService:
         # connection does not.
         await self.db.commit()
 
+        document_context = self._build_document_context(
+            documents,
+            queries=[instructions, *(base.themes or [])],
+        )
+        # The detached source snapshot can be revoked while the read
+        # transaction is released. Recheck exact live membership directly
+        # before dispatch, then release this short read transaction too.
+        await self._require_live_editor(self.db, project_id, actor_user_id)
+        latest_source_ids = (
+            (
+                await self.db.execute(
+                    self._build_project_documents_query(
+                        project_id, scoped_ids
+                    ).with_only_columns(Document.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if sorted(str(source_id) for source_id in latest_source_ids) != sorted(
+            str(source_id) for source_id in scoped_ids
+        ):
+            await self.db.rollback()
+            raise ValueError("Base draft source documents are unavailable")
+        await self.db.commit()
+
         revised_content = await self._build_revision_with_llm(
             base_content=base.content,
             original_instructions=(
@@ -1490,49 +1799,58 @@ class DraftGenerationService:
             ),
             instructions=instructions,
             mode=mode,
-            document_context=self._build_document_context(
-                documents,
-                queries=[instructions, *(base.themes or [])],
-            ),
+            document_context=document_context,
         )
         self._validate_revision_content(revised_content, base.content, documents, mode)
         citations_data = self._extract_citations_from_content(
             revised_content, documents
         )
+        # The citation verifier can call a second external model with source
+        # excerpts. Recheck after revision generation and close the read
+        # transaction before invoking it.
+        await self._require_live_editor(self.db, project_id, actor_user_id)
+        review_source_ids = (
+            (
+                await self.db.execute(
+                    self._build_project_documents_query(
+                        project_id, scoped_ids
+                    ).with_only_columns(Document.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if sorted(str(source_id) for source_id in review_source_ids) != sorted(
+            str(source_id) for source_id in scoped_ids
+        ):
+            await self.db.rollback()
+            raise ValueError("Base draft source documents are unavailable")
+        await self.db.commit()
         citation_review = await self._review_citations(
-            self.db, revised_content, documents
-        )
-        review_record = await self._persist_draft_review(
             self.db,
+            revised_content,
+            documents,
             project_id=project_id,
-            content=revised_content,
-            documents=documents,
-            review=citation_review,
-            cited_document_indices=[
-                int(citation["citation_index"]) for citation in citations_data
-            ],
-            base_draft_id=base.id,
+            actor_user_id=actor_user_id,
+            source_ids=scoped_ids,
         )
-        self._require_passing_citation_review(
-            citation_review,
-            [int(citation["citation_index"]) for citation in citations_data],
-        )
-        self._apply_review_evidence(citations_data, citation_review)
-
         try:
+            await self._require_live_editor(self.db, project_id, actor_user_id)
             await self._lock_project_for_draft_version(self.db, project_id)
-            latest_sources = list(
+            latest_source_ids = (
                 (
                     await self.db.execute(
                         self._build_project_documents_query(
                             project_id, scoped_ids
-                        ).with_for_update()
+                        ).with_only_columns(Document.id)
+                        # Parent locks are held by the canonical EDIT gate above.
+                        .with_for_update(of=(Document, CollectionDocument))
                     )
                 )
                 .scalars()
                 .all()
             )
-            if sorted(str(document.id) for document in latest_sources) != sorted(
+            if sorted(str(document_id) for document_id in latest_source_ids) != sorted(
                 str(document_id) for document_id in scoped_ids
             ):
                 raise ValueError("Base draft source documents are unavailable")
@@ -1549,6 +1867,25 @@ class DraftGenerationService:
                     raise ValueError(
                         "Current draft changed while the revision was generated; retry"
                     )
+            review_record = await self._persist_draft_review(
+                self.db,
+                project_id=project_id,
+                content=revised_content,
+                documents=documents,
+                review=citation_review,
+                cited_document_indices=[
+                    int(citation["citation_index"]) for citation in citations_data
+                ],
+                base_draft_id=base.id,
+            )
+            if review_record.outcome == "blocked":
+                await self.db.commit()  # Valid source scope; retain failed review.
+                self._require_passing_citation_review(
+                    citation_review,
+                    [int(citation["citation_index"]) for citation in citations_data],
+                )
+                raise ValueError("Citation review blocked persistence")
+            self._apply_review_evidence(citations_data, citation_review)
             max_version = (
                 await self.db.execute(
                     select(func.max(GeneratedDraft.version)).where(
@@ -1618,19 +1955,44 @@ class DraftGenerationService:
             "change_summary": summary,
         }
 
-    @staticmethod
     async def _review_citations(
+        self,
         db: AsyncSession,
         content: str,
         documents: List[Document],
+        *,
+        project_id: UUID,
+        actor_user_id: UUID,
+        source_ids: List[UUID],
     ) -> Dict[str, Any]:
         from src.services.research.citation_verification_service import (
             CitationVerificationService,
         )
 
-        return await CitationVerificationService(db).verify_draft_citations(
-            content, documents
-        )
+        async def recheck() -> None:
+            # The verifier may make several external calls per document. A
+            # revocation after its first call must stop every later call.
+            async with AsyncSessionLocal() as check_db:
+                await self._require_live_editor(check_db, project_id, actor_user_id)
+                live_ids = (
+                    (
+                        await check_db.execute(
+                            self._build_project_documents_query(
+                                project_id, source_ids
+                            ).with_only_columns(Document.id)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                if sorted(str(value) for value in live_ids) != sorted(
+                    str(value) for value in source_ids
+                ):
+                    raise ValueError("Selected project documents are unavailable")
+
+        return await CitationVerificationService(
+            db, before_provider_call=recheck
+        ).verify_draft_citations(content, documents)
 
     @classmethod
     async def _persist_draft_review(
@@ -1644,13 +2006,13 @@ class DraftGenerationService:
         cited_document_indices: List[int],
         base_draft_id: Optional[UUID] = None,
     ) -> DraftReview:
+        """Flush a reviewed candidate; caller owns the scoped transaction commit."""
         try:
             cls._require_passing_citation_review(review, cited_document_indices)
             outcome = "passed"
         except ValueError:
             outcome = "blocked"
 
-        await cls._lock_project_for_draft_version(db, project_id)
         record = DraftReview(
             project_id=project_id,
             base_draft_id=base_draft_id,
@@ -1661,7 +2023,7 @@ class DraftGenerationService:
             outcome=outcome,
         )
         db.add(record)
-        await db.commit()
+        await db.flush()
         return record
 
     @staticmethod

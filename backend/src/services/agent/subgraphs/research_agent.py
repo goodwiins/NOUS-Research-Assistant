@@ -463,6 +463,11 @@ async def research_llm_node(state: AgentState, config: RunnableConfig) -> dict:
             timeout=AGENT_LLM_TIMEOUT_SECONDS,
         )
         response = _normalize_ai_content(response)
+        from src.services.agent._nodes_tools import freeze_destructive_tool_calls
+
+        response = freeze_destructive_tool_calls(
+            response, state.get("page_context", {})
+        )
     except asyncio.TimeoutError:
         logger.warning(
             "research_llm_node: LLM exceeded %ds; emitting fallback",

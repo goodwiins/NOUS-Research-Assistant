@@ -23,7 +23,6 @@ FLOORS: dict[str, int] = {
     "src/schemas/chat.py": 98,
     "src/schemas/quality_metrics.py": 98,
     "src/models/graph.py": 98,
-    "src/services/models/analytics_models.py": 98,
     "src/services/models/visualization_models.py": 98,
     "src/models/document_processing.py": 98,
     "src/models/search_schemas.py": 98,

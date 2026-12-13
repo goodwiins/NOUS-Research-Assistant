@@ -119,7 +119,7 @@ class WorkspaceResponse(WorkspaceBase, TimestampMixin):
     """Workspace response"""
 
     id: UUID
-    owner_id: UUID
+    owner_id: Optional[UUID]
     organization_id: Optional[UUID] = None
     is_archived: bool = False
 
