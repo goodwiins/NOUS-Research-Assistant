@@ -1,10 +1,6 @@
 """Peer verification for shared and caller-supplied Redis TLS URLs."""
 
-import socket
 import ssl
-import threading
-from collections.abc import Iterator
-from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import cast
@@ -20,6 +16,8 @@ from cryptography.x509.oid import NameOID
 
 from src.core.config import Settings
 from src.core.redis_url_policy import verified_rediss_url
+
+from .redis_tls_peer import redis_tls_peer
 
 pytestmark = pytest.mark.unit
 
@@ -118,32 +116,6 @@ def tls_certificates(
     return ca_path, cert_path, key_path
 
 
-@contextmanager
-def _tls_server(cert_path: Path, key_path: Path) -> Iterator[int]:
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(cert_path, key_path)
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        listener.listen(1)
-        listener.settimeout(3)
-
-        def accept_once() -> None:
-            try:
-                with listener.accept()[0] as client:
-                    with context.wrap_socket(client, server_side=True):
-                        pass
-            except (OSError, ssl.SSLError):
-                pass
-
-        thread = threading.Thread(target=accept_once, daemon=True)
-        thread.start()
-        try:
-            yield listener.getsockname()[1]
-        finally:
-            thread.join(timeout=4)
-            assert not thread.is_alive()
-
-
 @pytest.mark.parametrize(
     ("host", "trust_ca", "should_connect"),
     [
@@ -159,16 +131,16 @@ def test_shared_url_enforces_real_certificate_and_hostname_checks(
     should_connect: bool,
 ) -> None:
     ca_path, cert_path, key_path = tls_certificates
-    with _tls_server(cert_path, key_path) as port:
-        raw = f"rediss://{host}:{port}/0?ssl_cert_reqs=none&ssl_check_hostname=false"
+    with redis_tls_peer(cert_path, key_path):
+        raw = f"rediss://{host}:6379/0?ssl_cert_reqs=none&ssl_check_hostname=false"
         if trust_ca:
             raw += f"&ssl_ca_certs={ca_path}"
         url = _settings_redis_url(raw)
         connection = redis.from_url(url).connection_pool.make_connection()
         try:
             if should_connect:
-                with connection._connect():
-                    pass
+                with connection._connect() as connected:
+                    assert isinstance(connected, ssl.SSLSocket)
             else:
                 with pytest.raises(ssl.SSLCertVerificationError):
                     connection._connect()
