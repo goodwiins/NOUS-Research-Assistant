@@ -432,6 +432,37 @@ unnecessary merge scans for provably unique identifiers, and a private prompt
 view deep copy. The fixes keep exact behavior, public envelope isolation,
 validation, thresholds, and the final baseline-equivalent method intact.
 
+### 2026-12-14 GOO-337 performance amendment
+
+On `develop` at `031691ee6`, four of the six performance tests stopped at
+scope validation. The fixture supplied no confirmed provider list or limit.
+With the scope corrected, the six-stage report measured 23,198 bytes against
+the frozen 18,353-byte limit. The full stage envelopes appeared in both
+`stages[].output` and `stage_results`.
+
+Revision `8669b0cb8` proposes artifact version 2 for new Daily Brief exports.
+It removes the duplicate map only when the stage list reproduces it exactly.
+Readers that use the v1 map can derive it by keying each `stages[].output`
+by the string form of its `step_index`. This changes the JSON shape and hash
+for newly generated artifacts. Existing persisted exports retain their
+original version, signed content and hash. The stage contract stays at v1.
+
+Local macOS results with Python 3.11 and PostgreSQL 14.25 follow. The first
+run missed the six-stage latency limit at 45.365 ms. Three consecutive
+standalone reruns of the full suite then passed all six tests each with
+unchanged limits and sample counts.
+
+| Measurement | Run 1 | Run 2 | Run 3 | Frozen limit |
+| --- | ---: | ---: | ---: | ---: |
+| Export bytes | 15,824 | 15,824 | 15,824 | 18,353 |
+| Six-stage p95 (ms) | 6.518 | 6.147 | 7.548 | 35.345 |
+| Export p95 (ms) | 0.337 | 0.272 | 0.394 | 0.826 |
+| Ten-run lifecycle p95 (ms) | 549.786 | 587.571 | 586.858 | 2,068.731 |
+
+Each soak completed ten lifecycles with 30 unique review rows and zero
+duplicate stage rows. These runs used controlled providers. The live model,
+authenticated Safety, live acceptance and rollback gates remain open.
+
 ## Frontend, contracts, and migration
 
 Prior focused frontend result: 5 files and 61 tests passed. Node `24.20.0`

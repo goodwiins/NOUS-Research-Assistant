@@ -54,6 +54,7 @@ type EditorFailure =
       message: string;
       blueprintId: string;
       parameters: Record<string, unknown>;
+      previousBlueprintId?: string;
     }
   | { step: 'stale'; message: string }
   | { step: 'start'; message: string };
@@ -157,12 +158,20 @@ export function BlueprintEditor({
   const [saving, setSaving] = useState(false);
   const [starting, setStarting] = useState(false);
   const [failure, setFailure] = useState<EditorFailure | null>(null);
+  // A stale retry may load a newer blueprint before its protocol has synced.
+  // Keep the last binding within this project until an amendment succeeds.
+  const briefBinding = useRef<{ projectId: string; blueprintId: string }>();
 
   const fetchData = useCallback((): Promise<void> => {
     return loadProjectBlueprint(projectId)
       .then(({ project: proj, blueprint: bp }) => {
         setFailure(null);
         setProject(proj);
+        if (bp?.template_source !== DAILY_BRIEF_TEMPLATE_SOURCE) {
+          briefBinding.current = undefined;
+        } else if (briefBinding.current?.projectId !== projectId) {
+          briefBinding.current = { projectId, blueprintId: bp.id };
+        }
         if (bp) {
           setBlueprint(bp);
           onBlueprintSaved?.(bp.id, bp.template_source ?? null);
@@ -287,6 +296,7 @@ export function BlueprintEditor({
 
     const topologyRevisionAtSave = topologyRevisionRef.current;
     const parametersAtSave = globalParams;
+    const previousBlueprintId = briefBinding.current?.blueprintId;
     setSaving(true);
     setFailure(null);
     let savedBrief: BlueprintResponse | null = null;
@@ -326,20 +336,31 @@ export function BlueprintEditor({
     // its protocol draft waits for a save that has one.
     const question = parametersAtSave.research_question;
     if (savedBrief && typeof question === 'string' && question.trim()) {
-      await runProtocolSync(savedBrief.id, parametersAtSave);
+      await runProtocolSync(
+        savedBrief.id,
+        parametersAtSave,
+        previousBlueprintId
+      );
     }
     setSaving(false);
   };
 
   const runProtocolSync = async (
     blueprintId: string,
-    parameters: Record<string, unknown>
+    parameters: Record<string, unknown>,
+    previousBlueprintId?: string
   ): Promise<void> => {
     try {
-      const result = await syncDailyBriefProtocol(blueprintId, parameters);
+      const result = await syncDailyBriefProtocol(
+        blueprintId,
+        parameters,
+        previousBlueprintId
+      );
       if (result === 'stale') {
         // Retry reloads the newer brief.
         setFailure({ step: 'stale', message: STALE_BRIEF_MESSAGE });
+      } else {
+        briefBinding.current = { projectId, blueprintId };
       }
     } catch (err) {
       setFailure({
@@ -347,6 +368,7 @@ export function BlueprintEditor({
         message: protocolSyncFailureMessage(err),
         blueprintId,
         parameters,
+        previousBlueprintId,
       });
     }
   };
@@ -355,7 +377,8 @@ export function BlueprintEditor({
   // reloading the blueprint.
   const retryProtocolSync = async (
     blueprintId: string,
-    parameters: Record<string, unknown>
+    parameters: Record<string, unknown>,
+    previousBlueprintId?: string
   ): Promise<void> => {
     if (!canRetryProtocolSync) return;
     setFailure(null);
@@ -368,13 +391,14 @@ export function BlueprintEditor({
         setFailure({ step: 'stale', message: STALE_BRIEF_MESSAGE });
         return;
       }
-      await runProtocolSync(blueprintId, parameters);
+      await runProtocolSync(blueprintId, parameters, previousBlueprintId);
     } catch (err) {
       setFailure({
         step: 'protocol_sync',
         message: protocolSyncFailureMessage(err),
         blueprintId,
         parameters,
+        previousBlueprintId,
       });
     } finally {
       setSaving(false);
@@ -388,7 +412,11 @@ export function BlueprintEditor({
         await handleSave();
         return;
       case 'protocol_sync':
-        await retryProtocolSync(failure.blueprintId, failure.parameters);
+        await retryProtocolSync(
+          failure.blueprintId,
+          failure.parameters,
+          failure.previousBlueprintId
+        );
         return;
       case 'start':
         await handleStartRun();
