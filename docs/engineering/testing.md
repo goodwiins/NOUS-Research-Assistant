@@ -121,7 +121,7 @@ ignored. `backend/tests/unit/ci/test_workflow_escape_comments.py` enforces this.
 
 `.github/workflows/agent-eval.yml` ("Agent Regression Eval") is separate: a
 weekly (Monday 06:00 UTC) and manually dispatched LangSmith golden-set sweep on a
-self-hosted runner, using the credentials the `golden`, `langsmith` and `eval`
+GitHub-hosted runner (`ubuntu-latest`), using the credentials the `golden`, `langsmith` and `eval`
 markers need. The recorded agent-flow harness is described in
 [`evals/README.md`](../../evals/README.md).
 
