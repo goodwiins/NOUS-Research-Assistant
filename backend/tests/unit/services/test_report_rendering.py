@@ -576,7 +576,7 @@ def test_markdown_brief_marks_abstract_only_finding() -> None:
     assert (
         "- Findings supported only by abstract or metadata evidence: 1 of 1" in markdown
     )
-    assert "- Claims not confirmed by verification: 0" in markdown
+    assert "- Claims not confirmed by verification: 1" in markdown
 
 
 def test_markdown_brief_marks_metadata_only_and_unknown_evidence() -> None:
@@ -650,12 +650,62 @@ def test_markdown_brief_leaves_full_text_and_workspace_findings_unmarked() -> No
         "- Contradicted abstract claim [`e0001` (supports), `e0002` (contradicts)]"
     )
     assert _finding_line(markdown, "Unsupported claim") == (
-        "- Unsupported claim [`e0002` (contradicts)]"
+        "- **No supporting evidence:** Unsupported claim [`e0002` (contradicts)]"
     )
     assert "-only evidence:**" not in markdown
     assert (
         "- Findings supported only by abstract or metadata evidence: 0 of 4" in markdown
     )
+    assert "- Findings without supporting evidence: 1 of 4" in markdown
+
+
+def test_uncertainty_counts_each_finding_against_its_own_check() -> None:
+    report = build_report(
+        _brief_context(
+            [_claim("Confirmed"), _claim("Rejected"), _claim("Missing")],
+            verification={
+                "passed": False,
+                "claims": [
+                    {"claim_id": "Confirmed", "status": "supported"},
+                    {"claim_id": "Rejected", "status": "contradicted"},
+                    {"claim_id": "Other", "status": "supported"},
+                ],
+            },
+        )
+    )
+    markdown = render_markdown(report)
+    assert "- Claims not confirmed by verification: 2" in markdown
+    assert "- Findings without supporting evidence: 3 of 3" in markdown
+    assert "**No supporting evidence:** Missing" in markdown
+    report.pop("verification")
+    assert "- Claims not confirmed by verification: 3" in render_markdown(report)
+
+
+def test_legacy_evidence_inherits_source_level_only_when_missing() -> None:
+    report = build_report(
+        _brief_context(
+            [
+                _claim("Full claim", ("e0001", "supports")),
+                _claim("Abstract claim", ("e0002", "supports")),
+                _claim("Explicit metadata", ("e0003", "supports")),
+                _claim("Workspace claim", ("e0004", "supports")),
+            ]
+        )
+    )
+    report["evidence"][0].pop("evidence_level")
+    report["evidence"][1]["evidence_level"] = None
+    report["sources"][2]["evidence_level"] = "full_text"
+    report["evidence"].pop()
+    snapshot = copy.deepcopy(report)
+    markdown = render_markdown(report)
+    assert _finding_line(markdown, "Full claim").startswith("- Full claim")
+    assert "**Abstract-only evidence:** Abstract claim" in markdown
+    assert "**Metadata-only evidence:** Explicit metadata" in markdown
+    assert _finding_line(markdown, "Workspace claim").startswith("- Workspace claim")
+    assert (
+        "Findings supported only by abstract or metadata evidence: 2 of 4" in markdown
+    )
+    assert report == snapshot
 
 
 def test_unverified_markdown_brief_keeps_banner_and_failed_checks_on_top() -> None:

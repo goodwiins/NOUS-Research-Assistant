@@ -451,8 +451,46 @@ def build_report(context: dict[str, Any]) -> dict[str, Any]:
     return report
 
 
+def _report_evidence_levels(report: dict[str, Any]) -> dict[str, str]:
+    """Fill gaps in legacy evidence from its source, never from extraction labels."""
+    source_levels = {
+        source["source_id"]: normalize_evidence_level(
+            source.get("evidence_level")
+            or _source_metadata(source).get("evidence_level")
+        )
+        for source in report.get("sources") or []
+        if isinstance(source, dict) and isinstance(source.get("source_id"), str)
+    }
+    # Older reports can have the evidence-to-source link only in extractions.
+    levels: dict[str, str] = {}
+    for extraction in report.get("extractions") or []:
+        if not isinstance(extraction, dict):
+            continue
+        level = source_levels.get(extraction.get("source_id"))
+        if level:
+            for item in extraction.get("evidence") or []:
+                if isinstance(item, dict) and isinstance(item.get("evidence_id"), str):
+                    levels.setdefault(item["evidence_id"], level)
+    projected: dict[str, str] = {}
+    for item in report.get("evidence") or []:
+        if isinstance(item, dict) and isinstance(item.get("evidence_id"), str):
+            evidence_id = item["evidence_id"]
+            projected.setdefault(
+                evidence_id,
+                normalize_evidence_level(
+                    item.get("evidence_level")
+                    or source_levels.get(item.get("source_id"))
+                    or levels.get(evidence_id)
+                ),
+            )
+    return levels | projected
+
+
+_NO_SUPPORT = "**No supporting evidence:** "
+
+
 def _weak_support_marker(claim: dict[str, Any], evidence_levels: dict[str, str]) -> str:
-    """Return the Markdown prefix for a claim supported only by weak evidence."""
+    """Return the Markdown prefix for missing or weak support."""
     levels = [
         (
             evidence_levels.get(item["evidence_id"], "metadata_only")
@@ -462,9 +500,9 @@ def _weak_support_marker(claim: dict[str, Any], evidence_levels: dict[str, str])
         for item in claim.get("evidence", [])
         if isinstance(item, dict) and item.get("relation") == "supports"
     ]
-    if not levels or any(
-        level in {"full_text", "workspace_document"} for level in levels
-    ):
+    if not levels:
+        return _NO_SUPPORT
+    if any(level in {"full_text", "workspace_document"} for level in levels):
         return ""
     if "abstract" in levels:
         return "**Abstract-only evidence:** "
@@ -479,10 +517,11 @@ def render_markdown(report: dict[str, Any]) -> str:
     uncertainty, method and coverage, limitations, references, provenance,
     then the screening and extracted-evidence audit appendix.
 
-    A finding whose supporting references (``relation == "supports"``) exist
+    A finding without supporting references is flagged separately. A finding
+    whose supporting references (``relation == "supports"``) exist
     but include no ``full_text`` or ``workspace_document`` evidence is marked
     ``**Abstract-only evidence:**`` when any support is an abstract, otherwise
-    ``**Metadata-only evidence:**``. Levels come from ``report["evidence"]``;
+    ``**Metadata-only evidence:**``. Legacy entries inherit their source level;
     an unknown evidence id counts as metadata only.
     """
     title = (
@@ -519,12 +558,23 @@ def render_markdown(report: dict[str, Any]) -> str:
         lines.extend(["**Verification:** passed", ""])
     else:
         lines.extend(["**Verification:** failed or unverified", ""])
+    checks = verification.get("claims") or []
+    confirmed_ids = {
+        item["claim_id"]
+        for item in checks
+        if isinstance(item, dict)
+        and isinstance(item.get("claim_id"), str)
+        and item.get("status") == "supported"
+    }
     failed_checks = [
         item
-        for item in verification.get("claims", [])
+        for item in checks
         if isinstance(item, dict) and item.get("status") != "supported"
     ]
     if failed_checks:
+        confirmed_ids.difference_update(
+            check.get("claim_id") for check in failed_checks
+        )
         lines.extend(["## Failed verification checks", ""])
         for check in failed_checks:
             evidence_ids = ", ".join(
@@ -541,14 +591,10 @@ def render_markdown(report: dict[str, Any]) -> str:
     if report.get("query"):
         lines.extend(["## Research question", "", _plain(report["query"]), ""])
 
-    evidence_levels: dict[str, str] = {}
-    for item in report.get("evidence") or []:
-        if isinstance(item, dict) and isinstance(item.get("evidence_id"), str):
-            evidence_levels.setdefault(
-                item["evidence_id"],
-                normalize_evidence_level(item.get("evidence_level")),
-            )
+    evidence_levels = _report_evidence_levels(report)
     weak_claims = 0
+    unsupported_claims = 0
+    unconfirmed_claims = 0
     total_claims = 0
     synthesis = report.get("synthesis") or {}
     sections = synthesis.get("sections", []) if isinstance(synthesis, dict) else []
@@ -563,7 +609,11 @@ def render_markdown(report: dict[str, Any]) -> str:
                 )
                 marker = _weak_support_marker(claim, evidence_levels)
                 total_claims += 1
-                if marker:
+                if claim.get("claim_id") not in confirmed_ids:
+                    unconfirmed_claims += 1
+                if marker == _NO_SUPPORT:
+                    unsupported_claims += 1
+                elif marker:
                     weak_claims += 1
                 lines.append(
                     f"- {marker}{_plain(claim.get('claim_text'))} [{references}]"
@@ -576,7 +626,8 @@ def render_markdown(report: dict[str, Any]) -> str:
             "",
             "- Findings supported only by abstract or metadata evidence: "
             f"{weak_claims} of {total_claims}",
-            f"- Claims not confirmed by verification: {len(failed_checks)}",
+            f"- Findings without supporting evidence: {unsupported_claims} of {total_claims}",
+            f"- Claims not confirmed by verification: {unconfirmed_claims}",
             "",
         ]
     )
