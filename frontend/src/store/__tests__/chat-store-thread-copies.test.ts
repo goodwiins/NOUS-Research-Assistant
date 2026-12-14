@@ -219,6 +219,29 @@ describe('chat-store thread copies', () => {
       expect(useAgentChatStore.getState().isStreaming).toBe(false);
     });
 
+    it('settles a transcript load that is pending when the active thread is deleted', async () => {
+      mockWorkspace.deleteThread.mockResolvedValue(undefined);
+      let settleLoad: (value: { messages: []; total: number }) => void = () =>
+        undefined;
+      mockAgentChat.getThreadMessages.mockReturnValueOnce(
+        new Promise((resolve) => {
+          settleLoad = resolve;
+        })
+      );
+      useAgentChatStore.getState().selectThread('t1');
+      const load = useAgentChatStore.getState().loadThreadMessages('t1');
+      expect(useAgentChatStore.getState().isLoadingMessages).toBe(true);
+
+      await useChatStore.getState().deleteThread('t1');
+      settleLoad({ messages: [], total: 0 });
+      await load;
+
+      const agent = useAgentChatStore.getState();
+      expect(agent.isLoadingMessages).toBe(false);
+      expect(agent.activeThreadId).toBeNull();
+      expect(agent.messages).toEqual([]);
+    });
+
     it('leaves the transcript alone when the deleted thread is not active', async () => {
       mockWorkspace.deleteThread.mockResolvedValue(undefined);
       const { messages } = useAgentChatStore.getState();
@@ -366,10 +389,25 @@ describe('chat-store thread copies', () => {
         mockWorkspace[action].mockResolvedValue(
           bulkResponse([
             { thread_id: 't1', success: true, queued: false, thread: t1 },
-            { thread_id: 't2', success: true, queued: false },
+            // A failed result that still carries a row must not reach the
+            // copies.
+            {
+              thread_id: 't2',
+              success: false,
+              queued: false,
+              error: 'nope',
+              thread: makeThread({
+                id: 't2',
+                title: 'Failed row',
+                message_count: 99,
+              }),
+            },
+            { thread_id: 't3', success: true, queued: false },
           ])
         );
-        useChatStore.setState({ selectedThreadIds: new Set(['t1', 't2']) });
+        useChatStore.setState({
+          selectedThreadIds: new Set(['t1', 't2', 't3']),
+        });
 
         await useChatStore.getState()[action]();
 
@@ -381,8 +419,15 @@ describe('chat-store thread copies', () => {
         for (const link of linksFor('t1')) {
           expect(link.last_message_at).toBe('2026-12-07T00:00:00Z');
         }
-        expect(agentThread('t2')?.title).toBe('Other');
-        expect(linksFor('t2')[0].thread_title).toBe('Other');
+        expect(agentThread('t2')).toMatchObject({
+          title: 'Other',
+          messageCount: 1,
+        });
+        expect(linksFor('t2')[0]).toMatchObject({
+          thread_title: 'Other',
+          message_count: 1,
+        });
+        expect(agentThread('t3')).toBeUndefined();
         expect(invalidateQueries).toHaveBeenCalledWith(SEARCH_KEY);
       }
     );

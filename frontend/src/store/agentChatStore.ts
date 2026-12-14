@@ -2150,6 +2150,10 @@ export const useAgentChatStore = create<AgentChatStore>()(
         // transcriptEpoch is not bumped (unlike clearMessages).
         delete state.pendingConfirmations[threadId];
         if (state.activeThreadId !== threadId) return;
+        // A transcript load still pending for the deleted thread must not
+        // commit, and its spinner must not stay on.
+        threadLoadEpoch += 1;
+        state.isLoadingMessages = false;
         if (state._abortController) {
           state._abortController.abort();
           state._abortController = null;
