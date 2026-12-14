@@ -14,7 +14,9 @@ None. Since GOO-611, no workflow targets this runner. The last one,
 `.github/workflows/agent-eval.yml`, formerly ran on `[self-hosted, linux]` and
 now runs on `ubuntu-latest`. The older claims that `docker-build.yml` and
 `test-runner.yml` used this runner are stale as well. Decommissioning the
-droplet and deregistering `do-droplet-runner` is tracked in GOO-525.
+droplet and deregistering `do-droplet-runner` is tracked in GOO-525. Keep the
+droplet until the weekly agent eval has passed once on `ubuntu-latest`: if that
+run cannot reach the `EVAL_*` database or Neo4j hosts, the job moves back here.
 
 ## Original host profile (historical)
 
