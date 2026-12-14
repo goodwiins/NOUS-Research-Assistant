@@ -71,7 +71,8 @@ async function login(page: Page, email = 'owner@example.test'): Promise<void> {
   await page.getByTestId('email-input').fill(email);
   await page.getByTestId('password-input').fill('controlled-password');
   await page.getByTestId('login-button').click();
-  await expect(page).toHaveURL(/\/dashboard/);
+  // A cold Next dev server compiles the dashboard on this first navigation.
+  await page.waitForURL(/\/dashboard/, { timeout: 20_000 });
 }
 
 async function signedInPage(
@@ -200,9 +201,20 @@ async function startDailyBrief(
   await page.getByRole('checkbox', { name: 'Confirm scope' }).click();
   const start = page.getByRole('button', { name: 'Start run' });
   await expect(start).toBeEnabled();
+  // The first run can spend several seconds starting the fixture. Check
+  // creation separately so navigation gets its own assertion window.
+  const creation = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' &&
+      /\/research-engine\/blueprints\/[0-9a-f-]+\/runs$/.test(response.url())
+  );
   await start.click();
-  await expect(page).toHaveURL(/\/research-engine\/runs\/[0-9a-f-]+$/);
-  return page.url().split('/').at(-1) as string;
+  const response = await creation;
+  expect(response.status()).toBe(201);
+  const run: { id: string } = await response.json();
+  expect(run.id).toMatch(/^[0-9a-f-]+$/);
+  await page.waitForURL(`/research-engine/runs/${run.id}`, { timeout: 20_000 });
+  return run.id;
 }
 
 async function selectEveryDecision(
@@ -876,7 +888,7 @@ test.describe.serial('Daily Research Brief real lifecycle', () => {
             .getEntriesByType('resource')
             .filter((entry) => entry.name.includes('/reviews/pending'));
           const pendingResponse = entries.at(-1);
-          if (!pendingResponse) {
+          if (!(pendingResponse instanceof PerformanceResourceTiming)) {
             throw new Error('pending review resource timing was not recorded');
           }
           return performance.now() - pendingResponse.responseEnd;
