@@ -876,7 +876,7 @@ test.describe.serial('Daily Research Brief real lifecycle', () => {
             .getEntriesByType('resource')
             .filter((entry) => entry.name.includes('/reviews/pending'));
           const pendingResponse = entries.at(-1);
-          if (!pendingResponse) {
+          if (!(pendingResponse instanceof PerformanceResourceTiming)) {
             throw new Error('pending review resource timing was not recorded');
           }
           return performance.now() - pendingResponse.responseEnd;

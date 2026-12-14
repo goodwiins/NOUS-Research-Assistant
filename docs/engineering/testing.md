@@ -201,7 +201,15 @@ browser context, and starts the run.
 `.github/workflows/daily-brief-e2e.yml` runs it on pull requests that touch
 research-engine frontend or backend code. It is not a required check
 (GOO-806) and is not part of `test-pipeline.yml`, the CI planner or the
-Release Gate. Run it locally against a disposable PostgreSQL database:
+Release Gate. The app typecheck excludes browser specs. The workflow checks
+both the spec and its Playwright config before installing Chromium. Run the
+same check from the repository root with the workspace dependencies installed.
+
+```sh
+pnpm --dir frontend type-check --project tsconfig.daily-brief.json
+```
+
+Run the browser lifecycle against a disposable PostgreSQL database.
 
 ```sh
 cd frontend

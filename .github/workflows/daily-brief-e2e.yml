@@ -17,6 +17,7 @@ on:
       - "frontend/src/utils/dailyBriefProtocol.ts"
       - "frontend/e2e/research-engine/**"
       - "frontend/playwright.daily-brief.config.ts"
+      - "frontend/tsconfig.daily-brief.json"
       - "backend/src/api/research_engine/**"
       - "backend/src/services/research_engine/**"
       - "backend/src/models/research_*.py"
@@ -90,6 +91,8 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
+      - name: Type-check the Daily Brief Playwright config and browser spec
+        run: pnpm --dir frontend type-check --project tsconfig.daily-brief.json
       - name: Install Chromium
         working-directory: frontend
         run: |
