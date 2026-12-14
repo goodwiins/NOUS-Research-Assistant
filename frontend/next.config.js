@@ -27,11 +27,6 @@ const nextConfig = {
   // Output file tracing root for monorepo (must be relative for Docker compatibility)
   outputFileTracingRoot: path.join(__dirname, '..'),
 
-  // Ignore TypeScript build errors temporarily
-  typescript: {
-    ignoreBuildErrors: process.env.NODE_ENV !== 'production',
-  },
-
   // Experimental features for better performance
   experimental: {
     // Optimize CSS

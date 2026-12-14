@@ -16,7 +16,7 @@ import logging
 import re
 import uuid
 from datetime import datetime
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -284,20 +284,22 @@ class TestErrorHandlingSecurity(SecurityTestCase):
                 # If endpoint doesn't exist, that's fine for this test
                 pass
 
-    @pytest.mark.xfail(reason="security_logger module not implemented in this branch")
-    @patch("src.core.logging.get_logger")
     def test_security_event_logging(
         self,
-        mock_get_logger,
         security_test_client,
         authentication_headers,
         search_service_mocks,
+        caplog,
     ):
-        """Test that security events are properly logged"""
+        """Test that security events are logged without leaking request secrets"""
 
-        # Mock logger to capture log calls
-        mock_logger = MagicMock()
-        mock_get_logger.return_value = mock_logger
+        caplog.set_level(logging.DEBUG)
+
+        valid_token = authentication_headers["valid_jwt"]["Authorization"].split(
+            " ", 1
+        )[1]
+        injection_query = "'; DROP TABLE users; --"
+        oversized_query = "A" * 2000
 
         security_events = [
             # Authentication failures
@@ -305,28 +307,33 @@ class TestErrorHandlingSecurity(SecurityTestCase):
                 "headers": {"Authorization": "Bearer invalid"},
                 "payload": {"query": "test"},
                 "event_type": "auth_failure",
+                "expect_warning": False,
             },
             # Malformed requests
             {
                 "headers": authentication_headers["valid_jwt"],
                 "payload": {},
                 "event_type": "validation_error",
+                "expect_warning": True,
             },
             # Potential injection attempts
             {
                 "headers": authentication_headers["valid_jwt"],
-                "payload": {"query": "'; DROP TABLE users; --"},
+                "payload": {"query": injection_query},
                 "event_type": "injection_attempt",
+                "expect_warning": False,
             },
             # Oversized requests
             {
                 "headers": authentication_headers["valid_jwt"],
-                "payload": {"query": "A" * 2000},
+                "payload": {"query": oversized_query},
                 "event_type": "oversized_request",
+                "expect_warning": True,
             },
         ]
 
         for event in security_events:
+            caplog.clear()
             response = security_test_client.make_request(
                 "POST", "/search/", headers=event["headers"], json=event["payload"]
             )
@@ -339,38 +346,19 @@ class TestErrorHandlingSecurity(SecurityTestCase):
                 422,
             ], f"Security event should be handled: {event['event_type']}"
 
-        # Check that logging was called
-        if (
-            mock_logger.warning.called
-            or mock_logger.error.called
-            or mock_logger.info.called
-        ):
-            # Verify log calls don't contain sensitive information
-            all_calls = (
-                mock_logger.warning.call_args_list
-                + mock_logger.error.call_args_list
-                + mock_logger.info.call_args_list
-            )
+            # Invalid payloads must leave a WARNING (or higher) record
+            if event["expect_warning"]:
+                assert any(
+                    record.levelno >= logging.WARNING for record in caplog.records
+                ), f"No warning logged for {event['event_type']}"
 
-            for call in all_calls:
-                if call and call[0]:  # Check if call has arguments
-                    log_message = str(call[0][0])
-
-                    # Log messages should not contain raw sensitive data
-                    sensitive_in_logs = [
-                        "password",
-                        "secret",
-                        "api_key",
-                        "token",
-                        "credit_card",
-                        "ssn",
-                        "personal",
-                    ]
-
-                    for sensitive in sensitive_in_logs:
-                        assert (
-                            sensitive.lower() not in log_message.lower()
-                        ), f"Log message contains sensitive data: {sensitive}"
+            # No record may carry the bearer tokens or the raw payloads
+            for record in caplog.records:
+                message = record.getMessage()
+                for secret in ("invalid", valid_token, oversized_query, "DROP TABLE"):
+                    assert (
+                        secret not in message
+                    ), f"Log record leaks request data for {event['event_type']}"
 
     def test_error_correlation_ids(
         self, security_test_client, authentication_headers, search_service_mocks

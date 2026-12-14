@@ -30,7 +30,11 @@ evidence; those records have different authority and freshness.
   their original revision, environment and results. A Done ticket, checked plan
   or recorded pass is not a new CI or production acceptance result.
 * **Archived records:** `archive/` preserves retired planning material, retired
-  guides ([archived guides](archive/guides/README.md)), the old root daily logs
+  guides ([archived guides](archive/guides/README.md)), retired database,
+  deployment, operations, performance and architecture guides
+  ([database](archive/database/), [deployment](archive/deployment/),
+  [operations](archive/operations/), [performance](archive/performance/),
+  [architecture](archive/architecture/)), the old root daily logs
   ([daily logs](archive/daily-logs/README.md)) and project status
   ([project status](archive/projects/nous-status.md)). It is useful history,
   rather than current setup or execution guidance.
@@ -44,7 +48,7 @@ knowledge and delivery view; it does not replace the code or its checks.
 | --- | --- |
 | Engineering and implementation | [Engineering](engineering/README.md), [code maps](CODEMAPS/README.md), [architecture](architecture/README.md), [API](api/README.md), [supplemental OpenAPI](openapi-specs/README.md), [database](database/README.md) |
 | Product and integrations | [Frontend and product design](frontend/README.md), [feature guides](guides/README.md), [comparisons](competitive-analysis/README.md), [A/B testing](ab-testing/README.md) |
-| Operations and quality | [Operations](operations/README.md), [runbooks](runbooks/README.md), [deployment](deployment/README.md), [infrastructure](infrastructure/README.md), [security](security/README.md), [performance](performance/README.md), [testing](testing/README.md) |
+| Operations and quality | [Operations](operations/README.md), [runbooks](runbooks/README.md), [deployment](deployment/README.md), [infrastructure](infrastructure/README.md), [security](security/README.md), [testing](testing/README.md) |
 | Decisions and delivery records | [Decisions](decisions/README.md), [specifications](specs/README.md), [plans](plans/README.md), [Superpowers](superpowers/README.md) |
 | Historical and research evidence | [Audits](audits/README.md), [reports](reports/README.md), [fix records](fixes/README.md), [archive](archive/README.md), [research paper](paper/README.md), [evaluations](../evals/README.md) |
 

@@ -1,3 +1,0 @@
-{{- if .Values.ingestionService.enabled }}
-{{- include "rag-system.service" . | set "Values" (dict "service" .Values.ingestionService.service) | nindent 0 }}
-{{- end }}

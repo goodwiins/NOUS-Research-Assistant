@@ -22,10 +22,11 @@ export async function fetchProjects(
   options: ProjectsClientOptions = {}
 ): Promise<RemoteProjectSummary[]> {
   const { fetchFn = fetch, signal, limit = 50 } = options;
-  const url = `${getApiBase()}/projects?limit=${encodeURIComponent(String(limit))}`;
+  const apiBase = getApiBase();
+  const url = `${apiBase}/projects?limit=${encodeURIComponent(String(limit))}`;
   const res = await fetchFn(url, {
     method: 'GET',
-    headers: getCliAuthHeaders(),
+    headers: getCliAuthHeaders(apiBase),
     signal,
   });
   if (!res.ok) {

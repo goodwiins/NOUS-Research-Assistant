@@ -35,8 +35,26 @@ Enforced by `backend/tests/unit/architecture/test_workspace_boundaries.py`:
    never calls `.rollback()` / `.flush()` / `.refresh()` (rollback stays
    with the request-scoped session). The shared modules (`dependencies.py`,
    `presenters.py`, `__init__.py`) call none of the four. The test scans
-   only `workspace_routes/`; other `src/api/` modules commit directly and no
-   test constrains them.
+   only `workspace_routes/`. `src/api/agent` has its own, opposite guard,
+   `backend/tests/unit/architecture/test_agent_api_boundaries.py`, with four
+   rules: (a) no call to the four; (b) no `SessionLocal`/`AsyncSessionLocal`;
+   (c) no `Thread`/`Conversation`/`Workspace`/`WorkspaceMember` column
+   reference (scope goes through `workspace_access`); (d) a helper module (any
+   module but `execute.py` and `__init__.py`) does not import the `execute`
+   router module back. The guard walks every top-level statement of each
+   module in `src/api/agent` and records a hit as (module, top-level function
+   or class, rule), with module-level code as `<module>`; that triple is the
+   allowlist key. Rule (b) skips module-level code. Rule (d) catches only
+   `from .execute import ...` and `from src.api.agent.execute import ...`, not
+   `from . import execute`. Existing debt sits in a dated,
+   shrink-only `ALLOWLIST`. Two narrower guards hold more routers to the
+   same no-transaction rule:
+   `backend/tests/unit/architecture/test_integration_boundaries.py` bans the
+   four calls plus `begin()` / `begin_nested()` in `src/api/integrations/*.py`,
+   `src/api/artifacts.py` and `src/api/harness.py`, and
+   `backend/tests/unit/architecture/test_document_file_boundaries.py` bans the
+   same six in the `src/api/documents/files.py` handlers listed in its
+   `SERVICE_OWNED_HANDLERS`.
 2. No resource module imports a sibling resource module directly — cross-
    handler helpers go through `dependencies.py` or `presenters.py` only.
 3. `workspace_routes/__init__.py` and the `workspaces.py` shim resolve
@@ -92,12 +110,55 @@ Keep a compatibility export until every caller has migrated (see
 `backend/src/api/threads/workspaces.py`); removing one is a separate,
 deliberate change, not a side effect of an unrelated refactor.
 
+## Thread message reads
+
+These two chat reads load a bounded page of a thread's messages, not the
+whole thread:
+
+- `GET /api/v2/threads/{thread_id}` returns at most the newest 500 live
+  messages (`THREAD_DETAIL_MAX_MESSAGES` in `thread_service.py`), oldest
+  first. `has_more_messages` is `true` when older live messages exist; page
+  them through `GET /api/v2/threads/{thread_id}/messages?order=desc&before_id=<oldest returned id>`.
+  On a branched thread (`message_branching: true`), also pass the
+  `selected_message_id` the detail response returned; without it, or with a
+  stale one, `/messages` answers 409.
+- `ChatService.get_thread_context` reads only the newest `max_messages`
+  live rows (`message_service.list_messages(order="desc", limit=...)`), and
+  takes `total_messages` from that query's count.
+
+The nested `GET /api/v2/workspaces/{ws}/conversations/{c}/threads/{id}`
+route (`workspace_routes/threads.py`) and `ChatService.get_thread(include_messages=True)`
+still load every message of the thread (the whole selected path on a
+branched thread); that nested route always reports
+`has_more_messages: false`.
+
+## Project document scope on a thread
+
+`attach_thread_to_project` (`project_thread_service.py`) copies the project's
+document ids into `thread.rag_document_scope.document_ids`. The list holds at
+most `PROJECT_DOCUMENT_SCOPE_MAX_IDS` (100) ids, ordered by
+`CollectionDocument.sort_order`, then `created_at`, then `id`.
+`start_chat_from_project` returns the same capped list as `document_scope`.
+The list is informational: run-time RAG scoping resolves the project from
+`thread.source_project_id` (with a fallback to the `project_threads` row), not
+from these ids, so a project with more than 100 documents is still searched in
+full. Threads written before the cap may still hold longer lists.
+
 ## Ratchets
 
 - **Ruff `F821`/`F823`** (undefined name / used-before-assignment) are
   blocking, repo-wide: `ruff check backend/src`. These are latent
   `NameError`s, not style — the rest of the default rule set is either
   ignored (see `pyproject.toml`'s `[tool.ruff.lint]`) or advisory.
+- **Import direction** (blocking): no module under `backend/src/services/`
+  or `backend/src/tasks/` may import `src.api` — top-level or deferred,
+  absolute or relative. Enforced by
+  `backend/tests/unit/test_import_direction.py`, whose services allowlist is
+  empty and may only stay that way. When a service or task needs code that
+  lives in a router or API schema module, move it into the service layer
+  (e.g. `src/services/evidence/schemas.py`,
+  `src/services/research_engine/run_connectors.py`) and keep a re-export at
+  the old API path while callers still use it.
 - **Changed-file gate** (CI `lint-backend`, blocking): every changed
   `.py` file (`scripts/ci/changed_source_files.py --kind python`) must pass
   `ruff check`, `black --check`, `isort --check-only`. *Added* files only
@@ -161,3 +222,40 @@ python scripts/ci/generate_openapi.py --check
   only when runtime code imports it, or when it is a documented CLI, driver or
   security-floor pin (for example `flower`, `gunicorn`, `aiosqlite`).
   `backend/tests/unit/ci/test_requirements_layout.py` guards this layout.
+
+## Integrity classifier process budget
+
+Each API worker admits one document integrity check by default. Set
+`INTEGRITY_CLASSIFIER_WORKERS=2` only after raising the pod memory limit and
+verifying peak usage; values above two fail startup. Each admitted slot lazily
+starts one spawned classifier process that caches a RoBERTa model for later
+requests. There is no waiting request queue. The
+60-second wall-clock budget includes process startup, model load, tokenization,
+and every forward call. A timed-out, cancelled, or failed child is terminated
+and reaped before its capacity is reused. A child that cannot be reaped keeps
+its slot unavailable rather than allowing a third classifier to run.
+
+Weights load from the canonical Hugging Face repository
+`openai-community/roberta-base-openai-detector`; the persisted `method` remains
+`roberta-base-openai-detector`. The bare model alias can resolve tokenizers but
+fail to fetch weights, so cache the canonical repository for offline starts.
+
+Plan pod memory for **one model copy per API worker by default**, or two when
+explicitly configured. Multiply the model-copy count and memory budget by
+`GUNICORN_WORKERS` (the production entrypoint defaults to one). In a local
+offline Apple Silicon probe, an API-imported parent plus one loaded child used
+785 + 822 = 1,608 MiB summed RSS. Two-child runs ranged from 1,947 to
+2,279 MiB summed RSS. The production Helm backend's 2Gi limit is unsafe for
+the two-child setting. **4Gi is a floor for a pod with one API worker** before
+opting into two children; increase it for more Gunicorn workers and verify
+peak cgroup memory. Summed RSS can double-count shared pages and is not a
+cgroup peak measurement. A cold child loads the model on its first request,
+so pre-cache model files in the image and measure first-request latency.
+`integrity_classifier_busy_workers`,
+`integrity_classifier_capacity_rejected_total`,
+`integrity_classifier_timeouts_total`, and
+`integrity_classifier_worker_restarts_total{reason=...}` expose bounded
+capacity and recovery signals without document or user labels. Timeout,
+worker failure, and capacity saturation return retryable 503 responses; the
+route writes a score only after a complete result and a fresh organization /
+deletion recheck.

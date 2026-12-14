@@ -25,7 +25,9 @@ async def test_pdf_read_runs_in_a_worker_thread(
     loop_thread = threading.current_thread()
     reads: List[threading.Thread] = []
 
-    def _read(pdf_file: Path) -> Tuple[str, Dict[str, Any]]:
+    def _read(
+        pdf_file: Path, budget: mod.ExtractionBudget
+    ) -> Tuple[str, Dict[str, Any]]:
         reads.append(threading.current_thread())
         return "text " * 50, {"title": "T", "page_count": 1}
 

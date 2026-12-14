@@ -39,15 +39,20 @@ backend owns; each entity has exactly **one** client-side cache, never two.
 
 - **TanStack Query owns request-backed server state** — documents, analytics,
   workspace-data reads. If it comes from an endpoint and isn't the chat
-  transcript, Query caches it.
-- **The chat Zustand store (`@/store/chat-store`) is the one sanctioned
-  exception** — the server-canonical owner of the chat transcript
-  (workspaces/conversations/threads/messages). The backend is still the
-  writer; the store is the client cache. Going forward it's the *only* store
-  sanctioned to own a server entity outside Query. Other stores
-  (`projectStore`, `projectChatStore`, `agentChatStore`, `pipelineStore`)
-  predate this rule and already hold server-derived state; they are grandfathered,
-  not a license to add more. See [Chat state ownership](#chat-state-ownership).
+  transcript or the `/auth/me` profile, Query caches it.
+- **The chat store and `authStore` are the sanctioned owners outside
+  Query.** The chat Zustand store (`@/store/chat-store`) is the
+  server-canonical owner of the chat transcript
+  (workspaces/conversations/threads/messages); the backend is still the
+  writer, the store is the client cache. `authStore`
+  (`stores/authStore.ts`) owns the session and the `/auth/me` profile
+  (`user`, `organization`). `agentChatStore` shares the chat store's status
+  for the global agent widget's transcript (see its verdict below). Going
+  forward no other store may add a server entity outside Query. Other
+  stores (`projectStore`, `projectChatStore`, `pipelineStore`) predate
+  this rule and already hold server-derived state; they are grandfathered,
+  not a license to add more. See [Chat state ownership](#chat-state-ownership)
+  and the verdicts under "Legacy server-state stores" below.
 - **Never dual-cache the same entity** in Query and the store. If some future
   need genuinely requires both, it demands an explicit written reconciliation
   contract (who wins, when each invalidates) — not two caches drifting apart.
@@ -87,10 +92,11 @@ backend owns; each entity has exactly **one** client-side cache, never two.
 
 ## Legacy server-state stores — audit verdicts & contracts
 
-Four Zustand stores predate the one-cache-owner rule (see "Server-state
-ownership") and hold server entities outside TanStack Query. Audited
+Five Zustand stores hold server entities outside TanStack Query (see
+"Server-state ownership"). Four predate the one-cache-owner rule; audited
 2026-07: exactly one live dual-cache existed; the rest are single-owner.
-Verdicts:
+The fifth, `authStore`, is a sanctioned owner, not a grandfathered one
+(recorded 2026-12). Verdicts:
 
 - **`projectStore`** — *the* dual-cache: `projectDocuments`/`projectNotes`
   are also Query-cached by `useProjectWorkingFolders` under
@@ -98,8 +104,12 @@ Verdicts:
   **Reconciliation contract:** the Query side is read-only (queries only,
   no Query mutations); every writer invalidates the Query keys — store
   mutations (`addDocument`/`removeDocument`/note CRUD) via
-  `src/lib/query-client.ts`'s registered client, agent tools via
-  `useChatStreaming` (/chat) and `agentChatStore` (global widget). The
+  `src/lib/query-client.ts`'s registered client, the project page's
+  upload-wizard linking (`handleUploadComplete` in
+  `app/(dashboard)/projects/[id]/page.tsx`, invalidates
+  `['project', id, 'documents']` once when at least one link succeeds) via
+  the same client, agent tools via `useChatStreaming` (/chat) and
+  `agentChatStore` (global widget). The
   store side refetches through its own actions (page effects +
   `projectDataVersion`). `currentProject`/`projects`/`bibliography` have no
   Query duplicate. New consumers of project documents/notes/drafts should
@@ -116,6 +126,16 @@ Verdicts:
 - **`pipelineStore`** — exemption: `PipelineState` has a single consumer
   (`ResearchPipeline`), no Query duplicate, and per-project supersession
   tokens; migrating it to Query would fix no live hazard.
+- **`authStore`** (`stores/authStore.ts`) — sanctioned session and profile
+  owner: the server-canonical cache of the `GET /auth/me` profile (`user`,
+  `organization`) plus the session flags. It also runs sign-in, sign-up,
+  sign-out, rejected-session invalidation (`invalidateRejectedSession`) and
+  user-scoped clearing (`clearUserScopedClientState`), and no Query cache
+  duplicates the profile. **Contract:** the profile has one cache, the
+  store; profile reads go through the store (`useAuth` in
+  `hooks/useAuth.tsx`, or `useAuthStore`). A Query cache of `/auth/me`
+  (for example `['auth', 'me']`) must not be added unless this contract is
+  extended first.
 
 Don't add a second cache for any of these entities; if one becomes
 necessary, extend the contract here first.
@@ -140,7 +160,11 @@ necessary, extend the contract here first.
 - **Blocking**: `pnpm --dir frontend lint:changed` (ESLint JSON +
   `scripts/ci/check_frontend_quality.mjs` against
   `frontend/quality-baseline.json` — no new errors in changed files, no
-  growth of the global error/warning totals) and
+  growth of the global error/warning totals, and no growth of the global
+  `@typescript-eslint/no-explicit-any`, `as unknown as` and
+  `eslint-disable` counts capped in its `rules` object; casts count only in
+  code, and `eslint-disable` or inline `/* eslint <rule>: ... */` config
+  comments count, never strings) and
   `pnpm --dir frontend quality:exclusions`
   (`scripts/ci/check_tsconfig_exclusions.py` — no new `tsconfig.json`
   production exclusion without an explicit, reviewed baseline update).
@@ -149,7 +173,13 @@ necessary, extend the contract here first.
   `node scripts/ci/check_frontend_coverage.mjs
   frontend/coverage/coverage-summary.json` — fails if any global metric
   (lines/branches/functions/statements) drops below the floor committed in
-  `frontend/quality-baseline.json`.
+  `frontend/quality-baseline.json`. The measured roots are `app/`,
+  `src/components`, `src/hooks`, `src/services`, `src/store`, `src/stores`,
+  `src/utils`, `src/lib`, `src/contexts` and `src/page-components`
+  (`coverage.include` in `frontend/vitest.config.mts`). CI retries a failing
+  Vitest test up to twice; `src/test/reporters/retry-reporter.ts` reports
+  every retried pass as a `::warning::` line and in a "Vitest retries"
+  section of the job summary.
 - Full `pnpm --dir frontend lint` and the full-tree type-check stay
   advisory until their debt reaches zero — see [testing.md](testing.md) for
   how to move a floor.
@@ -201,6 +231,11 @@ defaults are exempt. Endpoint and caller regression tests live in
   `pnpm --dir frontend lint`, `pnpm --dir frontend type-check`,
   `pnpm --dir frontend test` are the exact commands CI's
   `lint-frontend`/`frontend-tests` jobs run.
+- The root `vercel.json` is the only Vercel config. The Vercel project Root
+  Directory is the repo root (confirmed by the owner on 2026-12-01), so the
+  deploy installs with `pnpm install --frozen-lockfile` from there; there is
+  no `vercel.json` under `frontend/`. Enforced by
+  `frontend/src/test/architecture/__tests__/vercelInstall.test.ts`.
 
 ## Commands
 

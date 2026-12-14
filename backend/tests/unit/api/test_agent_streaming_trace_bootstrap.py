@@ -122,6 +122,12 @@ async def test_stream_event_generator_cancels_on_disconnect():
             new=persist,
         ),
         patch.object(streaming_mod, "_finalize_run", new=finalize),
+        patch.object(
+            streaming_mod,
+            "start_ephemeral_stream_run",
+            new=AsyncMock(return_value="ephemeral-disconnect-test"),
+        ),
+        patch.object(streaming_mod, "finish_ephemeral_stream_run", new=AsyncMock()),
         patch(
             "src.api.agent.streaming.AsyncSessionLocal",
             return_value=AsyncMock(),

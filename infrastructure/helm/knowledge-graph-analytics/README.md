@@ -75,8 +75,121 @@ The legacy dev/staging overlays retain their API init path; the retired
 production overlay still opts out of automatic migration. Their rendering
 remains covered without declaring them active.
 
+### wait-for-postgres init container
+
+Every backend pod starts with the `wait-for-postgres` init container, which
+polls `pg_isready` until the database answers. Two values configure it:
+
+- `backend.postgresWait.image`: a full image reference that must end in
+  `@sha256:<64 lowercase hex>`. Rendering fails on a tag-only reference. To bump
+  it, resolve the multi-arch index digest with
+  `docker buildx imagetools inspect postgres:15-alpine` and replace the digest
+  in `values.yaml`.
+- `backend.postgresWait.timeoutSeconds` (default `300`, a positive integer, or
+  rendering fails): once this deadline passes without a ready database, the
+  container prints the host, port and timeout and exits non-zero. The pod then
+  shows `Init:Error` or `Init:CrashLoopBackOff` instead of hanging in
+  `Init:0/N`, and Kubernetes retries it with backoff.
+
+The container receives only `POSTGRES_HOST` (required) and `POSTGRES_PORT`
+(optional, default `5432`), each through a `secretKeyRef` to
+`backend.postgresSecretName` (default `database-credentials`). No other database
+secret value reaches it. `pg_isready` uses the fixed, non-secret role name
+`wait-for-postgres`, because the pod's UID has no passwd entry.
+
 Read-only rollout and environment checks (Helm 3.13.0, Python 3 + PyYAML):
 
 ```sh
 python3 infrastructure/helm/knowledge-graph-analytics/tests/deployment_consistency_render_test.py
 ```
+
+## Container hardening and Celery probes
+
+Every backend-image container (API `backend`, `celery-worker`, `celery-beat`,
+the migration Job's `run-migrations` and `synthetic-traffic`) renders its
+container `securityContext` from the `knowledge-graph-analytics.containerSecurityContext`
+helper: `allowPrivilegeEscalation: false` and `capabilities.drop: [ALL]`. The
+pod-level `securityContext` (non-root UID/GID 1001) still comes from
+`.Values.securityContext`. The helper adds no filesystem restriction; these
+processes write only under `/app`, which the image's UID 1001 owns.
+
+The worker's liveness and readiness probes both run
+`celery ... inspect ping -d celery@$HOSTNAME`. The ping asks only the pod's own
+node, and a stuck consumer stops answering. They differ in how they reach the
+broker:
+
+- Liveness (`celeryWorker.livenessProbe.*`) uses `-A src.tasks.celery_app` and
+  restarts the container. That import is not light: it runs
+  `src/tasks/__init__.py`, which loads the task modules, the SQLAlchemy models
+  and the DB engine. Measured locally, one probe process took about 13 s and
+  about 750 MB of resident memory.
+- Readiness (`celeryWorker.readinessProbe.*`, default 30 s ping timeout, 45 s
+  probe timeout, every 60 s, 3 failures) uses the lightweight
+  `src.core.redis_tls` wrapper and imports no
+  application code: about 0.7 s and 70 MB for the same ping. The command runs
+  under `timeout 40`, so a hung ping ends after 40 s, before the 45 s probe
+  timeout. It gates rollout availability. `REDIS_URL` is the variable the worker
+  itself reads its broker from (`backend.env`, or an `envFrom` secret on AWS).
+  For a `rediss://` URL the wrapper forces certificate and hostname
+  verification, matching `celery_app`. The system CA store is used by default;
+  a managed service's private CA can be supplied through the URL's
+  `ssl_ca_certs` query option (URL-encoded path).
+
+Both probes go through the broker. During a broker outage every worker pod
+turns not ready at once (after 3 failed probes). Argo CD then shows the worker
+Deployment as `Progressing`, not `Healthy`; it shows `Degraded` only once the
+rollout's progress deadline passes. The worker PDB sets
+`unhealthyPodEvictionPolicy: AlwaysAllow`, so not-ready workers can still be
+evicted and node drains do not wait for the broker. The backend PDB keeps the
+default policy.
+
+Beat runs with `--schedule=/app/celerybeat-schedule`, the same path as Celery's
+implicit default. Its liveness probe fails when no `celerybeat-schedule*` file in
+`/app` was modified in the last 10 minutes. The PersistentScheduler rewrites the
+file about every 180 s while it ticks, so a stalled scheduler loop gets
+restarted. Beat is PID 1, so a process check (`pgrep`) could never fail.
+
+## Availability: accepted dev risk
+
+The AWS dev overlay (`values-aws.yaml`) runs without pod-level redundancy.
+This is accepted dev risk. It is not a production setup.
+
+- The backend and the Celery worker run one replica each, with autoscaling
+  off. Their PDBs set `maxUnavailable: 1`, so a node drain may evict the only
+  pod. The PDBs do not prevent an outage.
+- Celery beat runs one replica with no PDB, on purpose: a second beat would
+  schedule every periodic task twice.
+- Neo4j is a single-replica Community StatefulSet with no PDB, on purpose.
+  Community edition has no clustering, so a second replica is not an option.
+  A `minAvailable: 1` PDB would block node drains and node-group updates. A
+  `maxUnavailable: 1` PDB would protect nothing.
+- Impact: a node drain or a SPOT reclaim takes the service down until the
+  pods reschedule. Neo4j's data volume is EBS, which is bound to one AZ, so
+  the Neo4j pod cannot start in another AZ. AWS Backup takes EBS snapshots
+  of the Neo4j volume. After an AZ event, first look for a completed EBS
+  recovery point for the Neo4j volume, and restore its snapshot to a new
+  volume in a healthy AZ.
+  [The EKS backup recovery runbook](../../../docs/runbooks/eks-backup-recovery.md)
+  covers only locating the recovery point and restoring and verifying it as
+  an isolated clone; its live baseline (step 1) cannot be taken while the
+  source AZ is down, and its cleanup leaves the live StatefulSet unchanged.
+  [The 2026-10-20 recovery audit](../../../docs/audits/2026-10-20-eks-backup-recovery.md)
+  records completed Neo4j snapshots and a restore that passed the consistency
+  check. Serving traffic from the restored volume needs a separate cutover:
+  rebind the live Neo4j StatefulSet's PVC to the restored volume. The
+  runbook has no cutover step. If no usable recovery
+  point exists, the knowledge graph stays down until that AZ recovers or the
+  graph is rebuilt from source.
+
+The production render fixture (`values-production.yaml`) sets
+`minAvailable: 1`. Before any production use on AWS, add an on-demand base
+node and run at least two backend replicas and at least two Celery worker
+replicas. `templates/pdb.yaml` applies the same
+`podDisruptionBudget.minAvailable` to the backend and the worker PDBs. With
+`minAvailable: 1` and one worker replica, a node drain hangs on the healthy
+worker pod (`AlwaysAllow` only evicts unhealthy pods).
+
+The NAT, node group and Redis gaps under this chart are recorded in
+[the Terraform README](../../terraform/README.md#availability-accepted-dev-risk).
+The finding is in the
+[2026-11-13 project improvement audit](../../../docs/audits/2026-11-13-project-improvement-audit.md).

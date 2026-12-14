@@ -29,7 +29,10 @@ from langchain_core.runnables import RunnableConfig
 
 from src.core.config import get_settings
 from src.services.agent._nodes_rag import _coerce_text
-from src.services.agent._nodes_tools import AGENT_LLM_TIMEOUT_SECONDS
+from src.services.agent._nodes_tools import (
+    AGENT_LLM_TIMEOUT_SECONDS,
+    freeze_destructive_tool_calls,
+)
 from src.services.agent._prompts import _LLM_NODE_STATIC_PROMPT, _merge_run_config
 from src.services.agent._sanitize import _sanitize_prompt_field
 from src.services.agent.observability import (
@@ -429,6 +432,7 @@ async def llm_node(state: AgentState, config: RunnableConfig) -> dict:
             timeout=AGENT_LLM_TIMEOUT_SECONDS,
         )
         response = normalize_ai_content(response)
+        response = freeze_destructive_tool_calls(response, page_context)
     except asyncio.TimeoutError:
         logger.warning(
             "llm_node: LLM exceeded %ds (intent=%s); emitting fallback",

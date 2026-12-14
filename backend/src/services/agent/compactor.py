@@ -5,18 +5,22 @@ conversation stays within the context window while preserving all
 referenced IDs (UUIDs and arXiv IDs).
 """
 
+import asyncio
 import logging
 import re
 from typing import Any, Callable, Optional
 
+from langchain_core.callbacks import adispatch_custom_event
 from langchain_core.messages import (
     AIMessage,
     BaseMessage,
     HumanMessage,
     RemoveMessage,
+    SystemMessage,
     ToolMessage,
     trim_messages,
 )
+from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.runnables import RunnableConfig
 
 from src.services.agent.identity_ledger import harvest_legacy_tool_messages
@@ -125,6 +129,18 @@ def estimate_tool_message_tokens(messages: list[ToolMessage]) -> int:
         content = msg.content if isinstance(msg.content, str) else ""
         total += len(content) // 4
     return total
+
+
+def estimate_context_usage(messages: list[BaseMessage]) -> tuple[int, int]:
+    """Return ``(used, reserved)`` approximate tokens for one model prompt.
+
+    ``used`` counts the history that ``MODEL_HISTORY_TOKEN_BUDGET`` governs,
+    with the counter ``trim_model_history`` uses; ``reserved`` is the system
+    prompt share, which the budget does not govern.
+    """
+    history = [m for m in messages if not isinstance(m, SystemMessage)]
+    system = [m for m in messages if isinstance(m, SystemMessage)]
+    return count_tokens_approximately(history), count_tokens_approximately(system)
 
 
 # ---------------------------------------------------------------------------
@@ -287,10 +303,6 @@ async def compact_messages(
     Per-message compaction calls run concurrently bounded by
     ``_COMPACTION_PARALLELISM`` to avoid burst-rate-limiting.
     """
-    import asyncio
-
-    from langchain_core.messages import HumanMessage, SystemMessage
-
     from src.services.agent._sanitize import wrap_untrusted
 
     llm = _build_compactor_llm()
@@ -419,11 +431,27 @@ def make_compactor_node() -> Callable:
         # for each compacted candidate followed by the replacement
         # ToolMessages.
         compacted_ids = {m.id for m in compacted if m.id is not None}
-        removes: list[BaseMessage] = [
-            RemoveMessage(id=msg.id)
-            for msg in candidates
-            if msg.id is not None and msg.id in compacted_ids
+        replaced = [
+            msg for msg in candidates if msg.id is not None and msg.id in compacted_ids
         ]
+        removes: list[BaseMessage] = [RemoveMessage(id=msg.id) for msg in replaced]
+
+        # Integer-only progress fact; streaming.py relays it as the
+        # ``context.compacted`` SSE frame. Never fails the node.
+        try:
+            await adispatch_custom_event(
+                "context.compacted",
+                {
+                    "round": compaction_count + 1,
+                    "tokens_before": estimate_tool_message_tokens(replaced),
+                    "tokens_after": estimate_tool_message_tokens(list(compacted)),
+                },
+                config=config,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("context.compacted dispatch failed", exc_info=True)
 
         return {
             "messages": removes + list(compacted),

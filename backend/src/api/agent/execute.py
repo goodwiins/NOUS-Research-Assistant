@@ -16,7 +16,7 @@ import logging
 import time
 import uuid as _uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, cast
 from uuid import UUID
 
 from fastapi import (
@@ -50,6 +50,7 @@ from src.services.agent._pii_redact import (
     tool_executions_for_viewer,
 )
 from src.services.agent.agent_execution_service import (
+    CONFIRM_HISTORY_CHANGED_MESSAGE,
     MAX_JOBS,
     AgentThreadResolutionError,
     _actor_fields,
@@ -63,6 +64,7 @@ from src.services.agent.agent_execution_service import (
     _resume_agent_graph,
     _run_agent_graph,
     _set_job,
+    confirmation_checkpoint_is_current,
     recover_confirm_request_payload,
 )
 from src.services.agent.agent_execution_service import (  # noqa: F401
@@ -130,7 +132,8 @@ from src.services.agent.tools_impl import (  # noqa: F401
     _tool_summarize_document,
     execute_tool,
 )
-from src.services.threads import thread_service, workspace_access
+from src.services.threads import branch_reads, thread_service, workspace_access
+from src.services.threads.message_branches import BranchAccessError
 from src.shared.enums import AgentStreamEvent, JobStatus
 
 from .streaming import (  # noqa: F401
@@ -154,6 +157,14 @@ _agent_rate_limiter = create_rate_limiter(
     max_attempts=_AGENT_RATE_LIMIT_RPM,
     window_minutes=_AGENT_RATE_WINDOW_MINUTES,
 )
+# Trigger runs cost scheduler/worker capacity before /execute reaches the turn
+# gate. Reserve a separate, atomic enqueue slot before the Next route triggers
+# one; this does not double-charge turns accepted by the backend.
+_agent_trigger_enqueue_limiter = create_rate_limiter(
+    max_attempts=_AGENT_RATE_LIMIT_RPM,
+    window_minutes=_AGENT_RATE_WINDOW_MINUTES,
+)
+_AGENT_TRIGGER_ENQUEUE_PREFIX = "agent_trigger_enqueue"
 
 # R7-M6: turn creation is ONE per-user budget. /execute, /stream and both
 # confirm/resume-a-turn endpoints previously had a bucket each, so a caller
@@ -172,14 +183,15 @@ logger = logging.getLogger(__name__)
 
 
 async def _enforce_rate_limit(limiter: Any, user_id: str, prefix: str) -> None:
-    """429 when *user_id* is over *prefix*'s budget, else record the attempt."""
-    allowed, retry_after = await limiter.check_rate_limit(user_id, prefix=prefix)
-    if not allowed:
-        raise HTTPException(
-            status_code=429,
-            detail=f"Rate limit exceeded. Retry after {retry_after}s.",
-        )
-    await limiter.record_attempt(user_id, prefix=prefix)
+    """Atomically reserve a quota slot, or return the current retry delay."""
+    if await limiter.is_allowed(user_id, prefix=prefix):
+        return
+    # This read is only for the response. It must never grant a second slot.
+    _, retry_after = await limiter.check_rate_limit(user_id, prefix=prefix)
+    raise HTTPException(
+        status_code=429,
+        detail=f"Rate limit exceeded. Retry after {max(1, retry_after)}s.",
+    )
 
 
 router = APIRouter(prefix="/api/v1/agent", tags=["agent"])
@@ -351,6 +363,7 @@ async def _celery_dispatch(
       existing job_id is returned and NOTHING new is enqueued (retry of the
       same turn resolves to the original run).
     - ``"conflict"``  — another non-terminal run owns the thread.
+    - ``"rate_limited"`` — the user's active-run slots are full.
     - ``"unavailable"`` — the writer slot could not be checked for a
       thread-scoped request, so execution fails closed.
     - ``"failed"``    — the enqueue itself failed AFTER the durable writes;
@@ -359,9 +372,6 @@ async def _celery_dispatch(
       broker exception is ambiguous (the message may have been published),
       and running the turn in-process next to a possibly-delivered task
       would double-execute it.
-    - ``"fallback"``  — the durable row could not be written, so nothing was
-      enqueued and the caller may safely run the turn in-process instead.
-
     Ordering is the whole point (repo orphan-state lesson: flush-before-
     external): the ``agent_runs`` row commits FIRST, then the Redis job
     record, and the broker publish happens strictly last. A crash between
@@ -404,10 +414,12 @@ async def _celery_dispatch(
             if run is None:
                 logger.warning(
                     "celery dispatch: agent_runs row not created for job %s; "
-                    "falling back to in-process dispatch",
+                    "refusing dispatch",
                     job_id,
                 )
-                return "fallback", job_id
+                return "unavailable", job_id
+    except agent_run_service.ActiveUserRunLimit:
+        return "rate_limited", job_id
     except agent_run_service.ActiveRunConflict:
         return "conflict", job_id
     except Exception:
@@ -417,7 +429,7 @@ async def _celery_dispatch(
             job_id,
             exc_info=True,
         )
-        return ("unavailable" if request.thread_id else "fallback"), job_id
+        return "unavailable", job_id
 
     # 2. Job record for pollers (L1 + Redis + projection).
     _set_job(
@@ -489,6 +501,30 @@ class ExecutionValidationError(BaseModel):
     )
 
 
+@router.post("/trigger-admission", status_code=204)
+async def admit_trigger_agent_run(
+    request: AgentExecuteRequest,
+    current_user: User = Depends(get_current_user),
+) -> Response:
+    """Validate the agent request and reserve one external enqueue slot."""
+    # A caller may have exhausted the shared turn budget through /stream or
+    # /execute without using Trigger. Do not enqueue a run already known to be
+    # rejected by that backend gate.
+    allowed, retry_after = await _agent_rate_limiter.check_rate_limit(
+        str(current_user.id), prefix=_AGENT_TURN_PREFIX
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Rate limit exceeded. Retry after {retry_after}s.",
+        )
+    if not await _agent_trigger_enqueue_limiter.is_allowed(
+        str(current_user.id), prefix=_AGENT_TRIGGER_ENQUEUE_PREFIX
+    ):
+        raise HTTPException(status_code=429, detail="Agent run rate limit exceeded")
+    return Response(status_code=204)
+
+
 @router.post(
     "/execute",
     response_model=JobStartResponse,
@@ -549,9 +585,12 @@ async def execute_agent(
     job_payload = {
         "status": JobStatus.RUNNING,
         "tool_executions": [],
+        "thread_id": request.thread_id,
         **_actor_fields(current_user),
         "request": _stored_request_payload(request),
     }
+
+    from src.services.agent import agent_run_service
 
     if _resolve_dispatch_backend() == "celery":
         outcome, dispatched_job_id = await _celery_dispatch(
@@ -562,17 +601,17 @@ async def execute_agent(
                 status_code=409,
                 detail="A response is already in progress for this thread.",
             )
+        if outcome == "rate_limited":
+            raise HTTPException(
+                status_code=429,
+                detail=agent_run_service.ActiveUserRunLimit.client_message,
+            )
         if outcome == "unavailable":
             raise HTTPException(
                 status_code=503,
                 detail="Unable to reserve this thread. Please retry.",
             )
-        if outcome != "fallback":
-            return JobStartResponse(job_id=dispatched_job_id)
-        # "fallback": nothing was enqueued and no job record written — safe
-        # to run in-process below, exactly as if the flag were "background".
-
-    from src.services.agent import agent_run_service
+        return JobStartResponse(job_id=dispatched_job_id)
 
     idem_key = _client_idempotency_key(request, current_user)
     persistence_error = (
@@ -599,6 +638,11 @@ async def execute_agent(
             )
             if existing is not None:
                 return JobStartResponse(job_id=existing.job_id)
+    except agent_run_service.ActiveUserRunLimit as exc:
+        raise HTTPException(
+            status_code=429,
+            detail=agent_run_service.ActiveUserRunLimit.client_message,
+        ) from exc
     except agent_run_service.ActiveRunConflict as exc:
         raise HTTPException(
             status_code=409,
@@ -644,10 +688,28 @@ def _normalized_job_status(raw: object) -> JobStatus:
         return JobStatus.FAILED
 
 
+async def _authorize_job_poll_thread(
+    db: AsyncSession, thread_id: object, user_id: UUID
+) -> None:
+    """Recheck the current workspace grant for a thread-bound job."""
+    if thread_id is None:
+        return
+    try:
+        parsed_thread_id = UUID(str(thread_id))
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise HTTPException(status_code=404, detail="Job not found") from exc
+
+    from src.services.threads.workspace_access import get_thread_lean
+
+    if await get_thread_lean(db, parsed_thread_id, user_id) is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+
 @router.get("/jobs/{job_id}", response_model=JobStatusResponse)
 async def get_job_status(
     job_id: str = Path(pattern=r"^[0-9a-fA-F-]{36}$"),
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     """Poll for agent job status — L1 cache, then Redis, then Postgres.
 
@@ -698,7 +760,16 @@ async def get_job_status(
         if job is None and run is None:
             raise HTTPException(status_code=404, detail="Job not found")
         if job is None:
-            run_thread_id = getattr(run, "thread_id", None)
+            # The FK thread_id becomes NULL after a hard purge. The separate
+            # binding survives it; old NULL rows have unknown provenance and
+            # must not be mistaken for explicitly threadless runs.
+            if not getattr(run, "poll_binding_known", False):
+                raise HTTPException(status_code=404, detail="Job not found")
+            run_thread_id = getattr(run, "poll_thread_id", None)
+            live_thread_id = getattr(run, "thread_id", None)
+            if live_thread_id is not None and str(live_thread_id) != str(run_thread_id):
+                raise HTTPException(status_code=404, detail="Job not found")
+            await _authorize_job_poll_thread(db, run_thread_id, current_user.id)
             return JobStatusResponse(
                 status=_normalized_job_status(run.status),
                 error=run.error,
@@ -709,10 +780,19 @@ async def get_job_status(
     # not a public one.
     if job.get("user_id") != str(current_user.id):
         raise HTTPException(status_code=404, detail="Job not found")
+    expected_org = getattr(current_user, "organization_id", None)
+    expected_org = str(expected_org) if expected_org else None
+    if "organization_id" not in job or job["organization_id"] != expected_org:
+        raise HTTPException(status_code=404, detail="Job not found")
+    # Every new job explicitly records its thread binding, including None for
+    # a threadless run. Status replacements must retain that identity.
+    if "thread_id" not in job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    thread_id = job["thread_id"]
     request = job.get("request")
-    thread_id = job.get("thread_id") or (
-        request.get("thread_id") if isinstance(request, dict) else None
-    )
+    if isinstance(request, dict) and request.get("thread_id") != thread_id:
+        raise HTTPException(status_code=404, detail="Job not found")
+    await _authorize_job_poll_thread(db, thread_id, current_user.id)
     # R8-D7: the job record keeps raw tool args; redact them like every other
     # browser-visible copy (/stream done, confirm done, thread messages).
     result = job.get("result")
@@ -856,6 +936,7 @@ async def confirm_agent_action(
         logger.info("Confirm for %s: job payload rebuilt from the checkpoint", job_id)
         stored_request_payload = recovered_request_payload
 
+    verified_confirm_thread_id: Optional[str] = None
     if stored_request_payload:
         try:
             stored_request = AgentExecuteRequest(**stored_request_payload)
@@ -866,8 +947,26 @@ async def confirm_agent_action(
                     stored_request,
                     create_if_missing=False,
                 )
+                verified_confirm_thread_id = stored_request.thread_id
         except (AgentThreadResolutionError, ValueError) as exc:
             raise HTTPException(status_code=404, detail="Thread not found") from exc
+
+    # A saved interrupt must not resume a checkpoint that predates a committed
+    # message deletion. Check before either durable or Redis claim so a
+    # refused confirmation remains parked and its tool state is untouched.
+    if verified_confirm_thread_id is not None:
+        try:
+            history_current = await confirmation_checkpoint_is_current(
+                db, verified_confirm_thread_id, current_user
+            )
+        except Exception as exc:
+            await rollback_confirmation_session("history check")
+            raise HTTPException(
+                status_code=503,
+                detail="Confirmation is temporarily unavailable; please retry",
+            ) from exc
+        if not history_current:
+            raise HTTPException(status_code=409, detail=CONFIRM_HISTORY_CHANGED_MESSAGE)
 
     # PostgreSQL is the shared Stop/Confirm authority. Claim it before Redis so
     # cancellation and every resume path race on the same guarded transition.
@@ -1737,20 +1836,30 @@ async def get_thread_messages(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Get messages for a specific agent thread, verifying user ownership.
+    """Get messages for an agent thread the caller can read through the
+    workspace access funnel (owner, member, or public workspace).
 
     With no query params this returns the full history (ascending) — unchanged.
     Pass ``limit`` to fetch the most recent N (and ``before`` to page older),
     with ``has_more`` signalling whether older messages remain.
     """
-    # Read access through the access funnel (R8-D3): an editor's own agent
-    # thread in a shared workspace resolves; a thread below a soft-deleted
-    # conversation/workspace does not.
-    thread = await workspace_access.get_thread(
-        db, thread_id, current_user.id, include_messages=False
-    )
-    if not thread:
+    # The branch reader includes the workspace funnel and, for PDF-bound
+    # threads, re-checks document authority before exposing only the selected
+    # ancestry. Linear threads retain the same lock-free workspace check.
+    try:
+        thread_read = await branch_reads.read_thread(
+            db, thread_id=thread_id, actor_id=cast(UUID, current_user.id)
+        )
+    except BranchAccessError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+    if thread_read is None:
         raise HTTPException(status_code=404, detail="Thread not found")
+    thread = thread_read.thread
+    branch_path_ids = (
+        [message.id for message in thread_read.path]
+        if thread_read.path is not None
+        else None
+    )
 
     # The funnel also resolves threads below a PUBLIC workspace for anyone
     # (#1820), so decide the tool-trace projection from the access grant:
@@ -1758,23 +1867,29 @@ async def get_thread_messages(
     # (or unresolved trust) gets the activity-only projection.
     trusted = workspace_access.thread_viewer_is_trusted(thread, current_user.id)
 
-    # Fetch messages with citations eagerly loaded.
+    # Fetch messages with citations eagerly loaded. Branch reads constrain
+    # every query to the authorized selected ancestry, so sibling bodies can
+    # never reach response serialization.
+    filters = [
+        ChatMessage.thread_id == thread_id,
+        ChatMessage.is_deleted == False,
+        # Edit-and-resend tombstones: a superseded turn (and everything
+        # after it) must never render, or a reload shows the answer to a
+        # question the user replaced.
+        ChatMessage.superseded_by_message_id.is_(None),
+    ]
+    if branch_path_ids is not None:
+        filters.append(ChatMessage.id.in_(branch_path_ids))
+
     if limit is None and before is None:
         # Default (no params): full history ascending — unchanged behavior.
         messages_stmt = (
             select(ChatMessage)
-            .where(
-                ChatMessage.thread_id == thread_id,
-                ChatMessage.is_deleted == False,
-                # Edit-and-resend tombstones: a superseded turn (and everything
-                # after it) must never render, or a reload shows the answer to a
-                # question the user replaced.
-                ChatMessage.superseded_by_message_id.is_(None),
-            )
+            .where(*filters)
             .options(selectinload(ChatMessage.citations))
             .order_by(ChatMessage.created_at.asc())
         )
-        messages = (await db.execute(messages_stmt)).scalars().all()
+        messages = list((await db.execute(messages_stmt)).scalars().all())
         total = len(messages)
         has_more = False
     else:
@@ -1787,11 +1902,6 @@ async def get_thread_messages(
         # page query the moment one of them changes (M12: the count used to
         # omit ``created_at < before``, so a ``before=`` page reported the
         # full-thread total instead of the filtered one).
-        filters = [
-            ChatMessage.thread_id == thread_id,
-            ChatMessage.is_deleted == False,
-            ChatMessage.superseded_by_message_id.is_(None),
-        ]
         if before is not None:
             filters.append(ChatMessage.created_at < before)
         page_stmt = (
@@ -1808,12 +1918,47 @@ async def get_thread_messages(
             await db.execute(select(func.count(ChatMessage.id)).where(*filters))
         ).scalar() or 0
 
+    if branch_path_ids is not None:
+        path_position = {
+            message_id: position for position, message_id in enumerate(branch_path_ids)
+        }
+        messages.sort(key=lambda message: path_position[message.id])
+
+    # A workspace reader may belong to another organization. Keep citations
+    # only for live documents the viewer can read, as the sibling thread APIs
+    # do; selected-branch authorization alone does not authorize every source
+    # cited by an otherwise visible answer.
+    citation_document_ids = sorted(
+        {
+            cast(UUID, citation.document_id)
+            for message in messages
+            for citation in message.citations
+            if citation.document_id is not None
+        },
+        key=str,
+    )
+    visible_document_ids = frozenset(
+        await workspace_access.filter_owned_document_ids(
+            db,
+            citation_document_ids,
+            cast(UUID, current_user.id),
+            log_dropped=False,
+        )
+    )
+
     message_responses = []
     for msg in messages:
         # Build citations list from the relationship
         citations_data = None
         if msg.citations:
-            citations_data = [c.to_frontend_format() for c in msg.citations]
+            citations_data = [
+                citation.to_frontend_format()
+                for citation in msg.citations
+                if workspace_access.citation_visible_to_viewer(
+                    citation,
+                    visible_document_ids,
+                )
+            ]
 
         message_responses.append(
             MessageResponse(

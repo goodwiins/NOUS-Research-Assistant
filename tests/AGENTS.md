@@ -10,6 +10,9 @@ for the regression obligations it records. The root `tests/` tree contains
 cross-system suites, Playwright E2E material, and load tests. It is distinct
 from `backend/tests/` (backend unit/API/service tests) and from frontend
 `__tests__/` colocated with the hook, component, or store under test.
+The root Python suites `contract/`, `integration/`, `api_contract/` and
+`security/` were deleted as dead code (GOO-528). Put new backend contract,
+integration, security and performance tests under `backend/tests/`.
 
 ## Invalid patterns
 

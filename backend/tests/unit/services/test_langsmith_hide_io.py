@@ -157,6 +157,50 @@ def test_configure_keeps_an_already_hiding_client(
     assert first._hide_inputs is True
 
 
+def test_caller_opt_in_shows_io_despite_injected_true(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A synthetic-only process opts in explicitly. A stale injected
+    ``*_HIDE_INPUTS=true`` must not outvote that decision, mirroring the
+    force-not-setdefault rule the hide branch uses."""
+    _configure_env(monkeypatch, deploy_env="development")
+    monkeypatch.setenv("LANGCHAIN_HIDE_INPUTS", "true")  # the stale injection
+
+    configure_langsmith(hide_io=False)
+
+    assert os.environ["LANGCHAIN_HIDE_INPUTS"] == "false"
+    assert os.environ["LANGCHAIN_HIDE_OUTPUTS"] == "false"
+    assert os.environ["LANGSMITH_HIDE_INPUTS"] == "false"
+    assert os.environ["LANGSMITH_HIDE_OUTPUTS"] == "false"
+
+
+def test_caller_opt_in_replaces_a_hiding_client(
+    monkeypatch: pytest.MonkeyPatch, _isolated_langsmith_client
+) -> None:
+    """The cached client reads the flags once, so an opt-in must not keep a
+    client that an earlier default configure built with hiding on."""
+    from langchain_core.tracers.langchain import get_client
+
+    _configure_env(monkeypatch, deploy_env="development")
+    configure_langsmith()
+    assert get_client()._hide_inputs is True  # precondition: hiding client
+
+    configure_langsmith(hide_io=False)
+
+    client = get_client()
+    assert client._hide_inputs is False
+    assert client._hide_outputs is False
+
+
+def test_default_call_still_hides_dev(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The opt-in is per caller: API pods and Celery keep the dev PII guard."""
+    _configure_env(monkeypatch, deploy_env="development")
+
+    configure_langsmith(hide_io=None)
+
+    assert os.environ["LANGSMITH_HIDE_INPUTS"] == "true"
+
+
 def test_stale_env_cache_cannot_defeat_a_client_built_later(
     monkeypatch: pytest.MonkeyPatch, _isolated_langsmith_client
 ) -> None:

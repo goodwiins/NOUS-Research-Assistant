@@ -26,6 +26,7 @@ from src.api.research.chat import (
     build_context_prompt,
 )
 from src.api.search._tenancy import require_org_id as _require_org_id
+from src.core.analytics_privacy import can_read_raw_search_queries
 from src.core.api_key_auth import APIKeyData, APIKeyUsageLog, get_api_key_data
 from src.core.database import get_db_sync
 from src.core.dependencies import get_current_user
@@ -42,7 +43,7 @@ from src.models.search_schemas import (
     SearchSuggestion,
     SearchType,
 )
-from src.models.user import User
+from src.models.user import User, UserRole
 from src.services.infrastructure.azure_openai_service import azure_openai_service
 from src.services.search.fulltext_search_service import fulltext_search_service
 from src.services.search.hybrid_search_service import (
@@ -495,6 +496,12 @@ async def get_search_analytics(
             org_id,
             days,
         )
+        if not can_read_raw_search_queries(current_user):
+            analytics_data = {
+                **analytics_data,
+                "most_common_queries": [],
+                "zero_result_queries": [],
+            }
         return SearchAnalytics(**analytics_data)
 
     except Exception as e:
@@ -625,18 +632,20 @@ def reindex_document(
     # 403 for an org-less caller (before any try), never a "None" tenant.
     org_id = _require_org_id(current_user)
     try:
-        # Verify user has access to the document
+        # Reindexing mutates the document's derived search state. Document
+        # reads are organization-shared, but mutations belong to the uploader
+        # or an administrator. Filter before loading the row so denial cannot
+        # reveal its title or trigger a search-vector write.
         from src.models.document import Document
 
-        document = (
-            db.query(Document)
-            .filter(
-                Document.id == document_id,
-                Document.organization_id == org_id,
-                Document.is_deleted == False,
-            )
-            .first()
-        )
+        conditions = [
+            Document.id == document_id,
+            Document.organization_id == org_id,
+            Document.is_deleted == False,
+        ]
+        if not current_user.has_permission(UserRole.ADMIN):
+            conditions.append(Document.uploaded_by_user_id == current_user.id)
+        document = db.query(Document).filter(*conditions).first()
 
         if not document:
             raise HTTPException(status_code=404, detail="Document not found")
@@ -1057,7 +1066,8 @@ def _load_search_analytics(organization_id: str, days: int) -> Dict[str, Any]:
         total, average_time, average_results = (
             db.query(
                 func.count(SearchAnalyticsEvent.id),
-                func.coalesce(func.avg(SearchAnalyticsEvent.search_time_ms), 0.0),
+                # NULL when nothing was timed: no data, not 0 ms (GOO-761).
+                func.avg(SearchAnalyticsEvent.search_time_ms),
                 func.coalesce(func.avg(SearchAnalyticsEvent.result_count), 0.0),
             )
             .filter(*filters)
@@ -1089,7 +1099,9 @@ def _load_search_analytics(organization_id: str, days: int) -> Dict[str, Any]:
         )
         return {
             "total_searches": int(total),
-            "average_search_time_ms": float(average_time),
+            "average_search_time_ms": (
+                None if average_time is None else float(average_time)
+            ),
             "most_common_queries": [
                 {"query": query, "count": count} for query, count in common_queries
             ],

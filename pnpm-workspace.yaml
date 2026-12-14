@@ -15,7 +15,7 @@ allowBuilds:
   unrs-resolver: true
 
 overrides:
-  next: 16.4.5
+  next: 16.4.6
   # Keep the web app on React 18; the Ink terminal owns React 19.
   multimodal-rag-frontend>react: 18.3.1
   multimodal-rag-frontend>react-dom: 18.3.1

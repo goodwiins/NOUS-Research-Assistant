@@ -7,6 +7,7 @@ import inspect
 import logging
 import threading
 import uuid
+from contextlib import AsyncExitStack
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
@@ -19,6 +20,8 @@ from src.services.arxiv.arxiv_kg_integration import ArXivKnowledgeGraphIntegrati
 from src.services.arxiv.arxiv_service import ArXivIngestionService
 from src.services.expensive_work_admission import metered_expensive_work
 from src.services.processing.entity_extraction_service import EntityExtractionService
+
+from .search_budget import bounded_arxiv_search
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -148,8 +151,9 @@ async def _extract_paper_features(
     request: ExtractionRequest,
     background_tasks: BackgroundTasks,
     current_user: User,
+    prefetched_papers: Optional[Dict[str, Dict[str, Any]]] = None,
 ):
-    """Extract papers after the calling HTTP endpoint has admitted the work."""
+    """Extract papers after admission, reusing bulk discovery metadata if given."""
     try:
         logger.info(f"Starting feature extraction for {len(request.paper_ids)} papers")
 
@@ -166,8 +170,15 @@ async def _extract_paper_features(
                     f"Failed to initialize entity extraction service: {entity_error}"
                 )
 
-        # Initialize services
-        async with ArXivIngestionService() as arxiv_service:
+        # Standalone extraction resolves IDs itself. Bulk extraction already
+        # has complete metadata from its bounded discovery search and must not
+        # issue one more upstream search per paper.
+        async with AsyncExitStack() as stack:
+            arxiv_service = (
+                await stack.enter_async_context(ArXivIngestionService())
+                if prefetched_papers is None
+                else None
+            )
             extraction_results = []
             processed_count = 0
             failed_count = 0
@@ -175,9 +186,14 @@ async def _extract_paper_features(
             for paper_id in request.paper_ids:
                 try:
                     # Get paper details
-                    papers = await arxiv_service.search_papers(
-                        query=f"id:{paper_id}", max_results=1
-                    )
+                    if prefetched_papers is None:
+                        assert arxiv_service is not None
+                        papers = await arxiv_service.search_papers(
+                            query=f"id:{paper_id}", max_results=1
+                        )
+                    else:
+                        paper = prefetched_papers.get(paper_id)
+                        papers = [paper] if paper is not None else []
 
                     if not papers:
                         logger.warning(f"Paper {paper_id} not found")
@@ -464,7 +480,8 @@ async def bulk_extract_features(
         async with ArXivIngestionService() as arxiv_service:
             from datetime import datetime, timedelta
 
-            papers = await arxiv_service.search_papers(
+            papers = await bounded_arxiv_search(
+                arxiv_service,
                 query=" OR ".join([f"cat:{cat}" for cat in categories]),
                 max_results=max_papers,
                 date_from=datetime.utcnow() - timedelta(days=days_back),
@@ -477,8 +494,8 @@ async def bulk_extract_features(
                 "paper_count": 0,
             }
 
-        # Extract paper IDs, capped to the per-request maximum (each paper is a
-        # sequential ~3s arXiv call inside extract_paper_features).
+        # Extract only the discovered IDs. Pass their metadata to the internal
+        # extractor so it does not refetch each one from arXiv.
         paper_ids = [paper["id"] for paper in papers][:50]
 
         # Create extraction request
@@ -492,6 +509,7 @@ async def bulk_extract_features(
             request=extraction_request,
             background_tasks=bulk_background_tasks,
             current_user=current_user,
+            prefetched_papers={paper["id"]: paper for paper in papers},
         )
 
         # Execute queued background tasks since this endpoint invokes extraction directly.
@@ -509,6 +527,8 @@ async def bulk_extract_features(
             "results": result.results,
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Bulk extraction failed: {e}")
         raise HTTPException(status_code=500, detail="Internal server error")

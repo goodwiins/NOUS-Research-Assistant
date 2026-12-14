@@ -1,11 +1,13 @@
 """Tests for LLM entity extraction service."""
 
 import json
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from src.models.entity import EntityType
+from src.services.processing import llm_entity_extraction as lee
 from src.services.processing.llm_entity_extraction import (
     ExtractedEntity,
     ExtractedRelationship,
@@ -151,6 +153,22 @@ class TestMergeEntities:
 
 
 class TestParseLLMResponse:
+    def test_malformed_entity_log_omits_private_name(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        private_name = "private-entity-marker"
+        monkeypatch.setattr(
+            lee,
+            "ExtractedEntity",
+            MagicMock(side_effect=RuntimeError(private_name)),
+        )
+        raw = json.dumps({"entities": [{"name": private_name, "type": "PERSON"}]})
+
+        with caplog.at_level(logging.WARNING, logger=lee.logger.name):
+            assert parse_llm_response(raw) == ([], [])
+
+        assert private_name not in caplog.text
+
     def test_valid_json(self):
         raw = json.dumps(
             {
@@ -281,6 +299,20 @@ class TestLLMEntityExtractionService:
             svc._llm = mock_llm
             svc._breaker.reset()
             yield svc, mock_llm
+
+    @pytest.mark.asyncio
+    async def test_chunk_failure_log_omits_private_text(
+        self, service, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        svc, mock_llm = service
+        private_name = "private-entity-marker"
+        mock_llm.ainvoke.side_effect = RuntimeError(private_name)
+
+        with caplog.at_level(logging.WARNING, logger=lee.logger.name):
+            result = await svc.extract_entities(f"Document about {private_name}.")
+
+        assert result.chunks_failed == 1
+        assert private_name not in caplog.text
 
     @pytest.mark.asyncio
     async def test_extract_entities_full_pipeline(self, service):
