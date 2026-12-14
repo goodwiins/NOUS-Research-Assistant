@@ -11,7 +11,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
 import { entityService, ProcessingJobStatus } from '@/services/entityService';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 
 const isActive = (status: string) =>
   ['queued', 'running', 'retrying'].includes(status);
@@ -29,14 +29,19 @@ export function GlobalJobCenter() {
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cancelledRef = useRef(false);
 
-  useEffect(() => {
-    if (isAuthLoading) {
-      return;
-    }
-
-    if (!isAuthenticated) {
+  // Clear the job list on sign-out, during render rather than in the effect.
+  const isSignedOut = !isAuthLoading && !isAuthenticated;
+  const [wasSignedOut, setWasSignedOut] = useState(isSignedOut);
+  if (isSignedOut !== wasSignedOut) {
+    setWasSignedOut(isSignedOut);
+    if (isSignedOut) {
       setJobs([]);
       setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (isAuthLoading || !isAuthenticated) {
       return;
     }
 

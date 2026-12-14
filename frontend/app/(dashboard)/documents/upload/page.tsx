@@ -5,7 +5,7 @@
 
 'use client';
 
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useSyncExternalStore } from 'react';
 import { useDropzone } from 'react-dropzone';
 import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import { v4 as uuidv4 } from 'uuid';
@@ -33,7 +33,7 @@ import {
   WebSocketProgressUpdate,
 } from '@/services/enhancedDocumentService';
 import { api } from '@/services/api-client';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import { cn } from '@/lib/utils';
 
 async function computeSHA256(file: File): Promise<string> {
@@ -42,6 +42,8 @@ async function computeSHA256(file: File): Promise<string> {
   const hashArray = Array.from(new Uint8Array(hashBuffer));
   return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
 }
+
+const subscribeNothing = (): (() => void) => () => undefined;
 
 interface UploadedFile {
   id: string;
@@ -75,14 +77,15 @@ export default function DocumentUploadPage() {
     isLoading: authLoading,
   } = useAuthStore();
 
-  const [mounted, setMounted] = useState(false);
+  // False during SSR and hydration, true on the client afterwards.
+  const mounted = useSyncExternalStore(
+    subscribeNothing,
+    () => true,
+    () => false
+  );
   const [terminalText, setTerminalText] = useState('');
   const [uploadedFiles, setUploadedFiles] = useState<UploadedFile[]>([]);
   const [isUploading, setIsUploading] = useState(false);
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
 
   const getDefaultRequest = (file: File): DocumentUploadRequest => ({
     title: file.name.replace(/\.[^/.]+$/, ''),

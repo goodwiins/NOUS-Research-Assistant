@@ -371,7 +371,7 @@ describe('default API callers use public endpoint policy', () => {
       }
     }
     vi.stubGlobal('WebSocket', FakeWebSocket);
-    const { useRealtimeStore } = await import('@/stores/analytics');
+    const { useRealtimeStore } = await import('@/store/analytics');
     useRealtimeStore.setState({ reconnectAttempts: 0 });
     const { analyticsWebSocket } =
       await import('../analytics/websocketService');

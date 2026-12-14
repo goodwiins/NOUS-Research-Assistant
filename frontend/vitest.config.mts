@@ -52,7 +52,6 @@ export default defineConfig({
         'src/store/**/*.{ts,tsx}',
         'src/utils/**/*.{ts,tsx}',
         'app/**/*.{ts,tsx}',
-        'src/stores/**/*.{ts,tsx}',
         'src/lib/**/*.{ts,tsx}',
         'src/contexts/**/*.{ts,tsx}',
         'src/page-components/**/*.{ts,tsx}',

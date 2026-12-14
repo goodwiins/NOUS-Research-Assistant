@@ -1,12 +1,12 @@
 {
   "tsconfigProductionExclusions": [
     "src/components/ui/enhanced-new-chat-dialog.tsx",
-    "src/stores/graphStore.ts",
-    "src/utils/analytics/**/*"
+    "src/utils/analytics/formatUtils.ts",
+    "src/utils/analytics/index.ts"
   ],
   "eslint": {
-    "errors": 35,
-    "warnings": 1552,
+    "errors": 32,
+    "warnings": 1528,
     "rules": {
       "noExplicitAny": 438,
       "asUnknownAs": 258,
@@ -98,7 +98,7 @@
         "warnings": 8
       },
       "app/(dashboard)/documents/upload/page.tsx": {
-        "errors": 1,
+        "errors": 0,
         "warnings": 17
       },
       "app/(dashboard)/entities/layout.tsx": {
@@ -322,7 +322,7 @@
         "warnings": 6
       },
       "src/components/arxiv/ArxivManagement.tsx": {
-        "errors": 1,
+        "errors": 0,
         "warnings": 16
       },
       "src/components/arxiv/arxivTypes.ts": {
@@ -710,7 +710,7 @@
         "warnings": 1
       },
       "src/components/layout/GlobalJobCenter.tsx": {
-        "errors": 1,
+        "errors": 0,
         "warnings": 3
       },
       "src/components/layout/PageHeader.tsx": {
@@ -1249,9 +1249,33 @@
         "errors": 0,
         "warnings": 1
       },
+      "src/store/analytics/analyticsStore.ts": {
+        "errors": 0,
+        "warnings": 10
+      },
+      "src/store/analytics/graphStore.ts": {
+        "errors": 0,
+        "warnings": 2
+      },
+      "src/store/analytics/index.ts": {
+        "errors": 0,
+        "warnings": 6
+      },
+      "src/store/analytics/realtimeStore.ts": {
+        "errors": 0,
+        "warnings": 4
+      },
+      "src/store/analyticsStore.ts": {
+        "errors": 0,
+        "warnings": 6
+      },
       "src/store/citationStore.ts": {
         "errors": 0,
         "warnings": 2
+      },
+      "src/store/monitoringStore.ts": {
+        "errors": 0,
+        "warnings": 46
       },
       "src/store/notificationStore.ts": {
         "errors": 0,
@@ -1264,34 +1288,6 @@
       "src/store/sidebar-store.ts": {
         "errors": 0,
         "warnings": 3
-      },
-      "src/stores/analytics/analyticsStore.ts": {
-        "errors": 0,
-        "warnings": 10
-      },
-      "src/stores/analytics/graphStore.ts": {
-        "errors": 0,
-        "warnings": 2
-      },
-      "src/stores/analytics/index.ts": {
-        "errors": 0,
-        "warnings": 6
-      },
-      "src/stores/analytics/realtimeStore.ts": {
-        "errors": 0,
-        "warnings": 4
-      },
-      "src/stores/analyticsStore.ts": {
-        "errors": 0,
-        "warnings": 6
-      },
-      "src/stores/graphStore.ts": {
-        "errors": 0,
-        "warnings": 24
-      },
-      "src/stores/monitoringStore.ts": {
-        "errors": 0,
-        "warnings": 46
       },
       "src/test/a11y.ts": {
         "errors": 0,

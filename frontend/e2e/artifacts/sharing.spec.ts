@@ -30,7 +30,7 @@ test.beforeAll(async ({ browser }) => {
         import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
         import {SharedArtifactView} from './src/components/chat/artifact-panel/SharedArtifactView';
         import {ArtifactShareDialog} from './src/components/chat/artifact-panel/ArtifactShareDialog';
-        import {useAuthStore} from '@/stores/authStore';
+        import {useAuthStore} from '@/store/authStore';
         const client=new QueryClient({defaultOptions:{queries:{retry:false},mutations:{retry:false}}});
         window.__sharingProof={
           cache:()=>JSON.stringify(client.getQueryCache().getAll().map(q=>q.state.data)),
@@ -67,7 +67,7 @@ test.beforeAll(async ({ browser }) => {
           builder.onResolve(
             {
               filter:
-                /^@\/(stores\/authStore|store\/chat-store|services\/api-client)$/,
+                /^@\/(store\/authStore|store\/chat-store|services\/api-client)$/,
             },
             ({ path: modulePath }) => ({
               path: modulePath,
@@ -86,7 +86,7 @@ test.beforeAll(async ({ browser }) => {
                   ? `import{create}from'zustand';export const useChatStore=create(()=>({
                       currentWorkspaceId:'fixture-workspace',currentThreadId:'fixture-thread'}));
                       export const selectCurrentThreadProjectId=()=>null;`
-                  : `import{useAuthStore}from'@/stores/authStore';
+                  : `import{useAuthStore}from'@/store/authStore';
                     async function request(endpoint,options={}){
                       const response=await fetch('/api/v1'+endpoint,{...options,headers:{
                         'Content-Type':'application/json','X-Fixture-Actor':useAuthStore.getState().user.id}});

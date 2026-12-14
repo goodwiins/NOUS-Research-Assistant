@@ -20,11 +20,11 @@
  *
  *   pnpm --dir frontend exec vitest run src/store/__tests__/auth-client-owner.test.ts
  *
- * - Guard `frontend/src/stores/authStore.ts` observeIdentity: drop the
+ * - Guard `frontend/src/store/authStore.ts` observeIdentity: drop the
  *   `?? readClientOwner()` fallback from `previousId`. Red: "keeps the caches
  *   when the same user reloads" (chat-storage no longer contains
  *   A-only-thread; a second /api/v2/workspaces bootstrap would follow).
- * - Guard `frontend/src/stores/authStore.ts` clearUserScopedClientState:
+ * - Guard `frontend/src/store/authStore.ts` clearUserScopedClientState:
  *   drop `clearClientOwner()`. Red: "forgets the owner on sign-out so the
  *   next sign-in clears again" (the stamp survives sign-out, so the same
  *   user's next sign-in trusts caches nobody vouches for).
@@ -42,7 +42,7 @@ import { CLIENT_OWNER_STORAGE_KEY } from '@/lib/client-owner';
 type AuthChangeHandler = (event: string, session: unknown) => void;
 
 interface Harness {
-  useAuthStore: typeof import('@/stores/authStore').useAuthStore;
+  useAuthStore: typeof import('@/store/authStore').useAuthStore;
   useChatStore: typeof import('@/store/chat-store').useChatStore;
   apiGet: ReturnType<typeof vi.fn>;
   getUser: ReturnType<typeof vi.fn>;
@@ -195,7 +195,7 @@ async function loadFreshTab(id: string): Promise<Harness> {
     api: { get: apiGet, post: vi.fn(), clearAuth: vi.fn() },
   }));
 
-  const { useAuthStore } = await import('@/stores/authStore');
+  const { useAuthStore } = await import('@/store/authStore');
   const { useChatStore } = await import('@/store/chat-store');
   return { useAuthStore, useChatStore, apiGet, getUser, getSession, emit };
 }

@@ -1,4 +1,4 @@
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import type { User } from '@/types/auth';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';

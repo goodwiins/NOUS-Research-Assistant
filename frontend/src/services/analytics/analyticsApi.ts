@@ -7,7 +7,7 @@ import {
   Widget,
   Report,
   AlertRule,
-} from '@/stores/analytics';
+} from '@/store/analytics';
 import type { GraphNode, GraphEdge } from '@/types/graph-api';
 
 // API Response Types

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { QueryClient } from '@tanstack/react-query';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import { useChatStore } from '@/store/chat-store';
 import { useAgentChatStore } from '@/store/agentChatStore';
 import { useProjectStore } from '@/store/projectStore';
@@ -8,7 +8,7 @@ import { useProjectChatStore } from '@/store/projectChatStore';
 import { usePipelineStore } from '@/store/pipelineStore';
 import { useCitationStore } from '@/store/citationStore';
 import { useArtifactPanelStore } from '@/store/artifactPanelStore';
-import { useAgentActivityStore } from '@/stores/agentActivityStore';
+import { useAgentActivityStore } from '@/store/agentActivityStore';
 import { useResearchEngineStore } from '@/store/research-engine-store';
 import { useNotificationStore } from '@/store/notificationStore';
 import { setAppQueryClient } from '@/lib/query-client';
@@ -389,7 +389,7 @@ describe('private account lifetime', () => {
     });
 
     // GOO-354 mutation proof: delete the discardForeignChatAuthRecovery call in
-    // observeIdentity (frontend/src/stores/authStore.ts) and the 'signIn' and
+    // observeIdentity (frontend/src/store/authStore.ts) and the 'signIn' and
     // 'SIGNED_IN' cases fail; restore it and they pass. Focused command:
     // pnpm --dir frontend exec vitest run src/store/__tests__/auth-account-isolation.test.ts -t "chat draft"
     it.each(['signIn', 'SIGNED_IN'])(
