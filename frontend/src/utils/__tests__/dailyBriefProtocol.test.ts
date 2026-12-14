@@ -130,6 +130,14 @@ describe('findDailyBriefProtocol', () => {
     );
   });
 
+  it('keeps a historical binding out of the approval panel', () => {
+    const moved = protocol('legacy', 'Research protocol', { draft: 'v2' }, [
+      { id: 'v1', blueprintId: 'blueprint-1' },
+      { id: 'v2', blueprintId: 'blueprint-2' },
+    ]);
+    expect(findDailyBriefProtocol([moved], 'blueprint-1')).toBeUndefined();
+  });
+
   it('returns undefined for a protocol bound to a different blueprint', () => {
     const other = protocol(
       'other',

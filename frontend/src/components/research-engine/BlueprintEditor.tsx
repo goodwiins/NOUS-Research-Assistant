@@ -158,21 +158,21 @@ export function BlueprintEditor({
   const [saving, setSaving] = useState(false);
   const [starting, setStarting] = useState(false);
   const [failure, setFailure] = useState<EditorFailure | null>(null);
-  // The brief blueprint the brief's protocol is known to be bound to: the
-  // loaded brief, then each synced save. A protocol saved before the fixed
-  // brief protocol name is found through it.
-  const briefProtocolBlueprintRef = useRef<string>();
+  // A stale retry may load a newer blueprint before its protocol has synced.
+  // Keep the last binding within this project until an amendment succeeds.
+  const briefBinding = useRef<{ projectId: string; blueprintId: string }>();
 
   const fetchData = useCallback((): Promise<void> => {
     return loadProjectBlueprint(projectId)
       .then(({ project: proj, blueprint: bp }) => {
         setFailure(null);
         setProject(proj);
+        if (bp?.template_source !== DAILY_BRIEF_TEMPLATE_SOURCE) {
+          briefBinding.current = undefined;
+        } else if (briefBinding.current?.projectId !== projectId) {
+          briefBinding.current = { projectId, blueprintId: bp.id };
+        }
         if (bp) {
-          briefProtocolBlueprintRef.current =
-            bp.template_source === DAILY_BRIEF_TEMPLATE_SOURCE
-              ? bp.id
-              : undefined;
           setBlueprint(bp);
           onBlueprintSaved?.(bp.id, bp.template_source ?? null);
           setBlueprintName(bp.name);
@@ -296,7 +296,7 @@ export function BlueprintEditor({
 
     const topologyRevisionAtSave = topologyRevisionRef.current;
     const parametersAtSave = globalParams;
-    const previousBlueprintId = briefProtocolBlueprintRef.current;
+    const previousBlueprintId = briefBinding.current?.blueprintId;
     setSaving(true);
     setFailure(null);
     let savedBrief: BlueprintResponse | null = null;
@@ -360,7 +360,7 @@ export function BlueprintEditor({
         // Retry reloads the newer brief.
         setFailure({ step: 'stale', message: STALE_BRIEF_MESSAGE });
       } else {
-        briefProtocolBlueprintRef.current = blueprintId;
+        briefBinding.current = { projectId, blueprintId };
       }
     } catch (err) {
       setFailure({
