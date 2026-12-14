@@ -42,7 +42,6 @@ Docs: `docs/operations/`. Cluster manifests: `infrastructure/kubernetes/monitori
 | `deploy.sh`, `deploy_performance_optimizations.sh` | Older deploy helpers; verify before use |
 | `health-check.sh` | Health probe |
 | `backup/backup_database.sh`, `backup/disaster_recovery.py` | Backup and recovery helpers |
-| `sync-to-obsidian.sh` (root and `scripts/`) | Push docs/memory to an Obsidian vault |
 
 `scripts/` also holds many one-off `test_*.py` (13), `check_*.py` (6) and `debug_*.py` exploration scripts written before the test suite; they are deletion candidates once confirmed unreferenced by `.github/`.
 
@@ -64,4 +63,3 @@ Frontend CI uses `pnpm` only; `pnpm-lock.yaml` at the root is the single lockfil
 
 - Monitoring and observability → `docs/operations/`, `docs/runbooks/`
 - Cluster monitoring manifests → `infrastructure/kubernetes/monitoring/`
-- Prometheus/Grafana Helm values → `infrastructure/helm/kube-prometheus-stack-values.yaml`

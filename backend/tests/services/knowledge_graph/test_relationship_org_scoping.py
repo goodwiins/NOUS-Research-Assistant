@@ -198,6 +198,39 @@ def test_get_all_relationships_scopes_by_org() -> None:
 
 
 @pytest.mark.unit
+def test_project_relationship_listing_checks_edge_and_both_endpoint_orgs() -> None:
+    """A project edge cannot expose a foreign-stamped endpoint via a doc ID."""
+    from unittest.mock import MagicMock, patch
+
+    session = MagicMock()
+    session.__enter__.return_value = session
+    session.run.return_value = []
+    with patch.object(KnowledgeGraphService, "get_session", return_value=session):
+        relationships = KnowledgeGraphService().get_all_relationships(
+            source_document_ids=["doc-1"],
+            organization_id="org-A",
+            document_scope=True,
+        )
+
+    assert relationships == []
+    query, params = session.run.call_args.args
+    assert "r.source_document_id IN $source_document_ids" in query
+    assert (
+        "(r.organization_id = $organization_id OR r.organization_id IS NULL)" in query
+    )
+    for alias in ("source", "target"):
+        assert (
+            f"(({alias}.organization_id = $organization_id OR "
+            f"{alias}.organization_id IS NULL) AND "
+            f"({alias}.source_document_id IN $source_document_ids OR "
+            f"any(doc_id IN coalesce({alias}.document_ids, []) "
+            "WHERE doc_id IN $source_document_ids)))"
+        ) in query
+    assert params["organization_id"] == "org-A"
+    assert params["source_document_ids"] == ["doc-1"]
+
+
+@pytest.mark.unit
 def test_get_relationships_for_entities_returns_incoming_and_outgoing_edges() -> None:
     """Search callers need every incident edge, regardless of direction."""
     import contextlib

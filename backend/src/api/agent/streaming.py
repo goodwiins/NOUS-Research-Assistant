@@ -49,12 +49,15 @@ from src.services.agent.agent_execution_service import (
 )
 from src.services.agent.agent_run_service import (
     ActiveRunConflict,
+    ActiveUserRunLimit,
     HandoffInProgress,
     claim_awaiting_run_for_confirmation,
+    finish_ephemeral_stream_run,
     get_active_run_for_thread,
     get_run,
     is_run_cancellation_requested,
     release_confirmation_claim,
+    start_ephemeral_stream_run,
 )
 from src.services.agent.agent_submission_service import (
     AcceptedSubmission,
@@ -62,6 +65,10 @@ from src.services.agent.agent_submission_service import (
     fail_queued_submission,
     finalize_submission,
     mark_submission_dispatched,
+)
+from src.services.agent.compactor import (
+    MODEL_HISTORY_TOKEN_BUDGET,
+    estimate_context_usage,
 )
 from src.services.agent.confirmation_service import (
     ApprovalExpired,
@@ -307,6 +314,8 @@ def _stream_failure_category(exc: BaseException) -> AgentErrorCategory:
         )
     if isinstance(exc, ValueError) and _NO_USER_MESSAGE_SENTINEL in str(exc):
         return AgentErrorCategory.INVALID_REQUEST
+    if isinstance(exc, ActiveUserRunLimit):
+        return AgentErrorCategory.RATE_LIMITED
     if isinstance(exc, ActiveRunConflict):
         return AgentErrorCategory.CONFLICT
     if isinstance(exc, AgentThreadResolutionError):
@@ -328,6 +337,8 @@ def _stream_failure_message(exc: BaseException) -> BaseException | str:
         return str(exc)
     if isinstance(exc, HandoffInProgress):
         return HandoffInProgress.client_message
+    if isinstance(exc, ActiveUserRunLimit):
+        return ActiveUserRunLimit.client_message
     if isinstance(exc, ActiveRunConflict):
         return "A response is already in progress for this thread."
     if isinstance(exc, AgentThreadResolutionError):
@@ -643,6 +654,11 @@ async def _stream_luna_fast_path(
                 await emitter.finish()
                 return
         async with asyncio.timeout(settings.AGENT_FAST_PATH_REQUEST_TIMEOUT):
+            # A deletion may commit after route selection but before the
+            # direct model stream. Refuse that in-flight fast path; the retry
+            # will take the graph route and reconcile from live DB rows.
+            if await _jobs_mod.deleted_thread_message_count(db, resolved_thread_id):
+                raise RuntimeError("Thread history changed before model execution")
             writing_emitted = False
             fast_path_chunks = stream_fast_path_chunks(
                 llm=llm,
@@ -782,6 +798,10 @@ async def _stream_luna_fast_path(
                 graph,
                 thread_id=stream_thread_id,
                 user=current_user,
+            )
+        if resolved_thread_id:
+            await _jobs_mod.reconcile_deleted_thread_messages(
+                db, graph, thread_id=resolved_thread_id, user=current_user
             )
         # The append ALWAYS runs, including right after a resync. It is
         # idempotent by id: ``add_messages`` (the reducer behind
@@ -969,6 +989,60 @@ def _is_user_facing_token_event(event: Dict[str, Any]) -> bool:
     metadata = event.get("metadata") or {}
     node = metadata.get("langgraph_node")
     return node in _USER_FACING_LLM_NODES
+
+
+def _context_usage_payload(event: Dict[str, Any]) -> Optional[Dict[str, int]]:
+    """Build the ``context.usage`` frame for a user-facing ``on_chat_model_start``.
+
+    Integers only: the prompt is measured, never forwarded. None for internal
+    model calls and for a start whose input holds no messages. The meter is
+    informational, so a malformed event or a counting failure also gives None
+    instead of ending the turn.
+    """
+    try:
+        if not _is_user_facing_token_event(event):
+            return None
+        data = event.get("data")
+        model_input = data.get("input") if isinstance(data, dict) else None
+        messages = (
+            model_input.get("messages") if isinstance(model_input, dict) else None
+        )
+        if not isinstance(messages, (list, tuple)) or not messages:
+            return None
+        if isinstance(messages[0], (list, tuple)):
+            messages = messages[0]
+        if not messages:
+            return None
+        used, reserved = estimate_context_usage(list(messages))
+    except Exception:
+        logger.warning(
+            "Failed to measure context usage; skipping the context.usage frame",
+            exc_info=True,
+        )
+        return None
+    return {
+        "used": used,
+        "budget": MODEL_HISTORY_TOKEN_BUDGET,
+        "reserved": reserved,
+    }
+
+
+def _context_compacted_payload(event: Dict[str, Any]) -> Optional[Dict[str, int]]:
+    """Relay ``compactor_node``'s ``context.compacted`` custom event as integers.
+
+    None for any other custom event, or when a field is missing or not numeric.
+    """
+    if event.get("name") != AgentStreamEvent.CONTEXT_COMPACTED.value:
+        return None
+    data = event.get("data")
+    if not isinstance(data, dict):
+        return None
+    try:
+        return {
+            key: int(data[key]) for key in ("round", "tokens_before", "tokens_after")
+        }
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def _bootstrap_langsmith() -> None:
@@ -2067,8 +2141,30 @@ async def stream_event_generator(
     # the accepted frame keys off this: the run's ledger, the outbox stamp and
     # the terminal status all address `acceptance.run_id`.
     acceptance: Optional[AcceptedSubmission] = None
+    ephemeral_run_id: Optional[str] = None
+    ephemeral_terminal_status = JobStatus.COMPLETED
     integration_context = None
     org_id = getattr(current_user, "organization_id", None)
+
+    async def finish_ephemeral_before_terminal() -> None:
+        """Release no-thread capacity before the client can start another turn."""
+        nonlocal ephemeral_run_id
+        if ephemeral_run_id is None:
+            return
+        try:
+            await finish_ephemeral_stream_run(
+                job_id=ephemeral_run_id,
+                status=ephemeral_terminal_status,
+                organization_id=org_id,
+                user_id=current_user.id,
+            )
+        except Exception:
+            # The finally block retries; the stale-run sweeper is the last
+            # resort if the database stays unavailable.
+            logger.error("Failed to terminalize ephemeral agent run", exc_info=True)
+        else:
+            ephemeral_run_id = None
+
     latest_user_message = next(
         (
             message
@@ -2090,6 +2186,7 @@ async def stream_event_generator(
 
     async def cancel_current_stream(reason: str = "client_disconnected") -> None:
         """Durably clean up a stopped graph stream."""
+        nonlocal ephemeral_run_id
 
         async def close_graph_events() -> None:
             if event_stream_iter is not None:
@@ -2104,6 +2201,7 @@ async def stream_event_generator(
                 await persist_partial_stop(force_inline=True)
 
         async def finalize_cancelled() -> None:
+            nonlocal ephemeral_run_id
             cancelled_payload: Dict[str, Any] = {
                 "reason": reason,
                 "request_id": emitter.trace_id,
@@ -2121,6 +2219,14 @@ async def stream_event_generator(
                 event_type=RunEventType.RUN_CANCELLED,
                 payload=cancelled_payload,
             )
+            if ephemeral_run_id is not None:
+                await finish_ephemeral_stream_run(
+                    job_id=ephemeral_run_id,
+                    status=JobStatus.CANCELLED,
+                    organization_id=org_id,
+                    user_id=current_user.id,
+                )
+                ephemeral_run_id = None
 
         await _run_cancel_cleanup(
             ("close_graph_events", close_graph_events),
@@ -2171,10 +2277,11 @@ async def stream_event_generator(
         # run id. A failure here raises into the error handler: no `accepted`,
         # an `error` frame, and the rollback guarantees nothing half-written.
         #
-        # Degraded path: a user with no workspace has no durable thread
-        # (`_resolve_thread` returns None), so there is nothing to make atomic.
-        # That turn still streams an answer exactly as before, with a null run
-        # id on the accepted frame — unchanged behaviour, not a new hole.
+        # A user with no workspace has no durable thread (`_resolve_thread`
+        # returns None), so the submission transaction cannot run. Its paid
+        # graph still reserves a separate user-capacity row below; the
+        # accepted frame keeps a null run id because there is no durable
+        # submission or replay buffer to attach to.
         # ------------------------------------------------------------------
         if _accept_eligible(thread_obj):
             if getattr(request_body, "execution_provider", "nous") == "codex":
@@ -2204,6 +2311,23 @@ async def stream_event_generator(
                 **submission_options,
             )
         else:
+            # A no-workspace stream still runs the paid graph. Reserve a
+            # committed user slot even though it has no durable Thread or
+            # accepted run/event/outbox transaction.
+            async def reserve_ephemeral_run() -> None:
+                nonlocal ephemeral_run_id
+                # Keep the commit and local ownership assignment together.
+                # Cancellation after commit must reach the existing terminal
+                # cleanup with the reserved id still known to this stream.
+                ephemeral_run_id = await start_ephemeral_stream_run(
+                    db,
+                    organization_id=org_id,
+                    user_id=current_user.id,
+                )
+
+            await _run_interrupted_cleanup(
+                reserve_ephemeral_run, propagate_cancellation=True
+            )
             logger.info(
                 "Agent stream accepted without a durable run: no ownership-"
                 "verified thread for this submission",
@@ -2328,7 +2452,7 @@ async def stream_event_generator(
             await emitter.start(acceptance.thread_id, run_id=acceptance.run_id)
 
         # First server-sourced progress signal — now a post-commit fact. Durable
-        # submissions buffer it; the no-thread degraded path remains live-only.
+        # submissions buffer it; the no-thread path keeps a live-only frame.
         yield await emitter.emit(
             AgentStreamEvent.STATUS,
             {
@@ -2356,10 +2480,25 @@ async def stream_event_generator(
                 or getattr(request_body, "document_only", False)
             ),
         )
+        # Luna prompts directly from the client's resent window. A deleted
+        # thread must use the graph path, which first rebuilds from live DB
+        # rows; otherwise old client text could bypass checkpoint repair.
+        deleted_history_count = (
+            await _jobs_mod.deleted_thread_message_count(db, resolved_thread_id)
+            if resolved_thread_id is not None
+            else 0
+        )
+        # The count SELECT starts a transaction. Release its connection before
+        # a long Luna stream; graph routing may perform more reads below.
+        # Commit the read-only snapshot: rollback expires loaded ORM rows,
+        # including thread_obj used later by project resolution.
+        await db.commit()
+        has_deleted_history = deleted_history_count > 0
         if (
             settings.AGENT_FAST_PATH_ENABLED
             and fast_decision.eligible
             and resolved_thread_id is not None
+            and not has_deleted_history
         ):
             from langsmith.run_helpers import trace
 
@@ -2441,6 +2580,16 @@ async def stream_event_generator(
                 thread_id=resolved_thread_id or stream_thread_id,
                 user=current_user,
             )
+        if resolved_thread_id:
+            has_deleted_history = (
+                await _jobs_mod.reconcile_deleted_thread_messages(
+                    db,
+                    graph,
+                    thread_id=resolved_thread_id,
+                    user=current_user,
+                )
+                or has_deleted_history
+            )
 
         messages = None
         if getattr(request_body, "branch_document_id", None) is not None:
@@ -2477,6 +2626,10 @@ async def stream_event_generator(
                     exc_info=True,
                 )
                 messages = None
+        if has_deleted_history and messages is None:
+            raise RuntimeError(
+                "Deleted thread history requires verified server-side input"
+            )
         if messages is None:
             # Legacy path (flag off, or Option B declined/failed): B1's
             # deterministic-id rebuild of the resent history.
@@ -2665,6 +2818,12 @@ async def stream_event_generator(
         turn_input_tokens = 0
         turn_output_tokens = 0
 
+        # Reconciliation, message assembly, and project recall may have opened
+        # read transactions. The execution claim above commits its own writes;
+        # end any remaining read snapshot before the long graph stream without
+        # expiring thread_obj and other ORM rows used by stream finalization.
+        await db.commit()
+
         # Drop any stale HITL interrupt left over from a previous turn the
         # user abandoned (e.g. /new in the CLI). A fresh HumanMessage cannot
         # resume an interrupt, so re-firing it would block this turn.
@@ -2772,9 +2931,12 @@ async def stream_event_generator(
         # R8-C5: heartbeat agent_runs.updated_at (own short sessions) while the
         # graph runs, so the stale-run sweeper never mistakes a live stream for
         # a dead one and frees its single-writer slot mid-turn.
+        heartbeat_run_id = (
+            acceptance.run_id if acceptance is not None else ephemeral_run_id
+        )
         heartbeat = (
-            _jobs_mod._run_heartbeat(acceptance.run_id)
-            if acceptance is not None
+            _jobs_mod._run_heartbeat(heartbeat_run_id)
+            if heartbeat_run_id is not None
             else contextlib.nullcontext()
         )
         async with heartbeat, asyncio.timeout(300):  # 5 minutes
@@ -2890,6 +3052,25 @@ async def stream_event_generator(
                                     AgentStreamEvent.TOKEN, {"content": chunk_text}
                                 )
                                 streamed_parts.append(chunk_text)
+                                if not client_disconnected:
+                                    yield frame
+
+                        elif kind == "on_chat_model_start":
+                            usage_payload = _context_usage_payload(event)
+                            if usage_payload is not None:
+                                frame = await emitter.emit(
+                                    AgentStreamEvent.CONTEXT_USAGE, usage_payload
+                                )
+                                if not client_disconnected:
+                                    yield frame
+
+                        elif kind == "on_custom_event":
+                            compacted_payload = _context_compacted_payload(event)
+                            if compacted_payload is not None:
+                                frame = await emitter.emit(
+                                    AgentStreamEvent.CONTEXT_COMPACTED,
+                                    compacted_payload,
+                                )
                                 if not client_disconnected:
                                     yield frame
 
@@ -3108,6 +3289,7 @@ async def stream_event_generator(
                     AgentStreamEvent.CONFIRMATION,
                     confirmation_payload,
                 )
+                await finish_ephemeral_before_terminal()
                 terminal_frame_sent = True
                 if not client_disconnected:
                     yield frame
@@ -3303,12 +3485,14 @@ async def stream_event_generator(
                 await emitter.finish()
             return
         frame = await emitter.emit(AgentStreamEvent.DONE, done_payload)
+        await finish_ephemeral_before_terminal()
         terminal_frame_sent = True
         if not client_disconnected:
             yield frame
         await emitter.finish()
 
     except (asyncio.CancelledError, GeneratorExit) as cancellation_exc:
+        ephemeral_terminal_status = JobStatus.CANCELLED
         # Starlette cancels StreamingResponse's body iterator directly when
         # the client aborts the fetch. Shield the cleanup so that cancellation
         # cannot leave the graph running or the durable run non-terminal.
@@ -3349,6 +3533,7 @@ async def stream_event_generator(
             )
 
         if not checkpoint_ok:
+            ephemeral_terminal_status = JobStatus.FAILED
             logger.error(
                 "GraphInterrupt raised but checkpoint not persisted for thread %s — "
                 "cannot send confirmation event (client would get 'Thread not found' on resume)",
@@ -3381,6 +3566,7 @@ async def stream_event_generator(
                     AgentErrorCategory.CHECKPOINT_UNAVAILABLE,
                 ),
             )
+            await finish_ephemeral_before_terminal()
             if not client_disconnected:
                 yield frame
             await emitter.finish()
@@ -3429,12 +3615,14 @@ async def stream_event_generator(
             AgentStreamEvent.CONFIRMATION,
             confirmation_payload,
         )
+        await finish_ephemeral_before_terminal()
         terminal_frame_sent = True
         if not client_disconnected:
             yield frame
         await emitter.finish()
 
     except Exception as e:
+        ephemeral_terminal_status = JobStatus.FAILED
         logger.error("SSE stream error", exc_info=e)
         # Persist whatever was streamed before the failure (stopped=True) so the
         # partial answer survives a reload. Covers both the disconnected drain
@@ -3486,11 +3674,32 @@ async def stream_event_generator(
                 frame = await emitter.emit(
                     AgentStreamEvent.ERROR, error_frame_payload(wire_error, category)
                 )
+                await finish_ephemeral_before_terminal()
                 if not client_disconnected:
                     yield frame
                 await emitter.finish()
 
     finally:
+        if ephemeral_run_id is not None:
+            try:
+                await finish_ephemeral_stream_run(
+                    job_id=ephemeral_run_id,
+                    status=(
+                        JobStatus.CANCELLED
+                        if client_disconnected
+                        else ephemeral_terminal_status
+                    ),
+                    organization_id=org_id,
+                    user_id=current_user.id,
+                )
+            except Exception:
+                # A database outage leaves the committed row nonterminal so
+                # the normal stale-run sweeper can release it after recovery.
+                logger.error(
+                    "Failed to terminalize ephemeral agent run",
+                    exc_info=True,
+                    extra={"job_id": ephemeral_run_id},
+                )
         if disconnect_canceller is not None:
             disconnect_canceller.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -3578,6 +3787,28 @@ async def stream_confirm_event_generator(
     events_started = False
     confirm_event_iter = None
     active_run = None
+    ephemeral_confirm_run_id: Optional[str] = None
+    ephemeral_confirm_status = JobStatus.COMPLETED
+
+    async def finish_ephemeral_confirm_before_terminal() -> None:
+        """Release no-thread confirm capacity before publishing its result."""
+        nonlocal ephemeral_confirm_run_id
+        if ephemeral_confirm_run_id is None:
+            return
+        try:
+            await finish_ephemeral_stream_run(
+                job_id=ephemeral_confirm_run_id,
+                status=ephemeral_confirm_status,
+                organization_id=getattr(current_user, "organization_id", None),
+                user_id=current_user.id,
+            )
+        except Exception:
+            logger.error(
+                "Failed to terminalize ephemeral confirmation run", exc_info=True
+            )
+        else:
+            ephemeral_confirm_run_id = None
+
     # Declared out here, not in the try: the CancelledError cleanup below reads
     # it to link the cancelled run to its stopped partial row, and that handler
     # can fire before the try body has run.
@@ -3764,6 +3995,18 @@ async def stream_confirm_event_generator(
                     AgentStreamEvent.ERROR,
                     error_frame_payload(
                         "Run is not awaiting confirmation",
+                        AgentErrorCategory.CONFLICT,
+                    ),
+                )
+                return
+
+            if not await _jobs_mod.confirmation_history_is_current(
+                db, request_body.thread_id, current_snapshot
+            ):
+                yield await emitter.emit(
+                    AgentStreamEvent.ERROR,
+                    error_frame_payload(
+                        _jobs_mod.CONFIRM_HISTORY_CHANGED_MESSAGE,
                         AgentErrorCategory.CONFLICT,
                     ),
                 )
@@ -3965,6 +4208,21 @@ async def stream_confirm_event_generator(
                 )
                 return
 
+        if checkpoint_is_ephemeral:
+            # This resume has no parent AgentRun row, but can run another
+            # paid graph. Claim a new user slot before issuing Command(resume).
+            async def reserve_ephemeral_confirm_run() -> None:
+                nonlocal ephemeral_confirm_run_id
+                ephemeral_confirm_run_id = await start_ephemeral_stream_run(
+                    db,
+                    organization_id=getattr(current_user, "organization_id", None),
+                    user_id=current_user.id,
+                )
+
+            await _run_interrupted_cleanup(
+                reserve_ephemeral_confirm_run, propagate_cancellation=True
+            )
+
         async def _resume_assistant_cmid() -> Optional[str]:
             if resume_ckpt_id:
                 return str(
@@ -4032,8 +4290,9 @@ async def stream_confirm_event_generator(
         # Re-read after taking ownership: dispatch must still target the
         # approved saved interrupt, including the threadless path.
         try:
+            claimed_snapshot = await graph.aget_state(snapshot_config)
             approval = require_approval(
-                await graph.aget_state(snapshot_config),
+                claimed_snapshot,
                 approval_id=request_body.approval_id,
                 thread_id=request_body.thread_id,
                 run_id=str(active_run.job_id) if active_run is not None else None,
@@ -4044,6 +4303,21 @@ async def stream_confirm_event_generator(
             yield await emitter.emit(
                 AgentStreamEvent.ERROR,
                 error_frame_payload(str(exc), AgentErrorCategory.CONFLICT),
+            )
+            return
+        if (
+            not checkpoint_is_ephemeral
+            and not await _jobs_mod.confirmation_history_is_current(
+                db, request_body.thread_id, claimed_snapshot
+            )
+        ):
+            await release_pre_execution_claim()
+            yield await emitter.emit(
+                AgentStreamEvent.ERROR,
+                error_frame_payload(
+                    _jobs_mod.CONFIRM_HISTORY_CHANGED_MESSAGE,
+                    AgentErrorCategory.CONFLICT,
+                ),
             )
             return
         resume_input = Command(
@@ -4182,6 +4456,7 @@ async def stream_confirm_event_generator(
                         await _close_async_iterator(confirm_event_iter)
 
             async def finalize_cancelled() -> None:
+                nonlocal ephemeral_confirm_run_id
                 cancelled_payload: Dict[str, Any] = {
                     "reason": reason,
                     "request_id": emitter.trace_id,
@@ -4199,6 +4474,14 @@ async def stream_confirm_event_generator(
                     event_type=RunEventType.RUN_CANCELLED,
                     payload=cancelled_payload,
                 )
+                if ephemeral_confirm_run_id is not None:
+                    await finish_ephemeral_stream_run(
+                        job_id=ephemeral_confirm_run_id,
+                        status=JobStatus.CANCELLED,
+                        organization_id=getattr(current_user, "organization_id", None),
+                        user_id=current_user.id,
+                    )
+                    ephemeral_confirm_run_id = None
 
             await _run_cancel_cleanup(
                 ("close_confirm_events", close_confirm_events),
@@ -4233,9 +4516,10 @@ async def stream_confirm_event_generator(
         # done/error. The helper also owns the disconnect check + sentinel.
         stream_started_at = time.monotonic()
         # R8-C5: the resumed run is live; heartbeat it like /stream does.
+        heartbeat_run_id = confirm_run_id or ephemeral_confirm_run_id
         heartbeat = (
-            _jobs_mod._run_heartbeat(confirm_run_id)
-            if confirm_run_id is not None
+            _jobs_mod._run_heartbeat(heartbeat_run_id)
+            if heartbeat_run_id is not None
             else contextlib.nullcontext()
         )
         async with heartbeat, asyncio.timeout(300):
@@ -4329,6 +4613,24 @@ async def stream_confirm_event_generator(
                         if not client_disconnected:
                             yield frame
                         tokens_emitted = True
+
+                elif kind == "on_chat_model_start":
+                    usage_payload = _context_usage_payload(event)
+                    if usage_payload is not None:
+                        frame = await emitter.emit(
+                            AgentStreamEvent.CONTEXT_USAGE, usage_payload
+                        )
+                        if not client_disconnected:
+                            yield frame
+
+                elif kind == "on_custom_event":
+                    compacted_payload = _context_compacted_payload(event)
+                    if compacted_payload is not None:
+                        frame = await emitter.emit(
+                            AgentStreamEvent.CONTEXT_COMPACTED, compacted_payload
+                        )
+                        if not client_disconnected:
+                            yield frame
 
                 elif kind == "on_chat_model_end":
                     inp, out = _extract_usage_tokens(event)
@@ -4498,6 +4800,7 @@ async def stream_confirm_event_generator(
                 AgentStreamEvent.CONFIRMATION,
                 confirmation_payload,
             )
+            await finish_ephemeral_confirm_before_terminal()
             terminal_frame_sent = True
             if not client_disconnected:
                 yield frame
@@ -4710,12 +5013,15 @@ async def stream_confirm_event_generator(
             return
         # Completion and ownership release precede cancellation or publication.
         frame = await emitter.emit(AgentStreamEvent.DONE, done_payload)
+        await finish_ephemeral_confirm_before_terminal()
         terminal_frame_sent = True
         if not client_disconnected:
             yield frame
         await emitter.finish()
 
     except (asyncio.CancelledError, GeneratorExit) as cancellation_exc:
+
+        ephemeral_confirm_status = JobStatus.CANCELLED
 
         async def cleanup_cancelled_confirm_response() -> None:
             async def close_confirm_events() -> None:
@@ -4746,12 +5052,24 @@ async def stream_confirm_event_generator(
                     payload=cancelled_payload,
                 )
 
+            async def finish_ephemeral_cancelled() -> None:
+                nonlocal ephemeral_confirm_run_id
+                if ephemeral_confirm_run_id is not None:
+                    await finish_ephemeral_stream_run(
+                        job_id=ephemeral_confirm_run_id,
+                        status=JobStatus.CANCELLED,
+                        organization_id=getattr(current_user, "organization_id", None),
+                        user_id=current_user.id,
+                    )
+                    ephemeral_confirm_run_id = None
+
             # A run lookup is not ownership. Claim losers and producers that
             # already parked/completed may close only their own transport.
             if not durable_claimed:
                 await _run_cancel_cleanup(
                     ("close_confirm_events", close_confirm_events),
                     ("finish_emitter", emitter.finish),
+                    ("finish_ephemeral_run", finish_ephemeral_cancelled),
                 )
                 return
 
@@ -4760,12 +5078,14 @@ async def stream_confirm_event_generator(
                 ("persist_partial_stop", persist_stopped),
                 ("finish_emitter", emitter.finish),
                 ("finalize_cancelled", finalize_cancelled),
+                ("finish_ephemeral_run", finish_ephemeral_cancelled),
             )
 
         await _run_interrupted_cleanup(cleanup_cancelled_confirm_response)
         raise cancellation_exc
 
     except Exception as e:
+        ephemeral_confirm_status = JobStatus.FAILED
         logger.error("SSE stream confirm error", exc_info=e)
         # CX1: the winner failed before the resumed graph produced any
         # event — release the claim so a legit retry is not locked out for
@@ -4825,12 +5145,42 @@ async def stream_confirm_event_generator(
                 extra={"thread_id": request_body.thread_id},
             )
         else:
-            frame = await emitter.emit(AgentStreamEvent.ERROR, error_frame_payload(e))
+            if isinstance(e, ActiveUserRunLimit):
+                frame = await emitter.emit(
+                    AgentStreamEvent.ERROR,
+                    error_frame_payload(
+                        ActiveUserRunLimit.client_message,
+                        AgentErrorCategory.RATE_LIMITED,
+                    ),
+                )
+            else:
+                frame = await emitter.emit(
+                    AgentStreamEvent.ERROR, error_frame_payload(e)
+                )
+            await finish_ephemeral_confirm_before_terminal()
             if not client_disconnected:
                 yield frame
             await emitter.finish()
 
     finally:
+        if ephemeral_confirm_run_id is not None:
+            try:
+                await finish_ephemeral_stream_run(
+                    job_id=ephemeral_confirm_run_id,
+                    status=(
+                        JobStatus.CANCELLED
+                        if client_disconnected
+                        else ephemeral_confirm_status
+                    ),
+                    organization_id=getattr(current_user, "organization_id", None),
+                    user_id=current_user.id,
+                )
+            except Exception:
+                logger.error(
+                    "Failed to terminalize ephemeral confirmation run",
+                    exc_info=True,
+                    extra={"job_id": ephemeral_confirm_run_id},
+                )
         if disconnect_canceller is not None:
             disconnect_canceller.cancel()
             with contextlib.suppress(asyncio.CancelledError):

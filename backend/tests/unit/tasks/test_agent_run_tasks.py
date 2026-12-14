@@ -246,6 +246,30 @@ async def test_inactive_user_fails_job_without_running(session_factory):
 
 
 @pytest.mark.asyncio
+async def test_deleted_but_still_active_user_fails_queued_job(session_factory):
+    user_id = await _seed_user(session_factory)
+    job_id = str(uuid.uuid4())
+    await _seed_run(session_factory, job_id, user_id)
+    async with session_factory() as db:
+        user = await db.get(User, user_id)
+        assert user is not None and user.is_active is True
+        user.soft_delete()
+        await db.commit()
+
+    runner = AsyncMock()
+    with (
+        patch("src.core.database.AsyncSessionLocal", session_factory),
+        patch("src.services.agent.agent_execution_service._run_agent_graph", runner),
+        patch.object(tasks_mod, "_fail_job_record", AsyncMock()),
+    ):
+        result = await tasks_mod._execute_agent_job(
+            job_id, _payload(), str(user_id), lease_owner="celery:w1"
+        )
+    assert result["outcome"] == "user-unavailable"
+    runner.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_fail_job_record_preserves_owner_and_projects(session_factory):
     """_fail_job_record merges into the existing job record (ownership must
     survive) and writes the durable projection."""
@@ -276,10 +300,13 @@ async def test_fail_job_record_preserves_owner_and_projects(session_factory):
         assert run.error == "boom"
 
 
+@pytest.mark.parametrize("thread_id", [None, "11111111-1111-4111-8111-111111111111"])
 @pytest.mark.asyncio
-async def test_mark_job_running_updates_live_store_without_reprojection():
+async def test_mark_job_running_updates_live_store_without_reprojection(thread_id):
     user = SimpleNamespace(id=uuid.uuid4(), organization_id=uuid.uuid4())
     request_payload = _payload()
+    if thread_id is not None:
+        request_payload["thread_id"] = thread_id
     set_job = AsyncMock()
 
     with patch("src.services.agent.job_store.set_job", set_job):
@@ -290,6 +317,7 @@ async def test_mark_job_running_updates_live_store_without_reprojection():
         {
             "status": JobStatus.RUNNING,
             "tool_executions": [],
+            "thread_id": thread_id,
             "user_id": str(user.id),
             "organization_id": str(user.organization_id),
             "request": request_payload,

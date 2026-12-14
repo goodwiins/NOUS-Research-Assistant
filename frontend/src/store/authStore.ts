@@ -27,7 +27,7 @@ import { useLLMChatStore } from '@/store/llm-chat-store';
 import { useAgentActivityStore } from '@/store/agentActivityStore';
 import { useResearchEngineStore } from '@/store/research-engine-store';
 import { Organization, RegisterResult, User } from '@/types';
-import { supabaseAuthErrorMessage } from '@/utils/supabaseAuthError';
+import { supabaseAuthError } from '@/utils/supabaseAuthError';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { create } from 'zustand';
 
@@ -385,11 +385,9 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
 
       if (activeSignIn !== attempt) throw new SignInSupersededError();
       if (supabaseError) {
-        throw new Error(
-          supabaseAuthErrorMessage(
-            supabaseError,
-            'Could not sign you in. Please try again.'
-          )
+        throw supabaseAuthError(
+          supabaseError,
+          'Could not sign you in. Please try again.'
         );
       }
 
@@ -481,11 +479,9 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
       if (revision !== authRevision && sessionUserId !== signupUserId)
         throw new DOMException('Authentication superseded', 'AbortError');
       if (supabaseError) {
-        throw new Error(
-          supabaseAuthErrorMessage(
-            supabaseError,
-            'Could not create your account. Please try again.'
-          )
+        throw supabaseAuthError(
+          supabaseError,
+          'Could not create your account. Please try again.'
         );
       }
 
@@ -595,11 +591,9 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
       if (revision !== authRevision)
         throw new DOMException('Authentication superseded', 'AbortError');
       if (supabaseError) {
-        throw new Error(
-          supabaseAuthErrorMessage(
-            supabaseError,
-            'Could not send the reset email. Please try again.'
-          )
+        throw supabaseAuthError(
+          supabaseError,
+          'Could not send the reset email. Please try again.'
         );
       }
 

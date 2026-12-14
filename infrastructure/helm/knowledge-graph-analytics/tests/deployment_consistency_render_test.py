@@ -58,6 +58,22 @@ def pod_specs(
 
 
 class DeploymentConsistency(unittest.TestCase):
+    def test_dev_keda_redis_scaler_requests_verified_tls(self) -> None:
+        docs = render(overlay="dev")
+        scaler = next(doc for doc in docs if doc["kind"] == "ScaledObject")
+        authentication = next(
+            doc for doc in docs if doc["kind"] == "TriggerAuthentication"
+        )
+        for trigger in scaler["spec"]["triggers"]:
+            self.assertEqual(trigger["type"], "redis")
+            self.assertEqual(trigger["metadata"]["enableTLS"], "true")
+            self.assertEqual(trigger["metadata"]["unsafeSsl"], "false")
+            self.assertNotIn("password", trigger["metadata"])
+        self.assertEqual(
+            authentication["spec"]["secretTargetRef"][0]["parameter"],
+            "password",
+        )
+
     def test_migration_completes_before_all_new_consumers(self) -> None:
         application_path = CHART.parents[1] / "argocd/applications/aws-dev.yaml"
         application = yaml.safe_load(application_path.read_text())
@@ -195,7 +211,16 @@ class DeploymentConsistency(unittest.TestCase):
     def test_backend_image_containers_share_container_security_context(
         self,
     ) -> None:
-        """GOO-535: every backend-image container drops privileges like the API."""
+        """GOO-535: every backend-image container drops privileges like the API.
+
+        Init containers that run the backend image count too. AWS turns the
+        legacy ``run-migrations`` init off, so a second render switches it on
+        (with the migration Job off, as the two-writer guard demands).
+        """
+        hardened = {
+            "allowPrivilegeEscalation": False,
+            "capabilities": {"drop": ["ALL"]},
+        }
         wanted = {
             "backend",
             "celery-worker",
@@ -204,17 +229,37 @@ class DeploymentConsistency(unittest.TestCase):
             "synthetic-traffic",
         }
         seen = set()
-        for doc, pod in pod_specs(render()):
-            component = doc["metadata"]["labels"].get("app.kubernetes.io/component")
-            if component not in wanted:
-                continue
-            self.assertEqual(
-                pod["containers"][0].get("securityContext"),
-                {"allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}},
-                component,
-            )
-            seen.add(component)
+        init_seen = set()
+        renders = (
+            (),
+            (
+                "--set",
+                "backend.migrations.enabled=false",
+                "--set",
+                "backend.initContainers.runMigrations=true",
+            ),
+        )
+        for extra in renders:
+            for doc, pod in pod_specs(render(*extra)):
+                component = doc["metadata"]["labels"].get("app.kubernetes.io/component")
+                if component not in wanted:
+                    continue
+                backend_image = pod["containers"][0]["image"]
+                self.assertEqual(
+                    pod["containers"][0].get("securityContext"), hardened, component
+                )
+                seen.add(component)
+                for init in pod.get("initContainers", []):
+                    if init["image"] != backend_image:
+                        continue
+                    self.assertEqual(
+                        init.get("securityContext"),
+                        hardened,
+                        f"{component}/{init['name']}",
+                    )
+                    init_seen.add(init["name"])
         self.assertEqual(seen, wanted)
+        self.assertIn("run-migrations", init_seen)
 
     def test_worker_readiness_and_beat_liveness_detect_stalls(self) -> None:
         """GOO-535: worker readiness pings its own node; beat liveness watches
@@ -228,11 +273,18 @@ class DeploymentConsistency(unittest.TestCase):
         }
         worker = containers["celery-worker"]
         readiness = " ".join(worker["readinessProbe"]["exec"]["command"])
+        # A hung ping ends before the 45 s probe timeout.
+        self.assertTrue(
+            worker["readinessProbe"]["exec"]["command"][-1].startswith(
+                "timeout 40 python -m src.core.redis_tls"
+            ),
+            readiness,
+        )
         self.assertIn("inspect ping -d celery@$HOSTNAME", readiness)
         # Readiness must not import the app (src.tasks loads the whole task
-        # graph); it reaches the broker through the container's REDIS_URL.
+        # graph); the small wrapper reads and secures REDIS_URL.
         self.assertNotIn("src.tasks", readiness)
-        self.assertIn('-b "$REDIS_URL"', readiness)
+        self.assertIn("src.core.redis_tls inspect ping", readiness)
         self.assertIn("--timeout=30", readiness)
         self.assertEqual(
             {

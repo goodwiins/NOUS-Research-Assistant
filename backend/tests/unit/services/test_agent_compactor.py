@@ -7,9 +7,18 @@ validation/fix of compacted output, and the should_compact predicate.
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    HumanMessage,
+    RemoveMessage,
+    SystemMessage,
+    ToolMessage,
+)
+from langchain_core.messages.utils import count_tokens_approximately
 
+from src.services.agent import compactor
 from src.services.agent.compactor import (
+    estimate_context_usage,
     estimate_tool_message_tokens,
     extract_ids,
     find_compaction_candidates,
@@ -269,3 +278,113 @@ class TestValidateAndFixCompacted:
         assert "aaa-bbb-ccc-ddd-eee" in result
         assert "111-222-333-444-555" in result
         assert "2401.00001" in result
+
+
+# ---------------------------------------------------------------------------
+# estimate_context_usage
+# ---------------------------------------------------------------------------
+
+
+class TestEstimateContextUsage:
+    def test_splits_history_from_system_prompt(self):
+        system = SystemMessage(content="s" * 4000)
+        history = [
+            HumanMessage(content="h" * 2000),
+            AIMessage(content="a" * 1000),
+            _tool_msg("t" * 3000),
+        ]
+
+        used, reserved = estimate_context_usage([system, *history])
+
+        assert used == count_tokens_approximately(history)
+        assert reserved == count_tokens_approximately([system])
+        assert used > 0 and reserved > 0
+
+    def test_empty_prompt_is_zero(self):
+        assert estimate_context_usage([]) == (0, 0)
+
+
+# ---------------------------------------------------------------------------
+# compactor_node: context.compacted custom event
+# ---------------------------------------------------------------------------
+
+
+class TestCompactorNodeContextEvent:
+    @pytest.mark.asyncio
+    async def test_compaction_dispatches_one_context_compacted_event(self):
+        replaced = _tool_msg("a" * 4000, tool_call_id="tc-1", msg_id="m-1")
+        failed = _tool_msg("b" * 8000, tool_call_id="tc-2", msg_id="m-2")
+        replacement = ToolMessage(
+            content="[Compacted] " + "s" * 388, tool_call_id="tc-1", id="m-1"
+        )
+        dispatch = AsyncMock()
+        config: dict = {"configurable": {}}
+
+        with (
+            patch.object(compactor, "should_compact", return_value=True),
+            patch.object(
+                compactor,
+                "find_compaction_candidates",
+                return_value=[replaced, failed],
+            ),
+            patch.object(
+                compactor, "compact_messages", AsyncMock(return_value=[replacement])
+            ),
+            patch.object(compactor, "adispatch_custom_event", dispatch),
+        ):
+            result = await compactor.make_compactor_node()(
+                {"messages": [replaced, failed], "compaction_count": 1}, config
+            )
+
+        # Only the candidate actually replaced counts toward tokens_before.
+        dispatch.assert_awaited_once_with(
+            "context.compacted",
+            {"round": 2, "tokens_before": 1000, "tokens_after": 100},
+            config=config,
+        )
+        assert result["compaction_count"] == 2
+        assert [type(m) for m in result["messages"]] == [RemoveMessage, ToolMessage]
+
+    @pytest.mark.asyncio
+    async def test_no_op_dispatches_nothing(self):
+        dispatch = AsyncMock()
+
+        with (
+            patch.object(compactor, "should_compact", return_value=False),
+            patch.object(compactor, "adispatch_custom_event", dispatch),
+        ):
+            result = await compactor.make_compactor_node()(
+                {"messages": [HumanMessage(content="hi")], "compaction_count": 0},
+                {},
+            )
+
+        dispatch.assert_not_awaited()
+        assert "messages" not in result
+
+    @pytest.mark.asyncio
+    async def test_dispatch_failure_never_fails_the_node(self):
+        candidate = _tool_msg("a" * 4000)
+        replacement = ToolMessage(
+            content="[Compacted] s", tool_call_id="tc-1", id="m-1"
+        )
+
+        with (
+            patch.object(compactor, "should_compact", return_value=True),
+            patch.object(
+                compactor, "find_compaction_candidates", return_value=[candidate]
+            ),
+            patch.object(
+                compactor, "compact_messages", AsyncMock(return_value=[replacement])
+            ),
+            patch.object(
+                compactor,
+                "adispatch_custom_event",
+                AsyncMock(side_effect=RuntimeError("no parent run")),
+            ),
+        ):
+            result = await compactor.make_compactor_node()(
+                {"messages": [candidate], "compaction_count": 0}, {}
+            )
+
+        assert result["compaction_count"] == 1
+        assert len(result["messages"]) == 2

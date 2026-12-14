@@ -538,9 +538,9 @@ export class MonitoringWebSocketClient extends EventEmitter {
 // ============================================================================
 
 class MonitoringWebSocketManager {
-  private static declare instance: MonitoringWebSocketManager | null;
   private client: MonitoringWebSocketClient | null = null;
   private instance: MonitoringWebSocketManager | null = null;
+  private static declare instance: MonitoringWebSocketManager | null;
 
   private constructor() {}
 

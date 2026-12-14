@@ -39,15 +39,20 @@ backend owns; each entity has exactly **one** client-side cache, never two.
 
 - **TanStack Query owns request-backed server state** — documents, analytics,
   workspace-data reads. If it comes from an endpoint and isn't the chat
-  transcript, Query caches it.
-- **The chat Zustand store (`@/store/chat-store`) is the one sanctioned
-  exception** — the server-canonical owner of the chat transcript
-  (workspaces/conversations/threads/messages). The backend is still the
-  writer; the store is the client cache. Going forward it's the *only* store
-  sanctioned to own a server entity outside Query. Other stores
-  (`projectStore`, `projectChatStore`, `agentChatStore`, `pipelineStore`)
-  predate this rule and already hold server-derived state; they are grandfathered,
-  not a license to add more. See [Chat state ownership](#chat-state-ownership).
+  transcript or the `/auth/me` profile, Query caches it.
+- **The chat store and `authStore` are the sanctioned owners outside
+  Query.** The chat Zustand store (`@/store/chat-store`) is the
+  server-canonical owner of the chat transcript
+  (workspaces/conversations/threads/messages); the backend is still the
+  writer, the store is the client cache. `authStore`
+  (`store/authStore.ts`) owns the session and the `/auth/me` profile
+  (`user`, `organization`). `agentChatStore` shares the chat store's status
+  for the global agent widget's transcript (see its verdict below). Going
+  forward no other store may add a server entity outside Query. Other
+  stores (`projectStore`, `projectChatStore`, `pipelineStore`) predate
+  this rule and already hold server-derived state; they are grandfathered,
+  not a license to add more. See [Chat state ownership](#chat-state-ownership)
+  and the verdicts under "Legacy server-state stores" below.
 - **Never dual-cache the same entity** in Query and the store. If some future
   need genuinely requires both, it demands an explicit written reconciliation
   contract (who wins, when each invalidates) — not two caches drifting apart.
@@ -88,29 +93,30 @@ backend owns; each entity has exactly **one** client-side cache, never two.
 ## Legacy server-state stores — audit verdicts & contracts
 
 All Zustand stores live in `frontend/src/store/` (GOO-566 merged the old
-plural `stores` directory into it). Several predate the one-cache-owner rule
-(see "Server-state ownership") and hold server entities outside TanStack
-Query. The table below is the per-store audit (2026-12, GOO-566); the
-internal `chat/` slices count as part of `chat-store`. "Dual cache" names a
-second client copy of the same entity, with its Query key when Query holds
-it. A follow-up other than `none` is a filed issue named by that title.
+plural `stores` directory into it). Several hold server entities outside
+TanStack Query (see "Server-state ownership"). Most predate the
+one-cache-owner rule; `authStore` is a sanctioned owner, not a
+grandfathered one (recorded 2026-12). The table below is the per-store
+audit (2026-12, GOO-566); the internal `chat/` slices count as part of
+`chat-store`. "Dual cache" names a second client copy of the same entity,
+with its Query key when Query holds it. A follow-up other than `none` is a filed issue named by that title.
 
 | Store file | Server data | Entity and source | Dual cache | Follow-up |
 |---|---|---|---|---|
 | `chat-store.ts` (+ `chat/`) | yes | Chat workspaces, conversations, threads and messages (`/api/v2/workspaces`, `/api/v2/conversations`, `/api/v2/threads`, `/api/v2/messages` and the chat SSE stream) | yes, three partial copies of thread records. (1) `useThreadSearch` caches sidebar search hits (thread ids, titles, previews from `POST /api/v2/search/threads`) in Query under `['chat-thread-search', workspaceId, term]`; no thread mutation invalidates that key, so a thread deleted or renamed from the results stays in them until the query refetches. (2) `agentChatStore` holds the same `Thread` rows and their messages, see its row. (3) `projectChatStore` links copy thread titles and counts, and its `startChatFromProject` creates threads that chat-store's lists do not pick up until they reload, see its row | chat-store: reconcile thread copies in search, the agent widget and project links |
 | `agentChatStore.ts` | yes | Global agent widget threads and messages (`/agent/threads`, `/agent/execute`, `/agent/stream`, `/agent/confirm`) | yes: `/agent/threads` returns the caller's agent threads, which are the same backend `Thread` rows (same ids, `conversation_id`, titles) that chat-store loads from the workspace feed, and `/agent/threads/{id}/messages` returns the same persisted messages. Neither store reconciles with the other, so a thread deleted or renamed in `/chat` can stay in the open widget | chat-store: reconcile thread copies in search, the agent widget and project links |
 | `agentActivityStore.ts` | yes | Live run progress (plan, tool steps, stream cursor, AgentRun id) derived from the chat SSE stream; ephemeral, never fetched | in-flight only: the same SSE `plan` event also fills chat-store `streamingPlan` (the inline transcript), while this store feeds the progress rail; the persisted plan lives on the chat-store message | none |
-| `projectStore.ts` | yes | Projects, current project, project documents and notes, bibliography (`/projects`, `/projects/{id}/documents`, `/projects/{id}/notes`, `/projects/{id}/bibliography`) | yes: documents and notes are also in Query under `['project', id, 'documents' \| 'notes']` (`useProjectWorkingFolders`; `ScreeningQueuePanel` reads the same documents key). The invalidation contract below covers the store's own mutations and agent tools, but not every writer: `projectChatStore.saveThreadToNote` (`POST /projects/{id}/chat/save-to-note`) creates a note without refreshing `projectNotes` or invalidating `['project', id, 'notes']`; project records also sit in Query under `['projects', 'research-engine-link-options']` (`listWorkflowLinkOptions` pages the same `/projects` list for `CreateProjectModal` and `LegacyProjectRedirect`), which no store mutation invalidates | projectStore: move project documents and notes reads to Query |
+| `projectStore.ts` | yes | Projects, current project, project documents and notes, bibliography (`/projects`, `/projects/{id}/documents`, `/projects/{id}/notes`, `/projects/{id}/bibliography`) | yes: documents and notes are also in Query under `['project', id, 'documents' \| 'notes']` (`useProjectWorkingFolders`; `ScreeningQueuePanel` reads the same documents key). The invalidation contract below covers the store's own mutations, the upload wizard's document linking and agent tools, but not every writer: `projectChatStore.saveThreadToNote` (`POST /projects/{id}/chat/save-to-note`) creates a note without refreshing `projectNotes` or invalidating `['project', id, 'notes']`; project records also sit in Query under `['projects', 'research-engine-link-options']` (`listWorkflowLinkOptions` pages the same `/projects` list for `CreateProjectModal` and `LegacyProjectRedirect`), which no store mutation invalidates | projectStore: move project documents and notes reads to Query |
 | `projectChatStore.ts` | yes | Project ↔ thread links (`/projects/{id}/chat/threads`); it also writes threads (`startChatFromProject`) and project notes (`saveThreadToNote`), which other caches hold (see the chat-store and projectStore rows) | the chat-store binding mirror, reconciled by `threadBindingTokens`; each link also copies the thread's `thread_title`, `message_count` and `last_message_at` from the chat thread, refreshed only by `fetchProjectThreads`, so a rename or delete in `/chat` shows on the project page only after that refetch | chat-store: reconcile thread copies in search, the agent widget and project links |
 | `pipelineStore.ts` | yes | Research pipeline state (`/research/projects/{id}/pipeline`) | none | none |
 | `research-engine-store.ts` | yes | Research-engine projects (`/api/v1/research-engine/projects`), the active run and its steps (`/runs/{id}`, `/runs/{id}/steps`, SSE `/runs/{id}/stream`) and the pending review (`/runs/{id}/reviews/pending`), written by `ResearchDashboard` and `RunView` | none | research-engine-store: move projects and run reads to Query |
-| `authStore.ts` | yes | Signed-in user and organization profile (`/auth/me`) plus the Supabase session flags | none | authStore: decide the owner of the /auth/me profile |
+| `authStore.ts` | yes | Signed-in user and organization profile (`/auth/me`) plus the Supabase session flags; the sanctioned owner of the profile (see its verdict below) | none | none |
 | `citationStore.ts` | yes | Citations per chat message (`/citations?message_id=`) | yes, in effect: chat-store messages carry the same citations in `message.citations` (message payload and SSE); the store itself has no reader (only `authStore` clears it) | citationStore: remove the unused citation cache |
-| `analyticsStore.ts` | yes | RAG triad real-time metrics (`/analytics/real-time` and the `/analytics/metrics` WebSocket) in `realTimeMetrics`; `performanceData` has no writer | yes: `useRealTimeMetrics` writes the same metrics to Query `['real-time-metrics']` and to the store | analyticsStore: drop the real-time-metrics mirror of Query |
+| `analyticsStore.ts` | no | Analytics dashboard UI state: time range, filters, selected metrics, chart view and refresh settings (client only). The RAG triad real-time metrics live only in Query `['real-time-metrics']` (`useRealTimeMetrics`) | — | none |
 | `analytics/analyticsStore.ts` | yes | Analytics reports (`/analytics/reports/{id}/generate`); metrics, graph data, dashboards and alert rules only through setters nobody calls | none; no runtime importer outside the `analytics/` barrel | analytics stores: remove the unused analytics/ store chain |
 | `analytics/realtimeStore.ts` | yes | Live analytics metrics from the `/ws/analytics` WebSocket, written by `services/analytics/websocketService.ts` | none; the WebSocket service has no runtime caller | analytics stores: remove the unused analytics/ store chain |
 | `analytics/graphStore.ts` | no | Graph view settings, viewport, selection and undo history (client only) | — | none |
-| `monitoringStore.ts` | yes | System health, performance, business and infrastructure metrics, alerts (triggered, resolved, updated), user analytics and real-time updates, pushed by `services/monitoringWebsocketService.ts`; `integrations` has no runtime writer (nothing calls `updateIntegrations`) | none; the chain (`AlertList`, the WebSocket service) has no runtime importer | monitoringStore: retire or re-own the monitoring WebSocket cache |
+| `monitoringStore.ts` | yes | System health, performance, business and infrastructure metrics, alerts (triggered, resolved, updated), user analytics and real-time updates, pushed by `services/monitoringWebsocketService.ts`; `integrations` has no runtime writer (nothing calls `updateIntegrations`) | none; the WebSocket service has no runtime importer (the `components/monitoring` UI that read the store is deleted) | monitoringStore: retire or re-own the monitoring WebSocket cache |
 | `notificationStore.ts` | no | In-app notifications built client-side from `agentChatStore` events (`useNotificationBridge`) | — | none |
 | `artifactPanelStore.ts` | no | Which artifact the chat panel shows; content is fetched by Query keyed on artifact identity | — | none |
 | `sidebar-store.ts` | no | Sidebar layout (persisted to localStorage) | — | none |
@@ -118,12 +124,12 @@ it. A follow-up other than `none` is a filed issue named by that title.
 
 On analytics, the "Server-state ownership" claim holds only in part:
 `services/analytics/analyticsApi.ts` imports types from `@/store/analytics`
-but writes no store, while `useRealTimeMetrics` mirrors Query data into
-`analyticsStore.ts` and `websocketService.ts` writes `analytics/realtimeStore`.
-Neither the hook nor the WebSocket service has a runtime caller today.
+but writes no store, and `useRealTimeMetrics` keeps its metrics in Query
+only, but `websocketService.ts` writes `analytics/realtimeStore`. That
+WebSocket service has no runtime caller today.
 
-The verdicts for the four stores audited in 2026-07 stand, with the GOO-566
-additions noted inline:
+The verdicts for the four stores audited in 2026-07 and for `authStore`
+(recorded 2026-12) stand, with the GOO-566 additions noted inline:
 
 - **`projectStore`** — *the* dual-cache: `projectDocuments`/`projectNotes`
   are also Query-cached by `useProjectWorkingFolders` under
@@ -131,12 +137,16 @@ additions noted inline:
   **Reconciliation contract:** the Query side is read-only (queries only,
   no Query mutations); writers invalidate the Query keys — store
   mutations (`addDocument`/`removeDocument`/note CRUD) via
-  `src/lib/query-client.ts`'s registered client, agent tools via
-  `useChatStreaming` (/chat) and `agentChatStore` (global widget). One
-  writer breaks the contract (GOO-566 audit): `projectChatStore`'s
-  `saveThreadToNote` creates a note but neither refreshes `projectNotes`
-  nor invalidates `['project', id, 'notes']`, so the Notes tab and a warm
-  Working Folders query miss the note until their next refetch. The
+  `src/lib/query-client.ts`'s registered client, the project page's
+  upload-wizard linking (`handleUploadComplete` in
+  `app/(dashboard)/projects/[id]/page.tsx`, invalidates
+  `['project', id, 'documents']` once when at least one link succeeds) via
+  the same client, agent tools via `useChatStreaming` (/chat) and
+  `agentChatStore` (global widget). One writer breaks the contract
+  (GOO-566 audit): `projectChatStore`'s `saveThreadToNote` creates a note
+  but neither refreshes `projectNotes` nor invalidates
+  `['project', id, 'notes']`, so the Notes tab and a warm Working Folders
+  query miss the note until their next refetch. The
   store side refetches through its own actions (page effects +
   `projectDataVersion`). `currentProject` and `bibliography` have no Query
   duplicate. `projects` has one partial duplicate: the workflow-link
@@ -162,6 +172,16 @@ additions noted inline:
 - **`pipelineStore`** — exemption: `PipelineState` has a single consumer
   (`ResearchPipeline`), no Query duplicate, and per-project supersession
   tokens; migrating it to Query would fix no live hazard.
+- **`authStore`** (`store/authStore.ts`) — sanctioned session and profile
+  owner: the server-canonical cache of the `GET /auth/me` profile (`user`,
+  `organization`) plus the session flags. It also runs sign-in, sign-up,
+  sign-out, rejected-session invalidation (`invalidateRejectedSession`) and
+  user-scoped clearing (`clearUserScopedClientState`), and no Query cache
+  duplicates the profile. **Contract:** the profile has one cache, the
+  store; profile reads go through the store (`useAuth` in
+  `hooks/useAuth.tsx`, or `useAuthStore`). A Query cache of `/auth/me`
+  (for example `['auth', 'me']`) must not be added unless this contract is
+  extended first.
 
 Don't add a second cache for any of these entities; if one becomes
 necessary, extend the contract here first.
@@ -186,7 +206,11 @@ necessary, extend the contract here first.
 - **Blocking**: `pnpm --dir frontend lint:changed` (ESLint JSON +
   `scripts/ci/check_frontend_quality.mjs` against
   `frontend/quality-baseline.json` — no new errors in changed files, no
-  growth of the global error/warning totals) and
+  growth of the global error/warning totals, and no growth of the global
+  `@typescript-eslint/no-explicit-any`, `as unknown as` and
+  `eslint-disable` counts capped in its `rules` object; casts count only in
+  code, and `eslint-disable` or inline `/* eslint <rule>: ... */` config
+  comments count, never strings) and
   `pnpm --dir frontend quality:exclusions`
   (`scripts/ci/check_tsconfig_exclusions.py` — no new `tsconfig.json`
   production exclusion without an explicit, reviewed baseline update).
@@ -195,7 +219,13 @@ necessary, extend the contract here first.
   `node scripts/ci/check_frontend_coverage.mjs
   frontend/coverage/coverage-summary.json` — fails if any global metric
   (lines/branches/functions/statements) drops below the floor committed in
-  `frontend/quality-baseline.json`.
+  `frontend/quality-baseline.json`. The measured roots are `app/`,
+  `src/components`, `src/hooks`, `src/services`, `src/store`, `src/utils`,
+  `src/lib`, `src/contexts` and `src/page-components`
+  (`coverage.include` in `frontend/vitest.config.mts`). CI retries a failing
+  Vitest test up to twice; `src/test/reporters/retry-reporter.ts` reports
+  every retried pass as a `::warning::` line and in a "Vitest retries"
+  section of the job summary.
 - Full `pnpm --dir frontend lint` and the full-tree type-check stay
   advisory until their debt reaches zero — see [testing.md](testing.md) for
   how to move a floor.

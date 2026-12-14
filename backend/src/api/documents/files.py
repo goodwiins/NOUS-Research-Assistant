@@ -6,7 +6,7 @@ import logging
 import os
 import uuid
 from datetime import datetime
-from typing import AsyncIterator, List, Optional
+from typing import AsyncIterator, List, Optional, cast
 from urllib.parse import quote
 
 import httpx
@@ -24,6 +24,7 @@ from src.core.dependencies import (
     get_current_user,
     has_storage_quota,
 )
+from src.core.processing_error_policy import public_processing_event_data
 from src.models.document import Document, DocumentType, ProcessingStatus
 from src.models.organization import Organization
 from src.models.processing import JobStatus, ProcessingJob
@@ -33,7 +34,13 @@ from src.services.documents.file_service import (
     FileService,
     FileStorageError,
     FileValidationError,
+    admit_upload_transfer,
     get_file_service,
+)
+from src.services.processing.batch_trigger_admission import (
+    BatchAdmissionError,
+    batch_trigger_admission,
+    lock_live_processing_actor,
 )
 from src.shared.enums import ApiDocumentStatus
 from src.shared.pagination import Page, PaginationParams
@@ -56,6 +63,9 @@ _SAFE_FILE_VALIDATION_DETAILS = frozenset(
         "Insufficient storage quota",
         "Archive uploads are not supported; extract and upload the files",
         "File type is not allowed",
+        "Document exceeds the text processing size limit",
+        "Legacy XLS files are unsupported; save as XLSX or CSV",
+        "Spreadsheet exceeds the processing size limit",
     }
 )
 
@@ -186,44 +196,16 @@ async def upload_file(
             ),
         )
 
-    # Debug logging
-    logger.info(f"📤 Upload Request Debug:")
-    logger.info(f"  - User ID: {current_user.id}")
-    logger.info(f"  - User Email: {current_user.email}")
-    logger.info(
-        f"  - User Role: {current_user.role.value if current_user.role else 'None'}"
-    )
-    logger.info(f"  - User Active: {current_user.is_active}")
-    logger.info(f"  - Can Upload: {current_user.can_upload_documents()}")
-    logger.info(f"  - Title: {title}")
-    logger.info(f"  - Description: {description}")
-    logger.info(f"  - Tags: {tags}")
-    logger.info(f"  - Processing Priority: {processing_priority}")
-    logger.info(f"  - Enable Quality Check: {enable_quality_check}")
-
     try:
         # Get user's organization
         from src.core.dependencies import get_current_organization
 
         organization = get_current_organization(current_user)
-        logger.info(
-            f"  - Organization ID: {organization.id if organization else 'None'}"
-        )
-        logger.info(
-            f"  - Organization Name: {organization.name if organization else 'None'}"
-        )
-
-        # Manual permission check for debugging
         if not current_user.can_upload_documents():
-            logger.error(
-                f"❌ Permission check failed! User {current_user.email} cannot upload documents"
-            )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Insufficient permissions. User role: {current_user.role.value if current_user.role else 'None'}, Required: USER or higher",
             )
-
-        logger.info(f"✅ Permission check passed!")
 
         # Get file size for quota check
         if hasattr(file, "size") and file.size:
@@ -247,13 +229,22 @@ async def upload_file(
             tag_list = [tag.strip() for tag in tags.split(",") if tag.strip()]
 
         # Upload file
-        document = await file_service.upload_file(
-            file=file,
-            title=title,
-            user=current_user,
-            organization=organization,
-            tags=tag_list,
-            is_public=is_public,
+        with admit_upload_transfer() as upload_permit:
+            document = await file_service.upload_file(
+                file=file,
+                title=title,
+                user=current_user,
+                organization=organization,
+                tags=tag_list,
+                is_public=is_public,
+                upload_permit=upload_permit,
+            )
+        logger.info(
+            "file_upload_stored",
+            extra={
+                "document_id": str(document.id),
+                "organization_id": str(organization.id),
+            },
         )
 
         # Map backend status to the public API vocabulary
@@ -280,10 +271,10 @@ async def upload_file(
         # R2-M10: intentional 4xx (validation/quota) must not be re-wrapped.
         raise
     except FileValidationError as exc:
-        # I8: raw exception text stays out of client responses (it goes to the
-        # log); validate public_detail against the authoritative allowlist here,
+        # Keep raw exception text out of responses and shared logs. Validate
+        # public_detail against the authoritative allowlist here,
         # even if a future raise site supplies an arbitrary string.
-        logger.warning("File validation failed", exc_info=True)
+        logger.warning("File validation failed")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
@@ -293,13 +284,15 @@ async def upload_file(
             ),
         )
     except FileStorageError:
-        logger.error("File upload failed", exc_info=True)
+        logger.error("File upload failed")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="File upload failed",
         )
-    except Exception:
-        logger.error("Unexpected file upload failure", exc_info=True)
+    except Exception as exc:
+        logger.error(
+            "Unexpected file upload failure", extra={"error_type": type(exc).__name__}
+        )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="File upload failed",
@@ -702,7 +695,7 @@ async def get_file_metadata(
         # registry, not the document's JSON metadata — returning it makes
         # jsonable_encoder raise and the endpoint 500 on every call. The JSON
         # column is `document_metadata`, exposed via get_metadata().
-        "metadata": document.get_metadata(),
+        "metadata": public_processing_event_data(document.get_metadata()),
         "file_info": {
             "id": str(document.id),
             "title": document.title,
@@ -813,13 +806,34 @@ async def reprocess_file(
     """Trigger reprocessing of a file"""
     from src.services.documents.file_service import FileService
 
+    try:
+        actor = await lock_live_processing_actor(
+            db,
+            user_id=cast(uuid.UUID, current_user.id),
+            organization_id=cast(uuid.UUID, organization.id),
+        )
+    except BatchAdmissionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     document = await FileService(db).lock_document_for_reprocessing(
         file_id,
         organization.id,
-        current_user,
+        actor,
         not_found_detail="File not found",
         forbidden_detail="Can only reprocess your own files or require admin role",
     )
+
+    # Authorization is checked by the document lock; spend one shared unit
+    # before mutating status or creating a new ingestion job.
+    try:
+        admitted = await batch_trigger_admission.reserve_direct(
+            user_id=cast(uuid.UUID, actor.id),
+            organization_id=cast(uuid.UUID, organization.id),
+            document_count=1,
+        )
+    except BatchAdmissionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    if not admitted:
+        raise HTTPException(status_code=429, detail="Processing work limit exceeded")
 
     try:
         # Reset processing status
@@ -844,7 +858,7 @@ async def reprocess_file(
             priority=JobPriority.NORMAL,
             document_id=document.id,
             organization_id=organization.id,
-            created_by_user_id=current_user.id,
+            created_by_user_id=actor.id,
             parameters={
                 "document_id": str(document.id),
                 "file_path": document.file_path,

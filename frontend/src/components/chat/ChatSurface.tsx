@@ -20,6 +20,7 @@ import { HarnessSelector } from '@/components/chat/HarnessSelector';
 import { ChatSidebar } from '@/components/chat/ChatSidebar';
 import { ChatTranscriptState } from '@/components/chat/ChatTranscriptState';
 import { ChatCompletionAnnouncer } from '@/components/chat/ChatCompletionAnnouncer';
+import { ContextUsageMeter } from '@/components/chat/ContextUsageMeter';
 import { ChatRuntimeProvider } from '@/components/chat/aui/ChatRuntimeProvider';
 import type { UseChatSessionReturn } from '@/hooks/chat/useChatSession';
 import {
@@ -524,6 +525,7 @@ export function ChatSurface({
             </div>
           )}
 
+          <ContextUsageMeter />
           <ChatInput
             value={input}
             onChange={setInput}

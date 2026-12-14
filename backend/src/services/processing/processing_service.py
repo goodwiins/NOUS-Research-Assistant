@@ -17,9 +17,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import settings
 from src.core.database import get_db
+from src.core.processing_error_policy import public_processing_error
 from src.models.document import Document, DocumentType, ProcessingStatus
 from src.models.entity import Entity, EntityType, ExtractionMethod
 from src.models.processing import JobPriority, JobStatus, JobType, ProcessingJob
+from src.services.documents.spreadsheet_ingestion_budget import (
+    SpreadsheetExtractionError,
+    SpreadsheetParserUnavailable,
+    extract_bounded_spreadsheet_text,
+)
+from src.services.documents.text_ingestion_budget import (
+    check_text_file_size,
+    read_bounded_text_file,
+)
 from src.services.processing.audio_processing_service import AudioProcessingService
 from src.services.processing.entity_extraction_service import EntityExtractionService
 from src.services.processing.image_processing_service import ImageProcessingService
@@ -125,6 +135,8 @@ class ProcessingPipeline:
         document_id: str,
         user_id: str,
         organization_id: Optional[str] = None,
+        is_admin: bool = False,
+        trigger_batch_capability_hash: Optional[str] = None,
     ) -> ProcessingJob:
         """Start processing for a document.
 
@@ -142,6 +154,31 @@ class ProcessingPipeline:
         if not document:
             raise ValueError(f"Document {document_id} not found")
 
+        if str(document.uploaded_by_user_id) != user_id and not is_admin:
+            raise ValueError(f"Document {document_id} not found")
+
+        if trigger_batch_capability_hash is not None:
+            # The Document row lock serializes starts for this document. The
+            # binding is committed with the job, so a lost response or failed
+            # Redis bind can recover its original job without another publish.
+            previous = await self.db.scalar(
+                select(ProcessingJob)
+                .where(
+                    ProcessingJob.document_id == document.id,
+                    ProcessingJob.organization_id == document.organization_id,
+                    ProcessingJob.is_deleted == False,
+                    ProcessingJob.parameters[
+                        "trigger_batch_capability_hash"
+                    ].as_string()
+                    == trigger_batch_capability_hash,
+                )
+                .order_by(ProcessingJob.created_at.desc())
+                .limit(1)
+            )
+            if previous is not None:
+                await self.db.commit()
+                return previous
+
         if document.processing_status not in [
             ProcessingStatus.PENDING,
             ProcessingStatus.FAILED,
@@ -150,6 +187,30 @@ class ProcessingPipeline:
 
         if document.processing_status == ProcessingStatus.PROCESSING:
             raise ValueError(f"Document {document_id} is already being processed")
+
+        # The document row lock serializes starts across distinct Trigger
+        # capabilities and direct requests. A queued job may exist while the
+        # document still says PENDING or FAILED, before a worker claims it.
+        active_job_id = await self.db.scalar(
+            select(ProcessingJob.id)
+            .where(
+                ProcessingJob.document_id == document.id,
+                ProcessingJob.organization_id == document.organization_id,
+                ProcessingJob.job_type == JobType.DOCUMENT_INGESTION,
+                ProcessingJob.is_deleted == False,
+                ProcessingJob.status.in_(
+                    (
+                        JobStatus.PENDING,
+                        JobStatus.QUEUED,
+                        JobStatus.RUNNING,
+                        JobStatus.RETRYING,
+                    )
+                ),
+            )
+            .limit(1)
+        )
+        if active_job_id is not None:
+            raise ValueError(f"Document {document_id} already has an active job")
 
         # Create processing job
         job = ProcessingJob(
@@ -163,6 +224,11 @@ class ProcessingPipeline:
                 "document_id": document_id,
                 "document_type": document.document_type.value,
                 "file_path": document.file_path,
+                **(
+                    {"trigger_batch_capability_hash": trigger_batch_capability_hash}
+                    if trigger_batch_capability_hash is not None
+                    else {}
+                ),
             },
         )
 
@@ -321,6 +387,11 @@ class ProcessingPipeline:
         from src.services.documents.storage_utils import local_file_for_document
 
         try:
+            # The stored size is written by the upload path; reject before
+            # cloud download. S3 TEXT also enforces the cap while streaming.
+            if document.document_type == DocumentType.TEXT:
+                check_text_file_size(document.file_size_bytes)
+
             with local_file_for_document(document) as file_path:
                 if document.document_type == DocumentType.TEXT:
                     text = self._extract_text_from_text_file(file_path)
@@ -367,23 +438,17 @@ class ProcessingPipeline:
                 "has_meaningful_content": quality_assessment["has_meaningful_content"],
             }
 
+        except SpreadsheetExtractionError:
+            # A rejected workbook must fail ingestion, not complete as empty
+            # searchable content after a parser or budget failure.
+            raise
         except Exception as e:
             logger.error(f"Text extraction failed for document {document.id}: {str(e)}")
             raise
 
     def _extract_text_from_text_file(self, file_path: str) -> str:
         """Extract text from plain text file"""
-        try:
-            with open(file_path, "r", encoding="utf-8") as f:
-                return f.read()
-        except UnicodeDecodeError:
-            # Try with different encoding
-            try:
-                with open(file_path, "r", encoding="latin-1") as f:
-                    return f.read()
-            except (IOError, OSError, UnicodeDecodeError) as e:
-                logger.warning(f"Failed to read text file {file_path}: {e}")
-                return ""
+        return read_bounded_text_file(file_path, allow_latin1=True)
 
     def _extract_text_from_pdf(self, file_path: str) -> str:
         """Extract text from PDF file with OCR fallback"""
@@ -594,15 +659,9 @@ class ProcessingPipeline:
     def _extract_text_from_spreadsheet(self, file_path: str) -> str:
         """Extract text from spreadsheet file"""
         try:
-            import pandas as pd
-
-            if file_path.endswith(".csv"):
-                df = pd.read_csv(file_path)
-            else:
-                df = pd.read_excel(file_path)
-            return df.to_string()
-        except Exception as e:
-            logger.error(f"Spreadsheet extraction failed: {str(e)}")
+            return extract_bounded_spreadsheet_text(file_path)
+        except SpreadsheetParserUnavailable:
+            logger.warning("Read-only spreadsheet parser is unavailable")
             return ""
 
     def _extract_text_from_presentation(self, file_path: str) -> str:
@@ -848,7 +907,7 @@ class ProcessingPipeline:
             "processing_status": document.processing_status.value,
             "is_embedded": document.is_embedded,
             "is_indexed": document.is_indexed,
-            "processing_error": document.processing_error,
+            "processing_error": public_processing_error(document.processing_error),
             "jobs": [job.to_dict() for job in jobs],
         }
 

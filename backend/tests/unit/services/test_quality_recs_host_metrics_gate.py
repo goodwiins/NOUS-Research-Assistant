@@ -122,7 +122,9 @@ async def test_member_routes_never_return_host_metrics(
         current_user=user,
     )
     generated = await routes.generate_custom_recommendations(
-        request_data={}, background_tasks=BackgroundTasks(), current_user=user
+        request_data=routes.GenerateRecommendationsRequest(),
+        background_tasks=BackgroundTasks(),
+        current_user=user,
     )
     summary = await routes.get_recommendations_summary(days_back=30, current_user=user)
     for body in (listed, generated, summary):

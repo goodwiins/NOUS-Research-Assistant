@@ -392,7 +392,7 @@ async def create_draft(
 
 @tool
 async def revise_draft(
-    instructions: str,
+    instructions: Annotated[str, Field(max_length=8_000)],
     project_id: Optional[str] = None,
     base_version: Optional[int] = None,
     mode: Literal["revise", "citations_only"] = "revise",

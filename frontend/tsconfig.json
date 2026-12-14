@@ -79,14 +79,9 @@
     "**/*.stories.tsx",
     "playwright.config.ts",
     "src/components/ui/enhanced-new-chat-dialog.tsx",
-    "src/components/ui/shadcn-io/**/*",
-    "src/hooks/useAnalyticsTracking.ts",
-    "src/components/analytics/AnalyticsProvider.tsx",
     "src/utils/analytics/formatUtils.ts",
     "src/utils/analytics/index.ts",
-    "app/components/AppNavbar.tsx",
     "src/test/setup.ts",
-    "src/trigger/**/*",
     "trigger.config.ts"
   ]
 }

@@ -95,6 +95,22 @@ test("an empty search is completed with nothing to ingest", async () => {
   });
 });
 
+test("bulk search waits for the backend's bounded response", async () => {
+  arrange(new Set());
+  const originalSetTimeout = globalThis.setTimeout;
+  const timeouts = [];
+  globalThis.setTimeout = (callback, delay, ...args) => {
+    timeouts.push(delay);
+    return originalSetTimeout(callback, delay, ...args);
+  };
+  try {
+    await bulkIngestArxiv.run(payload);
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+  }
+  assert.ok(timeouts.includes(50_000));
+});
+
 test("bulkIngestStatus never says completed when anything failed", () => {
   assert.equal(bulkIngestStatus({ accepted: 0, failed: 0 }), "completed");
   assert.equal(bulkIngestStatus({ accepted: 5, failed: 0 }), "completed");

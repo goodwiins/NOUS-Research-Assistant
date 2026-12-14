@@ -376,6 +376,17 @@ def test_postgres_lane_selects_by_the_postgres_mark() -> None:
     assert _marker_expression(step["run"]) == "requires_postgres or integration"
 
 
+def test_unit_tests_deselect_postgres_tests() -> None:
+    """The Unit Tests job has no database, so a PostgreSQL test there could
+    only skip, and a skipped test is green (GOO-808). Its -m must deselect
+    requires_postgres, even on a test also marked unit; the PostgreSQL lane
+    runs those."""
+    expr = _marker_expression(_unit_tests_step()["run"])
+    assert not _selects(expr, frozenset({"requires_postgres"}))
+    assert not _selects(expr, frozenset({"unit", "requires_postgres"}))
+    assert _selects(expr, frozenset({"unit"}))
+
+
 def _collect(paths: list[str], marker: str) -> set[str]:
     result = _pytest(*paths, "--collect-only", "-qq", "-m", marker, env=_clean_env())
     assert result.returncode in (0, 5), result.stdout[-4000:] + result.stderr
@@ -684,11 +695,14 @@ def _skip_guard_files(tests_root: Path = _TESTS) -> set[Path]:
     return candidates
 
 
-def _unmarked_tests_that_skip(paths: set[Path], report: Path) -> list[str]:
+def _unmarked_tests_that_skip(
+    paths: set[Path], report: Path, *, root: Path = REPO_ROOT / "backend"
+) -> list[str]:
     """Run the tests of ``paths`` not marked requires_postgres without a
     database and return the ones that skip."""
     result = _pytest(
         *sorted(str(p) for p in paths),
+        f"--confcutdir={root}",
         "-m",
         "not requires_postgres",
         "-q",
@@ -763,7 +777,11 @@ def test_skip_guard_catches_a_skip_fixture_in_a_directory_conftest(
 
     guarded = _skip_guard_files(tests_root)
     assert test_file in guarded
-    skipped = _unmarked_tests_that_skip(guarded, tmp_path / "planted.xml")
+    # The planted suite lives outside the backend. Collect from its own root
+    # so pytest never needs to list the ancestors of the temporary directory.
+    skipped = _unmarked_tests_that_skip(
+        guarded, tmp_path / "planted.xml", root=tests_root
+    )
     assert [s.rsplit("::", 1)[-1] for s in skipped] == [
         "test_uses_the_directory_conftest_fixture"
     ], skipped
