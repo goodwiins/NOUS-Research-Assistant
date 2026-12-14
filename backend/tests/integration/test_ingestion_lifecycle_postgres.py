@@ -44,6 +44,7 @@ from src.models.user import User, UserRole
 from src.services.do_kb import client as kb_client
 from src.services.do_kb import ingest
 from src.services.knowledge_graph.knowledge_graph_service import KnowledgeGraphService
+from src.services.processing.batch_trigger_admission import BatchTriggerAdmission
 from src.services.processing.processing_service import ProcessingPipeline
 from src.tasks import processing_tasks as pt
 from src.tasks import reconcile_tasks as rt
@@ -284,6 +285,20 @@ def lifecycle(
         monkeypatch.setattr(ingest, "get_do_kb_client", lambda: api)
         monkeypatch.setattr(kb_client, "get_do_kb_client", lambda: api)
 
+        async def reserve_lifecycle_work(**kwargs: Any) -> bool:
+            # The route's shared quota must use the same disposable Redis as
+            # this lifecycle's real Celery broker, not the app singleton URL.
+            admission = BatchTriggerAdmission(broker)
+            try:
+                return await admission.reserve_direct(**kwargs)
+            finally:
+                if admission._redis is not None:
+                    await getattr(admission._redis, "aclose")()
+
+        monkeypatch.setattr(
+            files.batch_trigger_admission, "reserve_direct", reserve_lifecycle_work
+        )
+
         class SpacesTransport:
             bucket = "synthetic-lifecycle-bucket"
 
@@ -374,6 +389,11 @@ def lifecycle(
             # Exact namespaced keys only; never flush a caller-provided broker.
             for key in transport.scan_iter(match=env.queue + ":*"):
                 transport.delete(key)
+            for user_id in (env.user_id, env.other_user_id):
+                transport.delete(
+                    f"trigger_batch:{user_id}:documents",
+                    f"trigger_batch:{user_id}:runs",
+                )
             transport.close()
 
 

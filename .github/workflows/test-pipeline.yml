@@ -37,8 +37,7 @@ permissions:
   contents: read
 
 jobs:
-  # Selection is PR-only. Protected-branch pushes and manual runs retain full CI
-  # because release-dev.yml uses a successful develop push as release evidence.
+  # Selection is PR-only. Protected-branch pushes and manual runs retain full CI.
   ci-plan:
     name: CI Plan
     runs-on: ubuntu-latest
@@ -62,13 +61,11 @@ jobs:
           CI_EVENT_NAME: ${{ github.event_name }}
           PR_BASE_REF: ${{ github.base_ref }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          PR_HEAD_BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
           python3 scripts/ci/select_ci_jobs.py \
             --event-name "$CI_EVENT_NAME" \
             --base "origin/$PR_BASE_REF" \
             --head "$PR_HEAD_SHA" \
-            --head-branch "$PR_HEAD_BRANCH" \
             --output-file "$GITHUB_OUTPUT"
 
   lightweight-checks:
@@ -89,6 +86,8 @@ jobs:
         run: pip install pytest pytest-cov PyYAML
       - name: Directory docs lint
         run: python3 scripts/docs/check_dir_docs.py
+      - name: Shellcheck nous-home deployer
+        run: shellcheck -x -P SCRIPTDIR deployment/nous-home/*.sh
       # Syntax-checks fenced python/bash blocks in the living docs: only the
       # changed Markdown on PRs, every in-scope doc on pushes. The checker
       # drops out-of-scope paths itself; it falls back to a full run on an
@@ -161,7 +160,6 @@ jobs:
         run: |
           python3 -m pytest backend/tests/unit/ci/test_ci_scope.py \
             backend/tests/unit/ci/test_release_gate.py \
-            backend/tests/unit/ci/test_release_workflow.py \
             backend/tests/unit/ci/test_check_feature_map.py \
             --noconftest -c /dev/null -q -p no:cacheprovider --no-cov
 
@@ -180,18 +178,6 @@ jobs:
           # Full history: the changed-file ratchet diffs against the PR base
           # (or push `before`) via merge-base, which a shallow clone breaks.
           fetch-depth: 0
-      - name: Reject stale release proposals
-        env:
-          RELEASE_BRANCH: ${{ github.head_ref || github.ref_name }}
-        run: |
-          if [[ "$RELEASE_BRANCH" =~ ^codex/release-dev-([0-9a-f]{40})$ ]]; then
-            SOURCE_SHA="${BASH_REMATCH[1]}"
-            git fetch origin develop
-            if [ "$(git rev-parse origin/develop)" != "$SOURCE_SHA" ]; then
-              echo "::error::Release proposal is stale; use the newer source release"
-              exit 1
-            fi
-          fi
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6
         with:
@@ -287,7 +273,7 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'pnpm'
@@ -535,7 +521,7 @@ jobs:
           mkdir -p test-results
           pytest backend/tests/ \
             -c backend/pytest.ini \
-            -m "unit or not (integration or e2e or slow)" \
+            -m "(unit or not (integration or e2e or slow)) and not requires_postgres" \
             --cov=backend/src \
             --cov-report=xml \
             --cov-report=json \
@@ -734,7 +720,7 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'pnpm'
@@ -875,7 +861,7 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'pnpm'
@@ -971,7 +957,8 @@ jobs:
   # ==========================================================================
   integration-tests:
     name: Integration Tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
-    runs-on: ubuntu-latest
+    # Keep the PDF renderer packages on a runner with stable Ubuntu apt sources.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     # Gate on Lint Backend only. Waiting for Unit Tests (12-15 min) and
     # Frontend Tests queued the shards behind ~15 min of serial wait although
@@ -1096,6 +1083,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
           DATABASE_URL: "postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/test_db"
+          MATRIX_EXTRACTION_ADMISSION_TEST_DATABASE_URL: "postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/test_db"
           # These suites also fall back to ORCHESTRATION_TEST_DATABASE_URL;
           # their own variables keep them enrolled on their own. The third is
           # the retention-purge FK regression (HO-2).
@@ -1117,8 +1105,9 @@ jobs:
       - name: Run ingestion recovery PostgreSQL tests
         if: matrix.shard == 1
         # Every PostgreSQL test outside backend/tests/integration runs here,
-        # once, on a real database: the Unit Tests job has none, so they skip
-        # there (or, marked integration, are deselected). The lane started with
+        # once, on a real database. This lane is the only job that runs them:
+        # the Unit Tests job has no database and deselects requires_postgres
+        # (GOO-808), and integration as well. The lane started with
         # ingestion recovery and the PDF-chat branch suites (GOO-436); GOO-702
         # made it pick up every *_postgres.py file under backend/tests/unit.
         # GOO-731 added the directories whose tests use the local-database
@@ -1342,7 +1331,10 @@ jobs:
   # ==========================================================================
   e2e-tests:
     name: E2E Tests
-    runs-on: ubuntu-latest
+    # `playwright install --with-deps` needs Ubuntu's font packages; the
+    # rolling ubuntu-26.04 image (20261207) left apt with no usable sources
+    # (GOO-1032), so keep this job on 24.04 like the integration shards.
+    runs-on: ubuntu-24.04
     # Run on both push and PR, but use different test suites
     needs: [ci-plan, integration-tests, frontend-tests]
     if: >-
@@ -1640,7 +1632,7 @@ jobs:
       - name: Set up pnpm for Playwright
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Setup Node.js for Playwright
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'pnpm'

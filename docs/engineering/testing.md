@@ -106,7 +106,7 @@ over the others.
 | `lint-frontend` | Lint Frontend | Type check and the frontend quality ratchet; full lint is advisory. |
 | `migration-check` | Alembic Migration Check | Alembic head and migration checks. |
 | `openapi-contract` | OpenAPI Contract Ratchet | `backend/openapi.json` drift and breaking-change checks. |
-| `unit-tests` | Unit Tests | Backend unit suite. |
+| `unit-tests` | Unit Tests | Backend unit suite without the `requires_postgres` tests; those run in the PostgreSQL lane of the integration job. |
 | `golden-replay` | Golden Replay | Deterministic replay of `backend/tests/eval/test_agent_regression.py`, no credentials. |
 | `integration-tests` | Integration Tests (sharded) | Backend integration tests. |
 | `resilience-tests` | Resilience Tests | Retry, circuit-breaker and bulkhead tests. |
@@ -157,12 +157,15 @@ CI=true pnpm exec playwright test --config=playwright.a11y-smoke.config.ts --ret
 These spec groups stay out of the PR lane:
 
 - Live keys or a live deployment: `nous-flows/chat-terminal-reconciliation.spec.ts`,
-  `nous-flows/research-journey.live.spec.ts`, `agent-qa/live-agent-qa*.spec.ts`
+  `nous-flows/research-journey.live.spec.ts`, `agent-qa/live-agent-qa*.spec.ts`,
   and `smoke/agent-chat-smoke.spec.ts`. Each self-skips when its credentials
   are absent.
-- PostgreSQL fixture backend: `research-engine/daily-research-brief.spec.ts`
-  runs through `playwright.daily-brief.config.ts` in its own workflow (see
-  [Daily Research Brief browser lifecycle](#daily-research-brief-browser-lifecycle)).
+- Local backend services: `research-engine/daily-research-brief.spec.ts`
+  runs in its own [Daily Research Brief browser lifecycle](#daily-research-brief-browser-lifecycle)
+  workflow. It requires a disposable PostgreSQL database in
+  `ORCHESTRATION_TEST_DATABASE_URL` and starts a local FastAPI fixture.
+  The Playwright config pins the test cookie name used after login.
+  Missing prerequisites fail the suite.
 - Seeded backend stack: `nous-flows/nous-critical-flows.spec.ts` and the
   `tests/e2e` `accessibility` project log in as seeded users.
 - Separate mock proxy: `nous-flows/research-project-identity.spec.ts` needs

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import replace
+from datetime import timedelta
 from unittest.mock import MagicMock
 from urllib.parse import parse_qs, urlsplit
 
@@ -89,6 +91,36 @@ def test_cli_auth_status_returns_pending_session(client: TestClient) -> None:
     assert body["session_id"] == started["session_id"]
 
 
+def test_cli_auth_status_never_returns_credential_from_expired_session(
+    client: TestClient,
+) -> None:
+    from src.api.auth.cli_auth import get_cli_auth_session_store
+
+    store = client.app.dependency_overrides[get_cli_auth_session_store]()
+    session = store.create_session()
+    approved = store.approve_session(
+        session.session_id,
+        verification_code=session.verification_code,
+        user_id="user-1",
+        credential_payload={"token": "sensitive-token"},
+    )
+    assert approved is not None
+    stale_store = MagicMock()
+    stale_store.consume_session.return_value = replace(
+        approved, expires_at=approved.created_at - timedelta(seconds=1)
+    )
+    client.app.dependency_overrides[get_cli_auth_session_store] = lambda: stale_store
+
+    response = client.get(
+        f"/api/v1/cli-auth/status/{session.session_id}",
+        headers={"X-CLI-Poll-Token": session.poll_token},
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "expired"
+    assert "token" not in response.json()
+    assert "sensitive-token" not in response.text
+
+
 def test_cli_auth_status_rejects_missing_or_wrong_poll_token(
     client: TestClient,
 ) -> None:
@@ -103,20 +135,46 @@ def test_cli_auth_status_rejects_missing_or_wrong_poll_token(
         assert rejected.headers["cache-control"] == "no-store"
 
 
-def test_cli_auth_status_legacy_query_token_warns_without_logging_secret(
-    client: TestClient, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_cli_auth_status_rejects_legacy_query_token(client: TestClient) -> None:
     started = client.post("/api/v1/cli-auth/start").json()
 
-    with caplog.at_level(logging.WARNING, logger="src.api.auth.cli_auth"):
-        response = client.get(
-            f"/api/v1/cli-auth/status/{started['session_id']}",
-            params={"poll_token": started["poll_token"]},
-        )
+    response = client.get(
+        f"/api/v1/cli-auth/status/{started['session_id']}",
+        params={"poll_token": started["poll_token"]},
+    )
 
-    assert response.status_code == 200
-    assert "query string" in caplog.text
-    assert started["poll_token"] not in caplog.text
+    assert response.status_code == 404
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_approved_credential_is_retrieved_once(client: TestClient) -> None:
+    from src.api.auth.cli_auth import get_cli_auth_session_store
+
+    store = client.app.dependency_overrides[get_cli_auth_session_store]()
+    session = store.create_session()
+    store.approve_session(
+        session.session_id,
+        verification_code=session.verification_code,
+        user_id="user-1",
+        credential_payload={"token": "one-time-secret"},
+    )
+    url = f"/api/v1/cli-auth/status/{session.session_id}"
+    headers = {"X-CLI-Poll-Token": session.poll_token}
+
+    assert client.get(url, params={"poll_token": session.poll_token}).status_code == 404
+    first = client.get(url, headers=headers)
+    retry = client.get(url, headers=headers)
+
+    assert first.status_code == 200
+    assert first.json()["token"] == "one-time-secret"
+    assert retry.status_code == 200
+    assert retry.json()["status"] == "consumed"
+    assert "token" not in retry.json()
+    assert (
+        store.get_session(session.session_id, session.poll_token).credential_payload
+        == {}
+    )
+    assert client.get(url, params={"poll_token": session.poll_token}).status_code == 404
 
 
 @pytest.mark.asyncio

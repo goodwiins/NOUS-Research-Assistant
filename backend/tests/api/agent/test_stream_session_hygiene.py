@@ -59,9 +59,15 @@ class _SpySession:
 
     def __init__(self) -> None:
         self.txn = False
+        self.scalar_reads = 0
 
     def in_transaction(self) -> bool:
         return self.txn
+
+    async def scalar(self, _statement: Any) -> int:
+        self.txn = True  # SQLAlchemy SELECT starts a read transaction.
+        self.scalar_reads += 1
+        return 0
 
     async def commit(self) -> None:
         self.txn = False
@@ -293,6 +299,7 @@ async def test_stop_poll_is_time_gated_and_never_pins_stream_session() -> None:
         frames = await _drain(_stream())
 
     assert sse_event_name(frames[-1]) == "done"
+    assert db.scalar_reads > 0  # deletion-marker reads exercised the spy
     loop_polls = window["calls_at_end"] - window["calls_at_start"]
     elapsed = window["end"] - window["start"]
     assert (

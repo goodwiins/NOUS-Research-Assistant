@@ -171,7 +171,12 @@ async def create_thread(
     if data.project_id:
         from sqlalchemy import and_
 
-        from src.models import Collection, ProjectThreadLinkType, Workspace
+        from src.models import (
+            Collection,
+            Conversation,
+            ProjectThreadLinkType,
+            Workspace,
+        )
         from src.services.research.project_thread_service import (
             attach_thread_to_project,
         )
@@ -192,6 +197,18 @@ async def create_thread(
         project = project_result.scalar_one_or_none()
 
         if project:
+            conversation_workspace_id = (
+                await db.execute(
+                    select(Conversation.workspace_id).where(
+                        Conversation.id == thread.conversation_id
+                    )
+                )
+            ).scalar_one()
+            if project.workspace_id != conversation_workspace_id:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Thread and project must be in the same workspace",
+                )
             await attach_thread_to_project(
                 db,
                 thread,
@@ -466,8 +483,13 @@ async def get_thread(
     messages = []
     if include_messages and thread.messages:
         trusted = workspace_access.thread_viewer_is_trusted(thread, current_user.id)
+        visible_document_ids = await workspace_access.visible_message_document_ids(
+            db, thread.messages, current_user.id
+        )
         messages = [
-            _format_message_response(m, trusted=trusted)
+            _format_message_response(
+                m, trusted=trusted, visible_document_ids=visible_document_ids
+            )
             for m in thread.messages
             # ``superseded_by_message_id`` is set: an edit-and-resend replaced
             # this turn. The bounded page query already drops these rows; the
@@ -828,12 +850,16 @@ async def list_messages(
 
     page = (offset // limit) + 1 if limit > 0 else 1
     has_more = (offset + len(messages)) < total
+    visible_document_ids = await workspace_access.visible_message_document_ids(
+        db, messages, current_user.id
+    )
 
     return ChatMessageListResponse(
         messages=[
             _format_message_response(
                 m,
                 trusted=workspace_access.message_viewer_is_trusted(m, current_user.id),
+                visible_document_ids=visible_document_ids,
             )
             for m in messages
         ],
@@ -874,6 +900,9 @@ async def get_message(
     return _format_message_response(
         message,
         trusted=workspace_access.message_viewer_is_trusted(message, current_user.id),
+        visible_document_ids=await workspace_access.visible_message_document_ids(
+            db, [message], current_user.id
+        ),
     )
 
 
@@ -912,6 +941,9 @@ async def update_message_feedback(
     return _format_message_response(
         message,
         trusted=workspace_access.message_viewer_is_trusted(message, current_user.id),
+        visible_document_ids=await workspace_access.visible_message_document_ids(
+            db, [message], current_user.id
+        ),
     )
 
 
@@ -1025,7 +1057,12 @@ async def _build_bulk_response(
     )
 
 
-def _format_message_response(message, *, trusted: bool = False) -> ChatMessageResponse:
+def _format_message_response(
+    message,
+    *,
+    trusted: bool = False,
+    visible_document_ids: frozenset[UUID] = frozenset(),
+) -> ChatMessageResponse:
     """Format a ChatMessage model to ChatMessageResponse schema.
 
     ``trusted`` (workspace owner/member, resolved by the route from
@@ -1063,6 +1100,7 @@ def _format_message_response(message, *, trusted: bool = False) -> ChatMessageRe
                 ),
             )
             for c in message.citations
+            if workspace_access.citation_visible_to_viewer(c, visible_document_ids)
         ]
 
     attachments = []
@@ -1090,6 +1128,7 @@ def _format_message_response(message, *, trusted: bool = False) -> ChatMessageRe
                 ),
             )
             for a in message.attachments
+            if a.document_id in visible_document_ids
         ]
 
     return ChatMessageResponse(

@@ -81,7 +81,7 @@ async def test_background_dataset_forwards_absolute_deadline(
     """The API wrapper must carry its absolute deadline to the service."""
     core_path = Path(__file__).parents[4] / "src" / "api" / "arxiv" / "core.py"
     spec = importlib.util.spec_from_file_location(
-        "_arxiv_core_deadline_test", core_path
+        "src.api.arxiv._arxiv_core_deadline_test", core_path
     )
     assert spec is not None and spec.loader is not None
     core = importlib.util.module_from_spec(spec)

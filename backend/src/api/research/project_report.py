@@ -41,6 +41,7 @@ from src.models import (
     User,
     Workspace,
 )
+from src.services.threads.workspace_access import get_thread
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/projects", tags=["project-report"])
@@ -83,11 +84,16 @@ def _scan_recent_threads(project_id: str, limit: int = 10) -> list[dict[str, Any
             # OS errors (permission denied, MemoryError) propagate so the
             # endpoint fails visibly instead of returning a partial list.
             continue
+        # The writer uses the same thread ID for the directory and final.json.
+        # A mismatched or incomplete artifact must not borrow another thread's
+        # access rights to expose this artifact's prompt.
+        if data.get("thread_id") != thread_dir.name:
+            continue
         if data.get("current_project_id") != project_id:
             continue
         threads.append(
             {
-                "thread_id": data.get("thread_id") or thread_dir.name,
+                "thread_id": data["thread_id"],
                 "latest_turn": data.get("latest_turn"),
                 "updated_at": data.get("updated_at"),
                 "user_query": (data.get("summary") or {}).get("user_query"),
@@ -124,6 +130,7 @@ async def render_project_report(
                 and_(
                     Collection.id == project_id,
                     Workspace.owner_id == current_user.id,
+                    Workspace.is_deleted.is_(False),
                     Collection.is_deleted.is_(False),
                 )
             )
@@ -181,7 +188,26 @@ async def render_project_report(
         for n in notes_rows
     ]
 
-    threads = _scan_recent_threads(str(project_id))
+    # A ledger's project ID is context, not permission to read its originating
+    # thread. Limit the candidate set first, then project only activity from
+    # threads this viewer can still open (including their bound documents).
+    threads = []
+    for candidate in _scan_recent_threads(str(project_id)):
+        try:
+            thread_id = UUID(candidate["thread_id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if (
+            await get_thread(
+                db,
+                thread_id,
+                current_user.id,
+                include_messages=False,
+                authorize_bound_document=True,
+            )
+            is not None
+        ):
+            threads.append(candidate)
 
     template = _jinja_env.get_template("project_report.html")
     html = template.render(

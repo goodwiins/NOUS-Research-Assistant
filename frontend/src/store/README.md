@@ -4,7 +4,7 @@ Client state management for NOUS, using [Zustand](https://github.com/pmndrs/zust
 
 ## Ownership rules
 
-- TanStack Query owns request-backed server data. The chat Zustand store (`chat-store.ts`) is the single sanctioned exception, for the chat transcript. Several stores below (`projectStore`, `pipelineStore`, `research-engine-store`) still fetch from services and keep the results in Zustand; `projectStore` explicitly invalidates the matching Query caches after mutations. Do not add a second cache for an entity that already has an owner.
+- TanStack Query owns request-backed server data. The sanctioned exceptions are the chat Zustand store (`chat-store.ts`), for the chat transcript, and `authStore` (`src/stores/authStore.ts`), for the session and the `/auth/me` profile. Several stores below (`projectStore`, `pipelineStore`, `research-engine-store`) still fetch from services and keep the results in Zustand; `projectStore` explicitly invalidates the matching Query caches after mutations. Do not add a second cache for an entity that already has an owner.
 - Import chat state only from `@/store/chat-store`. Never import from `store/chat/*`; those are internal slices.
 - The backend is the sole persisted-chat writer, so hooks must not add a second create-message call. Terminal reconciliation belongs to `chat-store`'s `refreshMessages`.
 - See [`frontend/AGENTS.md`](../../AGENTS.md) and [`docs/engineering/frontend.md`](../../../docs/engineering/frontend.md) for the full contract.

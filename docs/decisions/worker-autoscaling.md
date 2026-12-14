@@ -84,11 +84,16 @@ scaler instead needs **host, port, and password as discrete values** — it does
 not parse a connection URL. So before enabling, the `redis-credentials` secret
 (populated from the `/redis` Infisical folder) must expose `REDIS_HOST`,
 `REDIS_PORT`, and `REDIS_PASSWORD` keys (or repoint `keda.redis.*Key` at
-whatever keys exist). `enableTLS: "true"` covers the `rediss://` TLS.
+whatever keys exist). The dev overlay enables TLS and the ScaledObject sets
+`unsafeSsl: "false"` so KEDA 2.9+ checks the Redis certificate. Install a
+KEDA version with that behavior and verify the operator image/version before
+relying on it; older releases skipped certificate validation even with TLS.
+The Redis address must match the server certificate name. A private CA also
+needs to be trusted by the KEDA operator.
 
 ## Install checklist (human, explicit)
 
-1. Install the KEDA operator into its own namespace:
+1. Install KEDA 2.9 or later into its own namespace:
    ```sh
    helm repo add kedacore https://kedacore.github.io/charts
    helm repo update

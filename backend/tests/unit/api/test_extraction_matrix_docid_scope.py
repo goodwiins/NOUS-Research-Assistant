@@ -65,8 +65,8 @@ async def test_trigger_seeds_zero_counters(monkeypatch: pytest.MonkeyPatch) -> N
     async def allow(*_: Any, **__: Any) -> None:
         return None
 
-    async def task_kwargs(*_: Any, **__: Any) -> dict[str, Any]:
-        return {}
+    async def task_kwargs(*args: Any, **__: Any) -> dict[str, Any]:
+        return {"task_id": args[-1]}
 
     class _DB:
         async def execute(self, _query: Any) -> Any:
@@ -78,7 +78,14 @@ async def test_trigger_seeds_zero_counters(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(
         routes.extraction_forms_service, "extraction_task_kwargs", task_kwargs
     )
-    monkeypatch.setattr(routes.run_extraction_matrix, "apply_async", lambda **_: None)
+
+    async def reserve(*_: Any, **kwargs: Any) -> Any:
+        from src.services.research.matrix_extraction_admission import Admission
+
+        return Admission("accepted", kwargs["task_kwargs"]["task_id"], 2)
+
+    monkeypatch.setattr(routes.admission, "reserve", reserve)
+    monkeypatch.setattr(routes.admission, "dispatch", allow)
     monkeypatch.setattr(
         routes.ExtractionMatrixService, "set_extraction_status", staticmethod(record)
     )
@@ -86,13 +93,13 @@ async def test_trigger_seeds_zero_counters(monkeypatch: pytest.MonkeyPatch) -> N
     response = await routes.trigger_extraction(
         matrix_id,
         TriggerExtractionRequest(document_ids=[uuid4(), uuid4()]),
-        current_user=cast(User, SimpleNamespace(id=uuid4())),
+        current_user=cast(User, SimpleNamespace(id=uuid4(), organization_id=uuid4())),
         db=cast(AsyncSession, _DB()),
     )
 
     assert response["task_id"] and len(writes) == 1
     task_id, seeded = writes[0]
     assert task_id == response["task_id"]
-    assert (seeded["status"], seeded["total"]) == ("running", 2)
+    assert (seeded["status"], seeded["total"]) == ("pending", 2)
     assert (seeded["completed"], seeded["failed"], seeded["skipped"]) == (0, 0, 0)
     assert seeded["extracted"] == 0  # pre-existing key, kept for compatibility

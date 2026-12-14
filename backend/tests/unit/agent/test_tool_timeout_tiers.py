@@ -155,8 +155,16 @@ async def _train_then_follow_up(
     do before the tool runs. The headroom is scaled too: the fake kernel
     answers the probe at once, so it covers the cell timeout's rounding up to
     whole seconds plus 1.2 s for the probe and the tool node's bookkeeping."""
-    from src.services.agent import _nodes_tools, graph, tools_impl
+    from src.services.agent import _nodes_tools, code_sandbox_access, graph, tools_impl
     from src.services.sandbox import e2b_sandbox_manager as sandbox
+
+    # This timing test supplies a synthetic actor/thread. Authorization and
+    # revocation are covered by test_code_sandbox_access.
+    async def authorized(_scope: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(code_sandbox_access, "_has_live_access", authorized)
+    actor = SimpleNamespace(id=uuid4(), organization_id=uuid4())
 
     boxes: list[_KernelBox] = []
 
@@ -180,7 +188,7 @@ async def _train_then_follow_up(
         return cast(
             dict[str, Any],
             await tools_impl._tool_execute_code(
-                kwargs["args"], thread_id=kwargs["thread_id"], current_user=MagicMock()
+                kwargs["args"], thread_id=kwargs["thread_id"], current_user=actor
             ),
         )
 
