@@ -54,6 +54,7 @@ vi.mock('@/services/workspaceService', () => ({
 
 const setThreadProjectBinding = vi.fn();
 vi.mock('@/store/chat-store', () => ({
+  reconcileThreadCopies: vi.fn(),
   useChatStore: {
     getState: () => ({ setThreadProjectBinding }),
   },
