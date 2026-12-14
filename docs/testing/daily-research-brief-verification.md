@@ -582,3 +582,26 @@ pnpm exec playwright test --config=playwright.daily-brief.config.ts --retries=0
 | Browser lifecycle, all 10 scenarios | PASS | 10 passed, 0 failed, 0 skipped, with `--retries=0`, after merging `develop` at `4811048f4`. The 10 cover the full lifecycle with downloads and a reload at extraction review, a partial provider failure, a no-evidence brief, a verification failure, an override bound to the failed hash, a manual pause and reconnect, the 200-candidate review page, a stale review, a duplicate review, and cross-user denial. |
 | 200-candidate review page | PASS | The first run of this amendment, before the merge, failed in the screening stage with "fixed prompt instructions exceed the UTF-8 byte limit": the whole search `coverage` went into the screening prompt context. #2429 (GOO-838) summarizes that coverage, and the scenario now passes unchanged. |
 | `test_daily_research_brief_postgres.py` | PASS | 8 passed on the same database. |
+
+## 2026-12-14 GOO-337 local evidence for GOO-806
+
+Tested `aeb937e73` against `develop` at `031691ee6`. The browser fixture now
+pins the cookie name expected by the manual resume scenario. This evidence
+covers the browser PR in isolation. It excludes the separate GOO-805 and
+GOO-830 changes.
+
+- Chromium on macOS with local PostgreSQL 14.25 passed all 10 scenarios
+  using the [browser lifecycle command](../engineering/testing.md#daily-research-brief-browser-lifecycle)
+  with zero retries. The 200-candidate review page measured 161.4 ms p95
+  across 11 samples against the unchanged 999.24 ms limit.
+- All eight tests in `backend/tests/integration/test_daily_research_brief_postgres.py`
+  passed, including the disabled-flag test for historical reads and exports.
+- With `DAILY_BRIEF_EVAL_MODE=candidate` and `DAILY_BRIEF_CITATION_THRESHOLD=0.8`,
+  `backend/tests/eval/test_daily_research_brief_eval.py` passed 25 tests.
+  The live model test skipped because the provider key was unavailable.
+
+The [November 24 release update](https://linear.app/goodwiinz/issue/GOO-337#comment-5e49f475-6c5b-44ac-8321-d7dccd29447f)
+identifies dev as the live target. Authenticated Safety, the configured-model
+evaluation, a signed-in live run through export, an independent second-account
+access check and the live GitOps rollback drill remain outstanding. The local
+fixture tests do not certify a deployed candidate.
