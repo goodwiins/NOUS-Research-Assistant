@@ -1,0 +1,111 @@
+name: Daily Brief E2E
+
+# Browser -> Next -> FastAPI -> PostgreSQL lifecycle of the Daily Research
+# Brief (frontend/e2e/research-engine/daily-research-brief.spec.ts) against the
+# create_e2e_app fixture backend, with controlled connector and model fixtures.
+# Standalone and not a required check (GOO-806): it is not part of
+# test-pipeline.yml, the CI planner, the Release Gate or branch protection.
+on:
+  pull_request:
+    paths:
+      - "frontend/src/components/research-engine/**"
+      - "frontend/app/(dashboard)/research-engine/**"
+      - "frontend/app/(dashboard)/projects/**"
+      - "frontend/src/services/researchEngineService.ts"
+      - "frontend/src/services/researchProtocolService.ts"
+      - "frontend/src/hooks/useResearchProtocols.ts"
+      - "frontend/src/utils/dailyBriefProtocol.ts"
+      - "frontend/e2e/research-engine/**"
+      - "frontend/playwright.daily-brief.config.ts"
+      - "backend/src/api/research_engine/**"
+      - "backend/src/services/research_engine/**"
+      - "backend/src/models/research_*.py"
+      - "backend/src/schemas/research_engine.py"
+      - "backend/tests/integration/test_daily_research_brief_postgres.py"
+      - "backend/tests/integration/research_engine_postgres_support.py"
+      - ".github/workflows/daily-brief-e2e.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.11"
+  NODE_VERSION: "24"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  daily-brief-e2e:
+    name: Daily Research Brief browser lifecycle
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        # Same PostgreSQL 15 digest as test-pipeline.yml's integration-tests.
+        image: docker.io/library/postgres:15@sha256:c961aa287d8698297cb26cdfadfbe9fd2cbaf77e53cfffe9636e8d8a1e4d842c
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: test_db
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Cache pip dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-test-${{ hashFiles('backend/requirements*.txt', 'backend/constraints-ci.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-test-
+            ${{ runner.os }}-pip-
+      - name: Install backend dependencies
+        # The spec starts the fixture app with the repository's .venv Python.
+        run: |
+          python -m venv .venv
+          # A fresh 3.11 venv bundles pip 24.0; --build-constraint needs pip >= 25.3.
+          .venv/bin/python -m pip install pip==25.3
+          .venv/bin/pip install --build-constraint backend/constraints-ci.txt -r backend/requirements-cpu-lock.txt -r backend/requirements-ci.txt
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'pnpm'
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install Chromium
+        working-directory: frontend
+        run: |
+          sudo python3 ../scripts/ci/quarantine_apt_sources.py
+          pnpm exec playwright install --with-deps chromium
+      - name: Run the Daily Brief browser lifecycle
+        working-directory: frontend
+        run: pnpm exec playwright test --config=playwright.daily-brief.config.ts --retries=0
+        env:
+          CI: "true"
+          DAILY_RESEARCH_BRIEF_ENABLED: "true"
+          ORCHESTRATION_TEST_DATABASE_URL: "postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/test_db"
+      - name: Upload Daily Brief browser failures
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: daily-brief-e2e-test-results
+          path: frontend/test-results/
+          if-no-files-found: ignore

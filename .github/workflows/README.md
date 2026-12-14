@@ -16,6 +16,7 @@ to be up to date before merging**.
 | --- | --- | --- |
 | `test-pipeline.yml` | Push, pull request, or manual dispatch | Select affected PR checks; run full CI on protected-branch pushes and manual runs; publish the exact `Release Gate` result. |
 | `helm-validate.yml` | Push and pull request | Validate the Helm chart and environment values. |
+| `daily-brief-e2e.yml` | Pull request touching research-engine frontend or backend code, or manual dispatch | Run the Daily Research Brief browser lifecycle (`frontend/playwright.daily-brief.config.ts`) against the `create_e2e_app` fixture backend and a PostgreSQL service. Not a required check (GOO-806): it is outside `test-pipeline.yml`, the CI planner and the Release Gate. |
 | `workflow-lint.yml` | Workflow changes | Run `actionlint` across all workflows. |
 | `supabase-migrations.yml` | Push to `develop` touching `supabase/migrations/`, or manual dispatch | Apply pending Supabase migrations to the hosted project with `supabase db push` (repository secret `SUPABASE_DB_URL`; the job runs only on `develop`). |
 | `agent-eval.yml` | Weekly schedule (Monday 06:00 UTC) or manual dispatch | LangSmith golden-set regression sweep against the compiled agent graph, run with the live dev KB flag (`DO_KB_ENABLED=false`); it records the rerun count in the job summary. Runs on a `[self-hosted, linux]` runner whose current status is unverified (see [the runner page](../../infrastructure/runner/README.md)). |
