@@ -3,6 +3,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const fetchMock = vi.fn();
 
+// The client uses the SDK only to log. These tests cover the request it
+// builds, so they do not load the real SDK module.
+vi.mock('@trigger.dev/sdk', () => ({
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+}));
+
 beforeEach(() => {
   fetchMock
     .mockReset()
