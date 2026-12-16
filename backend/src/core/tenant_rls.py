@@ -181,7 +181,7 @@ def enabled_from_env(environ: Optional[Mapping[str, str]] = None) -> bool:
 
 
 def is_installed() -> bool:
-    return event.contains(Session, "after_begin", _set_tenant_on_begin)
+    return bool(event.contains(Session, "after_begin", _set_tenant_on_begin))
 
 
 def install(enabled: Optional[bool] = None) -> bool:
