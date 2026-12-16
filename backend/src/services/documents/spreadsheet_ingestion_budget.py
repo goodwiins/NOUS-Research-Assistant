@@ -106,6 +106,23 @@ def _is_object_metadata_part(name: str) -> bool:
     )
 
 
+def _metadata_member_limit(name: str) -> int:
+    """Per-member SAX cap for a part that is not a resolved data part.
+
+    Two canonical parts grow with budgets already enforced elsewhere, so the
+    generic metadata cap would reject workbooks inside those budgets.
+    """
+    if name == "xl/calcChain.xml":
+        # One attribute-only <c> per formula cell under one <calcChain> root.
+        # Formula cells are worksheet cells, so the cell budget bounds it.
+        return MAX_SPREADSHEET_CELLS + 1
+    if name == "xl/styles.xml":
+        # _Styles already caps records at MAX_XLSX_STYLE_RECORDS; the generic
+        # allowance covers the wrappers and record children around them.
+        return MAX_XLSX_STYLE_RECORDS + MAX_XLSX_METADATA_ELEMENTS_PER_MEMBER
+    return MAX_XLSX_METADATA_ELEMENTS_PER_MEMBER
+
+
 def _scan_xml_nodes(archive: zipfile.ZipFile, data_parts: set[str]) -> None:
     """Bound all XML; metadata gets a tighter per-member object budget."""
     nodes = _XmlNodeBudget()
@@ -118,7 +135,7 @@ def _scan_xml_nodes(archive: zipfile.ZipFile, data_parts: set[str]) -> None:
             MAX_XLSX_XML_ELEMENTS
             if info.filename in data_parts
             and not _is_object_metadata_part(info.filename)
-            else MAX_XLSX_METADATA_ELEMENTS_PER_MEMBER
+            else _metadata_member_limit(info.filename)
         )
         with archive.open(info) as xml:
             parse_xml(xml, _AllXmlNodes(nodes, member_limit), forbid_dtd=True)
