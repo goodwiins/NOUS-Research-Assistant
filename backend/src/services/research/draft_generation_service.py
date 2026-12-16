@@ -290,6 +290,30 @@ class DraftGenerationService:
     _MAX_SOURCE_TEXT_CHARS = 32_000
     _MAX_SOURCE_SUMMARY_CHARS = 8_000
     _MAX_SOURCE_METADATA_CHARS = 16_000
+    # Metadata over the cap is reduced, not fatal (BD-6): SQL returns only
+    # these keys, each value bounded, plus the first authors. They are what
+    # the citation verifier reads from a source. Worst case ~14,700 chars.
+    _SOURCE_METADATA_FALLBACK_KEYS = (
+        "doi",
+        "DOI",
+        "doi_url",
+        "url",
+        "source_url",
+        "arxiv_id",
+        "arxivId",
+        "arxiv",
+        "arxiv_url",
+        "retracted",
+        "is_retracted",
+        "retraction_status",
+        "publication_retraction_status",
+        "correction",
+        "corrected_by",
+        "correction_notice",
+    )
+    _MAX_SOURCE_METADATA_VALUE_CHARS = 500
+    _MAX_SOURCE_METADATA_AUTHORS = 20
+    _MAX_SOURCE_METADATA_AUTHOR_CHARS = 300
     _MAX_SOURCE_DOCUMENTS = 50
     _MAX_INSTRUCTIONS_CHARS = 8_000
     _MAX_THEMES = 10
@@ -753,6 +777,17 @@ class DraftGenerationService:
             ),
             else_=None,
         )
+
+        def fallback(value, max_chars):
+            # Only a value within its own bound. Not gated on the row being
+            # oversized: that would re-serialize the whole document per column.
+            # A row under the cap duplicates at most a subset of its metadata.
+            return case(
+                (func.length(cast(value, String)) <= max_chars, value),
+                else_=None,
+            )
+
+        metadata = Document.document_metadata
         return cls._build_project_documents_query(
             project_id, document_ids
         ).with_only_columns(
@@ -762,24 +797,55 @@ class DraftGenerationService:
             metadata_length > cls._MAX_SOURCE_METADATA_CHARS,
             func.substr(Document.content_text, 1, cls._MAX_SOURCE_TEXT_CHARS),
             func.substr(Document.content_summary, 1, cls._MAX_SOURCE_SUMMARY_CHARS),
+            *(
+                fallback(metadata[key], cls._MAX_SOURCE_METADATA_VALUE_CHARS)
+                for key in cls._SOURCE_METADATA_FALLBACK_KEYS
+            ),
+            *(
+                fallback(
+                    metadata["authors"][index], cls._MAX_SOURCE_METADATA_AUTHOR_CHARS
+                )
+                for index in range(cls._MAX_SOURCE_METADATA_AUTHORS)
+            ),
         )
 
-    @staticmethod
-    def _bounded_documents(rows):
+    @classmethod
+    def _reduced_source_metadata(cls, values) -> Dict[str, Any]:
+        """Rebuild oversized metadata from the bounded fallback columns."""
+        keys = cls._SOURCE_METADATA_FALLBACK_KEYS
+        reduced: Dict[str, Any] = {
+            key: value for key, value in zip(keys, values) if value is not None
+        }
+        authors = [author for author in values[len(keys) :] if author is not None]
+        if authors:
+            reduced["authors"] = authors
+        # The per-value SQL bounds keep this under the cap; never exceed it.
+        while (
+            len(json.dumps(reduced, ensure_ascii=False))
+            > cls._MAX_SOURCE_METADATA_CHARS
+        ):
+            reduced.popitem()
+        return reduced
+
+    @classmethod
+    def _bounded_documents(cls, rows):
         # Detached, transient source snapshots keep citation identity and
         # metadata without an ORM lazy load of the unbounded text column.
-        if any(oversized for _, _, _, oversized, _, _ in rows):
-            raise ValueError("Draft source metadata exceeds 16000 characters")
-        return [
-            Document(
-                id=document_id,
-                title=title,
-                document_metadata=metadata,
-                content_text=text,
-                content_summary=summary,
+        documents = []
+        for row in rows:
+            document_id, title, metadata, oversized, text, summary = row[:6]
+            if oversized:
+                metadata = cls._reduced_source_metadata(row[6:])
+            documents.append(
+                Document(
+                    id=document_id,
+                    title=title,
+                    document_metadata=metadata,
+                    content_text=text,
+                    content_summary=summary,
+                )
             )
-            for document_id, title, metadata, _, text, summary in rows
-        ]
+        return documents
 
     @staticmethod
     async def _lock_project_for_draft_version(
@@ -813,6 +879,13 @@ class DraftGenerationService:
         )
         if actor_org is None:
             raise ValueError("Draft actor is unavailable")
+        # Lock order: Workspace SHARE -> Collection UPDATE -> Organization.
+        # trigger_extraction -> matrix_extraction_admission.reserve and
+        # _register_shared_task hold the Collection lock while they take
+        # Organization FOR UPDATE; locking Organization first here could
+        # deadlock with either. The Organization read below is itself a
+        # locking read, so it sees the latest committed liveness.
+        await resolve_project(db, project_id, actor_user_id, ResearchAction.EDIT)
         active_org = await db.scalar(
             select(Organization.id)
             .where(
@@ -824,7 +897,6 @@ class DraftGenerationService:
         )
         if active_org is None:
             raise ValueError("Draft organization is unavailable")
-        await resolve_project(db, project_id, actor_user_id, ResearchAction.EDIT)
 
     async def _generate_draft_async(
         self,
