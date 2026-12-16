@@ -1,6 +1,8 @@
 """Bound the database bytes and CPU input for project draft sources."""
 
-from uuid import uuid4
+import json
+from typing import Any
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -113,7 +115,7 @@ def test_fifty_large_sources_are_truncated_in_sql_before_python() -> None:
     assert len(prompt) <= DraftGenerationService._DOCUMENT_CONTEXT_BUDGET
 
     # A live source with a megabyte of JSON must return only a size flag,
-    # never its metadata payload, and fail closed before any model input.
+    # never its metadata payload. Its unlisted keys are dropped (BD-6).
     oversized_id = uuid4()
     with engine.begin() as connection:
         connection.execute(
@@ -140,8 +142,97 @@ def test_fifty_large_sources_are_truncated_in_sql_before_python() -> None:
     assert rows[0][2] is None
     assert rows[0][3] is True
     assert "M" * 100 not in repr(rows)
-    with pytest.raises(ValueError, match="metadata exceeds"):
-        DraftGenerationService._bounded_documents(rows)
+    (reduced,) = DraftGenerationService._bounded_documents(rows)
+    assert reduced.id == oversized_id
+    assert reduced.document_metadata == {}
+
+
+def _single_source_engine(metadata: str) -> tuple[Any, UUID, UUID]:
+    project_id, workspace_id, org_id, owner_id, document_id = (
+        uuid4() for _ in range(5)
+    )
+    engine = create_engine("sqlite://")
+    with engine.begin() as connection:
+        for statement in (
+            "CREATE TABLE users (id TEXT PRIMARY KEY, organization_id TEXT)",
+            "CREATE TABLE workspaces (id TEXT PRIMARY KEY, owner_id TEXT, organization_id TEXT, is_deleted BOOLEAN)",
+            "CREATE TABLE collections (id TEXT PRIMARY KEY, workspace_id TEXT, is_deleted BOOLEAN)",
+            "CREATE TABLE collection_documents (document_id TEXT, collection_id TEXT, is_deleted BOOLEAN)",
+            "CREATE TABLE documents (id TEXT PRIMARY KEY, title TEXT, document_metadata TEXT, content_text TEXT, content_summary TEXT, organization_id TEXT, is_deleted BOOLEAN)",
+        ):
+            connection.execute(text(statement))
+        connection.execute(
+            text("INSERT INTO users VALUES (:id, :org)"),
+            {"id": str(owner_id), "org": str(org_id)},
+        )
+        connection.execute(
+            text("INSERT INTO workspaces VALUES (:id, :owner, :org, 0)"),
+            {"id": str(workspace_id), "owner": str(owner_id), "org": str(org_id)},
+        )
+        connection.execute(
+            text("INSERT INTO collections VALUES (:id, :workspace, 0)"),
+            {"id": str(project_id), "workspace": str(workspace_id)},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO documents VALUES (:id, 'Paper', :metadata, 'body', 'summary', :org, 0)"
+            ),
+            {"id": str(document_id), "metadata": metadata, "org": str(org_id)},
+        )
+        connection.execute(
+            text("INSERT INTO collection_documents VALUES (:id, :project, 0)"),
+            {"id": str(document_id), "project": str(project_id)},
+        )
+    return engine, project_id, document_id
+
+
+def _bounded_source_metadata(metadata: dict[str, Any]) -> Any:
+    engine, project_id, document_id = _single_source_engine(json.dumps(metadata))
+    with Session(engine) as session:
+        rows = session.execute(
+            DraftGenerationService._bounded_project_documents_query(
+                project_id, [document_id]
+            )
+        ).all()
+    (document,) = DraftGenerationService._bounded_documents(rows)
+    assert document.id == document_id
+    return document.document_metadata
+
+
+def test_oversized_source_metadata_is_reduced_to_essential_fields() -> None:
+    # An arXiv record with a collaboration-sized author list once made every
+    # draft and revision for its project fail after the task was accepted.
+    metadata = {
+        "doi": "10.1000/kept",
+        "arxiv_id": "2401.00001",
+        "retracted": True,
+        "authors": [f"Author Number {index}" for index in range(5_000)],
+        "abstract": "A" * 20_000,
+        "affiliations": ["Lab"] * 5_000,
+        "url": "U" * 2_000,  # One value over its own bound is dropped too.
+    }
+    assert len(json.dumps(metadata)) > DraftGenerationService._MAX_SOURCE_METADATA_CHARS
+
+    reduced = _bounded_source_metadata(metadata)
+
+    assert len(json.dumps(reduced)) <= DraftGenerationService._MAX_SOURCE_METADATA_CHARS
+    assert reduced == {
+        "doi": "10.1000/kept",
+        "arxiv_id": "2401.00001",
+        "retracted": True,
+        "authors": [f"Author Number {index}" for index in range(20)],
+    }
+
+
+def test_source_metadata_under_the_cap_is_unchanged() -> None:
+    metadata = {
+        "doi": "10.1000/kept",
+        "authors": ["A. Author", "B. Author"],
+        "abstract": "short abstract",
+        "custom": {"nested": [1, 2, 3]},
+    }
+
+    assert _bounded_source_metadata(metadata) == metadata
 
 
 def test_bounded_source_query_keeps_project_and_tenant_predicates() -> None:
