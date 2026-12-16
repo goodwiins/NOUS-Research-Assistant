@@ -292,7 +292,8 @@ class DraftGenerationService:
     _MAX_SOURCE_METADATA_CHARS = 16_000
     # Metadata over the cap is reduced, not fatal (BD-6): SQL returns only
     # these keys, each value bounded, plus the first authors. They are what
-    # the citation verifier reads from a source. Worst case ~14,700 chars.
+    # the citation verifier reads from a source. About 14,700 chars at most
+    # for complete values; _reduced_source_metadata enforces the cap itself.
     _SOURCE_METADATA_FALLBACK_KEYS = (
         "doi",
         "DOI",
@@ -311,6 +312,10 @@ class DraftGenerationService:
         "corrected_by",
         "correction_notice",
     )
+    # A correction notice can be prose longer than the value bound. Dropping
+    # it would report a corrected source as having no correction, so these
+    # keys keep a marked prefix instead.
+    _SOURCE_METADATA_PREFIX_KEYS = ("correction", "corrected_by", "correction_notice")
     _MAX_SOURCE_METADATA_VALUE_CHARS = 500
     _MAX_SOURCE_METADATA_AUTHORS = 20
     _MAX_SOURCE_METADATA_AUTHOR_CHARS = 300
@@ -787,6 +792,19 @@ class DraftGenerationService:
                 else_=None,
             )
 
+        def prefix(value, max_chars):
+            # The complement of ``fallback``: only a value over its bound, cut
+            # in SQL so the full value never reaches this worker. ``fallback``
+            # measures the JSON encoding and this cuts the decoded text, so
+            # one extra character tells a real cut from a value that fits.
+            return case(
+                (
+                    func.length(cast(value, String)) > max_chars,
+                    func.substr(value.as_string(), 1, max_chars + 1),
+                ),
+                else_=None,
+            )
+
         metadata = Document.document_metadata
         return cls._build_project_documents_query(
             project_id, document_ids
@@ -807,6 +825,10 @@ class DraftGenerationService:
                 )
                 for index in range(cls._MAX_SOURCE_METADATA_AUTHORS)
             ),
+            *(
+                prefix(metadata[key], cls._MAX_SOURCE_METADATA_VALUE_CHARS)
+                for key in cls._SOURCE_METADATA_PREFIX_KEYS
+            ),
         )
 
     @classmethod
@@ -816,10 +838,19 @@ class DraftGenerationService:
         reduced: Dict[str, Any] = {
             key: value for key, value in zip(keys, values) if value is not None
         }
-        authors = [author for author in values[len(keys) :] if author is not None]
+        authors_end = len(keys) + cls._MAX_SOURCE_METADATA_AUTHORS
+        authors = [
+            author for author in values[len(keys) : authors_end] if author is not None
+        ]
         if authors:
             reduced["authors"] = authors
-        # The per-value SQL bounds keep this under the cap; never exceed it.
+        # Last, so the trim below drops a prefix before any complete value.
+        max_chars = cls._MAX_SOURCE_METADATA_VALUE_CHARS
+        for key, cut in zip(cls._SOURCE_METADATA_PREFIX_KEYS, values[authors_end:]):
+            if cut is not None:
+                reduced[key] = f"{cut[:max_chars]}…" if len(cut) > max_chars else cut
+        # Complete values fit by their SQL bounds. A prefix is bounded in
+        # decoded characters and can grow when re-encoded, so enforce the cap.
         while (
             len(json.dumps(reduced, ensure_ascii=False))
             > cls._MAX_SOURCE_METADATA_CHARS

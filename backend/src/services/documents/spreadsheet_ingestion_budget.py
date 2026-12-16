@@ -30,6 +30,9 @@ MAX_SPREADSHEET_CELLS = 50_000
 MAX_XLSX_XML_ELEMENTS = 300_000
 MAX_XLSX_METADATA_ELEMENTS_PER_MEMBER = 10_000
 MAX_XLSX_STYLE_RECORDS = 50_000
+# A cell format (<xf>) is the style record that grows with a workbook. It
+# usually carries <alignment>, and often <protection>.
+MAX_XLSX_STYLE_CHILDREN_PER_RECORD = 2
 MAX_SPREADSHEET_CELL_BYTES = 64 * 1024
 MAX_SPREADSHEET_TEXT_BYTES = 1_000_000
 SHARED_STRINGS_CONTENT_TYPE = (
@@ -117,9 +120,15 @@ def _metadata_member_limit(name: str) -> int:
         # Formula cells are worksheet cells, so the cell budget bounds it.
         return MAX_SPREADSHEET_CELLS + 1
     if name == "xl/styles.xml":
-        # _Styles already caps records at MAX_XLSX_STYLE_RECORDS; the generic
-        # allowance covers the wrappers and record children around them.
-        return MAX_XLSX_STYLE_RECORDS + MAX_XLSX_METADATA_ELEMENTS_PER_MEMBER
+        # _Styles already caps records at MAX_XLSX_STYLE_RECORDS. Each record
+        # may carry MAX_XLSX_STYLE_CHILDREN_PER_RECORD children on average, so
+        # a full record budget of cell formats with alignment and protection
+        # fits; the generic allowance covers the wrappers around them. Records
+        # with more children (fonts, borders) share the same element total.
+        return (
+            MAX_XLSX_STYLE_RECORDS * (1 + MAX_XLSX_STYLE_CHILDREN_PER_RECORD)
+            + MAX_XLSX_METADATA_ELEMENTS_PER_MEMBER
+        )
     return MAX_XLSX_METADATA_ELEMENTS_PER_MEMBER
 
 

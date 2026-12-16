@@ -49,6 +49,19 @@ class AgentActorStateUnavailable(RuntimeError):
     """The worker cannot establish whether its detached actor remains active."""
 
 
+class DeletedTurnRefused(RuntimeError):
+    """The request's newest turn names a message its user has deleted.
+
+    Not transient: the same client_message_id is refused again, so the
+    client message must not advise a retry.
+    """
+
+    client_message = "This message was deleted. Send it as a new message."
+
+    def __init__(self) -> None:
+        super().__init__(self.client_message)
+
+
 # ---------------------------------------------------------------------------
 # Job storage — in-memory L1 + Redis L2
 # ---------------------------------------------------------------------------
@@ -902,6 +915,49 @@ async def build_graph_input_messages(
             await _release_seed_lock(thread_id)
 
 
+async def newest_turn_row_is_deleted(
+    db: AsyncSession, thread_id: str, request_messages: List[Any]
+) -> bool:
+    """True when the request's newest user turn names a soft-deleted row.
+
+    A resent or retried request can carry the client_message_id of a message
+    the user has since deleted. Its persist is a no-op (the row exists), so
+    without this check the turn would run and put the deleted content back
+    into the checkpoint. Callers refuse the turn with ``DeletedTurnRefused``.
+    ``thread_id`` must be the
+    ownership-verified thread id. A turn without a client_message_id cannot
+    name a row, so it is never refused here.
+    """
+    last = next(
+        (m for m in reversed(request_messages) if getattr(m, "role", None) == "user"),
+        None,
+    )
+    cmid = getattr(last, "client_message_id", None) if last is not None else None
+    if not cmid:
+        return False
+    try:
+        thread_uuid = _uuid.UUID(str(thread_id))
+        cmid_uuid = _uuid.UUID(str(cmid))
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+    from sqlalchemy import select
+
+    from src.models.chat_message import ChatMessage, MessageRole
+
+    deleted_row = await db.execute(
+        select(ChatMessage.id)
+        .where(
+            ChatMessage.thread_id == thread_uuid,
+            ChatMessage.role == MessageRole.USER,
+            ChatMessage.client_message_id == cmid_uuid,
+            ChatMessage.is_deleted.is_(True),
+        )
+        .limit(1)
+    )
+    return deleted_row.first() is not None
+
+
 async def build_deleted_history_input_messages(
     db: AsyncSession,
     graph: Any,
@@ -929,10 +985,17 @@ async def build_deleted_history_input_messages(
     reused only when the checkpoint does not hold it, or holds it as its LAST
     message (the reseed-on-this-turn case, where the upsert must stay in
     place). If the checkpoint holds it with later messages, or there is no
-    candidate row, or the checkpoint cannot be read, a fresh random id is
-    used; it cannot overwrite an existing checkpoint message.
+    candidate row, a fresh random id is used; it cannot overwrite an existing
+    checkpoint message.
 
-    Returns ``None`` only when the request has no user turn. The caller must
+    Without a client_message_id the checkpoint is read once, and that one
+    snapshot decides both the id and whether to seed. If the read fails,
+    neither is known: a fresh id could repeat a turn the checkpoint already
+    holds, and the row's id could overwrite an earlier turn. The turn is
+    refused instead.
+
+    Returns ``None`` when the request has no user turn, or when the turn has
+    no client_message_id and the checkpoint cannot be read. The caller must
     then refuse the turn rather than fall back to the legacy path.
     """
     messages = await build_graph_input_messages(
@@ -966,6 +1029,20 @@ async def build_deleted_history_input_messages(
             .limit(1)
         )
     ).scalar_one_or_none()
+    try:
+        snapshot = await graph.aget_state({"configurable": {"thread_id": thread_id}})
+    except Exception:
+        logger.warning(
+            "Deleted-history input: checkpoint read failed for thread %s; "
+            "refusing the turn",
+            thread_id,
+            exc_info=True,
+        )
+        return None
+    values = getattr(snapshot, "values", None) or {}
+    checkpoint_messages = list(values.get("messages", []))
+    checkpoint_ids = [getattr(m, "id", None) for m in checkpoint_messages]
+
     newest_id = str(_uuid.uuid4())
     if (
         newest_row is not None
@@ -973,33 +1050,15 @@ async def build_deleted_history_input_messages(
         and newest_row.content == last.content
     ):
         row_id = _seed_message_id(thread_id, newest_row)
-        try:
-            snapshot = await graph.aget_state(
-                {"configurable": {"thread_id": thread_id}}
-            )
-            values = getattr(snapshot, "values", None) or {}
-            checkpoint_ids = [
-                getattr(m, "id", None) for m in values.get("messages", [])
-            ]
-        except Exception:
-            logger.warning(
-                "Deleted-history input: checkpoint read failed for thread %s; "
-                "using a fresh id for the newest turn",
-                thread_id,
-                exc_info=True,
-            )
-            checkpoint_ids = None
         # Followed by later messages means an earlier, answered turn: reusing
         # its id would overwrite it in place and drop this turn.
-        if checkpoint_ids is not None and (
-            row_id not in checkpoint_ids or checkpoint_ids[-1] == row_id
-        ):
+        if row_id not in checkpoint_ids or checkpoint_ids[-1] == row_id:
             newest_id = row_id
     newest = HumanMessage(content=last.content, id=newest_id)
 
     # Same rule as Option B: seed only a genuinely empty checkpoint, from the
     # live DB rows; otherwise append the newest turn alone.
-    if await _checkpoint_human_count(graph, thread_id) == 0:
+    if not any(isinstance(m, HumanMessage) for m in checkpoint_messages):
         seed = await build_thread_seed_messages(db, thread_id)
         if not _seed_has_id(seed, newest.id):
             seed.append(newest)
@@ -2976,6 +3035,10 @@ async def _run_agent_graph(
                 deleted_history = await reconcile_deleted_thread_messages(
                     db, graph, thread_id=resolved_thread_id, user=current_user
                 )
+                if deleted_history and await newest_turn_row_is_deleted(
+                    db, resolved_thread_id, request.messages
+                ):
+                    raise DeletedTurnRefused()
 
             from src.core.config import get_settings
 
