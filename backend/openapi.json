@@ -1323,8 +1323,8 @@
             "title": "Filters"
           },
           "format": {
-            "default": "csv",
-            "description": "Export format",
+            "default": "json",
+            "description": "Export format: json (default) returns the structured rows; csv returns each table as CSV text, with cells that start with = + - @ TAB or CR prefixed by ' so spreadsheets do not run them",
             "title": "Format",
             "type": "string"
           },
@@ -3354,6 +3354,24 @@
         "title": "AuthorIn",
         "type": "object"
       },
+      "BackendCapabilities": {
+        "properties": {
+          "draftClaims": {
+            "title": "Draftclaims",
+            "type": "boolean"
+          },
+          "draftRelease": {
+            "title": "Draftrelease",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "draftClaims",
+          "draftRelease"
+        ],
+        "title": "BackendCapabilities",
+        "type": "object"
+      },
       "BatchEntityRequest": {
         "description": "Request for batch entity operations",
         "properties": {
@@ -3452,6 +3470,7 @@
           "description": {
             "anyOf": [
               {
+                "maxLength": 2000,
                 "type": "string"
               },
               {
@@ -3463,15 +3482,17 @@
           },
           "name": {
             "description": "Name of the evaluation job",
+            "maxLength": 255,
             "title": "Name",
             "type": "string"
           },
           "queries": {
             "description": "List of queries to evaluate",
             "items": {
+              "maxLength": 2000,
               "type": "string"
             },
-            "maxItems": 100,
+            "maxItems": 10,
             "title": "Queries",
             "type": "array"
           },
@@ -3479,8 +3500,10 @@
             "anyOf": [
               {
                 "items": {
+                  "maxLength": 4000,
                   "type": "string"
                 },
+                "maxItems": 10,
                 "type": "array"
               },
               {
@@ -3501,6 +3524,7 @@
           "search_type": {
             "default": "hybrid",
             "description": "Search type to use",
+            "maxLength": 64,
             "title": "Search Type",
             "type": "string"
           }
@@ -3574,6 +3598,124 @@
           "document_ids"
         ],
         "title": "BatchProcessingRequest",
+        "type": "object"
+      },
+      "BatchTriggerAdmissionRequest": {
+        "properties": {
+          "document_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 25,
+            "minItems": 1,
+            "title": "Document Ids",
+            "type": "array"
+          },
+          "idempotency_key": {
+            "format": "uuid",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "priority": {
+            "default": "normal",
+            "enum": [
+              "low",
+              "normal",
+              "high"
+            ],
+            "title": "Priority",
+            "type": "string"
+          }
+        },
+        "required": [
+          "document_ids",
+          "idempotency_key"
+        ],
+        "title": "BatchTriggerAdmissionRequest",
+        "type": "object"
+      },
+      "BatchTriggerAdmissionResponse": {
+        "properties": {
+          "capability": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capability"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "state": {
+            "enum": [
+              "new",
+              "resume",
+              "existing"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "BatchTriggerAdmissionResponse",
+        "type": "object"
+      },
+      "BatchTriggerCompletionRequest": {
+        "properties": {
+          "document_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 25,
+            "minItems": 1,
+            "title": "Document Ids",
+            "type": "array"
+          },
+          "idempotency_key": {
+            "format": "uuid",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "priority": {
+            "default": "normal",
+            "enum": [
+              "low",
+              "normal",
+              "high"
+            ],
+            "title": "Priority",
+            "type": "string"
+          },
+          "run_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^run_[A-Za-z0-9_-]+$",
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "document_ids",
+          "idempotency_key",
+          "run_id"
+        ],
+        "title": "BatchTriggerCompletionRequest",
         "type": "object"
       },
       "BehaviorReportRequest": {
@@ -4134,6 +4276,214 @@
         "title": "Body_upload_file_api_v1_files_upload_post",
         "type": "object"
       },
+      "BoundedEvaluationResponse": {
+        "description": "Limit result objects before they reach synchronous evaluation work.",
+        "properties": {
+          "answer_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Deterministic answer strategy used",
+            "title": "Answer Type"
+          },
+          "claims": {
+            "description": "Deterministic extracted claims",
+            "items": {
+              "type": "string"
+            },
+            "title": "Claims",
+            "type": "array"
+          },
+          "confidence": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Deterministic answer confidence",
+            "title": "Confidence"
+          },
+          "coverage": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Deterministic evidence coverage",
+            "title": "Coverage"
+          },
+          "decision_trace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Deterministic decision trace identifier",
+            "title": "Decision Trace Id"
+          },
+          "deterministic_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Deterministic gate explanation",
+            "title": "Deterministic Message"
+          },
+          "deterministic_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Deterministic gate status (SUPPORTED, INSUFFICIENT_EVIDENCE, CONFLICTING_EVIDENCE, NO_MATCH)",
+            "title": "Deterministic Status"
+          },
+          "filters_applied": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Applied filters",
+            "title": "Filters Applied"
+          },
+          "has_more": {
+            "description": "Whether more results are available",
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "limit": {
+            "description": "Results limit used",
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "description": "Results offset used",
+            "title": "Offset",
+            "type": "integer"
+          },
+          "query": {
+            "description": "Original search query",
+            "title": "Query",
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/SearchResult"
+            },
+            "maxItems": 100,
+            "title": "Results",
+            "type": "array"
+          },
+          "returned_results": {
+            "description": "Number of results returned",
+            "minimum": 0.0,
+            "title": "Returned Results",
+            "type": "integer"
+          },
+          "search_id": {
+            "description": "Unique identifier for this search",
+            "title": "Search Id",
+            "type": "string"
+          },
+          "search_time_ms": {
+            "description": "Search time in milliseconds",
+            "title": "Search Time Ms",
+            "type": "number"
+          },
+          "search_type": {
+            "$ref": "#/components/schemas/SearchType",
+            "description": "Type of search performed"
+          },
+          "suggestions": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Search suggestions",
+            "title": "Suggestions"
+          },
+          "synthesized_answer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "LLM-synthesized answer from retrieved context",
+            "title": "Synthesized Answer"
+          },
+          "total_results": {
+            "description": "Total number of results",
+            "minimum": 0.0,
+            "title": "Total Results",
+            "type": "integer"
+          },
+          "trace": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeterministicTrace"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Deterministic trace object"
+          }
+        },
+        "required": [
+          "query",
+          "search_id",
+          "search_type",
+          "results",
+          "total_results",
+          "returned_results",
+          "search_time_ms",
+          "limit",
+          "offset",
+          "has_more"
+        ],
+        "title": "BoundedEvaluationResponse",
+        "type": "object"
+      },
       "BroadcastRequest": {
         "description": "Broadcast message request",
         "properties": {
@@ -4344,10 +4694,15 @@
         "type": "object"
       },
       "BulkThreadResponse": {
-        "description": "Bulk thread operation response",
+        "description": "Bulk thread operation response.\n\n``failed`` is ``total - succeeded - queued``. ``queued`` counts threads\nwhose work was only enqueued (bulk summarize) and is 0 for the others.",
         "properties": {
           "failed": {
             "title": "Failed",
+            "type": "integer"
+          },
+          "queued": {
+            "default": 0,
+            "title": "Queued",
             "type": "integer"
           },
           "results": {
@@ -4376,7 +4731,7 @@
         "type": "object"
       },
       "BulkThreadResult": {
-        "description": "Result for a single thread in bulk operation",
+        "description": "Result for a single thread in bulk operation.\n\n``queued`` is true when the work was only enqueued (bulk summarize); such\na result has ``success`` false because nothing completed in the request.",
         "properties": {
           "error": {
             "anyOf": [
@@ -4388,6 +4743,11 @@
               }
             ],
             "title": "Error"
+          },
+          "queued": {
+            "default": false,
+            "title": "Queued",
+            "type": "boolean"
           },
           "success": {
             "title": "Success",
@@ -9265,6 +9625,79 @@
         "title": "CreateMatrixRequest",
         "type": "object"
       },
+      "CreateMatrixResult": {
+        "description": "Matrix creation and whether its automatic paid work was admitted.",
+        "properties": {
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/ExtractionColumn"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "extraction_skipped_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "paid_work_budget",
+                  "already_pending",
+                  "document_unavailable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extraction Skipped Reason"
+          },
+          "extraction_task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extraction Task Id"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "name",
+          "columns",
+          "created_at",
+          "extraction_task_id",
+          "extraction_skipped_reason"
+        ],
+        "title": "CreateMatrixResult",
+        "type": "object"
+      },
       "CreateMergeJobRequest": {
         "properties": {
           "groups": {
@@ -9446,10 +9879,13 @@
               {
                 "items": {
                   "items": {
+                    "maxLength": 4000,
                     "type": "string"
                   },
+                  "maxItems": 10,
                   "type": "array"
                 },
+                "maxItems": 10,
                 "type": "array"
               },
               {
@@ -9462,6 +9898,7 @@
           "description": {
             "anyOf": [
               {
+                "maxLength": 2000,
                 "type": "string"
               },
               {
@@ -9479,15 +9916,17 @@
           },
           "name": {
             "description": "Name of the evaluation job",
+            "maxLength": 255,
             "title": "Name",
             "type": "string"
           },
           "questions": {
             "description": "List of questions",
             "items": {
+              "maxLength": 2000,
               "type": "string"
             },
-            "maxItems": 100,
+            "maxItems": 10,
             "title": "Questions",
             "type": "array"
           },
@@ -9495,8 +9934,10 @@
             "anyOf": [
               {
                 "items": {
+                  "maxLength": 4000,
                   "type": "string"
                 },
+                "maxItems": 10,
                 "type": "array"
               },
               {
@@ -9517,6 +9958,7 @@
           "search_type": {
             "default": "hybrid",
             "description": "Search type if contexts not provided",
+            "maxLength": 64,
             "title": "Search Type",
             "type": "string"
           }
@@ -10488,6 +10930,11 @@
             ],
             "title": "Processing Error"
           },
+          "processing_partial": {
+            "default": false,
+            "title": "Processing Partial",
+            "type": "boolean"
+          },
           "processing_retry_count": {
             "default": 0,
             "title": "Processing Retry Count",
@@ -10703,6 +11150,11 @@
           "organization_id": {
             "title": "Organization Id",
             "type": "string"
+          },
+          "processing_partial": {
+            "default": false,
+            "title": "Processing Partial",
+            "type": "boolean"
           },
           "processing_status": {
             "$ref": "#/components/schemas/ApiDocumentStatus"
@@ -12045,6 +12497,13 @@
           "consensus_level": {
             "$ref": "#/components/schemas/ConsensusLevel",
             "description": "Overall consensus level"
+          },
+          "failed_sources": {
+            "default": 0,
+            "description": "Number of sources whose stance could not be classified (provider error, timeout or ungrounded answer). A meter with failed sources is partial and is never cached.",
+            "minimum": 0.0,
+            "title": "Failed Sources",
+            "type": "integer"
           },
           "neutral": {
             "description": "Number of neutral sources",
@@ -14571,6 +15030,37 @@
           }
         },
         "title": "FundingIn",
+        "type": "object"
+      },
+      "GenerateRecommendationsRequest": {
+        "properties": {
+          "days_back": {
+            "default": 30,
+            "maximum": 365.0,
+            "minimum": 1.0,
+            "title": "Days Back",
+            "type": "integer"
+          },
+          "focus_areas": {
+            "items": {
+              "$ref": "#/components/schemas/RecommendationCategory"
+            },
+            "maxItems": 6,
+            "title": "Focus Areas",
+            "type": "array"
+          },
+          "priority_filter": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecommendationPriority"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "GenerateRecommendationsRequest",
         "type": "object"
       },
       "GrantDecision": {
@@ -21221,17 +21711,20 @@
         "properties": {
           "generated_answer": {
             "description": "Generated answer",
+            "maxLength": 4000,
             "title": "Generated Answer",
             "type": "string"
           },
           "query": {
             "description": "Query to evaluate",
+            "maxLength": 2000,
             "title": "Query",
             "type": "string"
           },
           "reference_answer": {
             "anyOf": [
               {
+                "maxLength": 4000,
                 "type": "string"
               },
               {
@@ -21244,8 +21737,10 @@
           "retrieved_context": {
             "description": "Retrieved context passages",
             "items": {
+              "maxLength": 4000,
               "type": "string"
             },
+            "maxItems": 10,
             "title": "Retrieved Context",
             "type": "array"
           }
@@ -21350,6 +21845,30 @@
         ],
         "title": "RecentImportResponse",
         "type": "object"
+      },
+      "RecommendationCategory": {
+        "description": "Categories of quality improvement recommendations",
+        "enum": [
+          "content",
+          "search_algorithm",
+          "indexing",
+          "user_experience",
+          "infrastructure",
+          "monitoring"
+        ],
+        "title": "RecommendationCategory",
+        "type": "string"
+      },
+      "RecommendationPriority": {
+        "description": "Priority levels for recommendations",
+        "enum": [
+          "critical",
+          "high",
+          "medium",
+          "low"
+        ],
+        "title": "RecommendationPriority",
+        "type": "string"
       },
       "ReferenceMapping": {
         "properties": {
@@ -23526,6 +24045,7 @@
                 "items": {
                   "type": "string"
                 },
+                "maxItems": 100,
                 "type": "array"
               },
               {
@@ -26190,9 +26710,16 @@
             "type": "number"
           },
           "average_search_time_ms": {
-            "description": "Average search time",
-            "title": "Average Search Time Ms",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Average search time; null when no search was timed",
+            "title": "Average Search Time Ms"
           },
           "most_common_queries": {
             "description": "Most common search queries",
@@ -26567,6 +27094,7 @@
                 "items": {
                   "type": "string"
                 },
+                "maxItems": 100,
                 "type": "array"
               },
               {
@@ -26580,7 +27108,7 @@
             "$ref": "#/components/schemas/SearchQuery"
           },
           "search_response": {
-            "$ref": "#/components/schemas/SearchResponse-Input"
+            "$ref": "#/components/schemas/BoundedEvaluationResponse"
           }
         },
         "required": [
@@ -27084,7 +27612,7 @@
                 "type": "null"
               }
             ],
-            "description": "Connector names to search. None = all available.",
+            "description": "Connector names to search. None = all available; repeats are searched once.",
             "title": "Connectors"
           },
           "domain": {
@@ -27129,214 +27657,6 @@
           "query"
         ],
         "title": "SearchRequest",
-        "type": "object"
-      },
-      "SearchResponse-Input": {
-        "description": "Search response with results and metadata",
-        "properties": {
-          "answer_type": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Deterministic answer strategy used",
-            "title": "Answer Type"
-          },
-          "claims": {
-            "description": "Deterministic extracted claims",
-            "items": {
-              "type": "string"
-            },
-            "title": "Claims",
-            "type": "array"
-          },
-          "confidence": {
-            "anyOf": [
-              {
-                "maximum": 1.0,
-                "minimum": 0.0,
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Deterministic answer confidence",
-            "title": "Confidence"
-          },
-          "coverage": {
-            "anyOf": [
-              {
-                "maximum": 1.0,
-                "minimum": 0.0,
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Deterministic evidence coverage",
-            "title": "Coverage"
-          },
-          "decision_trace_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Deterministic decision trace identifier",
-            "title": "Decision Trace Id"
-          },
-          "deterministic_message": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Deterministic gate explanation",
-            "title": "Deterministic Message"
-          },
-          "deterministic_status": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Deterministic gate status (SUPPORTED, INSUFFICIENT_EVIDENCE, CONFLICTING_EVIDENCE, NO_MATCH)",
-            "title": "Deterministic Status"
-          },
-          "filters_applied": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Applied filters",
-            "title": "Filters Applied"
-          },
-          "has_more": {
-            "description": "Whether more results are available",
-            "title": "Has More",
-            "type": "boolean"
-          },
-          "limit": {
-            "description": "Results limit used",
-            "title": "Limit",
-            "type": "integer"
-          },
-          "offset": {
-            "description": "Results offset used",
-            "title": "Offset",
-            "type": "integer"
-          },
-          "query": {
-            "description": "Original search query",
-            "title": "Query",
-            "type": "string"
-          },
-          "results": {
-            "description": "Search results",
-            "items": {
-              "$ref": "#/components/schemas/SearchResult"
-            },
-            "title": "Results",
-            "type": "array"
-          },
-          "returned_results": {
-            "description": "Number of results returned",
-            "minimum": 0.0,
-            "title": "Returned Results",
-            "type": "integer"
-          },
-          "search_id": {
-            "description": "Unique identifier for this search",
-            "title": "Search Id",
-            "type": "string"
-          },
-          "search_time_ms": {
-            "description": "Search time in milliseconds",
-            "title": "Search Time Ms",
-            "type": "number"
-          },
-          "search_type": {
-            "$ref": "#/components/schemas/SearchType",
-            "description": "Type of search performed"
-          },
-          "suggestions": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Search suggestions",
-            "title": "Suggestions"
-          },
-          "synthesized_answer": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "LLM-synthesized answer from retrieved context",
-            "title": "Synthesized Answer"
-          },
-          "total_results": {
-            "description": "Total number of results",
-            "minimum": 0.0,
-            "title": "Total Results",
-            "type": "integer"
-          },
-          "trace": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/DeterministicTrace"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Deterministic trace object"
-          }
-        },
-        "required": [
-          "query",
-          "search_id",
-          "search_type",
-          "results",
-          "total_results",
-          "returned_results",
-          "search_time_ms",
-          "limit",
-          "offset",
-          "has_more"
-        ],
-        "title": "SearchResponse",
         "type": "object"
       },
       "SearchResult": {
@@ -28972,60 +29292,6 @@
         "title": "StartChatFromProjectResponse",
         "type": "object"
       },
-      "StartEvaluationRequest": {
-        "properties": {
-          "query": {
-            "description": "The query to evaluate",
-            "title": "Query",
-            "type": "string"
-          },
-          "websocket_channel": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "WebSocket channel for updates",
-            "title": "Websocket Channel"
-          }
-        },
-        "required": [
-          "query"
-        ],
-        "title": "StartEvaluationRequest",
-        "type": "object"
-      },
-      "StartEvaluationResponse": {
-        "properties": {
-          "message": {
-            "title": "Message",
-            "type": "string"
-          },
-          "query_id": {
-            "title": "Query Id",
-            "type": "string"
-          },
-          "success": {
-            "title": "Success",
-            "type": "boolean"
-          },
-          "websocket_channel": {
-            "title": "Websocket Channel",
-            "type": "string"
-          }
-        },
-        "required": [
-          "success",
-          "query_id",
-          "message",
-          "websocket_channel"
-        ],
-        "title": "StartEvaluationResponse",
-        "type": "object"
-      },
       "StatementBody": {
         "description": "``credit_roles`` are ``credit/1`` slugs; ``licenses.text`` an SPDX id.",
         "properties": {
@@ -30483,6 +30749,11 @@
             ],
             "title": "Created By Id"
           },
+          "has_more_messages": {
+            "default": false,
+            "title": "Has More Messages",
+            "type": "boolean"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -31597,6 +31868,7 @@
                 "items": {
                   "type": "integer"
                 },
+                "maxItems": 5,
                 "type": "array"
               },
               {
@@ -31624,6 +31896,7 @@
                 "items": {
                   "type": "integer"
                 },
+                "maxItems": 5,
                 "type": "array"
               },
               {
@@ -31638,6 +31911,7 @@
                 "items": {
                   "type": "integer"
                 },
+                "maxItems": 5,
                 "type": "array"
               },
               {
@@ -31650,6 +31924,7 @@
             "anyOf": [
               {
                 "additionalProperties": true,
+                "maxProperties": 5,
                 "type": "object"
               },
               {
@@ -32179,6 +32454,38 @@
         "title": "WeightExperimentResult",
         "type": "object"
       },
+      "WorkerHealthResponse": {
+        "description": "Overall health of the Celery worker infrastructure",
+        "properties": {
+          "healthy": {
+            "title": "Healthy",
+            "type": "boolean"
+          },
+          "issues": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Issues",
+            "type": "array"
+          },
+          "timestamp": {
+            "title": "Timestamp",
+            "type": "string"
+          },
+          "workers_online": {
+            "title": "Workers Online",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "healthy",
+          "workers_online",
+          "issues",
+          "timestamp"
+        ],
+        "title": "WorkerHealthResponse",
+        "type": "object"
+      },
       "WorkerStatsResponse": {
         "description": "Celery worker statistics",
         "properties": {
@@ -32417,9 +32724,16 @@
             "title": "Organization Id"
           },
           "owner_id": {
-            "format": "uuid",
-            "title": "Owner Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id"
           },
           "updated_at": {
             "format": "date-time",
@@ -32638,9 +32952,16 @@
             "title": "Organization Id"
           },
           "owner_id": {
-            "format": "uuid",
-            "title": "Owner Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id"
           },
           "updated_at": {
             "format": "date-time",
@@ -35137,7 +35458,7 @@
     },
     "/api/v1/agent/threads/{thread_id}/messages": {
       "get": {
-        "description": "Get messages for a specific agent thread, verifying user ownership.\n\nWith no query params this returns the full history (ascending) — unchanged.\nPass ``limit`` to fetch the most recent N (and ``before`` to page older),\nwith ``has_more`` signalling whether older messages remain.",
+        "description": "Get messages for an agent thread the caller can read through the\nworkspace access funnel (owner, member, or public workspace).\n\nWith no query params this returns the full history (ascending) — unchanged.\nPass ``limit`` to fetch the most recent N (and ``before`` to page older),\nwith ``has_more`` signalling whether older messages remain.",
         "operationId": "get_thread_messages_api_v1_agent_threads__thread_id__messages_get",
         "parameters": [
           {
@@ -35218,6 +35539,46 @@
           }
         ],
         "summary": "Get Thread Messages",
+        "tags": [
+          "agent"
+        ]
+      }
+    },
+    "/api/v1/agent/trigger-admission": {
+      "post": {
+        "description": "Validate the agent request and reserve one external enqueue slot.",
+        "operationId": "admit_trigger_agent_run_api_v1_agent_trigger_admission_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentExecuteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Admit Trigger Agent Run",
         "tags": [
           "agent"
         ]
@@ -35752,7 +36113,7 @@
     },
     "/api/v1/analytics/behavior/sessions": {
       "post": {
-        "description": "Create a new search session for tracking",
+        "description": "Create a search session; use the returned ID for later events.",
         "operationId": "create_search_session_api_v1_analytics_behavior_sessions_post",
         "requestBody": {
           "content": {
@@ -36281,7 +36642,7 @@
     },
     "/api/v1/analytics/performance/search-performance": {
       "get": {
-        "description": "Get search performance metrics",
+        "description": "Get search aggregates; include raw top queries only for analytics roles.",
         "operationId": "get_search_performance_metrics_api_v1_analytics_performance_search_performance_get",
         "parameters": [
           {
@@ -36399,10 +36760,12 @@
           "content": {
             "application/json": {
               "schema": {
+                "description": "At most 12 widgets and 24 metric names per request. The JSON body is limited to 32 KiB. Each title is at most 256 characters, each optional ID at most 128 characters, and position/size maps have at most eight integer-valued entries with keys up to 32 characters.",
                 "items": {
                   "additionalProperties": true,
                   "type": "object"
                 },
+                "maxItems": 12,
                 "title": "Widget Configs",
                 "type": "array"
               }
@@ -36418,6 +36781,12 @@
               }
             },
             "description": "Successful Response"
+          },
+          "403": {
+            "description": "Analytics role required for top query widgets"
+          },
+          "413": {
+            "description": "Widget request body too large"
           },
           "422": {
             "content": {
@@ -37181,9 +37550,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "additionalProperties": true,
-                "title": "Request Data",
-                "type": "object"
+                "$ref": "#/components/schemas/GenerateRecommendationsRequest"
               }
             }
           },
@@ -37197,6 +37564,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "413": {
+            "description": "Recommendation request body too large"
           },
           "422": {
             "content": {
@@ -39854,6 +40224,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Search Arxiv Papers",
         "tags": [
           "arxiv"
@@ -40694,9 +41069,31 @@
         ]
       }
     },
+    "/api/v1/backend-capabilities": {
+      "get": {
+        "description": "Expose only whether the deployed API supports the draft panels.",
+        "operationId": "backend_capabilities_api_v1_backend_capabilities_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackendCapabilities"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Backend Capabilities",
+        "tags": [
+          "capabilities"
+        ]
+      }
+    },
     "/api/v1/chat/cache/clear": {
       "post": {
-        "description": "Clears all cached LLM responses. **Requires ADMIN role.** This is a destructive operation.",
+        "description": "Clears all cached LLM responses. Requires platform operator access; limited to one global clear per 60-second window.",
         "operationId": "clear_cache_api_v1_chat_cache_clear_post",
         "responses": {
           "200": {
@@ -40711,7 +41108,13 @@
             "description": "Not authenticated"
           },
           "403": {
-            "description": "Insufficient permissions (requires ADMIN role)"
+            "description": "Platform operator access required"
+          },
+          "429": {
+            "description": "Global cache clear rate limit exceeded"
+          },
+          "503": {
+            "description": "Shared cache clear admission unavailable"
           }
         },
         "security": [
@@ -40727,7 +41130,7 @@
     },
     "/api/v1/chat/cache/stats": {
       "get": {
-        "description": "Returns cache hit/miss rates and entry counts. Requires authentication.",
+        "description": "Returns global cache hit/miss rates and entry counts. Requires platform operator access.",
         "operationId": "get_cache_stats_api_v1_chat_cache_stats_get",
         "responses": {
           "200": {
@@ -40740,6 +41143,9 @@
           },
           "401": {
             "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Platform operator access required"
           }
         },
         "security": [
@@ -42003,24 +42409,6 @@
             "schema": {
               "title": "Session Id",
               "type": "string"
-            }
-          },
-          {
-            "description": "Deprecated: send the X-CLI-Poll-Token header instead.",
-            "in": "query",
-            "name": "poll_token",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Deprecated: send the X-CLI-Poll-Token header instead.",
-              "title": "Poll Token"
             }
           },
           {
@@ -43349,6 +43737,9 @@
             },
             "description": "Successful Response"
           },
+          "413": {
+            "description": "Document exceeds integrity analysis input limit"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -43361,6 +43752,9 @@
           },
           "429": {
             "description": "Rate limit exceeded"
+          },
+          "503": {
+            "description": "Integrity analysis is at capacity or timed out"
           }
         },
         "security": [
@@ -48655,6 +49049,9 @@
             },
             "description": "Successful Response"
           },
+          "413": {
+            "description": "Processing request body too large"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -48867,7 +49264,7 @@
     },
     "/api/v1/processing/jobs/cleanup": {
       "delete": {
-        "description": "Clean up old processing jobs (admin only)",
+        "description": "Clean up terminal jobs while preserving live Trigger bindings.",
         "operationId": "cleanup_old_jobs_api_v1_processing_jobs_cleanup_delete",
         "parameters": [
           {
@@ -49035,7 +49432,7 @@
     },
     "/api/v1/processing/retry": {
       "post": {
-        "description": "Retry failed processing jobs",
+        "description": "Retry at most one reserved batch of failed processing jobs.",
         "operationId": "retry_failed_jobs_api_v1_processing_retry_post",
         "requestBody": {
           "content": {
@@ -49060,6 +49457,9 @@
             },
             "description": "Successful Response"
           },
+          "413": {
+            "description": "Processing request body too large"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -49077,6 +49477,209 @@
           }
         ],
         "summary": "Retry Failed Jobs",
+        "tags": [
+          "processing"
+        ]
+      }
+    },
+    "/api/v1/processing/trigger-batch-admission": {
+      "post": {
+        "description": "Authorize every document and reserve shared work before Trigger enqueue.",
+        "operationId": "admit_trigger_document_batch_api_v1_processing_trigger_batch_admission_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchTriggerAdmissionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchTriggerAdmissionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "413": {
+            "description": "Processing request body too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Admit Trigger Document Batch",
+        "tags": [
+          "processing"
+        ]
+      }
+    },
+    "/api/v1/processing/trigger-batch-completion": {
+      "post": {
+        "description": "Record the Trigger run so a repeated key returns its original run ID.",
+        "operationId": "complete_trigger_document_batch_api_v1_processing_trigger_batch_completion_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchTriggerCompletionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "413": {
+            "description": "Processing request body too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Complete Trigger Document Batch",
+        "tags": [
+          "processing"
+        ]
+      }
+    },
+    "/api/v1/processing/trigger-batch/documents/{document_id}/process": {
+      "post": {
+        "description": "One-use start for an approved ID; the capability is never a user JWT.",
+        "operationId": "start_trigger_batch_document_api_v1_processing_trigger_batch_documents__document_id__process_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "document_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Document Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-trigger-batch-capability",
+            "required": true,
+            "schema": {
+              "maxLength": 43,
+              "minLength": 43,
+              "pattern": "^[A-Za-z0-9_-]{43}$",
+              "title": "X-Trigger-Batch-Capability",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Trigger Batch Document",
+        "tags": [
+          "processing"
+        ]
+      }
+    },
+    "/api/v1/processing/trigger-batch/jobs/{job_id}": {
+      "get": {
+        "description": "Poll only a job started for one document by this capability.",
+        "operationId": "get_trigger_batch_job_status_api_v1_processing_trigger_batch_jobs__job_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-trigger-batch-capability",
+            "required": true,
+            "schema": {
+              "maxLength": 43,
+              "minLength": 43,
+              "pattern": "^[A-Za-z0-9_-]{43}$",
+              "title": "X-Trigger-Batch-Capability",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProcessingJobResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Trigger Batch Job Status",
         "tags": [
           "processing"
         ]
@@ -61461,7 +62064,9 @@
           "201": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/CreateMatrixResult"
+                }
               }
             },
             "description": "Successful Response"
@@ -64032,7 +64637,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerHealthResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -65172,230 +65779,9 @@
         ]
       }
     },
-    "/api/v2/realtime/quality/cleanup": {
-      "delete": {
-        "description": "Clean up old evaluation data",
-        "operationId": "cleanup_old_data_api_v2_realtime_quality_cleanup_delete",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "max_age_hours",
-            "required": false,
-            "schema": {
-              "default": 24,
-              "title": "Max Age Hours",
-              "type": "integer"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Cleanup Old Data",
-        "tags": [
-          "realtime-quality-metrics"
-        ]
-      }
-    },
-    "/api/v2/realtime/quality/evaluate": {
-      "post": {
-        "description": "Start real-time quality evaluation for a query",
-        "operationId": "start_realtime_evaluation_api_v2_realtime_quality_evaluate_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/StartEvaluationRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/StartEvaluationResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Start Realtime Evaluation",
-        "tags": [
-          "realtime-quality-metrics"
-        ]
-      }
-    },
-    "/api/v2/realtime/quality/history/{query_id}": {
-      "get": {
-        "description": "Get historical metrics for a query",
-        "operationId": "get_query_history_api_v2_realtime_quality_history__query_id__get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "query_id",
-            "required": true,
-            "schema": {
-              "title": "Query Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "limit",
-            "required": false,
-            "schema": {
-              "default": 100,
-              "title": "Limit",
-              "type": "integer"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Get Query History",
-        "tags": [
-          "realtime-quality-metrics"
-        ]
-      }
-    },
-    "/api/v2/realtime/quality/stats": {
-      "get": {
-        "description": "Get system statistics",
-        "operationId": "get_system_stats_api_v2_realtime_quality_stats_get",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Get System Stats",
-        "tags": [
-          "realtime-quality-metrics"
-        ]
-      }
-    },
-    "/api/v2/realtime/quality/status/{query_id}": {
-      "get": {
-        "description": "Get status of a query evaluation",
-        "operationId": "get_query_status_api_v2_realtime_quality_status__query_id__get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "query_id",
-            "required": true,
-            "schema": {
-              "title": "Query Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Get Query Status",
-        "tags": [
-          "realtime-quality-metrics"
-        ]
-      }
-    },
     "/api/v2/realtime/system/metrics": {
       "get": {
-        "description": "Get real-time system-wide processing metrics\n\nReturns comprehensive system status including WebSocket connections,\nprocessing statistics, and performance metrics.",
+        "description": "Get real-time processing metrics for the current organization.\n\nReturns comprehensive system status including WebSocket connections,\nprocessing statistics, and performance metrics.",
         "operationId": "get_realtime_system_metrics_api_v2_realtime_system_metrics_get",
         "responses": {
           "200": {
@@ -66171,7 +66557,7 @@
     },
     "/api/v2/threads": {
       "get": {
-        "description": "List threads in a conversation.",
+        "description": "List threads in a conversation.\n\nReturns 404 when the conversation is missing or not accessible.",
         "operationId": "list_threads_api_v2_threads_get",
         "parameters": [
           {
@@ -66449,7 +66835,7 @@
     },
     "/api/v2/threads/bulk/summarize": {
       "post": {
-        "description": "Bulk trigger AI summarization for multiple threads.\n\nRate limited to 5 operations per minute per user (heavy AI operations).",
+        "description": "Bulk queue AI summarization for multiple threads.\n\nSummarization runs asynchronously, so nothing is summarized when this\nreturns: each enqueued thread is reported with ``queued: true`` and\n``success: false``, ``succeeded`` is always 0, and ``queued`` counts the\nenqueued threads. A ``threads_bulk_updated`` event with action\n``\"summarize_queued\"`` is broadcast for the enqueued threads only.\n\nRate limited to 5 operations per minute per user (heavy AI operations).",
         "operationId": "bulk_summarize_threads_api_v2_threads_bulk_summarize_post",
         "requestBody": {
           "content": {

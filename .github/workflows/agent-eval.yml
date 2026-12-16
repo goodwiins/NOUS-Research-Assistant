@@ -1,8 +1,9 @@
 name: Agent Regression Eval
 
 # Runs the LangSmith golden-set sweep against the compiled agent graph.
-# Scheduled weekly + manual dispatch. Self-hosted runner so the backend
-# stack (Postgres, Redis, Neo4j) is reachable.
+# Scheduled weekly + manual dispatch. Runs on a GitHub-hosted runner: Redis is
+# a service container, and Postgres and Neo4j are reached through the
+# EVAL_DATABASE_URL and EVAL_NEO4J_* secrets.
 
 on:
   schedule:
@@ -19,7 +20,7 @@ permissions:
 
 jobs:
   eval:
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     # Redis is only a cache for the eval. The old EVAL_REDIS_URL pointed at a
     # DigitalOcean Valkey that stopped resolving (Error -2 on every cache call in
@@ -53,14 +54,19 @@ jobs:
       NEO4J_URI: ${{ secrets.EVAL_NEO4J_URI }}
       NEO4J_USER: ${{ secrets.EVAL_NEO4J_USER }}
       NEO4J_PASSWORD: ${{ secrets.EVAL_NEO4J_PASSWORD }}
-      DO_KB_ENABLED: "true"
-      DO_API_TOKEN: ${{ secrets.EVAL_DO_API_TOKEN }}
-      DO_KB_REGION: ${{ secrets.EVAL_DO_KB_REGION }}
-      DO_KB_PROJECT_ID: ${{ secrets.EVAL_DO_KB_PROJECT_ID }}
-      DO_KB_EMBEDDING_MODEL_UUID: ${{ secrets.EVAL_DO_KB_EMBEDDING_MODEL_UUID }}
+      # Mirrors live dev (infrastructure/helm/knowledge-graph-analytics/values-aws.yaml);
+      # change it when that value changes. Live BEDROCK_KB_ID is not mirrored:
+      # the eval has no AWS credentials, so do_kb_retrieve uses the local
+      # full-text fallback.
+      DO_KB_ENABLED: "false"
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6
+        id: py
+        with:
+          python-version: "3.12"
 
       - name: Resolve experiment prefix
         env:
@@ -79,23 +85,31 @@ jobs:
       # AFTER checkout's clean, so the restored venv survives. On a hit the
       # `if [ ! -d .venv ]` guard skips the rebuild and pip finds everything
       # already satisfied — the ~49-package ML tree is no longer re-downloaded.
+      # The key carries the full Python version setup-python resolved (e.g.
+      # 3.12.8): the venv's bin/python links to that patch release's toolcache
+      # path, so a venv cached under an older patch must never be restored.
       - name: Cache pip + venv
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
         with:
           path: |
             ~/.cache/pip
             backend/.venv
-          key: ${{ runner.os }}-pip-eval-${{ hashFiles('backend/requirements.txt') }}
+          key: ${{ runner.os }}-py${{ steps.py.outputs.python-version }}-pip-eval-${{ hashFiles('backend/requirements.txt', 'backend/requirements-ci.txt') }}
           restore-keys: |
-            ${{ runner.os }}-pip-eval-
-            ${{ runner.os }}-pip-
+            ${{ runner.os }}-py${{ steps.py.outputs.python-version }}-pip-eval-
       - name: Ensure venv
         run: |
           if [ ! -d .venv ]; then
             python3 -m venv .venv
           fi
-          .venv/bin/pip install -q -r requirements.txt
-          # Same pins as requirements-test.txt (not installed here).
+          # CPU torch, the same 2.6.0+cpu build as requirements-cpu-lock.txt
+          # (that lock is cp311-only, so the cp312 wheel is named here). Without
+          # it requirements.txt resolves the default Linux torch wheel, which
+          # pulls several GB of nvidia-* CUDA packages into the venv and cache.
+          .venv/bin/pip install -q \
+            "torch @ https://download.pytorch.org/whl/cpu/torch-2.6.0%2Bcpu-cp312-cp312-linux_x86_64.whl" \
+            -r requirements.txt -r requirements-ci.txt
+          # These pins are installed only here.
           # rerunfailures: the sweep reruns live cases once. timeout: enforces
           # pytest.ini's `timeout = 300`, which is inert without the plugin, so
           # a hung live call (possibly hung twice now) cannot eat the 30m budget.
@@ -122,15 +136,21 @@ jobs:
         # live model behavior, this job goes red. (Per-PR the golden cases run
         # creds-free via AGENT_GOLDEN_REPLAY in test-pipeline.yml.)
         #
-        # --reruns 1: these cases call the live model, which is not
+        # One rerun per failed case: these cases call the live model, which is not
         # deterministic. From 2026-09-07 to 2026-11-09 the job failed 9 of 10
-        # weeks, each time on 1-2 of 26 cases, and a DIFFERENT case most
-        # weeks (writing_summarize, ingest_arxiv_id_only, retry_after_failed_search,
-        # the dataset sweep). A red that never clears is ignored. One rerun keeps
-        # a DETERMINISTIC regression red (it fails twice) while one-off sampling
-        # noise passes. It can mask a regression that is itself probabilistic
+        # weeks, each time on 1-2 of 26 cases. Most of those weeks failed on
+        # ingest_arxiv_id_only (locally and as the dataset sweep's 96ed4e35
+        # example), which was not sampling noise: the harness has no
+        # authenticated user, so the list_projects call the save-target rule
+        # makes first always failed. GOO-611 fixed that case. The rest were
+        # one-off noise on a different case each time (writing_summarize,
+        # retry_after_failed_search). A red that never clears is ignored. One
+        # rerun keeps a DETERMINISTIC regression red (it fails twice) while
+        # one-off sampling noise passes. It can mask a regression that is itself probabilistic
         # (a case now failing 40% of the time passes ~84% of weeks), so the next
         # step annotates every rerun: green-with-reruns is a warning, not silence.
+        # It also writes the rerun count and case names to the job summary, so
+        # each run's summary page records the count for comparison across runs.
         # A rerun of the dataset sweep re-runs all of its examples and creates
         # a second LangSmith experiment under the same prefix.
         run: |
@@ -142,6 +162,7 @@ jobs:
           [ -f eval-junit.xml ] || exit 0
           python3 - <<'PY'
           import collections
+          import os
           import xml.etree.ElementTree as ET
           # pytest-rerunfailures 16.x writes each attempt as its own <testcase>
           # (no rerun element), so a rerun test appears more than once.
@@ -153,6 +174,13 @@ jobs:
           for name in reruns:
               print(f"::warning::Live eval case needed a rerun (possible drift): {name}")
           print(f"{len(reruns)} case(s) rerun")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("## Live eval reruns\n\n")
+              if reruns:
+                  summary.write(f"{len(reruns)} case(s) rerun:\n\n")
+                  summary.writelines(f"- `{name}`\n" for name in reruns)
+              else:
+                  summary.write("No case was rerun.\n")
           PY
 
       - name: Summary on failure

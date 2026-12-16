@@ -19,7 +19,6 @@ import {
   MessagePrimitive,
   ThreadPrimitive,
   useAuiState,
-  useThread,
 } from '@assistant-ui/react';
 import {
   AlertTriangle,
@@ -449,6 +448,44 @@ export function AuiUserMessage({
             </div>
             {/* The action bar mounts on hover; keep persistent alternatives
                 ahead of it so revealing Edit cannot move their click target. */}
+            {message?.sendFailed ? (
+              // Always visible, not on hover: the server never accepted this
+              // turn, and these are the only ways to send it (GOO-772).
+              <div
+                data-testid="send-failed"
+                className="mt-1.5 flex flex-wrap items-center justify-end gap-x-3 gap-y-1 text-[12px] text-(--nous-fg-2)"
+              >
+                <span className="inline-flex items-center gap-1 font-medium text-destructive">
+                  <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5" />
+                  Not sent
+                </span>
+                <span className="text-left">{message.sendFailed.message}</span>
+                {onEdit ? (
+                  <span className="inline-flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onEdit(message.content)}
+                      disabled={editDisabled}
+                      title={editDisabled ? RETRY_UNAVAILABLE_REASON : undefined}
+                      aria-label="Retry sending this message"
+                      className="inline-flex items-center gap-1 rounded-md border border-(--nous-border-1) px-2 py-0.5 font-medium text-(--nous-fg-1) hover:bg-(--nous-bg-2) disabled:opacity-50"
+                    >
+                      <RotateCcw aria-hidden="true" className="h-3 w-3" />
+                      Retry
+                    </button>
+                    <button
+                      type="button"
+                      onClick={startEdit}
+                      aria-label="Edit unsent message"
+                      className="inline-flex items-center gap-1 rounded-md border border-(--nous-border-1) px-2 py-0.5 font-medium text-(--nous-fg-1) hover:bg-(--nous-bg-2)"
+                    >
+                      <Pencil aria-hidden="true" className="h-3 w-3" />
+                      Edit
+                    </button>
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
             <MessageBranchControls message={message} />
             <MessageActions
               onEdit={canEdit ? startEdit : undefined}
@@ -938,10 +975,11 @@ export function AuiAssistantMessage({
  * thread switch. {@link AuiMessageByIndex} now addresses rows by identity
  * (Unstable_MessageById renders null instead of resolving a missing
  * message), so this boundary no longer carries the crash — it remains as
- * defense in depth for any render-phase transient throw the installed
- * @assistant-ui version still emits (including the index-addressed wording
- * below). Anything else is a real bug — rethrow it to the app's error
- * boundary rather than silently swallow.
+ * defense in depth for the render-phase transient lookup throw that
+ * @assistant-ui/react@0.15.37 still emits (see
+ * {@link TRANSIENT_INDEX_ERROR_PATTERN} for the exact wording and source).
+ * Anything else is a real bug — rethrow it to the app's error boundary rather
+ * than silently swallow.
  */
 function MessageByIndexRetry({
   resetKey,
@@ -973,6 +1011,20 @@ function MessageByIndexRetry({
   return null;
 }
 
+/**
+ * The SDK's transient client-lookup error, version-coupled to the upstream
+ * wording. Verified against @assistant-ui/react@0.15.37, whose nested
+ * @assistant-ui/store@0.3.24 throws from `useClientLookup`
+ * (dist/useClientLookup.js):
+ *   `useClientLookup: index ${i} out of bounds (length: ${n}) (ignore if recovered)`
+ *   `useClientLookup: key "${key}" not found (ignore if recovered)`
+ * Guarded by `MessageByIndexBoundary SDK contract` in
+ * __tests__/MessageByIndexBoundary.sdkContract.test.tsx, which drives the real
+ * runtime into the index throw. On an @assistant-ui bump, run that test; if it
+ * fails, match the new wording here and update the versions above.
+ */
+export const TRANSIENT_INDEX_ERROR_PATTERN = /out of bounds|useClientLookup/i;
+
 export class MessageByIndexBoundary extends React.Component<
   { resetKey: string; children: ReactNode },
   { error: Error | null; lastResetKey: string }
@@ -985,7 +1037,7 @@ export class MessageByIndexBoundary extends React.Component<
   }
 
   private static isTransientIndexError(error: Error): boolean {
-    return /out of bounds|useClientLookup/i.test(error.message);
+    return TRANSIENT_INDEX_ERROR_PATTERN.test(error.message);
   }
 
   static getDerivedStateFromError(error: Error): { error: Error } {
@@ -1022,12 +1074,10 @@ export class MessageByIndexBoundary extends React.Component<
   render(): ReactNode {
     const { error } = this.state;
     if (error) {
-      // Version-coupled: this matches @assistant-ui/react@0.14.29's transient
-      // out-of-bounds message. If a version bump rewords it, the classifier
-      // stops matching and the boundary rethrows (crash returns) — but the
-      // direct boundary regression in AuiMessage.test.tsx drives the exact
-      // known OOB wording, so a wording change trips it red in CI. On a bump,
-      // re-run that test and update this pattern if it fails.
+      // Retry only the SDK's transient client index lookup error (wording
+      // pinned to @assistant-ui/react@0.15.37 / @assistant-ui/store@0.3.24,
+      // see TRANSIENT_INDEX_ERROR_PATTERN). Other errors go to the
+      // surrounding error boundary.
       if (MessageByIndexBoundary.isTransientIndexError(error)) {
         return this.retriedResetKey === this.props.resetKey ? null : (
           <MessageByIndexRetry
@@ -1131,25 +1181,25 @@ export function AuiMessageByIndex({
   // error boundary can catch. Unstable_MessageById renders null while its
   // id is absent from the runtime thread, so the stale frame renders
   // nothing and the effect-driven runtime sync re-renders this row in place.
-  const runtimeMessageCount = useThread((t) => t.messages.length);
-  const runtimeMessageId = useThread((t) => t.messages[index]?.id);
+  const runtimeMessageCount = useAuiState((s) => s.thread.messages.length);
+  const runtimeMessageId = useAuiState((s) => s.thread.messages[index]?.id);
   // The page row's runtimeId IS the runtime message id (convertMessage).
   // Fall back to the runtime's own id at this index only when the caller
   // did not thread a page message through (e.g. a post-edit rerun).
   const rowMessageId = message?.runtimeId ?? runtimeMessageId;
-  // Synchronous blanking on the legacy external-store read: when the id has
+  // Synchronous blanking on the runtime thread read: when the id has
   // left the runtime thread (empty store, thread switch, reconciliation),
   // render nothing THIS frame. Unstable_MessageById enforces the same
   // invariant on the tap store it reads, whose notification settles a tick
   // later — belt and suspenders, and neither path resolves an index.
-  const runtimeHasRowId = useThread(
-    (t) =>
+  const runtimeHasRowId = useAuiState(
+    (s) =>
       rowMessageId !== undefined &&
-      t.messages.some((m) => m.id === rowMessageId)
+      s.thread.messages.some((m) => m.id === rowMessageId)
   );
-  const isLatestAssistant = useThread((t) => {
-    for (let i = t.messages.length - 1; i >= 0; i -= 1) {
-      const row = t.messages[i];
+  const isLatestAssistant = useAuiState(({ thread }) => {
+    for (let i = thread.messages.length - 1; i >= 0; i -= 1) {
+      const row = thread.messages[i];
       if (row?.role === 'assistant') return row.id === rowMessageId;
     }
     return false;

@@ -5,13 +5,17 @@ import userEvent from '@testing-library/user-event';
 import {
   ComposerPrimitive,
   useAui,
-  useThread,
-  useThreadRuntime,
+  useAuiState,
 } from '@assistant-ui/react';
 
 import type { ChatPageMessage } from '@/components/chat/shared/cloudMessageView';
 import { makeChatPageMessage } from '@/test/chatMessageFactory';
 import { ChatRuntimeProvider } from '../ChatRuntimeProvider';
+import {
+  HitlApprovalRenderer,
+  HITL_APPROVAL_TOOL,
+} from '../HitlApprovalToolUI';
+import { SearchDocumentsToolRenderer } from '../toolUIs';
 
 const messages: ChatPageMessage[] = [
   makeChatPageMessage({ id: 'u1', role: 'user', content: 'hi', timestamp: 1 }),
@@ -24,8 +28,8 @@ const messages: ChatPageMessage[] = [
 ];
 
 function Probe() {
-  const msgCount = useThread((t) => t.messages.length);
-  const running = useThread((t) => t.isRunning);
+  const msgCount = useAuiState((s) => s.thread.messages.length);
+  const running = useAuiState((s) => s.thread.isRunning);
   return (
     <div data-testid="probe">
       {msgCount}:{String(running)}
@@ -34,16 +38,26 @@ function Probe() {
 }
 
 function IdentityProbe() {
-  const ids = useThread((thread) =>
+  const ids = useAuiState(({ thread }) =>
     thread.messages.map((message) => message.id).join(',')
   );
   return <div data-testid="identity-probe">{ids}</div>;
 }
 
+function ToolUIProbe({
+  onToolUIs,
+}: {
+  onToolUIs: (toolUIs: unknown) => void;
+}): null {
+  const toolUIs = useAuiState((s) => s.tools.toolUIs);
+  onToolUIs(toolUIs);
+  return null;
+}
+
 function CancelProbe() {
-  const runtime = useThreadRuntime();
+  const { thread } = useAui();
   return (
-    <button type="button" onClick={() => runtime.cancelRun()}>
+    <button type="button" onClick={() => thread.cancelRun()}>
       cancel
     </button>
   );
@@ -54,7 +68,7 @@ function QueueProbe(): React.JSX.Element {
   return (
     <ComposerPrimitive.Root
       onSubmit={() =>
-        aui.composer().setRunConfig({
+        aui.composer.setRunConfig({
           custom: { attachmentIds: ['doc-1'] },
         })
       }
@@ -82,6 +96,37 @@ describe('ChatRuntimeProvider', () => {
     );
 
     expect(screen.getByTestId('probe')).toHaveTextContent('2:true');
+  });
+
+  it('registers the bespoke tool renderers with their display mode', async () => {
+    let latest: unknown;
+    render(
+      <ChatRuntimeProvider
+        messages={messages}
+        isRunning={false}
+        onSend={vi.fn()}
+        onCancel={vi.fn()}
+      >
+        <ToolUIProbe onToolUIs={(toolUIs) => (latest = toolUIs)} />
+      </ChatRuntimeProvider>
+    );
+
+    await waitFor(() =>
+      expect(latest).toEqual({
+        search_documents: [
+          expect.objectContaining({
+            render: SearchDocumentsToolRenderer,
+            standalone: false,
+          }),
+        ],
+        [HITL_APPROVAL_TOOL]: [
+          expect.objectContaining({
+            render: HitlApprovalRenderer,
+            standalone: true,
+          }),
+        ],
+      })
+    );
   });
 
   it('invokes onCancel when the runtime cancels a run', async () => {

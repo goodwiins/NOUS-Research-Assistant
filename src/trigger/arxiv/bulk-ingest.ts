@@ -1,7 +1,11 @@
 import { logger, task, metadata } from "@trigger.dev/sdk";
 import { ingestPaper } from "./ingest-paper";
 import { backendClient } from "../_lib/backend-client";
-import type { ArxivBulkIngestPayload } from "../_lib/schemas";
+import { bulkIngestStatus, emptyTally, tallyIngestRuns } from "./tally";
+import {
+  ArxivSearchResponseSchema,
+  type ArxivBulkIngestPayload,
+} from "../_lib/schemas";
 
 export const bulkIngestArxiv = task({
   id: "arxiv-bulk-ingest",
@@ -34,18 +38,23 @@ export const bulkIngestArxiv = task({
     if (dateFrom) searchParams.date_from = dateFrom;
     if (dateTo) searchParams.date_to = dateTo;
 
-    const searchResult = await backendClient.post<{
-      papers: Array<{ id: string; title: string }>;
-      total?: number;
-    }>("/api/v1/arxiv/search", searchParams);
-
-    const papers = searchResult.papers ?? [];
+    // The endpoint returns a bare array. Validating it means a shape change
+    // fails the run loudly instead of silently ingesting zero papers.
+    // The backend caps this search at 45 seconds. Let that deadline return
+    // before the client aborts so a slow search is not retried while running.
+    const papers = await backendClient.post(
+      "/api/v1/arxiv/search",
+      searchParams,
+      ArxivSearchResponseSchema,
+      undefined,
+      { idempotent: true, timeoutMs: 50_000 },
+    );
     metadata.set("totalPapers", papers.length);
     metadata.set("status", "ingesting");
 
     if (papers.length === 0) {
       logger.info("No papers found for query", { query });
-      return { status: "completed", ingested: 0, failed: 0, total: 0 };
+      return { status: "completed", ...emptyTally(), total: 0 };
     }
 
     const batches: Array<Array<{ id: string; title: string }>> = [];
@@ -53,8 +62,7 @@ export const bulkIngestArxiv = task({
       batches.push(papers.slice(i, i + batchSize));
     }
 
-    let ingested = 0;
-    let failed = 0;
+    const tally = emptyTally();
 
     for (let batchIdx = 0; batchIdx < batches.length; batchIdx++) {
       const batch = batches[batchIdx];
@@ -65,27 +73,30 @@ export const bulkIngestArxiv = task({
         })),
       );
 
-      for (const run of results.runs) {
-        if (run.ok) {
-          ingested++;
-        } else {
-          failed++;
-        }
-      }
+      // Each child POSTs the paper and returns `accepted` (the backend
+      // queues it; the outcome is not observable) or throws once its task
+      // retries run out. Count by the reported outcome, not by run.ok alone.
+      tallyIngestRuns(results.runs, tally);
 
       metadata.set("progress", (batchIdx + 1) / batches.length);
-      metadata.set("ingested", ingested);
-      metadata.set("failed", failed);
+      metadata.set("accepted", tally.accepted);
+      metadata.set("failed", tally.failed);
 
       logger.info("Batch complete", {
         batch: batchIdx + 1,
         total: batches.length,
-        ingested,
-        failed,
+        ...tally,
       });
     }
 
-    metadata.set("status", "completed");
-    return { status: "completed", ingested, failed, total: papers.length };
+    // Never report `completed` when a child failed (GOO-764). The run itself
+    // still succeeds: re-running the bulk task would re-ingest the papers
+    // that were accepted, so a total failure is reported, not thrown.
+    const status = bulkIngestStatus(tally);
+    metadata.set("status", status);
+    if (status !== "completed") {
+      logger.warn("Bulk ingest had failed papers", { status, ...tally });
+    }
+    return { status, ...tally, total: papers.length };
   },
 });

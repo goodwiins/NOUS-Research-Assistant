@@ -103,6 +103,11 @@ def _percentile(samples: list[float], percentile: float) -> float:
 
 
 def _base_context(providers: list[str], limit_per_provider: int) -> dict[str, Any]:
+    scope = {
+        "confirmed": True,
+        "providers": list(providers),
+        "limit_per_provider": limit_per_provider,
+    }
     return {
         "contract_version": 1,
         "research_question": "Does the controlled treatment reduce score?",
@@ -111,7 +116,7 @@ def _base_context(providers: list[str], limit_per_provider: int) -> dict[str, An
         "providers": providers,
         "limit_per_provider": limit_per_provider,
         "notes": "Controlled performance fixture",
-        "scope_confirmation": {"confirmed": True},
+        "scope_confirmation": scope,
         "provider_manifest": [
             {"id": provider_id, "enabled": True} for provider_id in providers
         ],
@@ -124,7 +129,7 @@ def _base_context(providers: list[str], limit_per_provider: int) -> dict[str, An
             "stage_hashes": {},
             "models": [{"model_id": "controlled-v1"}],
             "review_history": [],
-            "scope_confirmation": {"confirmed": True},
+            "scope_confirmation": scope,
             "provider_manifest": [
                 {"id": provider_id, "enabled": True} for provider_id in providers
             ],

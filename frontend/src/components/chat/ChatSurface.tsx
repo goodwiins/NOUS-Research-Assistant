@@ -8,6 +8,7 @@ import {
   type ReactElement,
 } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
+import toast from 'react-hot-toast';
 
 // ChatInput resolves through the barrel (not its own module path) — the
 // existing ChatPage.*.test.tsx suite mocks '@/components/chat' at exactly
@@ -19,6 +20,7 @@ import { HarnessSelector } from '@/components/chat/HarnessSelector';
 import { ChatSidebar } from '@/components/chat/ChatSidebar';
 import { ChatTranscriptState } from '@/components/chat/ChatTranscriptState';
 import { ChatCompletionAnnouncer } from '@/components/chat/ChatCompletionAnnouncer';
+import { ContextUsageMeter } from '@/components/chat/ContextUsageMeter';
 import { ChatRuntimeProvider } from '@/components/chat/aui/ChatRuntimeProvider';
 import type { UseChatSessionReturn } from '@/hooks/chat/useChatSession';
 import {
@@ -82,6 +84,8 @@ export function ChatSurface({
     activeThreadId,
     displayedMessages,
     isAuthenticated,
+    isAuthPending,
+    isProfileUnavailable,
     isInitializing,
     initError,
     isLoadingMessages,
@@ -166,11 +170,7 @@ export function ChatSurface({
     ? pendingConfirmation
     : null;
 
-  const isBusy =
-    isLoading ||
-    storeIsStreaming ||
-    !!activeConfirmation ||
-    Boolean(harnessConnection?.runId);
+  const { isBusy } = streaming;
 
   // The first send starts before the server has assigned a thread id. Adopt
   // that id into the current runtime identity while an optimistic message is
@@ -430,6 +430,8 @@ export function ChatSurface({
 
           <ChatTranscriptState
             isAuthenticated={isAuthenticated}
+            isAuthPending={isAuthPending}
+            isProfileUnavailable={isProfileUnavailable}
             isInitializing={isInitializing}
             initError={initError}
             isLoadingMessages={isLoadingMessages}
@@ -523,6 +525,7 @@ export function ChatSurface({
             </div>
           )}
 
+          <ContextUsageMeter />
           <ChatInput
             value={input}
             onChange={setInput}
@@ -535,7 +538,8 @@ export function ChatSurface({
                   isInitializing,
                   initError,
                 });
-                return false;
+                toast.error('Wait for the chat to finish loading, then send.');
+                return 'rejected';
               }
             }}
             isLoading={isBusy}

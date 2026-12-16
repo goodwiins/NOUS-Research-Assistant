@@ -39,6 +39,18 @@ class WorkerStatsResponse(BaseModel):
     worker_details: List[Dict[str, Any]]
 
 
+# The Trigger.dev health monitor parses this with WorkerHealthResponseSchema
+# (src/trigger/_lib/schemas.ts); tests/trigger/worker-response-contract.test.mjs
+# fails if the two drift.
+class WorkerHealthResponse(BaseModel):
+    """Overall health of the Celery worker infrastructure"""
+
+    healthy: bool
+    workers_online: int
+    issues: List[str]
+    timestamp: str
+
+
 class QueueStatsResponse(BaseModel):
     """Queue statistics"""
 
@@ -48,7 +60,7 @@ class QueueStatsResponse(BaseModel):
 
 
 @router.get("/status", response_model=WorkerStatsResponse)
-async def get_worker_status(current_user: User = Depends(require_platform_operator)):
+def get_worker_status(current_user: User = Depends(require_platform_operator)):
     """
     Get Celery worker status and statistics
 
@@ -146,7 +158,7 @@ async def get_worker_status(current_user: User = Depends(require_platform_operat
 
 
 @router.get("/queues", response_model=List[QueueStatsResponse])
-async def get_queue_status(current_user: User = Depends(require_platform_operator)):
+def get_queue_status(current_user: User = Depends(require_platform_operator)):
     """
     Get queue statistics (admin only)
 
@@ -222,7 +234,7 @@ async def get_queue_status(current_user: User = Depends(require_platform_operato
 
 
 @router.post("/ping")
-async def ping_workers(current_user: User = Depends(require_platform_operator)):
+def ping_workers(current_user: User = Depends(require_platform_operator)):
     """
     Ping all workers to check connectivity (admin only)
 
@@ -263,7 +275,7 @@ async def ping_workers(current_user: User = Depends(require_platform_operator)):
 
 
 @router.get("/registered-tasks")
-async def get_registered_tasks(
+def get_registered_tasks(
     current_user: User = Depends(require_platform_operator),
 ):
     """
@@ -298,7 +310,7 @@ async def get_registered_tasks(
 
 
 @router.post("/shutdown/{worker_name}")
-async def shutdown_worker(
+def shutdown_worker(
     worker_name: str, current_user: User = Depends(require_platform_operator)
 ):
     """
@@ -325,8 +337,10 @@ async def shutdown_worker(
         )
 
 
-@router.get("/health")
-async def get_workers_health(current_user: User = Depends(require_platform_operator)):
+@router.get("/health", response_model=WorkerHealthResponse)
+def get_workers_health(
+    current_user: User = Depends(require_platform_operator),
+) -> WorkerHealthResponse:
     """
     Get overall health status of worker infrastructure
 
@@ -363,18 +377,18 @@ async def get_workers_health(current_user: User = Depends(require_platform_opera
 
         healthy = workers_online > 0 and len(issues) == 0
 
-        return {
-            "healthy": healthy,
-            "workers_online": workers_online,
-            "issues": issues,
-            "timestamp": datetime.utcnow().isoformat(),
-        }
+        return WorkerHealthResponse(
+            healthy=healthy,
+            workers_online=workers_online,
+            issues=issues,
+            timestamp=datetime.utcnow().isoformat(),
+        )
 
     except Exception:
         logger.error("Worker health check failed", exc_info=True)
-        return {
-            "healthy": False,
-            "workers_online": 0,
-            "issues": ["Failed to check worker health"],
-            "timestamp": datetime.utcnow().isoformat(),
-        }
+        return WorkerHealthResponse(
+            healthy=False,
+            workers_online=0,
+            issues=["Failed to check worker health"],
+            timestamp=datetime.utcnow().isoformat(),
+        )

@@ -35,7 +35,13 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from src.core.database import AsyncSessionLocal
 from src.core.probes import PROBE_EXEMPT_PATHS
-from src.core.security import TokenData, verify_token, verify_trigger_token
+from src.core.security import (
+    TokenData,
+    cli_token_exceeds_max_age,
+    verify_token,
+    verify_token_async,
+    verify_trigger_token,
+)
 from src.core.user_provisioning import SupabaseEmailLookupError, ensure_user_and_org
 from src.exceptions.analytics_exceptions import PermissionDeniedException
 from src.middleware.responses import error_response
@@ -73,6 +79,13 @@ _SKIP_PATH_REGEXES = (
     re.compile(r"^/api/v1/cli-auth/"),
 )
 
+_UUID_CANONICAL_PATH = r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}"
+# Match exactly the UUID spellings accepted by the worker routes' parser.
+_UUID_PATH = (
+    rf"(?:{_UUID_CANONICAL_PATH}|[0-9a-fA-F]{{32}}|"
+    rf"[{{]{_UUID_CANONICAL_PATH}[}}]|urn:uuid:{_UUID_CANONICAL_PATH})"
+)
+
 # Routes exempt from middleware tenant resolution because they perform their
 # own authentication: either deliberately anonymous public metadata, or
 # endpoint-level auth that is not the middleware's Bearer JWT (e.g. API keys).
@@ -80,6 +93,8 @@ _SKIP_PATH_REGEXES = (
 # prefix match here would re-open the I7 look-alike bypass for every sibling
 # route.
 _MIDDLEWARE_EXEMPT_PATH_REGEXES = (
+    # GET /api/v1/backend-capabilities — two static, tenant-free feature flags.
+    re.compile(r"^/api/v1/backend-capabilities$"),
     # GET / — static welcome/version metadata served by main.py (no tenant data).
     re.compile(r"^/$"),
     # GET /docs — Swagger UI page served by FastAPI (static HTML).
@@ -90,9 +105,6 @@ _MIDDLEWARE_EXEMPT_PATH_REGEXES = (
     re.compile(r"^/redoc$"),
     # GET /openapi.json — generated API schema (service metadata).
     re.compile(r"^/openapi\.json$"),
-    # POST /api/v1/arxiv/search — anonymous arXiv literature discovery
-    # (api/arxiv/core.py:145, no auth dependency by design; external data only).
-    re.compile(r"^/api/v1/arxiv/search$"),
     # GET /api/v1/arxiv/tracking/stats — aggregate change-tracking counts;
     # docstring declares it public and deliberately omits per-tenant detail.
     re.compile(r"^/api/v1/arxiv/tracking/stats$"),
@@ -122,6 +134,12 @@ _MIDDLEWARE_EXEMPT_PATH_REGEXES = (
     # GET /api/v1/search/authenticated/health — same endpoint-level API-key
     # auth contract as /authenticated/hybrid.
     re.compile(r"^/api/v1/search/authenticated/health$"),
+    # Trigger batch workers authenticate with an opaque, Redis-backed header
+    # capability scoped to the admitted user, org, and document IDs. The
+    # process route claims each document once; poll requires its bound job.
+    # They cannot carry the user's JWT in a persisted Trigger payload.
+    re.compile(rf"^/api/v1/processing/trigger-batch/documents/{_UUID_PATH}/process$"),
+    re.compile(rf"^/api/v1/processing/trigger-batch/jobs/{_UUID_PATH}$"),
 )
 
 
@@ -152,19 +170,30 @@ def _is_cors_preflight(request: Request) -> bool:
     )
 
 
-def _verified_token_data(request: Request) -> Optional[TokenData]:
-    """Reject invalid credentials before opening a tenant-validation session."""
+async def _verified_token_data(request: Request) -> Optional[TokenData]:
+    """Reject invalid credentials before opening a tenant-validation session.
+
+    Goes through ``verify_token_async`` so a cold Supabase JWKS fetch runs in
+    a worker thread instead of blocking the event loop (GOO-641).
+    """
     token = _bearer_token(request)
     if token is None:
         return None
     try:
-        token_data = verify_token(token) or verify_trigger_token(
-            token, request.method, request.scope["path"]
-        )
+        token_data = await verify_token_async(
+            token, verify=verify_token
+        ) or verify_trigger_token(token, request.method, request.scope["path"])
     except Exception:
         return None
     if not token_data or not token_data.user_id:
         return None
+    if cli_token_exceeds_max_age(token_data):
+        return None
+    if getattr(token_data, "is_cli", False) is True:
+        from src.core.cli_token_revocation import is_cli_token_revoked
+
+        if await is_cli_token_revoked(token_data.user_id, token_data.issued_at):
+            return None
     return token_data
 
 
@@ -208,7 +237,7 @@ class MultiTenancyMiddleware(BaseHTTPMiddleware):
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
-        token_data = _verified_token_data(request)
+        token_data = await _verified_token_data(request)
         if token_data is None:
             return error_response(
                 401,
@@ -310,7 +339,7 @@ class MultiTenancyMiddleware(BaseHTTPMiddleware):
     ) -> Optional[dict]:
         """Extract tenant information by verifying the Bearer JWT and resolving org via DB."""
         if token_data is None:
-            token_data = _verified_token_data(request)
+            token_data = await _verified_token_data(request)
         if token_data is None:
             return None
 

@@ -1,7 +1,7 @@
 name: Supabase Migrations
 
-# Nothing else applies supabase/migrations/: Argo CD deploys images, the deploy
-# init container runs Alembic, and release-dev.yml never touches Supabase.
+# Nothing else applies supabase/migrations/: the deploy init container runs
+# Alembic, not Supabase migrations.
 # #1661 merged on 2026-09-23 and production stayed exposed until a hand apply
 # on 2026-09-29. Merging a migration to develop now applies it.
 on:

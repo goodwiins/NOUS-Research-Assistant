@@ -3,13 +3,18 @@ ArXiv Local PDF Processing API endpoints
 For processing PDF files stored locally in the data/arxiv directory
 """
 
+import asyncio
 import logging
 import os
+import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from threading import BoundedSemaphore
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -66,18 +71,145 @@ from src.services.embedding.embedding_service import EmbeddingService  # noqa: E
 from src.services.expensive_work_admission import metered_expensive_work
 
 _shared_embedding_service = None
+# Two concurrent ingests used to both see None and each load the model
+# (GOO-693); the lock makes the build happen once.
+_shared_embedding_lock = threading.Lock()
+
+# These routes are operator-only and retain the shared per-org admission gate.
+# Bound their remaining per-process PDF work independently of that rate gate.
+MAX_PDF_PAGES = 100
+MAX_PDF_TEXT_CHARS = 500_000
+MAX_PDF_SECONDS = 10.0
+MAX_REQUEST_PAGES = 500
+MAX_REQUEST_TEXT_CHARS = 1_000_000
+MAX_REQUEST_SECONDS = 30.0
+MAX_PDF_FILE_BYTES = 50 * 1024 * 1024
+_pdf_slots = BoundedSemaphore(2)
+_pdf_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="arxiv-local-pdf")
+
+
+class ExtractionBudgetExceeded(Exception):
+    """A PDF or request reached its configured extraction work limit."""
+
+
+@dataclass
+class ExtractionBudget:
+    deadline: float = field(
+        default_factory=lambda: time.monotonic() + MAX_REQUEST_SECONDS
+    )
+    pages: int = 0
+    text_chars: int = 0
+    exhausted: bool = False
+
+    def check_request_time(self) -> None:
+        if time.monotonic() >= self.deadline:
+            self.exhausted = True
+            raise ExtractionBudgetExceeded("Request extraction time budget exceeded")
+
+
+async def _read_pdf_with_admission(
+    pdf_file: Path, budget: ExtractionBudget
+) -> Tuple[str, Dict[str, Any]]:
+    """Keep admission occupied until the actual worker stops, even on cancellation."""
+    if not _pdf_slots.acquire(blocking=False):
+        raise HTTPException(status_code=429, detail="Local PDF extraction is busy")
+    try:
+        job = _pdf_executor.submit(_read_pdf_text_and_metadata, pdf_file, budget)
+    except BaseException:
+        _pdf_slots.release()
+        raise
+    job.add_done_callback(lambda _done: _pdf_slots.release())
+    try:
+        remaining = min(MAX_PDF_SECONDS, max(0.0, budget.deadline - time.monotonic()))
+        return await asyncio.wait_for(asyncio.wrap_future(job), timeout=remaining)
+    except asyncio.TimeoutError as exc:
+        # The HTTP waiter is bounded, and the worker keeps its admission slot
+        # until completion. An in-flight page can finish before it sees the
+        # expired budget, so do not start another PDF in this request.
+        budget.exhausted = True
+        budget.deadline = time.monotonic()
+        raise ExtractionBudgetExceeded("PDF extraction time budget exceeded") from exc
+
+
+def _read_pdf_text_and_metadata(
+    pdf_file: Path, budget: Optional[ExtractionBudget] = None
+) -> Tuple[str, Dict[str, Any]]:
+    """Extract bounded page text and metadata with PyMuPDF (blocking).
+
+    Raises ImportError when PyMuPDF is missing, as the inline code did.
+    """
+    import fitz  # PyMuPDF
+
+    from src.services.processing import pdf_lock
+
+    budget = budget or ExtractionBudget()
+    budget.check_request_time()
+    if pdf_file.stat().st_size > MAX_PDF_FILE_BYTES:
+        raise ExtractionBudgetExceeded("PDF file size budget exceeded")
+    pdf_deadline = min(budget.deadline, time.monotonic() + MAX_PDF_SECONDS)
+    with pdf_lock.PYMUPDF_LOCK:  # PyMuPDF is not thread-safe
+        budget.check_request_time()
+        pdf_document = fitz.open(str(pdf_file))
+        try:
+            page_count = len(pdf_document)
+            if page_count > MAX_PDF_PAGES:
+                raise ExtractionBudgetExceeded("PDF page budget exceeded")
+            if budget.pages + page_count > MAX_REQUEST_PAGES:
+                budget.exhausted = True
+                raise ExtractionBudgetExceeded("Request page budget exceeded")
+            text_content = []
+            pdf_text_chars = 0
+            for page_num in range(page_count):
+                budget.check_request_time()
+                if time.monotonic() >= pdf_deadline:
+                    raise ExtractionBudgetExceeded(
+                        "PDF extraction time budget exceeded"
+                    )
+                page = pdf_document.load_page(page_num)
+                page_text = page.get_text()
+                budget.pages += 1
+                pdf_text_chars += len(page_text)
+                budget.text_chars += len(page_text)
+                budget.check_request_time()
+                if time.monotonic() >= pdf_deadline:
+                    raise ExtractionBudgetExceeded(
+                        "PDF extraction time budget exceeded"
+                    )
+                if pdf_text_chars > MAX_PDF_TEXT_CHARS:
+                    raise ExtractionBudgetExceeded("PDF text budget exceeded")
+                if budget.text_chars > MAX_REQUEST_TEXT_CHARS:
+                    budget.exhausted = True
+                    raise ExtractionBudgetExceeded("Request text budget exceeded")
+                text_content.append(page_text)
+
+            metadata = pdf_document.metadata or {}
+            pdf_metadata = {
+                "title": metadata.get("title") or "",
+                "author": metadata.get("author") or "",
+                "subject": metadata.get("subject") or "",
+                "creator": metadata.get("creator") or "",
+                "producer": metadata.get("producer") or "",
+                "creation_date": metadata.get("creationDate") or "",
+                "modification_date": metadata.get("modDate") or "",
+                "page_count": page_count,
+            }
+        finally:
+            pdf_document.close()
+    return "\n".join(text_content), pdf_metadata
 
 
 def _get_shared_embedding_service():
     """Process-wide EmbeddingService (R6-M4: no per-document reloads)."""
     global _shared_embedding_service
     if _shared_embedding_service is None:
-        _shared_embedding_service = EmbeddingService(lazy=False)
+        with _shared_embedding_lock:
+            if _shared_embedding_service is None:
+                _shared_embedding_service = EmbeddingService(lazy=False)
     return _shared_embedding_service
 
 
 @router.get("/local-papers")
-async def list_local_papers(
+def list_local_papers(
     limit: int = Query(default=50, description="Maximum number of papers to return"),
     offset: int = Query(default=0, description="Offset for pagination"),
     search: Optional[str] = Query(None, description="Search term to filter papers"),
@@ -141,7 +273,7 @@ async def extract_features_from_local_pdfs(
     and extracts text, entities, topics, and other features.
     """
     return await _extract_features_from_local_pdfs(
-        request, background_tasks, current_user
+        request, background_tasks, current_user, budget=ExtractionBudget()
     )
 
 
@@ -149,13 +281,15 @@ async def _extract_features_from_local_pdfs(
     request: LocalExtractionRequest,
     background_tasks: BackgroundTasks,
     current_user: dict,
+    budget: Optional[ExtractionBudget] = None,
 ):
     """Extract local PDFs for an already-admitted HTTP request."""
+    budget = budget or ExtractionBudget()
     try:
         logger.info(f"Starting local PDF feature extraction")
 
-        # Get all PDF files
-        pdf_files = list(ARXIV_DATA_PATH.glob("*.pdf"))
+        # Get all PDF files (directory scan off the loop)
+        pdf_files = await asyncio.to_thread(lambda: list(ARXIV_DATA_PATH.glob("*.pdf")))
         logger.info(f"Found {len(pdf_files)} PDF files")
 
         # Filter by paper IDs if specified
@@ -180,6 +314,7 @@ async def _extract_features_from_local_pdfs(
 
         for idx, pdf_file in enumerate(pdf_files[:50]):  # Limit to 50 files at once
             try:
+                budget.check_request_time()
                 paper_id = pdf_file.stem
                 logger.info(f"Processing PDF {idx+1}/{len(pdf_files)}: {paper_id}")
                 logger.info(f"File size: {pdf_file.stat().st_size} bytes")
@@ -196,61 +331,10 @@ async def _extract_features_from_local_pdfs(
                 if request.process_full_content:
                     logger.info(f"Processing full content for {pdf_file.name}...")
                     try:
-                        # Use PyMuPDF (fitz) directly for PDF extraction
-                        import fitz  # PyMuPDF
-
-                        pdf_document = fitz.open(str(pdf_file))
-
-                        # Extract text from all pages
-                        text_content = []
-                        for page_num in range(len(pdf_document)):
-                            page = pdf_document.load_page(page_num)
-                            text_content.append(page.get_text())
-
-                        extracted_text = "\n".join(text_content)
-
-                        # Extract metadata
-                        metadata = pdf_document.metadata
-                        pdf_metadata = {
-                            "title": (
-                                metadata.get("title", "")
-                                if metadata.get("title")
-                                else ""
-                            ),
-                            "author": (
-                                metadata.get("author", "")
-                                if metadata.get("author")
-                                else ""
-                            ),
-                            "subject": (
-                                metadata.get("subject", "")
-                                if metadata.get("subject")
-                                else ""
-                            ),
-                            "creator": (
-                                metadata.get("creator", "")
-                                if metadata.get("creator")
-                                else ""
-                            ),
-                            "producer": (
-                                metadata.get("producer", "")
-                                if metadata.get("producer")
-                                else ""
-                            ),
-                            "creation_date": (
-                                metadata.get("creationDate", "")
-                                if metadata.get("creationDate")
-                                else ""
-                            ),
-                            "modification_date": (
-                                metadata.get("modDate", "")
-                                if metadata.get("modDate")
-                                else ""
-                            ),
-                            "page_count": len(pdf_document),
-                        }
-
-                        pdf_document.close()
+                        # CPU-bound PyMuPDF parse: worker thread (GOO-643 API-5).
+                        extracted_text, pdf_metadata = await _read_pdf_with_admission(
+                            pdf_file, budget
+                        )
 
                         extraction_result["features"]["extracted_text"] = extracted_text
                         extraction_result["features"]["metadata"] = pdf_metadata
@@ -275,6 +359,8 @@ async def _extract_features_from_local_pdfs(
                         )
                         extraction_result["features"]["extracted_text"] = ""
                         extraction_result["features"]["metadata"] = {}
+                    except (ExtractionBudgetExceeded, HTTPException):
+                        raise
                     except Exception as e:
                         logger.error(f"Failed to extract PDF content: {e}")
                         import traceback
@@ -325,6 +411,19 @@ async def _extract_features_from_local_pdfs(
                 extraction_results.append(extraction_result)
                 processed_count += 1
 
+            except HTTPException:
+                raise
+            except ExtractionBudgetExceeded as exc:
+                extraction_results.append(
+                    {
+                        "paper_id": pdf_file.stem,
+                        "filename": pdf_file.name,
+                        "extraction_status": "skipped",
+                        "error": str(exc),
+                    }
+                )
+                if budget.exhausted:
+                    break
             except Exception:
                 logger.error("Failed to process %s", pdf_file, exc_info=True)
                 extraction_results.append(
@@ -375,13 +474,22 @@ async def _extract_features_from_local_pdfs(
                 "organization"
             )
         return LocalExtractionResponse(
-            status="success",
+            status=(
+                "partial"
+                if any(
+                    result["extraction_status"] == "skipped"
+                    for result in extraction_results
+                )
+                else "success"
+            ),
             message=message,
             total_files_found=len(pdf_files),
             processed_count=processed_count,
             results=extraction_results,
         )
 
+    except HTTPException:
+        raise
     except Exception:
         logger.error("Error in local PDF extraction", exc_info=True)
         raise HTTPException(
@@ -414,7 +522,9 @@ async def _post_process_extraction(result, request, organization_id=None):
                 # SentenceTransformer weights from disk every document); the
                 # azure_openai branch was dead — a fresh instance's provider
                 # is always the default.
-                embedding = await _get_shared_embedding_service().generate_embedding(
+                # First call loads the embedding model: build it off the loop.
+                shared_embedder = await asyncio.to_thread(_get_shared_embedding_service)
+                embedding = await shared_embedder.generate_embedding(
                     EmbeddingRequest(
                         text=extracted_text[:2000],
                         model="sentence-transformers/all-MiniLM-L6-v2",
@@ -434,8 +544,6 @@ async def _post_process_extraction(result, request, organization_id=None):
 
         # 3. Update Knowledge Graph (Sync wrapper in ThreadPool)
         if request.update_knowledge_graph:
-            import asyncio
-
             loop = asyncio.get_event_loop()
 
             # Run the synchronous KG update in the global executor
@@ -575,7 +683,7 @@ def _update_knowledge_graph_with_local_extractions_sync(
 
 
 @router.get("/local-stats")
-async def get_local_papers_stats(current_user: dict = Depends(get_current_user)):
+def get_local_papers_stats(current_user: dict = Depends(get_current_user)):
     """
     Get statistics about locally stored ArXiv papers
     """
@@ -641,6 +749,7 @@ async def process_batch_local_papers(
     Process a batch of local papers for feature extraction
     Useful for processing papers in chunks to avoid timeouts
     """
+    budget = ExtractionBudget()
     try:
         # Get extraction options from request
         extraction_options = request.get("extraction_options", {})
@@ -674,10 +783,11 @@ async def process_batch_local_papers(
             request=extraction_request,
             background_tasks=background_tasks,
             current_user=current_user,
+            budget=budget,
         )
 
         return {
-            "status": "success",
+            "status": result.status,
             "message": f"Processed batch of {result.processed_count} papers",
             "processed": result.processed_count,
             "offset": offset + batch_size,
@@ -685,6 +795,8 @@ async def process_batch_local_papers(
             "results": result.results,
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Batch processing failed: {e}")
         raise HTTPException(status_code=500, detail="Internal server error")
@@ -775,17 +887,17 @@ async def _extract_keyphrases_from_text(text: str) -> List[str]:
     # Count word frequencies
     word_freq = Counter(words)
 
-    # Extract common bigrams and trigrams
-    words_text = " ".join(words)
-    bigrams = []
-    for i in range(len(words) - 1):
-        bigram = f"{words[i]} {words[i+1]}"
-        if words_text.count(bigram) > 1:  # Appears at least twice
-            bigrams.append(bigram)
+    # Count adjacent phrases once, rather than scanning the full text for
+    # every word pair on the API event loop.
+    bigram_freq = Counter(zip(words, words[1:]))
 
     # Get top words and phrases
     top_words = [w for w, c in word_freq.most_common(10)]
-    top_phrases = list(set(bigrams))[:5]
+    top_phrases = [
+        f"{first} {second}"
+        for (first, second), count in bigram_freq.items()
+        if count > 1
+    ][:5]
 
     # Combine and return
     keyphrases = top_words + top_phrases

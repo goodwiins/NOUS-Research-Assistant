@@ -6,7 +6,7 @@ import asyncio
 import logging
 import uuid as uuid_module
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional
+from typing import List, Optional, cast
 
 from fastapi import (
     APIRouter,
@@ -39,12 +39,21 @@ def validate_uuid(value: str, field_name: str = "id") -> str:
 
 
 from src.core.dependencies import get_current_organization, get_current_user
+from src.core.processing_error_policy import (
+    public_processing_error,
+    public_processing_event_data,
+)
 from src.models.document import Document, DocumentType, ProcessingStatus
 from src.models.entity import Entity, EntityType
 from src.models.organization import Organization
 from src.models.processing import JobStatus, ProcessingJob
 from src.models.user import User, UserRole
 from src.services.documents.file_service import FileService, get_file_service
+from src.services.processing.batch_trigger_admission import (
+    BatchAdmissionError,
+    batch_trigger_admission,
+    lock_live_processing_actor,
+)
 from src.shared.enums import (
     ApiDocumentStatus,
     DocumentDateRange,
@@ -175,6 +184,27 @@ class DocumentResponse(BaseModel):
     updated_at: str
     uploaded_by_user_id: str
     organization_id: str
+    # Indexed, but some optional processing steps failed (GOO-765). Derived
+    # by ``document_processing_partial`` below; false when unknown.
+    processing_partial: bool = False
+
+
+def document_processing_partial(document: Document) -> bool:
+    """Whether ``document`` was processed with warnings (GOO-765).
+
+    The source is the ``processing_partial`` metadata flag that the processing
+    pipeline writes on every run (GOO-658; shown on the detail page since
+    GOO-744). Only a literal ``True`` counts, and only for an indexed
+    document: a flag left over on a queued, processing or failed document
+    never reads as partial, so the field cannot disagree with the status.
+    """
+    metadata = getattr(document, "document_metadata", None)
+    if not isinstance(metadata, dict) or metadata.get("processing_partial") is not True:
+        return False
+    return (
+        ApiDocumentStatus.from_db(document.processing_status)
+        is ApiDocumentStatus.INDEXED
+    )
 
 
 class DocumentDetailResponse(DocumentResponse):
@@ -469,6 +499,7 @@ async def list_documents(
                     file_size_mb=doc.file_size_mb,
                     mime_type=doc.mime_type,
                     processing_status=doc.get_mapped_status(),
+                    processing_partial=document_processing_partial(doc),
                     tags=doc.tags,
                     is_public=doc.is_public,
                     content_preview=doc.get_content_preview(200),
@@ -545,19 +576,20 @@ async def get_document(
         file_size_mb=document.file_size_mb,
         mime_type=document.mime_type,
         processing_status=document.to_dict()["processing_status"],
+        processing_partial=document_processing_partial(document),
         tags=document.tags,
         is_public=document.is_public,
         content_preview=document.get_content_preview(500),
         content_summary=document.content_summary,
         content_text=document.content_text if include_content else None,
-        metadata=document.get_metadata(),
+        metadata=public_processing_event_data(document.get_metadata()),
         created_at=document.created_at.isoformat(),
         updated_at=document.updated_at.isoformat(),
         uploaded_by_user_id=str(document.uploaded_by_user_id),
         organization_id=str(document.organization_id),
         processing_started_at=document.processing_started_at,
         processing_completed_at=document.processing_completed_at,
-        processing_error=document.processing_error,
+        processing_error=public_processing_error(document.processing_error),
         processing_retry_count=document.processing_retry_count,
     )
 
@@ -625,7 +657,8 @@ async def delete_document(
     # (live row pointing at a missing file). A failure here leaves at worst
     # a sweepable orphan object.
     try:
-        file_service.delete_physical_file(document)
+        # Blocking boto3/disk calls: run in a worker thread (GOO-643 API-4).
+        await asyncio.to_thread(file_service.delete_physical_file, document)
     except Exception:
         logger.warning(
             "Soft-deleted document %s but failed to remove its storage object",
@@ -822,8 +855,10 @@ async def get_document_status(
         current_step=processing_job.current_step if processing_job else None,
         processing_started_at=document.processing_started_at,
         estimated_completion=estimated_completion,
-        error_message=document.processing_error
-        or (processing_job.error_message if processing_job else None),
+        error_message=public_processing_error(
+            document.processing_error
+            or (processing_job.error_message if processing_job else None)
+        ),
     )
 
 
@@ -883,6 +918,7 @@ async def check_duplicate(
             file_size_mb=round((existing.file_size_bytes or 0) / (1024 * 1024), 2),
             mime_type=existing.mime_type or "",
             processing_status=ApiDocumentStatus.from_db(existing.processing_status),
+            processing_partial=document_processing_partial(existing),
             tags=existing.tags or [],
             is_public=existing.is_public or False,
             created_at=str(existing.created_at) if existing.created_at else "",
@@ -1045,6 +1081,7 @@ async def search_documents(
                     file_size_mb=doc.file_size_mb,
                     mime_type=doc.mime_type,
                     processing_status=doc.get_mapped_status(),
+                    processing_partial=document_processing_partial(doc),
                     tags=doc.tags,
                     is_public=doc.is_public,
                     content_preview=doc.get_content_preview(200),
@@ -1137,7 +1174,8 @@ async def bulk_delete_documents(
     # missing file.
     for document in deleted_docs:
         try:
-            file_service.delete_physical_file(document)
+            # Blocking boto3/disk calls, several per document: worker thread.
+            await asyncio.to_thread(file_service.delete_physical_file, document)
         except Exception:
             logger.warning(
                 "Soft-deleted document %s but failed to remove its storage object",
@@ -1194,8 +1232,16 @@ async def reprocess_document(
 
     from src.services.documents.file_service import FileService
 
+    try:
+        actor = await lock_live_processing_actor(
+            db,
+            user_id=cast(uuid_module.UUID, current_user.id),
+            organization_id=cast(uuid_module.UUID, organization.id),
+        )
+    except BatchAdmissionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     document = await FileService(db).lock_document_for_reprocessing(
-        document_id, organization.id, current_user
+        document_id, organization.id, actor
     )
 
     # Check if reprocessing is needed
@@ -1204,6 +1250,19 @@ async def reprocess_document(
             "message": "Document already processed successfully. Use force_reprocess=true to override.",
             "processing_status": document.processing_status.value,
         }
+
+    # The locked document has already passed live org/uploader authorization.
+    # Reserve shared processing work before resetting status or creating a job.
+    try:
+        admitted = await batch_trigger_admission.reserve_direct(
+            user_id=cast(uuid_module.UUID, actor.id),
+            organization_id=cast(uuid_module.UUID, organization.id),
+            document_count=1,
+        )
+    except BatchAdmissionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    if not admitted:
+        raise HTTPException(status_code=429, detail="Processing work limit exceeded")
 
     try:
         # Reset processing status
@@ -1229,7 +1288,7 @@ async def reprocess_document(
             priority=JobPriority.NORMAL,
             document_id=document.id,
             organization_id=organization.id,
-            created_by_user_id=current_user.id,
+            created_by_user_id=actor.id,
             parameters={
                 "document_id": str(document.id),
                 "file_path": document.file_path,

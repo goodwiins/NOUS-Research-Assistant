@@ -2,31 +2,31 @@
 
 ## Scope and sources of truth
 
-This directory contains the older Helm/Kubernetes deployment tree.
-Its duplicate GitHub Actions workflows have been removed. Treat it as a
-consumer-specific, partly-retired surface, not as proof of what is deployed. Check the named
-workflow or manifest consumer before editing a similarly named chart, values
-file, manifest, or script.
+`nous-home/` is the live deploy path. It auto-deploys green `develop` to the
+owner's Mac mini, which runs the Compose project `nous-home`; see
+[`nous-home/README.md`](nous-home/README.md). The rest of this directory (the
+top-level `deploy.sh`) is retired. Treat it as historical, not as proof of
+what is deployed. The AWS EKS path (Argo CD `nous-dev-aws`, `values-aws.yaml`)
+is retired too, because the account was suspended (GOO-1044, GOO-1048). Qdrant
+is removed; any Qdrant reference left in this tree is dead.
 
-The current status evidence is in
-[`docs/engineering/gotchas.md`](../docs/engineering/gotchas.md):
+Changing `nous-home/` changes how the live backend is deployed. Run its tests
+(`tests/unit/scripts/test_nous_home_deployer.py`) and
+`shellcheck -x -P SCRIPTDIR deployment/nous-home/*.sh`. Never run
+`deploy.sh`, `poll.sh` or `install.sh` against the Mac mini without the
+owner's approval; the tests run them only against stubbed `docker`, `gh`,
+`curl` and `launchctl`.
 
-> Only `dev` is live (ArgoCD auto-sync from `develop`, namespace `rag-dev`). `staging` + `production` ArgoCD apps retired 2026-04-29 (PR #442); their values files remain and the gitops workflow still bumps staging tags nothing consumes.
->
-> Qdrant is removed — retrieval migrated to DO KB (`backend/src/services/do_kb/`, behind `DO_KB_ENABLED`, currently off; live retrieval is PostgreSQL fulltext). Legacy non-ArgoCD charts/manifests still carry dead Qdrant refs; not deployed.
-
-The current live Argo CD source is instead
-[`infrastructure/argocd/applications/dev.yaml`](../infrastructure/argocd/applications/dev.yaml),
-and the current CI ownership and retirement notes are in
-[`.github/workflows/README.md`](../.github/workflows/README.md). The older
-[`deployment/README.md`](README.md) describes legacy material where it
-conflicts with those sources.
+The current CI ownership and retirement notes are in
+[`.github/workflows/README.md`](../.github/workflows/README.md).
+[`deployment/README.md`](README.md) is current: it names `nous-home/` as the
+live path and marks the rest of this directory as legacy.
 
 ## Invalid patterns
 
-- Do not call the staging or production values files, the legacy
-  `deployment/` chart, or the old deployment workflow live without proving a
-  current consumer. Do not revive retired Argo CD paths or infer reachability
+- Do not call the staging or production values files, the top-level
+  `deploy.sh`, or the
+  old deployment workflow live without proving a current consumer. Do not revive retired Argo CD paths or infer reachability
   from a filename, a directory tree, or an old README.
 - Do not copy or synchronize same-named deployment and infrastructure
   manifests blindly. Trace the workflow, Argo CD application, or other
@@ -48,20 +48,13 @@ it, reconcile that evidence with `docs/engineering/gotchas.md` and
 unresolved. Keep validation read-only and keep any later deploy, apply,
 rollback, or secret operation as a separately authorized action.
 
-The legacy chart has a narrow, read-only lint command:
-
-```sh
-helm lint deployment/helm/rag-system/
-```
-
-This checks only the legacy `deployment/helm/rag-system/` chart package. It
-does not validate the live Argo CD path, which is the base-plus-dev overlay of
-`infrastructure/helm/knowledge-graph-analytics`.
-
 ## Verification
 
-Run the legacy lint above with the repository-compatible Helm binary when the
-chart itself is in scope. A successful lint is syntax/chart evidence only; it
-does not establish live reachability, cluster health, rollout success, or
-authorization to mutate an environment. If the required binary or chart
-consumer evidence is unavailable, report the check as `NOT RUN` or unresolved.
+For chart or infrastructure changes, run the read-only "Required workflow"
+block in [`infrastructure/AGENTS.md`](../infrastructure/AGENTS.md): it lints
+and templates `infrastructure/helm/knowledge-graph-analytics` for each
+environment overlay and runs the chart render tests. A passing render is
+syntax/chart evidence only; it does not establish live reachability, cluster
+health, rollout success, or authorization to mutate an environment. If the
+required binary or consumer evidence is unavailable, report the check as
+`NOT RUN` or unresolved.

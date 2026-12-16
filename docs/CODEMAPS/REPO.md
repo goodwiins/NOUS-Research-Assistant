@@ -15,14 +15,14 @@ src/trigger/      Trigger.dev jobs (agent, arxiv, documents, scheduled, webhooks
 evals/            Agent eval harness and recorded baselines
 tests/            Root cross-system suites: e2e, load (k6), integration, security, contract, ...
 infrastructure/   Terraform, Kubernetes manifests, Helm charts, ArgoCD applications, runners
-deployment/       Helm chart (deployment/helm/rag-system) and deployment helpers
+deployment/       Legacy deploy.sh plus README and AGENTS (not the live path)
 supabase/         Supabase config, migrations and templates (auth / auxiliary service)
 database/         Raw SQL schema files and database notes
 config/           Environment templates and compose variants
 monitoring/       Prometheus / Grafana / Alertmanager configs
 scripts/          Root utility and CI scripts (scripts/ci, scripts/docs, ...)
 docs/             Engineering contracts, architecture, API refs, plans, audits, archive, CODEMAPS
-security/, brand/, notebooks/, specs/, projects/, tools/, nginx/, feature-flags/
+brand/, projects/, tools/, nginx/
 .github/workflows/  CI/CD workflows (11 files, listed in INFRA.md)
 ```
 

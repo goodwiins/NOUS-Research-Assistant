@@ -33,6 +33,25 @@ function getBrowserConfig(): {
   };
 }
 
+/** Check the same Auth gateway as sign-in without sending any user data. */
+export async function checkAuthHealth(signal: AbortSignal): Promise<boolean> {
+  const { supabaseUrl, supabaseAnonKey } = getBrowserConfig();
+  const response = await fetch(
+    `${supabaseUrl.replace(/\/$/, '')}/auth/v1/health`,
+    {
+      headers: { apikey: supabaseAnonKey },
+      credentials: 'omit',
+      cache: 'no-store',
+      redirect: 'error',
+      signal,
+    }
+  );
+  if (!response.ok || (await response.json())?.name !== 'GoTrue') {
+    throw new Error('Auth health check failed');
+  }
+  return true;
+}
+
 /**
  * Create or return a cached Supabase browser client (SSR-compatible).
  * Uses @supabase/ssr for automatic cookie-based session management.

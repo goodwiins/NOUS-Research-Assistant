@@ -4,9 +4,14 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ .Release.Name }}-celery-worker
-  {{- if .Values.backend.migrations.enabled }}
+  {{- if or .Values.backend.migrations.enabled .Values.awsRdsSecret.enabled }}
   annotations:
+    {{- if .Values.backend.migrations.enabled }}
     argocd.argoproj.io/sync-wave: "2"
+    {{- end }}
+    {{- if .Values.awsRdsSecret.enabled }}
+    secret.reloader.stakater.com/reload: aws-database-credentials
+    {{- end }}
   {{- end }}
   labels:
     {{- include "knowledge-graph-analytics.labels" . | nindent 4 }}
@@ -43,6 +48,8 @@ spec:
         - name: celery-worker
           image: {{ include "knowledge-graph-analytics.backendImage" . | quote }}
           imagePullPolicy: {{ .Values.backend.image.pullPolicy }}
+          securityContext:
+            {{- include "knowledge-graph-analytics.containerSecurityContext" . | nindent 12 }}
           command:
             - celery
             - -A
@@ -109,4 +116,26 @@ spec:
             periodSeconds: {{ .Values.celeryWorker.livenessProbe.periodSeconds | default 180 }}
             timeoutSeconds: {{ .Values.celeryWorker.livenessProbe.timeoutSeconds | default 90 }}
             failureThreshold: {{ .Values.celeryWorker.livenessProbe.failureThreshold | default 10 }}
+          # Same local-node ping as liveness (a stuck consumer stops answering), but
+          # with a tiny Redis URL policy wrapper instead of -A: no app import.
+          # `-A src.tasks.celery_app`
+          # runs src/tasks/__init__.py, which loads the task modules, models and DB
+          # engine: several hundred MB and seconds of CPU per probe, too much to add
+          # every minute to a pod sized close to its memory limit. The wrapper
+          # forces certificate and hostname verification for rediss://, matching
+          # the app even when the secret's URL contains insecure query options.
+          # `timeout 40` ends a hung ping before the 45 s probe timeout.
+          # Gates rollout availability; the worker has no Service. It depends on the
+          # broker: an outage marks every worker not ready. The worker PDB sets
+          # unhealthyPodEvictionPolicy: AlwaysAllow, so not-ready workers stay evictable.
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - timeout 40 python -m src.core.redis_tls inspect ping -d celery@$HOSTNAME --timeout={{ .Values.celeryWorker.readinessProbe.commandTimeout }}
+            initialDelaySeconds: {{ .Values.celeryWorker.readinessProbe.initialDelaySeconds }}
+            periodSeconds: {{ .Values.celeryWorker.readinessProbe.periodSeconds }}
+            timeoutSeconds: {{ .Values.celeryWorker.readinessProbe.timeoutSeconds }}
+            failureThreshold: {{ .Values.celeryWorker.readinessProbe.failureThreshold }}
 {{- end }}

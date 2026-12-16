@@ -27,17 +27,15 @@ The system integrates with the existing Multimodal Enterprise RAG System compone
 
 ### Step 1: Database Setup
 
-The analytics schema is already defined in `database/migrations/007_knowledge_graph_analytics_dashboard.sql`.
+The schema comes from the Alembic chain in `backend/alembic/`. The standalone `007_knowledge_graph_analytics_dashboard.sql` was deleted on 2026-11-22 (GOO-685): it failed on every database, including one Alembic built.
 
-To apply the migration:
+To apply it:
 ```bash
-# Run the migration
-cd /path/to/project
-psql -h localhost -U postgres -d multimodal_rag -f database/migrations/007_knowledge_graph_analytics_dashboard.sql
-
-# Verify tables were created
-psql -h localhost -U postgres -d multimodal_rag -c "\dt analytics_*"
+cd /path/to/project/backend
+alembic upgrade head
 ```
+
+**Amendment (2026-11-22, GOO-690):** the analytics dashboard backend was retired, and no migration creates the `analytics_*` tables, so the old `\dt analytics_*` verify step was removed. The table list below is historical.
 
 Key tables created:
 - `entity_analytics` - Entity metrics aggregations
@@ -916,8 +914,8 @@ services:
 # Check database connection
 psql -h localhost -U postgres -d multimodal_rag -c "SELECT 1;"
 
-# Check migration status
-psql -h localhost -U postgres -d multimodal_rag -c "\dt analytics_*"
+# Check migration status (from backend/)
+alembic current
 ```
 
 #### 2. Redis Connection Issues

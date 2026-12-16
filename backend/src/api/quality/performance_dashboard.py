@@ -4,15 +4,27 @@ Performance Metrics Dashboard API endpoints
 
 import logging
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
+from pydantic import (
+    BaseModel,
+    Field,
+    StringConstraints,
+    ValidationError,
+    field_validator,
+)
 from sqlalchemy.orm import Session
 
+from src.core.analytics_privacy import can_read_raw_search_queries, scope_quality_alerts
 from src.core.database import get_db
-from src.core.dependencies import get_current_user
-from src.models.user import User
+from src.core.dependencies import (
+    get_current_user,
+    is_platform_operator,
+    require_platform_operator,
+)
+from src.models.user import User, UserRole
 from src.schemas.quality_metrics import (
     DashboardConfiguration,
     DashboardWidget,
@@ -20,13 +32,115 @@ from src.schemas.quality_metrics import (
 )
 from src.services.quality.performance_dashboard_service import (
     DashboardWidgetType,
+    MetricsUnavailable,
     MetricTimeRange,
+    chart_granularity,
     performance_dashboard_service,
 )
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+# Stable, safe body for "the metrics store is down": the client shows
+# "unavailable" instead of an empty chart (GOO-732).
+_METRICS_UNAVAILABLE = "Metrics are temporarily unavailable"
+_MAX_WIDGETS_PER_REQUEST = 12
+_MAX_METRICS_PER_WIDGET = 8
+_MAX_METRICS_PER_REQUEST = 24
+_MAX_METRIC_NAME_LENGTH = 128
+
+
+class WidgetRequest(BaseModel):
+    """Bounded widget shape accepted before any analytics query is issued."""
+
+    title: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)
+    ]
+    widget_type: DashboardWidgetType
+    metrics: List[
+        Annotated[
+            str,
+            StringConstraints(
+                strip_whitespace=True, min_length=1, max_length=_MAX_METRIC_NAME_LENGTH
+            ),
+        ]
+    ] = Field(min_length=1, max_length=_MAX_METRICS_PER_WIDGET)
+    time_range: MetricTimeRange
+    position: Dict[
+        Annotated[str, StringConstraints(min_length=1, max_length=32)], int
+    ] = Field(max_length=8)
+    size: Dict[Annotated[str, StringConstraints(min_length=1, max_length=32)], int] = (
+        Field(max_length=8)
+    )
+    id: Optional[Annotated[str, StringConstraints(min_length=1, max_length=128)]] = None
+    refresh_interval: int = 300
+
+    @field_validator("metrics")
+    @classmethod
+    def deduplicate_metrics(cls, metrics: List[str]) -> List[str]:
+        return list(dict.fromkeys(metrics))
+
+
+def _is_org_admin(user: User) -> bool:
+    return user.role == UserRole.ADMIN
+
+
+def _scope_overview_for(user: User, overview: Dict[str, Any]) -> Dict[str, Any]:
+    """Drop overview sections the caller may not see (GOO-633).
+
+    ``get_dashboard_overview`` bundles every section. ``system_health`` holds
+    host-wide process metrics, so only platform operators get it (same gate
+    as ``/system-health``). ``user_engagement`` lists per-user names, ids and
+    activity, so only org admins get it (same gate as ``/user-engagement``).
+    ``search_performance.top_queries`` contains coworkers' raw query text and
+    requires the analytics role. Returns copies; the cached overview and its
+    nested search section are never mutated.
+    """
+    scoped = dict(overview)
+    if not is_platform_operator(user):
+        scoped.pop("system_health", None)
+    if not _is_org_admin(user):
+        scoped.pop("user_engagement", None)
+    if not can_read_raw_search_queries(user):
+        search = scoped.get("search_performance")
+        if isinstance(search, dict):
+            search = dict(search)
+            search.pop("top_queries", None)
+            scoped["search_performance"] = search
+        else:
+            scoped.pop("search_performance", None)
+    alerts = scoped.get("alerts")
+    if isinstance(alerts, list):
+        scoped["alerts"] = scope_quality_alerts(user, alerts)
+    return scoped
+
+
+def _section_value(overview: Dict[str, Any], section: str, key: str) -> Any:
+    """``overview[section][key]``, or None when either is missing."""
+    values = overview.get(section)
+    return values.get(key) if isinstance(values, dict) else None
+
+
+def _system_metrics(overview: Dict[str, Any]) -> Dict[str, Any]:
+    """``/dashboard`` summary built from the (already scoped) overview."""
+    return {
+        # The overview carries no document count.
+        "total_documents": None,
+        "total_searches": _section_value(
+            overview, "search_performance", "total_searches"
+        ),
+        "avg_response_time": _section_value(
+            overview, "search_performance", "avg_response_time"
+        ),
+        # No availability measurement exists. system_health.uptime is host
+        # uptime in seconds (and operator-only), not an availability figure.
+        "uptime": None,
+        # system_health is platform-operator only; others get null.
+        "error_rate": _section_value(overview, "system_health", "error_rate"),
+        # user_engagement is org-admin only; others get null.
+        "active_users": _section_value(overview, "user_engagement", "active_users"),
+    }
 
 
 @router.get("/dashboard")
@@ -38,20 +152,21 @@ async def get_performance_dashboard(
 ):
     """Get performance dashboard data"""
     try:
-        dashboard = await performance_dashboard_service.get_dashboard_overview(
-            organization_id=str(current_user.organization_id), time_range=time_range
+        dashboard = _scope_overview_for(
+            current_user,
+            await performance_dashboard_service.get_dashboard_overview(
+                organization_id=str(current_user.organization_id),
+                time_range=time_range,
+            ),
         )
 
-        # Transform data to match expected format from notebook
+        # Flatten the real nested sections (GOO-724). These keys used to be
+        # read from the top level of the overview, where they never exist, so
+        # every value was a default: zeros and a made-up "99.9%" uptime.
+        # A value with no measurement, or from a section this caller may not
+        # see (_scope_overview_for, GOO-633), is null, never a default.
         return {
-            "system_metrics": {
-                "total_documents": dashboard.get("total_documents", 0),
-                "total_searches": dashboard.get("total_searches", 0),
-                "avg_response_time": dashboard.get("avg_response_time", 0),
-                "uptime": dashboard.get("uptime", "99.9%"),
-                "error_rate": dashboard.get("error_rate", 0),
-                "active_users": dashboard.get("active_users", 0),
-            },
+            "system_metrics": _system_metrics(dashboard),
             "performance_trends": dashboard.get("performance_trends", []),
             "alerts": dashboard.get("alerts", []),
             "timestamp": dashboard.get("timestamp", datetime.utcnow().isoformat()),
@@ -71,8 +186,12 @@ async def get_dashboard_overview(
 ):
     """Get comprehensive dashboard overview"""
     try:
-        overview = await performance_dashboard_service.get_dashboard_overview(
-            organization_id=str(current_user.organization_id), time_range=time_range
+        overview = _scope_overview_for(
+            current_user,
+            await performance_dashboard_service.get_dashboard_overview(
+                organization_id=str(current_user.organization_id),
+                time_range=time_range,
+            ),
         )
 
         return overview
@@ -83,15 +202,13 @@ async def get_dashboard_overview(
 
 
 @router.get("/system-health")
-async def get_system_health_metrics(current_user: User = Depends(get_current_user)):
+async def get_system_health_metrics(
+    current_user: User = Depends(require_platform_operator),
+):
     """Get real-time system health metrics"""
+    # Host-wide process metrics (CPU, memory, disk, connections) describe the
+    # shared deployment, not one tenant, so a tenant ADMIN role is not enough.
     try:
-        # Check permissions - system health metrics are admin-only
-        from src.models.user import UserRole
-
-        if current_user.role not in [UserRole.ADMIN]:
-            raise HTTPException(status_code=403, detail="Insufficient permissions")
-
         system_health = await performance_dashboard_service.get_system_health_metrics()
 
         return {
@@ -109,8 +226,8 @@ async def get_system_health_metrics(current_user: User = Depends(get_current_use
 
     except HTTPException:
         raise
-    except Exception as e:
-        logger.error(f"Failed to get system health metrics: {e}")
+    except Exception:
+        logger.exception("Failed to get system health metrics")
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
@@ -121,7 +238,7 @@ async def get_search_performance_metrics(
     ),
     current_user: User = Depends(get_current_user),
 ):
-    """Get search performance metrics"""
+    """Get search aggregates; include raw top queries only for analytics roles."""
     try:
         performance = (
             await performance_dashboard_service.get_search_performance_metrics(
@@ -135,7 +252,11 @@ async def get_search_performance_metrics(
             "p95_response_time": performance.p95_response_time,
             "success_rate": performance.success_rate,
             "no_results_rate": performance.no_results_rate,
-            "top_queries": performance.top_queries,
+            "top_queries": (
+                performance.top_queries
+                if can_read_raw_search_queries(current_user)
+                else []
+            ),
             "search_types": performance.search_types,
             "errors": performance.errors,
         }
@@ -185,10 +306,8 @@ async def get_user_engagement_metrics(
 ):
     """Get user engagement metrics"""
     try:
-        # Check permissions - user engagement metrics are admin/manager only
-        from src.models.user import UserRole
-
-        if current_user.role not in [UserRole.ADMIN]:
+        # Check permissions - user engagement metrics are admin-only
+        if not _is_org_admin(current_user):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
 
         engagement = await performance_dashboard_service.get_user_engagement_metrics(
@@ -231,7 +350,7 @@ async def get_active_alerts(
         alerts = alerts[:limit]
 
         return {
-            "alerts": alerts,
+            "alerts": scope_quality_alerts(current_user, alerts),
             "total_count": len(alerts),
             "severity_filter": severity,
         }
@@ -247,6 +366,10 @@ async def get_metric_chart_data(
     time_range: MetricTimeRange = Query(
         MetricTimeRange.LAST_24H, description="Time range for metrics"
     ),
+    # Kept for compatibility but not honoured: the bucket size follows
+    # time_range (1h/24h: hour, 7d: day, longer: week), and the response
+    # reports the one used. A 503 means the metrics store is unreachable, so
+    # an outage is never drawn as an empty chart (GOO-732).
     granularity: str = Query(
         "hour", pattern="^(minute|hour|day|week|month)$", description="Data granularity"
     ),
@@ -262,7 +385,8 @@ async def get_metric_chart_data(
             "cpu_usage",
             "memory_usage",
             "disk_usage",
-            "error_rate",
+            # error_rate is not offered: nothing records failed searches, so
+            # it has no series (GOO-732).
             "throughput",
             "latency",
         ]
@@ -282,58 +406,78 @@ async def get_metric_chart_data(
         return {
             "metric_name": metric_name,
             "time_range": time_range.value,
-            "granularity": granularity,
+            # What the data is bucketed by, not what was asked for: weekly
+            # totals were being labelled with the caller's "day".
+            "granularity": chart_granularity(time_range),
             "data": chart_data,
         }
 
     except HTTPException:
         raise
-    except Exception as e:
-        logger.error(f"Failed to get metric chart data: {e}")
+    except MetricsUnavailable:
+        raise HTTPException(status_code=503, detail=_METRICS_UNAVAILABLE)
+    except Exception:
+        logger.exception("Failed to get metric chart data")
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.post("/widgets")
+@router.post(
+    "/widgets",
+    responses={
+        403: {"description": "Analytics role required for top query widgets"},
+        413: {"description": "Widget request body too large"},
+    },
+)
 async def create_dashboard_widgets(
-    widget_configs: List[Dict[str, Any]], current_user: User = Depends(get_current_user)
+    widget_configs: Annotated[
+        List[Dict[str, Any]],
+        Body(
+            max_length=_MAX_WIDGETS_PER_REQUEST,
+            description=(
+                "At most 12 widgets and 24 metric names per request. The JSON body "
+                "is limited to 32 KiB. Each title is at most 256 characters, each "
+                "optional ID at most 128 characters, and position/size maps have "
+                "at most eight integer-valued entries with keys up to 32 characters."
+            ),
+        ),
+    ],
+    current_user: User = Depends(get_current_user),
 ):
     """Create dashboard widgets with data"""
     try:
-        # Validate widget configurations
-        for config in widget_configs:
-            required_fields = [
-                "title",
-                "widget_type",
-                "metrics",
-                "time_range",
-                "position",
-                "size",
-            ]
-            for field in required_fields:
-                if field not in config:
-                    raise HTTPException(
-                        status_code=400, detail=f"Missing required field: {field}"
-                    )
-
-            # Validate widget type
-            valid_types = [t.value for t in DashboardWidgetType]
-            if config["widget_type"] not in valid_types:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Invalid widget type: {config['widget_type']}",
-                )
-
-            # Validate time range
-            valid_ranges = [r.value for r in MetricTimeRange]
-            if config["time_range"] not in valid_ranges:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Invalid time range: {config['time_range']}",
-                )
+        # FastAPI bounds the HTTP list length. Validate each object here so
+        # the published request shape stays compatible with existing clients.
+        configs = [
+            (
+                config
+                if isinstance(config, WidgetRequest)
+                else WidgetRequest.model_validate(config)
+            )
+            for config in widget_configs
+        ]
+        if len(configs) > _MAX_WIDGETS_PER_REQUEST:
+            raise HTTPException(
+                status_code=422,
+                detail=f"At most {_MAX_WIDGETS_PER_REQUEST} widgets per request",
+            )
+        if sum(len(config.metrics) for config in configs) > _MAX_METRICS_PER_REQUEST:
+            raise HTTPException(
+                status_code=422,
+                detail=f"At most {_MAX_METRICS_PER_REQUEST} widget metrics per request",
+            )
+        if any("top_queries" in config.metrics for config in configs) and not (
+            can_read_raw_search_queries(current_user)
+        ):
+            raise HTTPException(
+                status_code=403, detail="Analytics role required for top queries"
+            )
+        config_dicts = [
+            config.model_dump(mode="json", exclude_none=True) for config in configs
+        ]
 
         widgets = await performance_dashboard_service.create_dashboard_widgets(
             organization_id=str(current_user.organization_id),
-            widget_configs=widget_configs,
+            widget_configs=config_dicts,
         )
 
         return {
@@ -356,8 +500,12 @@ async def create_dashboard_widgets(
 
     except HTTPException:
         raise
-    except Exception as e:
-        logger.error(f"Failed to create dashboard widgets: {e}")
+    except ValidationError:
+        raise HTTPException(status_code=422, detail="Invalid widget configuration")
+    except MetricsUnavailable:
+        raise HTTPException(status_code=503, detail=_METRICS_UNAVAILABLE)
+    except Exception:
+        logger.exception("Failed to create dashboard widgets")
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
@@ -439,6 +587,13 @@ async def get_default_widget_configurations(
                 "refresh_interval": 900,
             },
         ]
+
+        if not can_read_raw_search_queries(current_user):
+            default_widgets = [
+                widget
+                for widget in default_widgets
+                if "top_queries" not in widget["metrics"]
+            ]
 
         return {
             "default_widgets": default_widgets,
@@ -650,8 +805,12 @@ async def export_dashboard_data(
     """Export dashboard data in various formats"""
     try:
         # Get dashboard overview data
-        overview = await performance_dashboard_service.get_dashboard_overview(
-            organization_id=str(current_user.organization_id), time_range=time_range
+        overview = _scope_overview_for(
+            current_user,
+            await performance_dashboard_service.get_dashboard_overview(
+                organization_id=str(current_user.organization_id),
+                time_range=time_range,
+            ),
         )
 
         # Filter metrics if specified
@@ -714,7 +873,11 @@ def _convert_to_csv(data: Dict[str, Any]) -> Dict[str, Any]:
     rows = [headers]
 
     for key, value in flattened.items():
-        if isinstance(value, (int, float)):
+        # A null metric keeps its row with an empty cell: dropping it hid the
+        # column, and writing 0 would invent a value.
+        if value is None:
+            rows.append([key, ""])
+        elif isinstance(value, (int, float)):
             rows.append([key, str(value)])
 
     return {

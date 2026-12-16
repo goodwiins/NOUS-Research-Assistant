@@ -1,7 +1,9 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { Document, DocumentFilters, APIErrorClass } from '@/types';
 import { api } from '@/services/api-client';
+import { documentListQueryString } from '@/services/documentListParams';
 import { useAuth } from '@/hooks/useAuth';
+import { isTabHidden } from '@/lib/tabVisibility';
 
 // Type for the backend document response (before transformation)
 interface BackendDocument {
@@ -17,6 +19,7 @@ interface BackendDocument {
   file_size?: number;
   processing_status?: string;
   processing_error?: string;
+  processing_partial?: boolean;
   created_at?: string;
   upload_timestamp?: string;
   processing_completed_at?: string;
@@ -109,6 +112,7 @@ const transformDocument = (backendDoc: BackendDocument): Document => {
     file_size: backendDoc.file_size_bytes || backendDoc.file_size || 0,
     processing_status: normalizeProcessingStatus(backendDoc.processing_status),
     processing_error: backendDoc.processing_error,
+    processing_partial: backendDoc.processing_partial === true,
     upload_timestamp:
       backendDoc.created_at ||
       backendDoc.upload_timestamp ||
@@ -132,6 +136,8 @@ interface UseDocumentsState {
   documents: Document[];
   loading: boolean;
   error: string | null;
+  /** True once a fetch has succeeded, so `pagination.total` is real. */
+  hasLoaded: boolean;
   pagination: {
     page: number;
     pageSize: number;
@@ -153,6 +159,11 @@ interface UseDocumentsReturn {
   documents: Document[];
   loading: boolean;
   error: string | null;
+  /**
+   * False until the first fetch succeeds. Before that `pagination.total` is
+   * the initial 0, not a count, so callers showing a total wait for this.
+   */
+  hasLoaded: boolean;
   pagination: UseDocumentsState['pagination'];
   filters: DocumentFilters;
   selectedDocuments: Set<string>;
@@ -187,6 +198,14 @@ interface UseDocumentsReturn {
 const NON_TERMINAL_STATUSES: ReadonlySet<Document['processing_status']> =
   new Set(['queued', 'processing']);
 
+// A 403 is "not allowed", never "signed out" (GOO-651). Only a 401 may call
+// handleAuthError(); these are shown instead when the server says forbidden.
+const FORBIDDEN_MESSAGES = {
+  list: "You don't have permission to view these documents.",
+  delete: "You don't have permission to delete this document.",
+  reprocess: "You don't have permission to reprocess this document.",
+} as const;
+
 const DOCUMENT_POLL_INTERVAL_MS = 5000;
 const DOCUMENT_POLL_MAX_MS = 10 * 60 * 1000; // 10 minutes
 
@@ -208,6 +227,7 @@ export const useDocuments = (
     documents: [],
     loading: false,
     error: null,
+    hasLoaded: false,
     pagination: {
       page: 1,
       pageSize: initialPageSize,
@@ -279,30 +299,13 @@ export const useDocuments = (
         fetchTokenRef.current !== requestToken || !mountedRef.current;
 
       try {
-        const params: Record<string, string | number> = {
-          page: actualPage,
-          page_size: actualPageSize,
-        };
-
-        // Add filters to params with proper null checks
-        // Backend expects document_type and processing_status
-        if (actualFilters?.file_types && actualFilters.file_types.length > 0) {
-          params.document_type = actualFilters.file_types.join(',');
-        }
-        if (actualFilters?.status && actualFilters.status.length > 0) {
-          params.processing_status = actualFilters.status.join(',');
-        }
-        if (actualFilters?.search_term) {
-          params.search = actualFilters.search_term;
-        }
-        if (actualFilters?.date_range) {
-          params.date_from = actualFilters.date_range.start;
-          params.date_to = actualFilters.date_range.end;
-        }
-
-        const queryString = new URLSearchParams(
-          Object.entries(params).map(([k, v]) => [k, String(v)])
-        ).toString();
+        // The backend's own names: size (not page_size), one document_type
+        // and one processing_status (GOO-666 FL2C-3).
+        const queryString = documentListQueryString(
+          actualPage,
+          actualPageSize,
+          actualFilters
+        );
         const response = (await api.get(
           `/documents?${queryString}`
         )) as DocumentsApiResponse;
@@ -362,18 +365,26 @@ export const useDocuments = (
           },
           loading: false,
           error: null,
+          hasLoaded: true,
         }));
       } catch (error) {
         console.error('Error fetching documents:', error);
 
         // Handle APIErrorClass instances (from API client)
         if (error instanceof APIErrorClass) {
-          // Check if it's an authentication error (401/403)
-          if (
-            error.error.status_code === 401 ||
-            error.error.status_code === 403
-          ) {
-            handleAuthError();
+          // Only 401 means the session is gone (GOO-651). A 403 is a
+          // permission decision: report it and keep the user signed in.
+          if (error.error.status_code === 403) {
+            if (isStale()) return;
+            setState((prev) => ({
+              ...prev,
+              loading: false,
+              error: FORBIDDEN_MESSAGES.list,
+            }));
+            return;
+          }
+          if (error.error.status_code === 401) {
+            handleAuthError(error);
             if (isStale()) return;
             setState((prev) => ({
               ...prev,
@@ -398,25 +409,6 @@ export const useDocuments = (
         // Handle other error types (network errors, etc.)
         const errorMessage =
           error instanceof Error ? error.message : 'Unknown error';
-
-        // Check for various authentication error patterns in error messages
-        const isAuthError =
-          errorMessage.includes('Could not validate credentials') ||
-          errorMessage.includes('Authentication failed') ||
-          errorMessage.includes('Unauthorized') ||
-          errorMessage.includes('Invalid token') ||
-          errorMessage.includes('Session expired');
-
-        if (isAuthError) {
-          handleAuthError();
-          if (isStale()) return;
-          setState((prev) => ({
-            ...prev,
-            loading: false,
-            error: 'Your session has expired. Please log in again.',
-          }));
-          return;
-        }
 
         if (isStale()) return;
         setState((prev) => ({
@@ -501,17 +493,19 @@ export const useDocuments = (
 
   // Shared by deleteDocument/deleteDocuments: normalize a caught delete error
   // into `{ message, isAuth }`, firing the same handleAuthError side effect
-  // fetchDocuments does for 401/403. Never throws — callers decide what to
+  // fetchDocuments does for 401. Never throws — callers decide what to
   // do with the result (deleteDocument re-throws message; deleteDocuments
   // uses isAuth to stop the loop).
   const mapDeleteError = useCallback(
     (error: unknown): { message: string; isAuth: boolean } => {
       if (error instanceof APIErrorClass) {
-        if (
-          error.error.status_code === 401 ||
-          error.error.status_code === 403
-        ) {
-          handleAuthError();
+        // A forbidden id is a per-document failure, not a dead session: it
+        // must not sign the user out or abort the rest of a bulk delete.
+        if (error.error.status_code === 403) {
+          return { message: FORBIDDEN_MESSAGES.delete, isAuth: false };
+        }
+        if (error.error.status_code === 401) {
+          handleAuthError(error);
           return {
             message: 'Your session has expired. Please log in again.',
             isAuth: true,
@@ -526,20 +520,6 @@ export const useDocuments = (
       const errorMessage =
         error instanceof Error ? error.message : 'Unknown error';
 
-      const isAuthError =
-        errorMessage.includes('Could not validate credentials') ||
-        errorMessage.includes('Authentication failed') ||
-        errorMessage.includes('Unauthorized') ||
-        errorMessage.includes('Invalid token') ||
-        errorMessage.includes('Session expired');
-
-      if (isAuthError) {
-        handleAuthError();
-        return {
-          message: 'Your session has expired. Please log in again.',
-          isAuth: true,
-        };
-      }
       return { message: errorMessage, isAuth: false };
     },
     [handleAuthError]
@@ -625,10 +605,14 @@ export const useDocuments = (
 
       await fetchDocuments();
 
+      // Deselect only what was deleted. Failed and skipped ids stay
+      // selected, whether or not they are on the current page, so the user
+      // can retry them in one step (GOO-727).
+      const failedIds = new Set(failures.map(({ id }) => id));
       setState((prev) => {
         const newSelected = new Set(prev.selectedDocuments);
         for (const id of documentIds) {
-          newSelected.delete(id);
+          if (!failedIds.has(id)) newSelected.delete(id);
         }
         return { ...prev, selectedDocuments: newSelected };
       });
@@ -667,12 +651,17 @@ export const useDocuments = (
       } catch (error) {
         // Handle APIErrorClass instances (from API client)
         if (error instanceof APIErrorClass) {
-          // Check if it's an authentication error (401/403)
-          if (
-            error.error.status_code === 401 ||
-            error.error.status_code === 403
-          ) {
-            handleAuthError();
+          // Only 401 signs the user out (GOO-651); 403 is a permission error.
+          if (error.error.status_code === 403) {
+            setState((prev) => ({
+              ...prev,
+              loading: false,
+              error: FORBIDDEN_MESSAGES.reprocess,
+            }));
+            throw new Error(FORBIDDEN_MESSAGES.reprocess);
+          }
+          if (error.error.status_code === 401) {
+            handleAuthError(error);
             setState((prev) => ({
               ...prev,
               loading: false,
@@ -695,24 +684,6 @@ export const useDocuments = (
         // Handle other error types (network errors, etc.)
         const errorMessage =
           error instanceof Error ? error.message : 'Unknown error';
-
-        // Check for various authentication error patterns in error messages
-        const isAuthError =
-          errorMessage.includes('Could not validate credentials') ||
-          errorMessage.includes('Authentication failed') ||
-          errorMessage.includes('Unauthorized') ||
-          errorMessage.includes('Invalid token') ||
-          errorMessage.includes('Session expired');
-
-        if (isAuthError) {
-          handleAuthError();
-          setState((prev) => ({
-            ...prev,
-            loading: false,
-            error: 'Your session has expired. Please log in again.',
-          }));
-          return;
-        }
 
         setState((prev) => ({
           ...prev,
@@ -741,15 +712,25 @@ export const useDocuments = (
       return;
     }
 
-    const startedAt = Date.now();
+    // Only visible time counts toward the cap. If hidden ticks counted, a tab
+    // left in the background past the cap would stop polling without ever
+    // fetching, and finished documents would stay "processing" on return.
+    // Count visible ticks, not wall-clock time: browsers throttle hidden-tab
+    // timers (Chrome to ~1/min), so elapsed time can't separate hidden from
+    // visible. The hidden check runs before the cap check.
+    const maxVisibleTicks = Math.ceil(
+      DOCUMENT_POLL_MAX_MS / DOCUMENT_POLL_INTERVAL_MS
+    );
+    let visibleTicks = 0;
     const intervalId = setInterval(() => {
-      if (!mountedRef.current) {
+      if (!mountedRef.current || isTabHidden()) {
         return;
       }
-      if (Date.now() - startedAt >= DOCUMENT_POLL_MAX_MS) {
+      if (visibleTicks >= maxVisibleTicks) {
         clearInterval(intervalId);
         return;
       }
+      visibleTicks += 1;
       fetchDocuments();
     }, DOCUMENT_POLL_INTERVAL_MS);
 
@@ -761,6 +742,7 @@ export const useDocuments = (
     documents: state.documents,
     loading: state.loading,
     error: state.error,
+    hasLoaded: state.hasLoaded,
     pagination: state.pagination,
     filters: state.filters,
     selectedDocuments: state.selectedDocuments,

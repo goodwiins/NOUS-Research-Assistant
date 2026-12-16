@@ -81,22 +81,10 @@
     "**/*.stories.ts",
     "**/*.stories.tsx",
     "playwright.config.ts",
-    "src/components/layout/AppLayout.tsx",
-    "src/components/layout/Header.tsx",
-    "src/components/layout/Sidebar.tsx",
-    "src/components/monitoring/PerformanceMetricsDashboard.tsx",
-    "src/components/monitoring/SystemOverviewDashboard.tsx",
     "src/components/ui/enhanced-new-chat-dialog.tsx",
-    "src/components/ui/shadcn-io/**/*",
-    "src/services/monitoringWebsocketService.ts",
-    "src/hooks/useAnalyticsTracking.ts",
-    "src/components/analytics/AnalyticsProvider.tsx",
     "src/utils/analytics/**/*",
-    "app/components/AppNavbar.tsx",
     "src/stores/graphStore.ts",
-    "src/stores/monitoringStore.ts",
     "src/test/setup.ts",
-    "src/trigger/**/*",
     "trigger.config.ts"
   ]
 }

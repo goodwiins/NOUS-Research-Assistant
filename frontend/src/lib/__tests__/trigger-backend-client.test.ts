@@ -44,7 +44,7 @@ it('uses HTTPS and a short-lived service credential for backend calls', async ()
     method: 'POST',
     path: '/api/v1/arxiv/ingest',
   });
-  expect(claims.exp - claims.iat).toBeLessThanOrEqual(300);
+  expect(claims.exp - claims.iat).toBeLessThanOrEqual(120);
 });
 
 it('fails closed without the service signing key', async () => {
@@ -52,7 +52,9 @@ it('fails closed without the service signing key', async () => {
   vi.resetModules();
   const { backendClient } =
     await import('../../../../src/trigger/_lib/backend-client');
-  expect(() => backendClient.post('/api/v1/arxiv/ingest', {})).toThrow();
+  await expect(backendClient.post('/api/v1/arxiv/ingest', {})).rejects.toThrow(
+    'Trigger backend service identity is not configured'
+  );
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
@@ -66,4 +68,15 @@ it('uses an explicit agent ticket instead of minting a service credential', asyn
   expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe(
     'Bearer agent-ticket'
   );
+});
+
+it('sends no service credential on an explicit opt-out', async () => {
+  vi.stubEnv('TRIGGER_SERVICE_SIGNING_KEY', '');
+  vi.resetModules();
+  const { backendClient } =
+    await import('../../../../src/trigger/_lib/backend-client');
+  await backendClient.get('/health', undefined, undefined, {
+    omitServiceAuth: true,
+  });
+  expect(fetchMock.mock.calls[0][1].headers.Authorization).toBeUndefined();
 });

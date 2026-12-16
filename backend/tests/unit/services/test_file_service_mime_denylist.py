@@ -4,6 +4,7 @@ dead ``file_upload_security`` module stays deleted."""
 
 import asyncio
 import io
+import logging
 import re
 import uuid
 from pathlib import Path
@@ -14,6 +15,7 @@ from unittest.mock import patch
 import pytest
 
 from src.api.documents import files as files_api
+from src.models.document import DocumentType
 from src.services.documents.file_service import FileService, FileValidationError
 
 pytestmark = pytest.mark.unit
@@ -54,6 +56,24 @@ def test_xml_bodied_txt_is_still_accepted() -> None:
 
 def test_genuine_png_still_passes() -> None:
     assert _validate("image/png")["mime_type"] == "image/png"
+
+
+def test_mime_detection_failure_does_not_log_private_upload_content(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    private_content = "private upload title and contents"
+    service = FileService.__new__(FileService)
+    with (
+        patch(
+            "src.services.documents.file_service.magic.from_buffer",
+            side_effect=ValueError(private_content),
+        ),
+        caplog.at_level(logging.DEBUG, logger="src.services.documents.file_service"),
+    ):
+        assert service.get_file_type("report.pdf", b"private bytes") == DocumentType.PDF
+
+    assert "Magic MIME detection failed" in caplog.text
+    assert private_content not in caplog.text
 
 
 class _DB:

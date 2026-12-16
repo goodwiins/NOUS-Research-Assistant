@@ -39,12 +39,15 @@ export interface DailyResearchBriefSetupProps {
     parameters: Record<string, unknown>,
     confirmation: DailyBriefScopeConfirmation | null
   ) => void;
+  /** Called for a parameter edit only, never for a scope confirmation. */
+  onEdit?: () => void;
   disabled?: boolean;
 }
 
 export function DailyResearchBriefSetup({
   initialParameters,
   onChange,
+  onEdit,
   disabled = false,
 }: DailyResearchBriefSetupProps): ReactElement {
   const [parameters, setParameters] = useState<Record<string, unknown>>(() => ({
@@ -59,6 +62,15 @@ export function DailyResearchBriefSetup({
     notes: stringValue(initialParameters.notes),
   }));
   const [confirmed, setConfirmed] = useState(false);
+  // The criteria textareas keep the raw text the user typed. Only the emitted
+  // parameters are split and trimmed; deriving the textarea value from the
+  // trimmed list ate spaces and newlines on every keystroke (FR-5).
+  const [inclusionText, setInclusionText] = useState(() =>
+    stringList(initialParameters.inclusion_criteria).join('\n')
+  );
+  const [exclusionText, setExclusionText] = useState(() =>
+    stringList(initialParameters.exclusion_criteria).join('\n')
+  );
 
   const researchQuestion = stringValue(parameters.research_question);
   const inclusionCriteria = stringList(parameters.inclusion_criteria);
@@ -79,6 +91,7 @@ export function DailyResearchBriefSetup({
     setParameters(next);
     setConfirmed(false);
     onChange(next, null);
+    onEdit?.();
   };
 
   const handleConfirmation = (checked: boolean): void => {
@@ -88,9 +101,11 @@ export function DailyResearchBriefSetup({
       return;
     }
 
+    // The server compares the confirmation with the saved parameters exactly,
+    // so the question is sent as saved, not trimmed.
     const confirmation: DailyBriefScopeConfirmation = {
       confirmed: true,
-      research_question: researchQuestion.trim(),
+      research_question: researchQuestion,
       inclusion_criteria: inclusionCriteria,
       exclusion_criteria: exclusionCriteria,
       providers,
@@ -142,12 +157,13 @@ export function DailyResearchBriefSetup({
         </label>
         <textarea
           id="daily-brief-include"
-          value={inclusionCriteria.join('\n')}
-          onChange={(event) =>
+          value={inclusionText}
+          onChange={(event) => {
+            setInclusionText(event.target.value);
             updateParameters({
               inclusion_criteria: criteriaFromText(event.target.value),
-            })
-          }
+            });
+          }}
           disabled={disabled}
           rows={3}
           placeholder="One criterion per line"
@@ -164,12 +180,13 @@ export function DailyResearchBriefSetup({
         </label>
         <textarea
           id="daily-brief-exclude"
-          value={exclusionCriteria.join('\n')}
-          onChange={(event) =>
+          value={exclusionText}
+          onChange={(event) => {
+            setExclusionText(event.target.value);
             updateParameters({
               exclusion_criteria: criteriaFromText(event.target.value),
-            })
-          }
+            });
+          }}
           disabled={disabled}
           rows={3}
           placeholder="One criterion per line"

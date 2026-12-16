@@ -17,6 +17,9 @@ def test_thread_context_route_unwraps_service_shape() -> None:
     assert "metadata.get(" in blk[:1400]
     svc = _read("src/services/threads/chat_service.py")
     ctx = svc[svc.find("async def get_thread_context") :]
+    # Not-found/no-access (``list_messages`` returned None) exits before any
+    # message is built.
+    assert "if result is None:" in ctx
     assert "return None\n\n        messages = []" in ctx
 
 
@@ -105,7 +108,7 @@ def test_local_fallback_secrets_are_process_stable() -> None:
 # R5-L15 — already SQL-aggregated upstream; assert no full-row load
 def test_metrics_summary_is_sql_aggregate() -> None:
     src = _read("src/api/infrastructure/evaluation.py")
-    blk = src[src.find("async def get_metrics_summary") :]
+    blk = src[src.find("def get_metrics_summary") :]
     assert "func.count(EvaluationMetric.id)" in blk[:2500]
     assert ".all()\n        )" in blk  # aggregates, not ORM rows loop
 
@@ -136,8 +139,11 @@ def test_matrix_extraction_uses_durable_worker_and_shared_status() -> None:
     task = _read("src/tasks/research_tasks.py")
     assert "asyncio.create_task" not in api
     assert "asyncio.create_task" not in projects
-    assert api.count("run_extraction_matrix.apply_async") == 2
-    assert "run_extraction_matrix.apply_async" in projects
+    assert api.count("admission.reserve(") == 2
+    assert "admission.reserve(" in projects
+    assert "run_extraction_matrix.apply_async" in _read(
+        "src/services/research/matrix_extraction_admission.py"
+    )
     assert 'name="src.tasks.research_tasks.run_extraction_matrix"' in task
 
 

@@ -1569,6 +1569,12 @@ async def test_post_resume_export_has_complete_deterministic_provenance() -> Non
 
     assert [item["step_index"] for item in report["stages"]] == [0, 1, 2, 3, 4]
     assert all(item["output_hash"] for item in report["stages"])
+    assert report["artifact_version"] == 2
+    assert "stage_results" not in report
+    assert {
+        str(stage["step_index"]): stage["output"] for stage in report["stages"]
+    } == context["stage_results"]
+    assert result.output["report_hash"] == canonical_json_sha256(report)
     assert report["deduplication"] == {"before": 3, "after": 2}
     assert len(report["models"]) == 4
     assert report["timestamps"]["generated_at"] == "2026-09-27T10:05:00+00:00"
@@ -1577,6 +1583,19 @@ async def test_post_resume_export_has_complete_deterministic_provenance() -> Non
     assert "## Limitations" in result.output["markdown"]
     assert "## Provenance" in result.output["markdown"]
     assert all(item["stage_type"] != "export" for item in report["stages"])
+
+
+@pytest.mark.asyncio
+async def test_custom_export_keeps_v1_stage_map() -> None:
+    context, _ = _daily_brief_context()
+    context["artifact_provenance"]["template_source"] = "custom"
+    result = await StepExecutor(connectors={}, providers={}).execute(
+        {"type": "export", "parameters": {"contract_version": 1, "format": "json"}},
+        context,
+    )
+    report = result.output["exported"]
+    assert report["artifact_version"] == 1
+    assert report["stage_results"] == context["stage_results"]
 
 
 # ---------------------------------------------------------------------------

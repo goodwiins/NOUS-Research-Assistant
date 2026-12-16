@@ -4,6 +4,7 @@ import {
   backendTokenHeaders,
   BackendApiError,
 } from "../_lib/backend-client";
+import { deterministicUuid, withClientMessageId } from "../_lib/idempotency";
 import {
   JobStartResponseSchema,
   JobStatusResponseSchema,
@@ -105,7 +106,7 @@ export const executeAgent = task({
     maxTimeoutInMs: 30000,
     factor: 2,
   },
-  run: async (payload: AgentExecutePayload) => {
+  run: async (payload: AgentExecutePayload, { ctx }) => {
     const { backendToken, userId, ...requestFields } = payload;
     // Keep run metadata bound to the signed subject, not an independently
     // editable payload field. The backend verifies the signature on the call.
@@ -119,13 +120,19 @@ export const executeAgent = task({
     }
     if (ticketUserId !== userId)
       throw new Error("Agent task identity mismatch");
+    // ctx.run.id is shared by every attempt of this run, so a task-level
+    // retry re-sends the same key and the backend returns the job it already
+    // created instead of starting a second agent run.
+    const clientMessageId = deterministicUuid(
+      `trigger:execute-agent:${ctx.run.id}`,
+    );
 
     metadata.set("userId", userId);
     logger.info("Starting durable agent execution", { userId });
     metadata.set("status", "running");
 
     const backendRequest = {
-      messages: requestFields.messages,
+      messages: withClientMessageId(requestFields.messages, clientMessageId),
       page_context: requestFields.pageContext,
       model: requestFields.model ?? "",
       use_rag: requestFields.useRag ?? true,
@@ -138,6 +145,7 @@ export const executeAgent = task({
       backendRequest,
       JobStartResponseSchema,
       backendTokenHeaders(backendToken),
+      { idempotent: true },
     );
 
     metadata.set("backendJobId", job_id);

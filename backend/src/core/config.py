@@ -13,6 +13,8 @@ from uuid import UUID
 from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings
 
+from src.core.redis_url_policy import verified_rediss_url
+
 _LOCAL_SECRET_KEY = "local-development-secret-key-not-for-production"
 _LOCAL_JWT_SECRET_KEY = "local-development-jwt-secret-not-for-production"
 
@@ -364,6 +366,12 @@ class Settings(BaseSettings):
 
     REDIS_URL: str = "redis://localhost:6379"
 
+    @field_validator("REDIS_URL")
+    @classmethod
+    def require_redis_tls_peer_verification(cls, value: str) -> str:
+        """Apply one peer policy to every consumer of the shared Redis URL."""
+        return verified_rediss_url(value)
+
     # Neo4j Configuration
     NEO4J_URI: str = "bolt://localhost:7687"
     NEO4J_USER: str = "neo4j"
@@ -379,6 +387,16 @@ class Settings(BaseSettings):
     # Figure extraction (PyMuPDF, Phase 1) — embedded raster figures + caption
     # heuristics during PDF ingestion. Off by default; flip per-env in Infisical.
     FIGURE_EXTRACTION_ENABLED: bool = False
+
+    # First-line admission for automatic research matrix extraction. Project
+    # writers serialize on the Collection row before checking these limits.
+    EXTRACTION_MATRIX_MAX_ACTIVE_PER_PROJECT: int = Field(default=10, ge=1)
+    EXTRACTION_MATRIX_MAX_CREATIONS_PER_DAY: int = Field(default=10, ge=1)
+    EXTRACTION_MATRIX_MAX_AUTO_DOCUMENTS: int = Field(default=10, ge=1)
+    # Upper-bound token estimate for matrix extraction admitted in a rolling
+    # hour. Active reservations continue to count if a queue stalls past 1h.
+    EXTRACTION_MATRIX_USER_TOKENS_PER_HOUR: int = Field(default=2_000_000, ge=1)
+    EXTRACTION_MATRIX_ORG_TOKENS_PER_HOUR: int = Field(default=8_000_000, ge=1)
 
     # DigitalOcean Knowledge Base (GenAI Platform / GradientAI)
     # Public Preview — API may churn. One KB per organization.
@@ -439,6 +457,19 @@ class Settings(BaseSettings):
             urlsplit(self.ZENODO_BASE_URL).hostname != "sandbox.zenodo.org"
         ):
             raise ValueError("ZENODO_BASE_URL must be sandbox.zenodo.org")
+        return self
+
+    @model_validator(mode="after")
+    def _evaluation_soft_limit_below_hard(self):
+        """The soft limit must fire first, or the job is SIGKILLed unrecorded."""
+        if (
+            self.EVALUATION_TASK_SOFT_TIME_LIMIT_SECONDS
+            >= self.EVALUATION_TASK_TIME_LIMIT_SECONDS
+        ):
+            raise ValueError(
+                "EVALUATION_TASK_SOFT_TIME_LIMIT_SECONDS must be below "
+                "EVALUATION_TASK_TIME_LIMIT_SECONDS"
+            )
         return self
 
     @model_validator(mode="after")
@@ -824,6 +855,10 @@ class Settings(BaseSettings):
     # in values must not crash the pod at boot).
     AGENT_DISPATCH_BACKEND: str = "background"
 
+    # A committed, nonterminal top-level agent_runs row occupies one slot.
+    # All API workers use the same PostgreSQL admission lock and count.
+    AGENT_MAX_ACTIVE_RUNS_PER_USER: int = Field(default=4, ge=1, le=32)
+
     # Execution-lease TTL the Celery runner stamps on the agent_runs row when
     # it claims a job. Must exceed the graph's own 360s hard timeout so a live
     # run can never look lease-expired to the sweeper.
@@ -872,6 +907,18 @@ class Settings(BaseSettings):
     LOST_JOB_RECONCILE_MAX_ATTEMPTS: int = 3
     LOST_JOB_RECONCILE_MAX_PER_RUN: int = 100
 
+    # Evaluation Celery tasks (src/tasks/evaluation_tasks.py) run one paid LLM
+    # evaluation per dataset item, so they need far more than the global 300s
+    # soft limit. The soft limit stops the job (marked FAILED, metrics kept);
+    # the hard limit kills the child after the grace below. The hard limit must
+    # stay well under the broker visibility_timeout (3600s, celery_app.py), or
+    # a still-running task is redelivered: the 3300s cap leaves 5 minutes for
+    # queue wait after prefetch and for the kill itself.
+    # tests/unit/tasks/test_celery_config.py enforces that headroom for every
+    # task.
+    EVALUATION_TASK_SOFT_TIME_LIMIT_SECONDS: int = Field(default=2700, ge=60)
+    EVALUATION_TASK_TIME_LIMIT_SECONDS: int = Field(default=3000, ge=120, le=3300)
+
     # Audit D5 (P2.5): data-retention beat tasks (src/tasks/retention_tasks.py).
     # Two-stage safety: RETENTION_ENABLED is the kill switch (tasks no-op when
     # false); RETENTION_APPLY is the dry-run gate — false (default) only LOGS
@@ -909,6 +956,10 @@ class Settings(BaseSettings):
     RECONCILER_MAX_DOCS_PER_RUN: int = 25
     # Page size for the org-scoped keyset iteration inside one run.
     RECONCILER_BATCH_SIZE: int = 100
+    # A document whose Neo4j re-drive keeps failing is retried this many
+    # times, then marked neo4j_index_status='abandoned' and left alone
+    # (GOO-695). Without a cap it was retried every run forever.
+    RECONCILER_NEO4J_MAX_ATTEMPTS: int = 5
 
     # Per-turn append-only iteration ledger (K-Dense rowan-autosearch
     # pattern). When AGENT_LEDGER_DIR is set, every memory_save_node turn

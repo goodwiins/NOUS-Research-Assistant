@@ -20,6 +20,9 @@ from .cache import EvidenceCacheService
 logger = logging.getLogger(__name__)
 
 _CLASSIFIER_IMPLEMENTATION = "stance-classifier-v2"
+_PRIMARY_TIMEOUT_SECONDS = 15.0
+_FALLBACK_TIMEOUT_SECONDS = 20.0
+_MIN_BATCH_TIMEOUT_SECONDS = 60.0
 
 
 def _fingerprint_classifier(
@@ -46,9 +49,14 @@ def _normalize_grounding_text(value: str) -> str:
     return " ".join(value.split()).casefold()
 
 
-def _has_grounded_justification(source_excerpt: str, justification: object) -> bool:
-    if not isinstance(justification, str) or not justification.strip():
+def _has_grounded_justification(
+    source_excerpt: str, justification: object, stance: object = None
+) -> bool:
+    if not isinstance(justification, str):
         return False
+    if not justification.strip():
+        # A source that does not address the claim has nothing to quote.
+        return stance == "not_addressed"
     return _normalize_grounding_text(justification) in _normalize_grounding_text(
         source_excerpt
     )
@@ -80,7 +88,10 @@ class StanceClassifier:
         self.fallback_model = "gpt-4o-2024-08-06"
         self.fallback_confidence_threshold = 0.85
         self.max_batch_sources = 100
-        self.batch_timeout_seconds = 60.0
+        # None selects a deadline sized for the batch's provider-call waves.
+        # Callers may set a shorter explicit deadline for bounded probes.
+        self.batch_timeout_seconds: Optional[float] = None
+        self.max_concurrent_classifications = 4
 
     @property
     def classifier_version(self) -> str:
@@ -140,7 +151,11 @@ Respond with ONLY a valid JSON object in this exact format:
 {{"stance": "supporting|opposing|neutral|not_addressed", "confidence": 0.85, "justification_excerpt": "relevant text excerpt"}}"""
 
     async def _classify_with_openai(
-        self, claim: str, source_excerpt: str, model: str, timeout: float = 15.0
+        self,
+        claim: str,
+        source_excerpt: str,
+        model: str,
+        timeout: float = _PRIMARY_TIMEOUT_SECONDS,
     ) -> Optional[StanceClassificationResult]:
         """Classify stance using OpenAI API with JSON mode"""
         try:
@@ -148,7 +163,7 @@ Respond with ONLY a valid JSON object in this exact format:
                 logger.warning("OpenAI API key not configured")
                 return None
 
-            client = openai.AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
+            client = openai.AsyncOpenAI(api_key=settings.OPENAI_API_KEY, max_retries=0)
 
             prompt = self._build_classification_prompt(claim, source_excerpt)
 
@@ -234,7 +249,10 @@ Respond with ONLY a valid JSON object in this exact format:
                 f"Low confidence ({result.confidence:.2f}), trying fallback model"
             )
             fallback_result = await self._classify_with_openai(
-                claim, source_excerpt, self.fallback_model, timeout=20.0
+                claim,
+                source_excerpt,
+                self.fallback_model,
+                timeout=_FALLBACK_TIMEOUT_SECONDS,
             )
 
             # Use fallback result if it has higher confidence
@@ -305,7 +323,9 @@ Respond with ONLY a valid JSON object in this exact format:
                 if self._has_honest_cached_provenance(
                     cached_result
                 ) and _has_grounded_justification(
-                    source_excerpt, cached_result.get("justification_excerpt")
+                    source_excerpt,
+                    cached_result.get("justification_excerpt"),
+                    cached_result.get("stance"),
                 ):
                     cached_result = dict(cached_result)
                     cached_result["source_content_hash"] = source_content_hash
@@ -326,7 +346,7 @@ Respond with ONLY a valid JSON object in this exact format:
                 return None
 
             if not _has_grounded_justification(
-                source_excerpt, result.justification_excerpt
+                source_excerpt, result.justification_excerpt, result.stance
             ):
                 logger.warning(
                     "Rejecting ungrounded stance classification for source %s",
@@ -377,30 +397,47 @@ Respond with ONLY a valid JSON object in this exact format:
 
         self.validate_batch_size(len(sources))
 
-        tasks = []
-        for source in sources:
-            task = self.classify_stance(
-                claim=claim,
-                claim_hash=claim_hash,
-                source_id=source["source_id"],
-                source_excerpt=source["excerpt"],
-                source_content_hash=source["content_hash"],
+        # Bound fan-out: an unbounded 100-source batch is the usual way to hit
+        # provider 429s, and every 429 becomes a failed source.
+        semaphore = asyncio.Semaphore(self.max_concurrent_classifications)
+
+        async def _bounded(source: Dict) -> Optional[Dict]:
+            async with semaphore:
+                return await self.classify_stance(
+                    claim=claim,
+                    claim_hash=claim_hash,
+                    source_id=source["source_id"],
+                    source_excerpt=source["excerpt"],
+                    source_content_hash=source["content_hash"],
+                )
+
+        tasks = [_bounded(source) for source in sources]
+
+        # Each wave can spend the primary and fallback call deadlines. Keep
+        # the batch deadline compatible with the four-source concurrency cap.
+        waves = (len(sources) + self.max_concurrent_classifications - 1) // max(
+            1, self.max_concurrent_classifications
+        )
+        batch_timeout = self.batch_timeout_seconds
+        if batch_timeout is None:
+            batch_timeout = max(
+                _MIN_BATCH_TIMEOUT_SECONDS,
+                waves * (_PRIMARY_TIMEOUT_SECONDS + _FALLBACK_TIMEOUT_SECONDS) + 5.0,
             )
-            tasks.append(task)
 
         # Run classifications in parallel
         try:
             results = await asyncio.wait_for(
                 asyncio.gather(*tasks, return_exceptions=True),
-                timeout=self.batch_timeout_seconds,
+                timeout=batch_timeout,
             )
         except asyncio.TimeoutError as e:
             logger.error(
-                f"Batch classification timed out after {self.batch_timeout_seconds}s "
+                f"Batch classification timed out after {batch_timeout}s "
                 f"for {len(sources)} sources"
             )
             raise BatchClassificationTimeoutError(
-                f"Batch classification timed out after {self.batch_timeout_seconds} seconds"
+                f"Batch classification timed out after {batch_timeout} seconds"
             ) from e
 
         # Handle exceptions

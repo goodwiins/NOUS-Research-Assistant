@@ -31,6 +31,7 @@ async function request<T>(
     schema?: z.ZodType<T>;
     headers?: Record<string, string>;
     timeoutMs?: number;
+    idempotent?: boolean;
   } = {},
 ): Promise<T> {
   const url = `${BACKEND_API_URL}${path}`;
@@ -39,11 +40,18 @@ async function request<T>(
     schema,
     headers = {},
     timeoutMs = REQUEST_TIMEOUT_MS,
+    idempotent = method === "GET",
   } = options;
+
+  // A timeout or 5xx on a write is ambiguous: the backend may already have
+  // committed it. Only retry when repeating the request cannot create a second
+  // side effect. Non-idempotent writes are retried at one layer only — the
+  // Trigger.dev task retry — and only with a backend idempotency contract.
+  const maxRetries = idempotent ? MAX_RETRIES : 0;
 
   let lastError: Error | undefined;
 
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (attempt > 0) {
       const delay = RETRY_DELAY_MS * Math.pow(2, attempt - 1);
       logger.info(`Retrying ${method} ${path} (attempt ${attempt + 1})`, {
@@ -68,7 +76,7 @@ async function request<T>(
 
       clearTimeout(timeout);
 
-      if (res.status >= 500 && attempt < MAX_RETRIES) {
+      if (res.status >= 500 && attempt < maxRetries) {
         lastError = new BackendApiError(res.status, await res.text(), url);
         continue;
       }
@@ -82,14 +90,17 @@ async function request<T>(
     } catch (err) {
       clearTimeout(timeout);
 
-      if (err instanceof BackendApiError) throw err;
+      // HTTP errors and schema mismatches are deterministic: retrying
+      // repeats the same answer (GOO-678).
+      if (err instanceof BackendApiError || err instanceof z.ZodError)
+        throw err;
 
       lastError = err instanceof Error ? err : new Error(String(err));
-      if (attempt === MAX_RETRIES) break;
+      if (attempt === maxRetries) break;
     }
   }
 
-  throw lastError ?? new Error(`Failed after ${MAX_RETRIES + 1} attempts`);
+  throw lastError ?? new Error(`Failed after ${maxRetries + 1} attempts`);
 }
 
 function authHeaders(method: string, path: string): Record<string, string> {
@@ -125,32 +136,59 @@ export function backendTokenHeaders(token: string): Record<string, string> {
   return { Authorization: `Bearer ${token}` };
 }
 
+// A caller-supplied credential (the agent ticket) or an explicit opt-out (the
+// batch capability routes, public /health) replaces the service JWT. Only then
+// is the service identity skipped, so an unconfigured identity still fails
+// closed for every other call.
+function requestHeaders(
+  method: string,
+  path: string,
+  extraHeaders: Record<string, string> | undefined,
+  options: { omitServiceAuth?: boolean },
+): Record<string, string> {
+  if (options.omitServiceAuth || extraHeaders?.Authorization) {
+    return { ...extraHeaders };
+  }
+  return { ...authHeaders(method, path), ...extraHeaders };
+}
+
+// get/post are async so a missing service identity rejects the returned
+// promise, like any other backend failure, instead of throwing synchronously.
 export const backendClient = {
-  get<T>(
+  async get<T>(
     path: string,
     schema?: z.ZodType<T>,
     extraHeaders?: Record<string, string>,
+    options: { omitServiceAuth?: boolean } = {},
   ) {
     return request<T>("GET", path, {
       schema,
-      headers: extraHeaders?.Authorization
-        ? extraHeaders
-        : { ...authHeaders("GET", path), ...extraHeaders },
+      headers: requestHeaders("GET", path, extraHeaders, options),
     });
   },
 
-  post<T>(
+  /**
+   * POST once. A failed or ambiguous write is not retried here; pass
+   * `{ idempotent: true }` only when repeating the request is safe (a read
+   * over POST, or an endpoint that dedupes on a key the caller sends).
+   */
+  async post<T>(
     path: string,
     body: unknown,
     schema?: z.ZodType<T>,
     extraHeaders?: Record<string, string>,
+    options: {
+      idempotent?: boolean;
+      timeoutMs?: number;
+      omitServiceAuth?: boolean;
+    } = {},
   ) {
     return request<T>("POST", path, {
       body,
       schema,
-      headers: extraHeaders?.Authorization
-        ? extraHeaders
-        : { ...authHeaders("POST", path), ...extraHeaders },
+      headers: requestHeaders("POST", path, extraHeaders, options),
+      idempotent: options.idempotent ?? false,
+      timeoutMs: options.timeoutMs,
     });
   },
 

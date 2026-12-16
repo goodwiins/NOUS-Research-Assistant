@@ -1,8 +1,32 @@
 import { loadConfig } from '../auth/store';
 
-export function getCliAuthHeaders(): Record<string, string> {
+function normalizedApiBase(value: string): string | null {
+  try {
+    const url = new URL(value);
+    if (
+      !['http:', 'https:'].includes(url.protocol) ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash
+    ) {
+      return null;
+    }
+    return `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    return null;
+  }
+}
+
+export function getCliAuthHeaders(apiBase: string): Record<string, string> {
   const config = loadConfig();
   if (!config) throw new Error('Not logged in. Run: ./nous login');
+  const issuedBy = config.token_api_url
+    ? normalizedApiBase(config.token_api_url)
+    : null;
+  if (!issuedBy || issuedBy !== normalizedApiBase(apiBase)) {
+    throw new Error('Backend changed since login. Run ./nous login again.');
+  }
   return {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${config.token}`,

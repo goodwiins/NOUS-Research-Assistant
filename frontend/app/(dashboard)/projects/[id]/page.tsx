@@ -7,6 +7,7 @@
  */
 
 import { captureAccountSession } from '@/lib/account-session';
+import { getAppQueryClient } from '@/lib/query-client';
 
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
@@ -53,6 +54,8 @@ import {
 import { useProjectStore } from '@/store/projectStore';
 import { useAgentChatStore } from '@/store/agentChatStore';
 import { useAuthStore } from '@/stores/authStore';
+import { normalizeProjectId } from '@/utils/projectId';
+import { useShallow } from 'zustand/react/shallow';
 import toast from 'react-hot-toast';
 import { useProjectSkillCatalog } from '@/hooks/useProjectSkills';
 import { APIErrorClass } from '@/types/api';
@@ -113,8 +116,11 @@ export default function ProjectDetailPage() {
     searchParams?.get('tab') === 'drafts'
       ? (searchParams.get('draftId') ?? '')
       : null;
-  const projectId = params.id as string;
-  const { isAuthenticated } = useAuthStore();
+  // GOO-778: canonical (lowercase UUID) form, the form the backend returns.
+  const projectId = normalizeProjectId(params.id as string);
+  const { isAuthenticated } = useAuthStore(
+    useShallow((s) => ({ isAuthenticated: s.isAuthenticated }))
+  );
 
   const {
     currentProject,
@@ -136,7 +142,29 @@ export default function ProjectDetailPage() {
     fetchBibliography,
     downloadBibliography,
     clearError,
-  } = useProjectStore();
+  } = useProjectStore(
+    useShallow((s) => ({
+      currentProject: s.currentProject,
+      projectDocuments: s.projectDocuments,
+      projectNotes: s.projectNotes,
+      bibliography: s.bibliography,
+      loading: s.loading,
+      documentsLoading: s.documentsLoading,
+      notesLoading: s.notesLoading,
+      error: s.error,
+      fetchProject: s.fetchProject,
+      fetchProjectDocuments: s.fetchProjectDocuments,
+      fetchProjectNotes: s.fetchProjectNotes,
+      removeDocument: s.removeDocument,
+      createNote: s.createNote,
+      updateNote: s.updateNote,
+      deleteNote: s.deleteNote,
+      toggleNotePin: s.toggleNotePin,
+      fetchBibliography: s.fetchBibliography,
+      downloadBibliography: s.downloadBibliography,
+      clearError: s.clearError,
+    }))
+  );
 
   const [mounted, setMounted] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
@@ -576,6 +604,14 @@ export default function ProjectDetailPage() {
         toast.error(
           `${failed} of ${documentIds.length} documents could not be added to this project`
         );
+      }
+      // Dual-cache reconciliation (docs/engineering/frontend.md, "Legacy
+      // server-state stores"): the context rail's Query copy goes stale
+      // unless a successful link invalidates it.
+      if (failed < results.length) {
+        void getAppQueryClient()?.invalidateQueries({
+          queryKey: ['project', projectId, 'documents'],
+        });
       }
       // Refresh regardless so the documents that did link are shown.
       await fetchProjectDocuments(projectId);

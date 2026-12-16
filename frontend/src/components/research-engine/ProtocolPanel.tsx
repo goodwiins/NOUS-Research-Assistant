@@ -17,6 +17,7 @@ import type {
   ResearchQuestionResponse,
 } from '@/services/researchProtocolService';
 import { useAuthStore } from '@/stores/authStore';
+import { findDailyBriefProtocol } from '@/utils/dailyBriefProtocol';
 
 const SNAPSHOT_SECTIONS = [
   'eligibility',
@@ -38,6 +39,8 @@ const EMPTY_SNAPSHOT = Object.fromEntries(
 interface ProtocolPanelProps {
   projectId: string;
   blueprintId?: string;
+  /** The saved blueprint is a Daily Research Brief: its setup owns the protocol content. */
+  dailyBrief?: boolean;
   readOnly: boolean;
   onApprovedVersionChange: (versionId?: string) => void;
 }
@@ -100,12 +103,33 @@ export function ProtocolPanel(props: ProtocolPanelProps): ReactElement {
 
   const questionOptions = questions.data ?? [];
   const protocolOptions = protocols.data ?? [];
-  const question =
-    questionOptions.find((candidate) => candidate.id === selectedQuestionId) ??
-    questionOptions[0];
+  // A brief defaults to its own protocol and the question behind that
+  // protocol's draft, or its approved version when there is no draft. The
+  // record selects still let the user pick another record. A brief saved
+  // before the fixed name existed keeps the protocol whose approved version or
+  // draft is bound to the saved blueprint.
   const protocol =
     protocolOptions.find((candidate) => candidate.id === selectedProtocolId) ??
-    protocolOptions[0];
+    (props.dailyBrief
+      ? findDailyBriefProtocol(protocolOptions, props.blueprintId)
+      : protocolOptions[0]);
+  const draftQuestionVersionId = protocol?.versions?.find(
+    (version) =>
+      version.id ===
+      (protocol.current_draft_version_id ??
+        protocol.current_approved_version_id)
+  )?.question_version_id;
+  const question =
+    questionOptions.find((candidate) => candidate.id === selectedQuestionId) ??
+    (props.dailyBrief
+      ? questionOptions.find(
+          (candidate) =>
+            candidate.current_version_id === draftQuestionVersionId ||
+            (candidate.versions ?? []).some(
+              (version) => version.id === draftQuestionVersionId
+            )
+        )
+      : questionOptions[0]);
   return (
     <ProtocolPanelContent
       key={`${question?.id ?? 'no-question'}:${protocol?.id ?? 'no-protocol'}:${question?.current_version_id ?? 'no-question-version'}:${protocol?.current_draft_version_id ?? 'no-draft-version'}`}
@@ -135,10 +159,45 @@ function snapshotDraft(
 function VersionDiff({
   current,
   parent,
+  showInitialSnapshot = false,
 }: {
   current: ResearchProtocolVersionResponse;
   parent?: ResearchProtocolVersionResponse;
+  showInitialSnapshot?: boolean;
 }): ReactElement {
+  if (!parent && showInitialSnapshot) {
+    // A brief hides the snapshot form, so the supervisor reviews the stored
+    // methods of the first version here.
+    return (
+      <div className="space-y-3">
+        <p className="text-sm text-muted-foreground">
+          Initial protocol version. Question version{' '}
+          {current.question_version_id}.
+        </p>
+        {SNAPSHOT_SECTIONS.map((section) => (
+          <details
+            key={section}
+            className="rounded-md border border-border p-3"
+          >
+            <summary className="cursor-pointer text-sm font-medium">
+              {section}
+            </summary>
+            <pre className="mt-3 overflow-auto rounded bg-muted p-3 text-xs">
+              {JSON.stringify(current.snapshot[section], null, 2)}
+            </pre>
+          </details>
+        ))}
+        <details className="rounded-md border border-border p-3">
+          <summary className="cursor-pointer text-sm font-medium">
+            Execution plan
+          </summary>
+          <pre className="mt-3 overflow-auto rounded bg-muted p-3 text-xs">
+            {JSON.stringify(current.execution_plan, null, 2)}
+          </pre>
+        </details>
+      </div>
+    );
+  }
   if (!parent) {
     return (
       <p className="text-sm text-muted-foreground">Initial protocol version.</p>
@@ -200,6 +259,7 @@ interface ProtocolPanelContentProps extends ProtocolPanelProps {
 function ProtocolPanelContent({
   projectId,
   blueprintId,
+  dailyBrief = false,
   readOnly,
   onApprovedVersionChange,
   question,
@@ -469,6 +529,20 @@ function ProtocolPanelContent({
     (action) => action.error
   )?.error;
 
+  if (dailyBrief && !protocol) {
+    return (
+      <section className="space-y-2 rounded-xl border border-border bg-card p-5">
+        <h2 className="font-medium text-foreground">
+          Approved research protocol
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          No protocol exists for this brief yet. Save the brief with a research
+          question to create its protocol draft.
+        </p>
+      </section>
+    );
+  }
+
   return (
     <section className="space-y-5 rounded-xl border border-border bg-card p-5">
       <div>
@@ -518,41 +592,50 @@ function ProtocolPanelContent({
         </div>
       )}
 
-      <fieldset disabled={readOnly} className="space-y-3">
-        <legend className="text-sm font-medium">Research question</legend>
-        <textarea
-          aria-label="Research question"
-          value={questionText}
-          onChange={(event) => setQuestionText(event.target.value)}
-          className="min-h-20 w-full rounded-md border border-border bg-background p-3 text-sm"
-        />
-        <input
-          aria-label="Hypothesis"
-          value={hypothesis}
-          onChange={(event) => setHypothesis(event.target.value)}
-          placeholder="Hypothesis (optional)"
-          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
-        />
-        <input
-          aria-label="Question scope"
-          value={scope}
-          onChange={(event) => setScope(event.target.value)}
-          placeholder="Scope (optional)"
-          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
-        />
-        <button
-          type="button"
-          onClick={saveQuestion}
-          disabled={
-            !questionText.trim() ||
-            actions.createQuestion.isPending ||
-            actions.createQuestionVersion.isPending
-          }
-          className="rounded-md border border-border px-3 py-2 text-sm font-medium disabled:opacity-50"
-        >
-          {question ? 'Create question version' : 'Save question'}
-        </button>
-      </fieldset>
+      {dailyBrief && (
+        <p className="text-sm text-muted-foreground">
+          This protocol is created from the Daily Research Brief setup each time
+          you save the brief.
+        </p>
+      )}
+
+      {!dailyBrief && (
+        <fieldset disabled={readOnly} className="space-y-3">
+          <legend className="text-sm font-medium">Research question</legend>
+          <textarea
+            aria-label="Research question"
+            value={questionText}
+            onChange={(event) => setQuestionText(event.target.value)}
+            className="min-h-20 w-full rounded-md border border-border bg-background p-3 text-sm"
+          />
+          <input
+            aria-label="Hypothesis"
+            value={hypothesis}
+            onChange={(event) => setHypothesis(event.target.value)}
+            placeholder="Hypothesis (optional)"
+            className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+          />
+          <input
+            aria-label="Question scope"
+            value={scope}
+            onChange={(event) => setScope(event.target.value)}
+            placeholder="Scope (optional)"
+            className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+          />
+          <button
+            type="button"
+            onClick={saveQuestion}
+            disabled={
+              !questionText.trim() ||
+              actions.createQuestion.isPending ||
+              actions.createQuestionVersion.isPending
+            }
+            className="rounded-md border border-border px-3 py-2 text-sm font-medium disabled:opacity-50"
+          >
+            {question ? 'Create question version' : 'Save question'}
+          </button>
+        </fieldset>
+      )}
 
       {question && (
         <details>
@@ -582,7 +665,7 @@ function ProtocolPanelContent({
         </details>
       )}
 
-      {question && (
+      {question && !dailyBrief && (
         <fieldset
           disabled={readOnly || protocol?.can_edit === false}
           className="space-y-3"
@@ -697,7 +780,11 @@ function ProtocolPanelContent({
                       Compare snapshot
                     </summary>
                     <div className="mt-2">
-                      <VersionDiff current={version} parent={parent} />
+                      <VersionDiff
+                        current={version}
+                        parent={parent}
+                        showInitialSnapshot={dailyBrief}
+                      />
                     </div>
                   </details>
                 </li>

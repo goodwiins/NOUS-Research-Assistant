@@ -55,6 +55,21 @@ function httpLocalFailure(status: number): AgentStreamLocalFailure | undefined {
   return undefined;
 }
 
+/**
+ * A new-stream request that never got a response (network down, DNS, CORS,
+ * a failed auth refresh). The server cannot have accepted the turn, so the
+ * chat keeps the user's text (GOO-772). `cause` holds the original error.
+ */
+export class AgentStreamRequestFailed extends Error {
+  readonly cause: unknown;
+
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : 'Stream request failed');
+    this.name = 'AgentStreamRequestFailed';
+    this.cause = cause;
+  }
+}
+
 function agentStreamUrl(
   path: 'stream' | 'stream/confirm' | `stream/cancel/${string}`
 ): string {
@@ -151,6 +166,19 @@ export interface AgentStreamCallbacks {
   /** ID-only announcement that an artifact version was committed for this run. */
   onArtifactVersion?: (ref: { artifactId: string; versionId: string }) => void;
   onUsage?: (inputTokens: number, outputTokens: number) => void;
+  /** Context-window reading for one user-facing model call: the prompt
+   * history against the history budget, plus the system-prompt share. */
+  onContextUsage?: (usage: {
+    used: number;
+    budget: number;
+    reserved: number;
+  }) => void;
+  /** Older tool results were summarized to keep the history in budget. */
+  onContextCompacted?: (compaction: {
+    round: number;
+    tokensBefore: number;
+    tokensAfter: number;
+  }) => void;
   /** Fires for every frame carrying an `id: <seq>` line — the resumable-SSE
    * cursor. Persist the latest value to resume after a disconnect. */
   onSeq?: (seq: number) => void;
@@ -182,11 +210,16 @@ export interface AgentStreamCallbacks {
    * `error` frame; for a synthesized HTTP failure it is derived client-side
    * from the status, and is left `undefined` for 5xx/network — a transport
    * failure carries no server claim, so guessing one would be a lie.
+   *
+   * `rejectedStatus` is set only by streamMessage, and only for an HTTP-level
+   * failure: the stream never opened, so the server never accepted the turn
+   * (GOO-772). A failure after the stream opened leaves it `undefined`.
    */
   onError?: (
     error: string,
     category?: AgentErrorCategory,
-    localFailure?: AgentStreamLocalFailure
+    localFailure?: AgentStreamLocalFailure,
+    rejectedStatus?: number
   ) => void;
 }
 
@@ -272,7 +305,14 @@ export const HANDLED_STREAM_EVENTS: ReadonlySet<AgentStreamEvent> = new Set([
   'done',
   'error',
   'artifact',
+  'context.usage',
+  'context.compacted',
 ]);
+
+/** A finite, non-negative number off the wire. */
+function isTokenCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
 
 /**
  * Shared SSE consume loop: reads `response.body`, parses `id:`/`event:`/
@@ -465,6 +505,37 @@ async function consumeSse(
             Number(data.output_tokens) || 0
           );
           break;
+        case 'context.usage': {
+          // Malformed readings are dropped, never coerced into a fake meter.
+          const reserved = data.reserved ?? 0;
+          if (
+            isTokenCount(data.budget) &&
+            data.budget > 0 &&
+            isTokenCount(data.used) &&
+            isTokenCount(reserved)
+          ) {
+            callbacks.onContextUsage?.({
+              used: data.used,
+              budget: data.budget,
+              reserved,
+            });
+          }
+          break;
+        }
+        case 'context.compacted':
+          if (
+            isTokenCount(data.round) &&
+            data.round >= 1 &&
+            isTokenCount(data.tokens_before) &&
+            isTokenCount(data.tokens_after)
+          ) {
+            callbacks.onContextCompacted?.({
+              round: data.round,
+              tokensBefore: data.tokens_before,
+              tokensAfter: data.tokens_after,
+            });
+          }
+          break;
         case 'done':
           // Server-canonical persistence: the done payload carries the
           // persisted ids so the client can reconcile its optimistic
@@ -485,7 +556,15 @@ async function consumeSse(
           break;
       }
     } catch (err) {
-      console.warn('[Chat] Malformed SSE data line, skipping:', dataLine, err);
+      // Never log `dataLine` or the error message: the try wraps every
+      // callback, so either can carry tool args, tool results or approval
+      // payloads, and console.warn is forwarded to Sentry (GOO-638). The
+      // event name, frame size and error class are enough to debug with.
+      console.warn('[Chat] Skipped an SSE frame that failed to dispatch', {
+        event: ev,
+        length: dataLine.length,
+        errorType: err instanceof Error ? err.name : typeof err,
+      });
     }
   };
 
@@ -841,7 +920,9 @@ class AgentChatService {
         );
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
-        throw err;
+        // An abort with a custom reason (account switch) is not a failed send.
+        if (signal.aborted) throw err;
+        throw new AgentStreamRequestFailed(err);
       }
 
       if (!response.ok || !response.body) {
@@ -852,7 +933,8 @@ class AgentChatService {
             ? `Stream failed (${response.status}): ${backendMessage}`
             : `Stream failed: ${response.status}`,
           httpFailureCategory(response.status),
-          httpLocalFailure(response.status)
+          httpLocalFailure(response.status),
+          response.status
         );
         return;
       }
@@ -1135,7 +1217,9 @@ class AgentChatService {
     signal.throwIfAborted();
     if (!res.ok) {
       const text = await res.text();
-      throw new Error(`Failed to get run status: ${text}`);
+      throw Object.assign(new Error(`Failed to get run status: ${text}`), {
+        status: res.status,
+      });
     }
     const data = await res.json();
     signal.throwIfAborted();
@@ -1160,7 +1244,9 @@ class AgentChatService {
     signal.throwIfAborted();
     if (!res.ok) {
       const text = await res.text();
-      throw new Error(`Failed to confirm: ${text}`);
+      throw Object.assign(new Error(`Failed to confirm: ${text}`), {
+        status: res.status,
+      });
     }
   }
 

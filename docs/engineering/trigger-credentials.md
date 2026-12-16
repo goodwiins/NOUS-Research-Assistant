@@ -1,26 +1,55 @@
 # Trigger backend credentials
 
-The browser-facing agent execute route verifies the Supabase user, then signs a
-90-minute `trigger:agent` ticket. The Trigger payload carries that ticket and
-the verified user ID, never the Supabase access token. The backend accepts the
-ticket only for `POST /api/v1/agent/execute`, `GET /api/v1/agent/jobs/{id}`,
-and `POST /api/v1/agent/confirm/{id}`. Normal Supabase and CLI tokens keep
-their existing verification path. The backend tenant middleware and HTTP auth
-dependency enforce the same Trigger scope and route checks.
+No user access token and no Supabase service-role key goes into a Trigger.dev
+payload, run metadata, tag or log. Trigger tasks reach the backend with one of
+three credentials, each bound to its purpose:
+
+| Credential | Minted by | Lifetime | Accepted on |
+| --- | --- | --- | --- |
+| `trigger:agent` ticket | Next.js `/api/trigger/agent/execute` | 90 minutes | `POST /api/v1/agent/execute`, `GET /api/v1/agent/jobs/{id}`, `POST /api/v1/agent/confirm/{id}` |
+| `trigger:service` JWT | `src/trigger/_lib/backend-client.ts`, per request | 2 minutes | the one method and path it names, within the allowlist below |
+| Batch capability | backend `trigger-batch-admission` (GOO-986) | backend-owned | the `trigger-batch` process and poll routes only |
+
+## Agent ticket
+
+The execute route verifies the Supabase user, asks the backend to admit the run
+(with the user's token, server to backend; GOO-1025), then signs a ticket with
+`sub` = the user ID and `run` = the newest user turn's `client_message_id`.
+The Trigger payload carries that ticket and the user ID, never the access
+token. The ticket starts only its own run: `/agent/execute` returns 403 when
+the request's newest user turn carries another `client_message_id`, and both
+dispatch modes dedupe on that key, so a replayed ticket resolves to the same
+job. The backend tenant middleware and the HTTP auth dependency apply the same
+route allowlist. If the Trigger API rejects the run, the route logs only the
+status, because the error body could echo the ticket.
 
 Configure `TRIGGER_AGENT_SIGNING_KEY` with the same independent random secret
-(at least 32 bytes) on the **frontend server** and **backend**. Do not expose it
-through a `NEXT_PUBLIC_` variable. Missing or short keys fail closed.
+(at least 32 bytes) on the **frontend server** (Vercel) and **backend**. Do not
+expose it through a `NEXT_PUBLIC_` variable. A missing or short key makes the
+route answer 503 and the backend reject every ticket.
 
-Other Trigger jobs use a two-minute `trigger:service` JWT signed at request
-time. Configure a different `TRIGGER_SERVICE_SIGNING_KEY` on **Trigger.dev**
-and **backend**, plus the same `TRIGGER_SERVICE_USER_ID` on both. The ID must
-name an existing active backend user; its current organization and permissions
-bound service requests. The backend will not provision this identity from a
-service ticket. The JWT binds one HTTP method and path, and the backend also
-limits it to the Trigger client route allowlist in
-[`backend/src/core/security.py`](../../backend/src/core/security.py).
-The Supabase service-role key is not a backend bearer for these jobs.
+## Service identity
+
+Other Trigger jobs sign a `trigger:service` JWT per request. Configure a
+different `TRIGGER_SERVICE_SIGNING_KEY` on **Trigger.dev** and **backend**, plus
+the same `TRIGGER_SERVICE_USER_ID` on both. The ID must name an existing active
+backend user; its organization and permissions bound service requests, and the
+backend will not provision it from a service JWT. The worker status and health
+routes also require that user in `PLATFORM_OPERATOR_USER_IDS`. The JWT binds
+one HTTP method and path, and the backend limits it to the allowlist in
+[`backend/src/core/security.py`](../../backend/src/core/security.py):
+`POST /api/v1/arxiv/search`, `POST /api/v1/arxiv/ingest`,
+`GET /api/v1/workers/status` and `GET /api/v1/workers/health`. Batch document
+processing sends only its capability header, and `/health` is public, so
+neither carries a service JWT. A task whose service key or user ID is missing
+fails its backend call before any request is sent.
+
+## Key rules
+
+The backend rejects every Trigger credential when the agent and service keys
+are equal, or when either equals `JWT_SECRET_KEY` or `SUPABASE_JWT_SECRET`:
+the frontend holds the agent key and Trigger.dev holds the service key, so a
+shared key would let one holder mint another credential.
 
 `BACKEND_API_URL` in Trigger.dev defaults to `https://localhost:8000`. Set it
 to the deployed HTTPS backend URL. Local HTTP development needs an explicit
@@ -29,4 +58,5 @@ to the deployed HTTPS backend URL. Local HTTP development needs an explicit
 The route-scoping regression tests are
 [`backend/tests/unit/core/test_trigger_backend_auth.py`](../../backend/tests/unit/core/test_trigger_backend_auth.py);
 the payload and client tests are in
-[`frontend/src/lib/__tests__/`](../../frontend/src/lib/__tests__/).
+[`frontend/src/lib/__tests__/`](../../frontend/src/lib/__tests__/) and
+[`tests/trigger/`](../../tests/trigger/).

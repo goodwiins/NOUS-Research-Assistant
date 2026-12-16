@@ -14,7 +14,7 @@ export const ToolExecutionSchema = z.object({
   id: z.string(),
   tool_name: z.string(),
   tool_display_name: z.string(),
-  args: z.record(z.unknown()),
+  args: z.record(z.string(), z.unknown()),
   status: z.string(),
   result: z.unknown().nullable().optional(),
   error: z.string().nullable().optional(),
@@ -23,10 +23,13 @@ export const ToolExecutionSchema = z.object({
 
 export const JobStatusResponseSchema = z.object({
   status: z.enum(["running", "completed", "awaiting_confirmation", "failed"]),
-  result: z.record(z.unknown()).nullable().optional(),
-  tool_executions: z.array(z.record(z.unknown())).nullable().optional(),
+  result: z.record(z.string(), z.unknown()).nullable().optional(),
+  tool_executions: z
+    .array(z.record(z.string(), z.unknown()))
+    .nullable()
+    .optional(),
   error: z.string().nullable().optional(),
-  confirmation: z.record(z.unknown()).nullable().optional(),
+  confirmation: z.record(z.string(), z.unknown()).nullable().optional(),
   thread_id: z.string().nullable().optional(),
 });
 
@@ -41,11 +44,19 @@ export const ProcessingJobResponseSchema = z.object({
 });
 
 export const AgentExecutePayloadSchema = z.object({
-  messages: z.array(z.object({ role: z.string(), content: z.string() })),
+  // client_message_id on the newest user turn is the run the backendToken is
+  // bound to; /api/v1/agent/execute rejects the ticket for any other key.
+  messages: z.array(
+    z.object({
+      role: z.string(),
+      content: z.string(),
+      client_message_id: z.string().optional(),
+    }),
+  ),
   pageContext: z.object({
     type: z.string(),
     project_id: z.string().optional(),
-    metadata: z.record(z.unknown()).optional(),
+    metadata: z.record(z.string(), z.unknown()).optional(),
   }),
   model: z.string().optional(),
   useRag: z.boolean().optional(),
@@ -71,23 +82,29 @@ export const ArxivIngestPaperPayloadSchema = z.object({
   userId: z.string(),
 });
 
-export const ArxivSearchResponseSchema = z.object({
-  papers: z.array(
-    z.object({
-      id: z.string(),
-      title: z.string(),
-      authors: z.array(z.string()).optional(),
-      categories: z.array(z.string()).optional(),
-      published: z.string().optional(),
-    }),
-  ),
-  total: z.number().optional(),
-});
+/**
+ * POST /api/v1/arxiv/search returns a bare JSON array
+ * (`response_model=List[ArXivPaperResponse]`), not an object with `papers`.
+ * Contract: tests/trigger/arxiv-search-contract.test.mjs.
+ */
+export const ArxivSearchResponseSchema = z.array(
+  z.object({
+    id: z.string(),
+    title: z.string(),
+    authors: z.array(z.string()).optional(),
+    categories: z.array(z.string()).optional(),
+    published: z.string().optional(),
+  }),
+);
 
 export const BatchProcessPayloadSchema = z.object({
-  documentIds: z.array(z.string()).min(1).max(100),
+  documentIds: z
+    .array(z.uuid())
+    .min(1)
+    .max(25)
+    .refine((ids) => new Set(ids).size === ids.length),
   priority: z.enum(["low", "normal", "high"]).default("normal"),
-  userId: z.string(),
+  capability: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
 });
 
 export const CacheWarmPayloadSchema = z.object({
@@ -109,3 +126,23 @@ export type ArxivIngestPaperPayload = z.infer<
 >;
 export type BatchProcessPayload = z.infer<typeof BatchProcessPayloadSchema>;
 export type CacheWarmPayload = z.infer<typeof CacheWarmPayloadSchema>;
+
+/** GET /api/v1/workers/status (`WorkerStatsResponse` in backend/openapi.json). */
+export const WorkerStatsResponseSchema = z.object({
+  active_workers: z.number(),
+  total_workers: z.number(),
+  active_tasks: z.number(),
+  pending_tasks: z.number(),
+  registered_tasks: z.number(),
+});
+export type WorkerStatsResponse = z.infer<typeof WorkerStatsResponseSchema>;
+
+/**
+ * GET /api/v1/workers/health (`WorkerHealthResponse` in backend/openapi.json).
+ * Contract: tests/trigger/worker-response-contract.test.mjs.
+ */
+export const WorkerHealthResponseSchema = z.object({
+  healthy: z.boolean(),
+  workers_online: z.number(),
+  issues: z.array(z.string()),
+});

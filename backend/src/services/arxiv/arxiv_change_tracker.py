@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,6 +27,7 @@ from src.core.database import get_async_session, get_db
 from src.models.document import Document
 from src.services.arxiv.arxiv_kg_integration import ArXivKnowledgeGraphIntegration
 from src.services.arxiv.arxiv_service import ArXivIngestionService
+from src.services.arxiv.papers import is_withdrawal_notice
 from src.services.knowledge_graph import KnowledgeGraphService
 
 logger = logging.getLogger(__name__)
@@ -55,6 +56,33 @@ class ChangeRecord:
     # against the *new* (already-written) metadata and finds no diff — the
     # failed change is silently dropped instead of re-emitted.
     old_paper_metadata: Optional[Dict[str, Any]] = None
+
+
+# Per-category page size for the change scan. A page this full means arXiv
+# had more results, so the scan is truncated (no deletion evidence).
+_SCAN_PAGE_SIZE = 20
+# An admitted scan may search multiple categories, but must only fetch,
+# ingest, and run optional KG work for this many changed papers.
+MAX_APPLIED_CHANGES_PER_SCAN = 10
+
+
+def _parse_arxiv_datetime(value: Any) -> Optional[datetime]:
+    """An arXiv timestamp (``2024-01-02T03:04:05Z``) as an aware datetime."""
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _reports_withdrawn(paper: Dict[str, Any]) -> bool:
+    """True when arXiv's own record carries the withdrawal notice."""
+    text = " ".join(str(paper.get(k) or "") for k in ("comment", "abstract"))
+    return is_withdrawal_notice(text)
 
 
 class ArXivChangeTracker:
@@ -217,6 +245,23 @@ class ArXivChangeTracker:
         with self._state_update_lock():
             self._save_state_unlocked()
 
+    def record_paper_state(self, paper: Dict[str, Any], organization_id: Any) -> None:
+        """Record a manually ingested paper without overwriting another scan."""
+        with self._state_update_lock():
+            shared = self._redis_get_state()
+            if isinstance(shared, dict):
+                self.state = shared
+            self._org_state(organization_id)[paper["id"]] = {
+                "hash": self.compute_paper_hash(paper),
+                "last_seen": datetime.utcnow().isoformat(),
+                "paper_metadata": {
+                    "title": paper.get("title", ""),
+                    "authors": paper.get("authors", [])[:5],
+                    "primary_category": paper.get("primary_category"),
+                },
+            }
+            self._save_state_unlocked()
+
     def compute_paper_hash(self, paper: Dict[str, Any]) -> str:
         """Compute hash of paper metadata to detect changes"""
         # Fields to include in hash (exclude dynamic fields like last_updated)
@@ -250,16 +295,22 @@ class ArXivChangeTracker:
         tracked_categories: Optional[Set[str]] = None,
         commit: bool = True,
         scan_truncated: bool = False,
+        window_start: Optional[datetime] = None,
+        max_changes: Optional[int] = None,
     ) -> List[ChangeRecord]:
         """Detect changes under the shared tracker state lock."""
         if not commit:
-            return self._detect_changes_unlocked(
+            changes = self._detect_changes_unlocked(
                 papers,
                 organization_id,
                 tracked_categories=tracked_categories,
                 commit=False,
                 scan_truncated=scan_truncated,
+                window_start=window_start,
             )
+            # Dry runs still confirm deletion candidates against arXiv. Limit
+            # those outbound lookups even though no state will be persisted.
+            return changes[:max_changes] if max_changes is not None else changes
 
         with self._state_update_lock():
             # Redis is the cross-pod source of truth. Reload it while holding
@@ -273,7 +324,32 @@ class ArXivChangeTracker:
                 tracked_categories=tracked_categories,
                 commit=True,
                 scan_truncated=scan_truncated,
+                window_start=window_start,
             )
+            if max_changes is not None and len(changes) > max_changes:
+                # Rotate the candidate window across scans. A persistently
+                # failing new-paper ingest must not keep later updates and
+                # deletions behind the cap forever.
+                cursors = self.state.get("__scan_cursors__")
+                if not isinstance(cursors, dict):
+                    cursors = {}
+                    self.state["__scan_cursors__"] = cursors
+                cursor = cursors.get(str(organization_id), 0)
+                start = cursor % len(changes) if isinstance(cursor, int) else 0
+                ordered = changes[start:] + changes[:start]
+                # Detection stamps the new hashes before apply_changes runs.
+                # Restore deferred records while the same state lock is held;
+                # otherwise the next scan would mistake unprocessed papers for
+                # successfully ingested ones.
+                for change in ordered[max_changes:]:
+                    self._revert_change_state(organization_id, change)
+                logger.info(
+                    "Deferred %s arXiv changes beyond per-scan budget of %s",
+                    len(changes) - max_changes,
+                    max_changes,
+                )
+                cursors[str(organization_id)] = (start + max_changes) % len(changes)
+                changes = ordered[:max_changes]
             # Persist the read/modify/write as one locked operation. apply_changes
             # may later revert failed records and save the corrected state.
             self._save_state_unlocked()
@@ -286,6 +362,7 @@ class ArXivChangeTracker:
         tracked_categories: Optional[Set[str]] = None,
         commit: bool = True,
         scan_truncated: bool = False,
+        window_start: Optional[datetime] = None,
     ) -> List[ChangeRecord]:
         """
         Detect changes between current papers and stored state, scoped to a
@@ -308,6 +385,14 @@ class ArXivChangeTracker:
                 deletion detection is skipped this round (R2-M1: papers
                 sliding below the top-N cut were accumulating misses toward
                 a false "deleted" verdict).
+
+            window_start: Start of the scan's submission-date window. A
+                stored paper submitted before it (or with no stored date) is
+                not observable by this scan, so its absence is no evidence.
+
+        A "deleted" record is only a candidate: ``track_category_changes``
+        keeps it only if arXiv reports the paper withdrawn
+        (``_confirm_deletions``).
 
         Returns:
             List of change records
@@ -350,6 +435,9 @@ class ArXivChangeTracker:
                             :5
                         ],  # Store first 5 authors
                         "primary_category": paper.get("primary_category"),
+                        # Submission date: the windowed scan filters on it,
+                        # so only a paper inside the window can be "missing".
+                        "published": paper.get("published"),
                         # sha256 only (not the full abstract) to keep the state
                         # file small; enough to detect abstract-only edits.
                         "abstract_hash": hashlib.sha256(
@@ -374,6 +462,11 @@ class ArXivChangeTracker:
                 org_state[paper["id"]]["last_seen"] = datetime.now(
                     timezone.utc
                 ).isoformat()
+                # Backfill the submission date for rows stored before it
+                # was tracked; the deletion check needs it.
+                if paper.get("published"):
+                    metadata = org_state[paper["id"]].setdefault("paper_metadata", {})
+                    metadata["published"] = paper.get("published")
 
                 if new_hash != old_hash:
                     # Determine what changed
@@ -418,6 +511,9 @@ class ArXivChangeTracker:
                         "title": paper.get("title", ""),
                         "authors": paper.get("authors", [])[:5],
                         "primary_category": paper.get("primary_category"),
+                        # Submission date: the windowed scan filters on it,
+                        # so only a paper inside the window can be "missing".
+                        "published": paper.get("published"),
                         "abstract_hash": new_abstract_hash,
                     }
 
@@ -436,14 +532,14 @@ class ArXivChangeTracker:
             for paper_id in stored_ids & current_ids:
                 org_state[paper_id].pop("miss_count", None)
             logger.info(
-                "deletion detection skipped (scan truncated)",
-                organization_id=str(organization_id),
+                "deletion detection skipped (scan truncated) organization_id=%s",
+                organization_id,
             )
             return changes
 
         for paper_id in sorted(stored_ids & current_ids):
             org_state[paper_id].pop("miss_count", None)
-        for paper_id in stored_ids - current_ids:
+        for paper_id in sorted(stored_ids - current_ids):
             data = org_state[paper_id]
             if "deleted" in data:
                 # Already deleted, skip
@@ -455,6 +551,16 @@ class ArXivChangeTracker:
                 )
                 if stored_category not in tracked_categories:
                     # Not covered by this scan — cannot conclude deletion.
+                    continue
+
+            if window_start is not None:
+                published = _parse_arxiv_datetime(
+                    (data.get("paper_metadata", {}) or {}).get("published")
+                )
+                if published is None or published < window_start:
+                    # Outside (or not known to be inside) the date window:
+                    # it is absent because the query cannot return it.
+                    data.pop("miss_count", None)
                     continue
 
             miss_count = data.get("miss_count", 0) + 1
@@ -505,6 +611,7 @@ class ArXivChangeTracker:
             Summary of applied changes
         """
         summary = {"new": 0, "updated": 0, "deleted": 0, "errors": 0}
+        failed_changes: List[ChangeRecord] = []
 
         async with get_async_session() as db:
             for change in changes:
@@ -520,7 +627,7 @@ class ArXivChangeTracker:
                             logger.info(f"Added new paper: {change.paper_id}")
                         else:
                             summary["errors"] += 1
-                            self._revert_change_state(organization_id, change)
+                            failed_changes.append(change)
 
                     elif change.change_type == "updated":
                         # Handle updated paper
@@ -539,7 +646,7 @@ class ArXivChangeTracker:
                             )
                         else:
                             summary["errors"] += 1
-                            self._revert_change_state(organization_id, change)
+                            failed_changes.append(change)
 
                     elif change.change_type == "deleted":
                         # Handle deleted paper
@@ -551,11 +658,34 @@ class ArXivChangeTracker:
 
                 except Exception as e:
                     summary["errors"] += 1
-                    self._revert_change_state(organization_id, change)
+                    failed_changes.append(change)
                     logger.error(f"Error applying change for {change.paper_id}: {e}")
 
-        # Save updated state
-        self.save_state()
+        # Detection already saved successful changes. Merge only failed-paper
+        # corrections into the latest shared state so another worker's scan
+        # cursor and paper updates are not overwritten by this older snapshot.
+        if failed_changes:
+            with self._state_update_lock():
+                shared = self._redis_get_state()
+                if isinstance(shared, dict):
+                    self.state = shared
+                org_state = self.state.get("__orgs__", {}).get(str(organization_id), {})
+                corrected = False
+                for change in failed_changes:
+                    current = org_state.get(change.paper_id)
+                    if not isinstance(current, dict):
+                        continue
+                    expected_hash = (
+                        change.old_hash
+                        if change.change_type == "deleted"
+                        else change.new_hash
+                    )
+                    if current.get("hash") != expected_hash:
+                        continue
+                    self._revert_change_state(organization_id, change)
+                    corrected = True
+                if corrected:
+                    self._save_state_unlocked()
 
         return summary
 
@@ -810,6 +940,47 @@ class ArXivChangeTracker:
             doc.document_metadata = md
             await db.commit()
 
+    async def _confirm_deletions(
+        self, changes: List[ChangeRecord], organization_id: Any, commit: bool
+    ) -> List[ChangeRecord]:
+        """Keep a "deleted" candidate only if arXiv reports it withdrawn.
+
+        Missing from a scan is never enough: arXiv does not delete papers, it
+        withdraws them and says so. A paper the id lookup still returns
+        without a withdrawal notice is live (its miss count is reset); a
+        failed lookup leaves the candidate for the next scan.
+        """
+        kept: List[ChangeRecord] = []
+        rejected: List[Tuple[ChangeRecord, bool]] = []
+        for change in changes:
+            if change.change_type != "deleted":
+                kept.append(change)
+                continue
+            details = await self._fetch_paper_details(change.paper_id)
+            if details is not None and _reports_withdrawn(details):
+                kept.append(change)
+            else:
+                rejected.append((change, details is not None))
+
+        if rejected and commit:
+            with self._state_update_lock():
+                shared = self._redis_get_state()
+                if isinstance(shared, dict):
+                    self.state = shared
+                org_state = self._org_state(organization_id)
+                for change, still_live in rejected:
+                    self._revert_change_state(organization_id, change)
+                    if still_live and change.paper_id in org_state:
+                        org_state[change.paper_id].pop("miss_count", None)
+                self._save_state_unlocked()
+        for change, still_live in rejected:
+            logger.info(
+                "Paper %s missing from scan but not withdrawn (%s); not deleted",
+                change.paper_id,
+                "still on arXiv" if still_live else "lookup failed, retry later",
+            )
+        return kept
+
     async def track_category_changes(
         self,
         categories: List[str],
@@ -836,13 +1007,18 @@ class ArXivChangeTracker:
 
         # Search for papers in categories
         all_papers = []
+        window_start = datetime.now(timezone.utc) - timedelta(days=days_back)
+        scan_truncated = False
         async with ArXivIngestionService() as service:
             for category in categories:
                 papers = await service.search_papers(
                     query=f"cat:{category}",
-                    max_results=20,  # Small batch for fast response - increase for production
-                    date_from=datetime.now(timezone.utc) - timedelta(days=days_back),
+                    max_results=_SCAN_PAGE_SIZE,
+                    date_from=window_start,
                 )
+                # A full page means arXiv had more: absence is no evidence.
+                if len(papers) >= _SCAN_PAGE_SIZE:
+                    scan_truncated = True
                 all_papers.extend(papers)
                 logger.info(f"Found {len(papers)} papers in {category}")
 
@@ -863,6 +1039,13 @@ class ArXivChangeTracker:
             organization_id=organization_id,
             tracked_categories=set(categories),
             commit=update_db,
+            scan_truncated=scan_truncated,
+            window_start=window_start,
+            max_changes=MAX_APPLIED_CHANGES_PER_SCAN,
+        )
+        budget_exhausted = len(changes) == MAX_APPLIED_CHANGES_PER_SCAN
+        changes = await self._confirm_deletions(
+            changes, organization_id, commit=update_db
         )
 
         # Group changes by type
@@ -900,6 +1083,8 @@ class ArXivChangeTracker:
             "period_days": days_back,
             "papers_found": len(unique_papers),
             "changes_detected": len(changes),
+            "change_budget": MAX_APPLIED_CHANGES_PER_SCAN,
+            "budget_exhausted": budget_exhausted,
             "changes_by_type": changes_by_type,
             "applied": update_db,
             "summary": summary,
@@ -942,22 +1127,26 @@ class ArXivChangeTracker:
         scoped to a single organization."""
         cutoff = datetime.now(timezone.utc) - timedelta(days=days)
 
-        org_state = self._org_state(organization_id)
-        to_remove = []
-        for paper_id, data in org_state.items():
-            last_seen = datetime.fromisoformat(data["last_seen"])
-            # Convert last_seen to timezone-aware if it's naive
-            if last_seen.tzinfo is None:
-                last_seen = last_seen.replace(tzinfo=timezone.utc)
-            if last_seen < cutoff and not data.get("deleted"):
-                to_remove.append(paper_id)
+        with self._state_update_lock():
+            shared = self._redis_get_state()
+            if isinstance(shared, dict):
+                self.state = shared
+            org_state = self._org_state(organization_id)
+            to_remove = []
+            for paper_id, data in org_state.items():
+                last_seen = datetime.fromisoformat(data["last_seen"])
+                # Convert last_seen to timezone-aware if it's naive
+                if last_seen.tzinfo is None:
+                    last_seen = last_seen.replace(tzinfo=timezone.utc)
+                if last_seen < cutoff and not data.get("deleted"):
+                    to_remove.append(paper_id)
 
-        for paper_id in to_remove:
-            del org_state[paper_id]
-            logger.info(f"Removed stale state for {paper_id}")
+            for paper_id in to_remove:
+                del org_state[paper_id]
+                logger.info(f"Removed stale state for {paper_id}")
 
-        if to_remove:
-            self.save_state()
+            if to_remove:
+                self._save_state_unlocked()
 
         return len(to_remove)
 

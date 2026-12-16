@@ -26,9 +26,11 @@ from src.api.research.chat import (
     build_context_prompt,
 )
 from src.api.search._tenancy import require_org_id as _require_org_id
+from src.core.analytics_privacy import can_read_raw_search_queries
 from src.core.api_key_auth import APIKeyData, APIKeyUsageLog, get_api_key_data
 from src.core.database import get_db_sync
 from src.core.dependencies import get_current_user
+from src.core.thread_offload import to_thread_finish_on_cancel
 from src.models.search_analytics import SearchAnalyticsEvent
 from src.models.search_schemas import (
     DeterministicTrace,
@@ -41,7 +43,7 @@ from src.models.search_schemas import (
     SearchSuggestion,
     SearchType,
 )
-from src.models.user import User
+from src.models.user import User, UserRole
 from src.services.infrastructure.azure_openai_service import azure_openai_service
 from src.services.search.fulltext_search_service import fulltext_search_service
 from src.services.search.hybrid_search_service import (
@@ -205,21 +207,23 @@ async def search_documents(
         # whole worker whenever one query was slow.
         if search_request.search_type == SearchType.HYBRID:
             # Use hybrid search service
-            result = await run_in_threadpool(
+            result = await to_thread_finish_on_cancel(
                 hybrid_search_service.search,
                 search_request=search_request,
                 user_id=str(current_user.id),
                 organization_id=organization_id,
                 db=db,
+                guard_session=db,
             )
         elif search_request.search_type == SearchType.FULLTEXT:
             # Use full-text search service
-            result = await run_in_threadpool(
+            result = await to_thread_finish_on_cancel(
                 fulltext_search_service.search,
                 search_request=search_request,
                 user_id=str(current_user.id),
                 organization_id=organization_id,
                 db=db,
+                guard_session=db,
             )
         elif search_request.search_type == SearchType.VECTOR:
             # Vector-only search was Qdrant-backed and has been removed with the
@@ -243,12 +247,13 @@ async def search_documents(
             )
 
             try:
-                result = await run_in_threadpool(
+                result = await to_thread_finish_on_cancel(
                     knowledge_graph_service.search,
                     search_request=search_request,
                     user_id=str(current_user.id),
                     organization_id=organization_id,
                     db=db,
+                    guard_session=db,
                 )
             except Exception as e:
                 # GOO-589: a Neo4j outage is a dependency failure, not a bug —
@@ -266,12 +271,13 @@ async def search_documents(
         else:
             # Default to hybrid search
             search_request.search_type = SearchType.HYBRID
-            result = await run_in_threadpool(
+            result = await to_thread_finish_on_cancel(
                 hybrid_search_service.search,
                 search_request=search_request,
                 user_id=str(current_user.id),
                 organization_id=organization_id,
                 db=db,
+                guard_session=db,
             )
 
         # Log search query in background (for analytics)
@@ -394,7 +400,7 @@ async def hybrid_search(
 
 
 @router.get("/suggestions")
-async def get_search_suggestions(
+def get_search_suggestions(
     q: str = Query(
         ..., min_length=2, max_length=100, description="Query for suggestions"
     ),
@@ -490,6 +496,12 @@ async def get_search_analytics(
             org_id,
             days,
         )
+        if not can_read_raw_search_queries(current_user):
+            analytics_data = {
+                **analytics_data,
+                "most_common_queries": [],
+                "zero_result_queries": [],
+            }
         return SearchAnalytics(**analytics_data)
 
     except Exception as e:
@@ -498,7 +510,7 @@ async def get_search_analytics(
 
 
 @router.post("/indexes/rebuild")
-async def rebuild_search_indexes(
+def rebuild_search_indexes(
     current_user: User = Depends(get_current_user), db=Depends(get_db_sync)
 ):
     """
@@ -609,7 +621,7 @@ def get_search_indexes(
 
 
 @router.post("/documents/{document_id}/reindex")
-async def reindex_document(
+def reindex_document(
     document_id: str,
     current_user: User = Depends(get_current_user),
     db=Depends(get_db_sync),
@@ -620,18 +632,20 @@ async def reindex_document(
     # 403 for an org-less caller (before any try), never a "None" tenant.
     org_id = _require_org_id(current_user)
     try:
-        # Verify user has access to the document
+        # Reindexing mutates the document's derived search state. Document
+        # reads are organization-shared, but mutations belong to the uploader
+        # or an administrator. Filter before loading the row so denial cannot
+        # reveal its title or trigger a search-vector write.
         from src.models.document import Document
 
-        document = (
-            db.query(Document)
-            .filter(
-                Document.id == document_id,
-                Document.organization_id == org_id,
-                Document.is_deleted == False,
-            )
-            .first()
-        )
+        conditions = [
+            Document.id == document_id,
+            Document.organization_id == org_id,
+            Document.is_deleted == False,
+        ]
+        if not current_user.has_permission(UserRole.ADMIN):
+            conditions.append(Document.uploaded_by_user_id == current_user.id)
+        document = db.query(Document).filter(*conditions).first()
 
         if not document:
             raise HTTPException(status_code=404, detail="Document not found")
@@ -755,7 +769,8 @@ async def search_health_check(
                 query="test", search_type=SearchType.FULLTEXT, limit=1
             )
             start_time = time.time()
-            ft_result = fulltext_search_service.search(
+            ft_result = await run_in_threadpool(
+                fulltext_search_service.search,
                 search_request=ft_query,
                 user_id=str(current_user.id),
                 organization_id=organization_id,
@@ -807,8 +822,10 @@ async def search_health_check(
             WHERE tablename = 'documents'
                 AND indexname LIKE '%search%'
             """
-            index_result = db.execute(text(index_check_query))
-            index_count = index_result.scalar()
+            index_count = await to_thread_finish_on_cancel(
+                lambda: db.execute(text(index_check_query)).scalar(),
+                guard_session=db,
+            )
             health_status["indexes"] = {
                 "search_indexes_count": index_count,
                 "indexes_available": index_count > 0,
@@ -1049,7 +1066,8 @@ def _load_search_analytics(organization_id: str, days: int) -> Dict[str, Any]:
         total, average_time, average_results = (
             db.query(
                 func.count(SearchAnalyticsEvent.id),
-                func.coalesce(func.avg(SearchAnalyticsEvent.search_time_ms), 0.0),
+                # NULL when nothing was timed: no data, not 0 ms (GOO-761).
+                func.avg(SearchAnalyticsEvent.search_time_ms),
                 func.coalesce(func.avg(SearchAnalyticsEvent.result_count), 0.0),
             )
             .filter(*filters)
@@ -1081,7 +1099,9 @@ def _load_search_analytics(organization_id: str, days: int) -> Dict[str, Any]:
         )
         return {
             "total_searches": int(total),
-            "average_search_time_ms": float(average_time),
+            "average_search_time_ms": (
+                None if average_time is None else float(average_time)
+            ),
             "most_common_queries": [
                 {"query": query, "count": count} for query, count in common_queries
             ],
@@ -1121,14 +1141,16 @@ def log_search_query(
             )
         )
         db.commit()
-    except Exception as e:
+    except Exception:
+        # Fire-and-forget analytics: the search already answered, so a
+        # failed write loses one row. Keep the traceback, not str(e).
         db.rollback()
-        logger.error(f"Error logging search query: {e}")
+        logger.warning("Error logging search query", exc_info=True)
     finally:
         db.close()
 
 
-async def persist_api_key_usage_log(
+def persist_api_key_usage_log(
     api_key_id: str,
     endpoint: str,
     method: str,
@@ -1140,7 +1162,10 @@ async def persist_api_key_usage_log(
     response_status: int = 200,
 ):
     """
-    Persist API key usage to database for audit trail (background task)
+    Persist API key usage to database for audit trail (background task).
+
+    A plain ``def`` so Starlette runs the task in its threadpool: the sync
+    Session insert/commit used to run on the event loop (GOO-643 / API-5).
     """
     try:
         from src.core.database import SessionLocal

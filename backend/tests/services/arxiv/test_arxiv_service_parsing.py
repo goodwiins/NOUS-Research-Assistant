@@ -14,12 +14,19 @@ Pins four behaviors ported from studying arxiv.py's handling of API quirks:
    remain, instead of silently truncating the scan.
 """
 
+import hashlib
+from datetime import datetime
 from typing import Any, cast
 
 import pytest
 from defusedxml import ElementTree as ET
 
-from src.services.arxiv.arxiv_service import ArXivIngestionService
+from src.services.arxiv.arxiv_service import (
+    ArXivIngestionService,
+    ArxivRateGated,
+    ArxivSearchBudgetExceeded,
+    ArxivSearchIncomplete,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -160,19 +167,187 @@ class TestGetPapersByIds:
 
 
 class TestPdfCachePath:
-    def test_old_style_id_flattens_slash(self) -> None:
+    def test_old_style_id_stays_in_cache_directory(self) -> None:
         svc = ArXivIngestionService()
         path = svc._pdf_cache_path("math/0309136v1")
-        assert path.name == "math_0309136v1.pdf"
+        expected = hashlib.sha256(b"math/0309136v1").hexdigest()
+        assert path.name == f"{expected}.pdf"
         assert path.parent == svc.download_dir
 
-    def test_new_style_id_unchanged(self) -> None:
+    def test_new_style_id_has_stable_hex_name(self) -> None:
         svc = ArXivIngestionService()
         path = svc._pdf_cache_path("1706.03762v5")
-        assert path.name == "1706.03762v5.pdf"
+        expected = hashlib.sha256(b"1706.03762v5").hexdigest()
+        assert path.name == f"{expected}.pdf"
+
+    def test_path_like_input_cannot_escape_cache_directory(self) -> None:
+        svc = ArXivIngestionService()
+        path = svc._pdf_cache_path("../../metadata")
+        assert path.parent == svc.download_dir
+        assert len(path.stem) == 64
+        assert all(char in "0123456789abcdef" for char in path.stem)
 
 
 class TestEmptyPageRetry:
+    @pytest.mark.asyncio
+    async def test_capped_search_accepts_natural_upstream_end(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        svc = ArXivIngestionService()
+        svc.session = cast(Any, object())
+        calls = 0
+
+        async def _fake_request(url: str, params: dict, **_options: Any) -> str:
+            nonlocal calls
+            calls += 1
+            return _feed(_entry(), total=1)
+
+        monkeypatch.setattr(svc, "_make_async_request", _fake_request)
+        papers = await svc.search_papers(
+            query="all:test",
+            max_results=3,
+            date_from=datetime(2024, 1, 1),
+            max_pages=1,
+        )
+        assert papers == []
+        assert calls == 1
+
+    @pytest.mark.asyncio
+    async def test_offset_budget_cannot_return_incomplete_filtered_results(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        svc = ArXivIngestionService()
+        svc.session = cast(Any, object())
+        calls = 0
+
+        async def _fake_request(url: str, params: dict, **_options: Any) -> str:
+            nonlocal calls
+            calls += 1
+            return _feed(_entry(), total=10)
+
+        monkeypatch.setattr(svc, "_make_async_request", _fake_request)
+        svc.BATCH_SIZE = 1
+        with pytest.raises(ArxivSearchBudgetExceeded):
+            await svc.search_papers(
+                query="all:test",
+                max_results=1,
+                date_from=datetime(2024, 1, 1),
+                max_pages=10,
+            )
+        assert calls == 5  # max_results * 5 offset cap, before the page cap
+
+    @pytest.mark.asyncio
+    async def test_capped_search_rejects_upstream_empty_retry_exhaustion(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        svc = ArXivIngestionService()
+        svc.session = cast(Any, object())
+        calls = 0
+
+        async def _fake_request(url: str, params: dict, **_options: Any) -> str:
+            nonlocal calls
+            calls += 1
+            return _feed("", total=10)
+
+        monkeypatch.setattr(svc, "_make_async_request", _fake_request)
+        with pytest.raises(ArxivSearchIncomplete):
+            await svc.search_papers(query="all:test", max_results=3, max_pages=10)
+        assert calls == 2
+
+    @pytest.mark.asyncio
+    async def test_capped_search_remembers_total_when_empty_page_omits_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        svc = ArXivIngestionService()
+        svc.session = cast(Any, object())
+        empty_without_total = _feed("", total=3).replace(
+            "<opensearch:totalResults>3</opensearch:totalResults>", ""
+        )
+        pages = [
+            _feed(_entry(), total=3),
+            empty_without_total,
+            empty_without_total,
+        ]
+        offsets = []
+
+        async def _fake_request(url: str, params: dict, **_options: Any) -> str:
+            offsets.append(params["start"])
+            return pages.pop(0)
+
+        monkeypatch.setattr(svc, "_make_async_request", _fake_request)
+        svc.BATCH_SIZE = 1
+        with pytest.raises(ArxivSearchIncomplete):
+            await svc.search_papers(query="all:test", max_results=3, max_pages=10)
+        assert offsets == [0, 1, 1]
+
+    @pytest.mark.asyncio
+    async def test_capped_search_rejects_falling_upstream_total(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        svc = ArXivIngestionService()
+        svc.session = cast(Any, object())
+        pages = [_feed(_entry(), total=3), _feed("", total=1)]
+        offsets = []
+
+        async def _fake_request(url: str, params: dict, **_options: Any) -> str:
+            offsets.append(params["start"])
+            return pages.pop(0)
+
+        monkeypatch.setattr(svc, "_make_async_request", _fake_request)
+        svc.BATCH_SIZE = 1
+        with pytest.raises(ArxivSearchIncomplete):
+            await svc.search_papers(query="all:test", max_results=3, max_pages=10)
+        assert offsets == [0, 1]
+
+    @pytest.mark.asyncio
+    async def test_page_budget_counts_empty_page_retry(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        svc = ArXivIngestionService()
+        svc.session = cast(Any, object())
+        responses = [
+            _feed(_entry(), total=3),
+            _feed("", total=3),
+            _feed(_entry(entry_id="http://arxiv.org/abs/2401.00001v1"), total=3),
+        ]
+        calls = []
+
+        async def _fake_request(url: str, params: dict, **_options: Any) -> str:
+            calls.append(dict(params))
+            return responses.pop(0)
+
+        monkeypatch.setattr(svc, "_make_async_request", _fake_request)
+        svc.BATCH_SIZE = 1
+        with pytest.raises(ArxivSearchBudgetExceeded):
+            await svc.search_papers(query="all:test", max_results=3, max_pages=2)
+        assert [call["start"] for call in calls] == [0, 1]
+        assert len(responses) == 1
+
+    @pytest.mark.asyncio
+    async def test_capped_search_does_not_return_partial_on_rate_gate(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        svc = ArXivIngestionService()
+        svc.session = cast(Any, object())
+        calls = 0
+
+        async def _fake_request(
+            url: str, params: dict, *, max_gate_wait_s: float, **_options: Any
+        ) -> str:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return _feed(_entry(), total=2)
+            raise ArxivRateGated(max_gate_wait_s)
+
+        monkeypatch.setattr(svc, "_make_async_request", _fake_request)
+        svc.BATCH_SIZE = 1
+        with pytest.raises(ArxivRateGated):
+            await svc.search_papers(
+                query="all:test", max_results=2, max_pages=2, max_gate_wait_s=5.0
+            )
+        assert calls == 2
+
     @pytest.mark.asyncio
     async def test_retries_empty_mid_scan_page_once(
         self, monkeypatch: pytest.MonkeyPatch

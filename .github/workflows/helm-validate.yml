@@ -2,15 +2,17 @@ name: Helm Validate
 
 # Lints and renders the knowledge-graph-analytics chart on PRs that touch it.
 # This PR-time gate catches chart/template/values regressions before they reach
-# `develop`; release-dev.yml also validates the actual AWS promotion candidate.
+# `develop`.
 on:
   pull_request:
     paths:
+      - "infrastructure/argocd/applications/aws-dev.yaml"
       - "infrastructure/helm/knowledge-graph-analytics/**"
       - ".github/workflows/helm-validate.yml"
   push:
     branches: [develop, main]
     paths:
+      - "infrastructure/argocd/applications/aws-dev.yaml"
       - "infrastructure/helm/knowledge-graph-analytics/**"
       - ".github/workflows/helm-validate.yml"
   workflow_dispatch:
@@ -36,7 +38,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Helm
-        # v3.0.0 — pinned for security (matches release-dev.yml)
+        # v3.0.0 — pinned for security
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e
         with:
           version: "3.13.0"

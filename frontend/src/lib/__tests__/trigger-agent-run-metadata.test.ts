@@ -42,10 +42,15 @@ it('records the verified user before backend job creation can fail', async () =>
     await import('../../../../src/trigger/agent/execute-agent');
   const run = (
     executeAgent as unknown as {
-      run: (input: AgentExecutePayload) => Promise<unknown>;
+      run: (
+        input: AgentExecutePayload,
+        params: { ctx: { run: { id: string } } }
+      ) => Promise<unknown>;
     }
   ).run;
 
-  await expect(run(payload)).rejects.toThrow('backend unavailable');
+  await expect(run(payload, { ctx: { run: { id: 'run_1' } } })).rejects.toThrow(
+    'backend unavailable'
+  );
   expect(metadataSetMock).toHaveBeenCalledWith('userId', userId);
 });

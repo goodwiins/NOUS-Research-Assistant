@@ -102,8 +102,9 @@ export const useUsageAnalytics = (timeRange?: TimeRange) => {
 // Real-time Metrics Hook
 export const useRealTimeMetrics = () => {
   const queryClient = useQueryClient();
-  const { setRealTimeMetrics, setRealTimeConnection } = useAnalyticsStore();
-  const wsConnectedRef = React.useRef(false);
+  // State, not a ref: each socket transition must re-render so Query
+  // re-reads refetchInterval and pauses or resumes polling.
+  const [wsConnected, setWsConnected] = React.useState(false);
 
   const query = useQuery({
     queryKey: ['real-time-metrics'],
@@ -111,18 +112,8 @@ export const useRealTimeMetrics = () => {
     select: (data) => data.metrics,
     staleTime: 30 * 1000,
     gcTime: 2 * 60 * 1000,
-    refetchInterval: () => (wsConnectedRef.current ? false : 30 * 1000),
+    refetchInterval: wsConnected ? false : 30 * 1000,
   });
-
-  React.useEffect(() => {
-    if (query.data) {
-      setRealTimeMetrics(query.data);
-      setRealTimeConnection(true);
-    }
-    if (query.error) {
-      setRealTimeConnection(false);
-    }
-  }, [query.data, query.error, setRealTimeMetrics, setRealTimeConnection]);
 
   React.useEffect(() => {
     let ws: WebSocket | null = null;
@@ -132,19 +123,17 @@ export const useRealTimeMetrics = () => {
       ws = new WebSocket(`${getPublicWebSocketOrigin()}/analytics/metrics`);
 
       ws.onopen = () => {
-        wsConnectedRef.current = true;
-        setRealTimeConnection(true);
+        setWsConnected(true);
       };
 
       ws.onmessage = (event) => {
         const data = JSON.parse(event.data);
-        setRealTimeMetrics(data);
-        queryClient.setQueryData(['real-time-metrics'], data);
+        // Same `{ metrics }` shape as the HTTP response, so `select` reads it.
+        queryClient.setQueryData(['real-time-metrics'], { metrics: data });
       };
 
       ws.onclose = () => {
-        wsConnectedRef.current = false;
-        setRealTimeConnection(false);
+        setWsConnected(false);
         reconnectTimeout = setTimeout(connectWs, 5000);
       };
     };
@@ -155,7 +144,9 @@ export const useRealTimeMetrics = () => {
       if (reconnectTimeout) clearTimeout(reconnectTimeout);
       if (ws) ws.close();
     };
-  }, [queryClient, setRealTimeMetrics, setRealTimeConnection]);
+  }, [queryClient]);
+
+  return query;
 };
 
 // Historical Trends Hook
@@ -387,15 +378,18 @@ const categorizeQueries = (
   return categories;
 };
 
-const generateUsageHeatmap = (searchPatterns: any) => {
-  // Generate heatmap data for usage patterns
-  const { peak_usage_hours } = searchPatterns;
+export const generateUsageHeatmap = (searchPatterns: any) => {
+  // The API only reports which hours are peak hours, not per-hour volume, so
+  // intensity is binary: 1 for a reported peak hour, 0 otherwise. It used to
+  // be Math.random(), which rendered a different made-up chart on every
+  // refetch (GOO-724).
+  const peakHours: unknown[] = Array.isArray(searchPatterns?.peak_usage_hours)
+    ? searchPatterns.peak_usage_hours
+    : [];
   const heatmapData = [];
 
   for (let hour = 0; hour < 24; hour++) {
-    const intensity = peak_usage_hours.includes(hour)
-      ? Math.random() * 0.5 + 0.5
-      : Math.random() * 0.3 + 0.1;
+    const intensity = peakHours.includes(hour) ? 1 : 0;
     heatmapData.push({
       hour,
       intensity,

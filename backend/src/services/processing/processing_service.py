@@ -7,6 +7,7 @@ import logging
 import os
 import uuid
 from datetime import datetime
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -16,9 +17,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import settings
 from src.core.database import get_db
+from src.core.processing_error_policy import public_processing_error
 from src.models.document import Document, DocumentType, ProcessingStatus
 from src.models.entity import Entity, EntityType, ExtractionMethod
 from src.models.processing import JobPriority, JobStatus, JobType, ProcessingJob
+from src.services.documents.spreadsheet_ingestion_budget import (
+    SpreadsheetExtractionError,
+    SpreadsheetParserUnavailable,
+    extract_bounded_spreadsheet_text,
+)
+from src.services.documents.text_ingestion_budget import (
+    check_text_file_size,
+    read_bounded_text_file,
+)
 from src.services.processing.audio_processing_service import AudioProcessingService
 from src.services.processing.entity_extraction_service import EntityExtractionService
 from src.services.processing.image_processing_service import ImageProcessingService
@@ -97,16 +108,35 @@ class ProcessingPipeline:
 
         self.db = db
         self.file_service = FileService(db)
-        self.entity_extractor = EntityExtractionService()
-        self.image_processor = ImageProcessingService()
-        self.audio_processor = AudioProcessingService()
-        self.video_processor = VideoProcessingService()
+
+    # The extractors are built on first use, not in __init__. Building
+    # EntityExtractionService loads spaCy and AudioProcessingService tries to
+    # load Whisper; the API routes (process/status/retry, via
+    # get_processing_service) never call an extractor, so eager construction
+    # loaded both models on the event loop for every request (GOO-642/IS2B-1).
+    @cached_property
+    def entity_extractor(self) -> EntityExtractionService:
+        return EntityExtractionService()
+
+    @cached_property
+    def image_processor(self) -> ImageProcessingService:
+        return ImageProcessingService()
+
+    @cached_property
+    def audio_processor(self) -> AudioProcessingService:
+        return AudioProcessingService()
+
+    @cached_property
+    def video_processor(self) -> VideoProcessingService:
+        return VideoProcessingService()
 
     async def process_document(
         self,
         document_id: str,
         user_id: str,
         organization_id: Optional[str] = None,
+        is_admin: bool = False,
+        trigger_batch_capability_hash: Optional[str] = None,
     ) -> ProcessingJob:
         """Start processing for a document.
 
@@ -124,6 +154,31 @@ class ProcessingPipeline:
         if not document:
             raise ValueError(f"Document {document_id} not found")
 
+        if str(document.uploaded_by_user_id) != user_id and not is_admin:
+            raise ValueError(f"Document {document_id} not found")
+
+        if trigger_batch_capability_hash is not None:
+            # The Document row lock serializes starts for this document. The
+            # binding is committed with the job, so a lost response or failed
+            # Redis bind can recover its original job without another publish.
+            previous = await self.db.scalar(
+                select(ProcessingJob)
+                .where(
+                    ProcessingJob.document_id == document.id,
+                    ProcessingJob.organization_id == document.organization_id,
+                    ProcessingJob.is_deleted == False,
+                    ProcessingJob.parameters[
+                        "trigger_batch_capability_hash"
+                    ].as_string()
+                    == trigger_batch_capability_hash,
+                )
+                .order_by(ProcessingJob.created_at.desc())
+                .limit(1)
+            )
+            if previous is not None:
+                await self.db.commit()
+                return previous
+
         if document.processing_status not in [
             ProcessingStatus.PENDING,
             ProcessingStatus.FAILED,
@@ -132,6 +187,30 @@ class ProcessingPipeline:
 
         if document.processing_status == ProcessingStatus.PROCESSING:
             raise ValueError(f"Document {document_id} is already being processed")
+
+        # The document row lock serializes starts across distinct Trigger
+        # capabilities and direct requests. A queued job may exist while the
+        # document still says PENDING or FAILED, before a worker claims it.
+        active_job_id = await self.db.scalar(
+            select(ProcessingJob.id)
+            .where(
+                ProcessingJob.document_id == document.id,
+                ProcessingJob.organization_id == document.organization_id,
+                ProcessingJob.job_type == JobType.DOCUMENT_INGESTION,
+                ProcessingJob.is_deleted == False,
+                ProcessingJob.status.in_(
+                    (
+                        JobStatus.PENDING,
+                        JobStatus.QUEUED,
+                        JobStatus.RUNNING,
+                        JobStatus.RETRYING,
+                    )
+                ),
+            )
+            .limit(1)
+        )
+        if active_job_id is not None:
+            raise ValueError(f"Document {document_id} already has an active job")
 
         # Create processing job
         job = ProcessingJob(
@@ -145,6 +224,11 @@ class ProcessingPipeline:
                 "document_id": document_id,
                 "document_type": document.document_type.value,
                 "file_path": document.file_path,
+                **(
+                    {"trigger_batch_capability_hash": trigger_batch_capability_hash}
+                    if trigger_batch_capability_hash is not None
+                    else {}
+                ),
             },
         )
 
@@ -303,6 +387,11 @@ class ProcessingPipeline:
         from src.services.documents.storage_utils import local_file_for_document
 
         try:
+            # The stored size is written by the upload path; reject before
+            # cloud download. S3 TEXT also enforces the cap while streaming.
+            if document.document_type == DocumentType.TEXT:
+                check_text_file_size(document.file_size_bytes)
+
             with local_file_for_document(document) as file_path:
                 if document.document_type == DocumentType.TEXT:
                     text = self._extract_text_from_text_file(file_path)
@@ -349,23 +438,17 @@ class ProcessingPipeline:
                 "has_meaningful_content": quality_assessment["has_meaningful_content"],
             }
 
+        except SpreadsheetExtractionError:
+            # A rejected workbook must fail ingestion, not complete as empty
+            # searchable content after a parser or budget failure.
+            raise
         except Exception as e:
             logger.error(f"Text extraction failed for document {document.id}: {str(e)}")
             raise
 
     def _extract_text_from_text_file(self, file_path: str) -> str:
         """Extract text from plain text file"""
-        try:
-            with open(file_path, "r", encoding="utf-8") as f:
-                return f.read()
-        except UnicodeDecodeError:
-            # Try with different encoding
-            try:
-                with open(file_path, "r", encoding="latin-1") as f:
-                    return f.read()
-            except (IOError, OSError, UnicodeDecodeError) as e:
-                logger.warning(f"Failed to read text file {file_path}: {e}")
-                return ""
+        return read_bounded_text_file(file_path, allow_latin1=True)
 
     def _extract_text_from_pdf(self, file_path: str) -> str:
         """Extract text from PDF file with OCR fallback"""
@@ -376,44 +459,64 @@ class ProcessingPipeline:
             import pytesseract
             from PIL import Image
 
+            from src.services.processing import pdf_lock
+
+            # PyMuPDF is not thread-safe: every fitz call holds the
+            # process-wide lock (GOO-695). OCR runs outside it, so a slow
+            # page does not stall every other PDF path.
+            def _ocr(img_data: bytes) -> str:
+                return pytesseract.image_to_string(Image.open(io.BytesIO(img_data)))
+
             # First attempt: Extract text directly
             text = []
             try:
-                doc = fitz.open(file_path)
-                for page_num in range(len(doc)):
-                    page = doc.load_page(page_num)
-                    page_text = page.get_text()
+                with pdf_lock.PYMUPDF_LOCK:
+                    doc = fitz.open(file_path)
+                    page_count = len(doc)
+                try:
+                    for page_num in range(page_count):
+                        with pdf_lock.PYMUPDF_LOCK:
+                            page = doc.load_page(page_num)
+                            page_text = page.get_text()
+                            # If no text found, render the page for OCR
+                            img_data = (
+                                None
+                                if page_text.strip()
+                                else page.get_pixmap().tobytes("png")
+                            )
 
-                    if page_text.strip():
-                        cleaned = self._clean_extracted_text(page_text)
-                        text.append(f"[Page {page_num + 1}]\n{cleaned}")
-                    else:
-                        # If no text found, try OCR
-                        pix = page.get_pixmap()
-                        img_data = pix.tobytes("png")
-                        img = Image.open(io.BytesIO(img_data))
-                        ocr_text = pytesseract.image_to_string(img)
-                        if ocr_text.strip():
-                            cleaned = self._clean_extracted_text(ocr_text)
+                        if img_data is None:
+                            cleaned = self._clean_extracted_text(page_text)
                             text.append(f"[Page {page_num + 1}]\n{cleaned}")
-
-                doc.close()
+                        else:
+                            ocr_text = _ocr(img_data)
+                            if ocr_text.strip():
+                                cleaned = self._clean_extracted_text(ocr_text)
+                                text.append(f"[Page {page_num + 1}]\n{cleaned}")
+                finally:
+                    with pdf_lock.PYMUPDF_LOCK:
+                        doc.close()
 
             except Exception as pdf_error:
                 logger.warning(
                     f"Direct PDF extraction failed, trying OCR: {str(pdf_error)}"
                 )
                 # Fallback: Convert all pages to images and OCR them
-                with fitz.open(file_path) as doc:
-                    for page_num in range(len(doc)):
-                        page = doc.load_page(page_num)
-                        pix = page.get_pixmap()
-                        img_data = pix.tobytes("png")
-                        img = Image.open(io.BytesIO(img_data))
-                        ocr_text = pytesseract.image_to_string(img)
+                with pdf_lock.PYMUPDF_LOCK:
+                    doc = fitz.open(file_path)
+                    page_count = len(doc)
+                try:
+                    for page_num in range(page_count):
+                        with pdf_lock.PYMUPDF_LOCK:
+                            page = doc.load_page(page_num)
+                            img_data = page.get_pixmap().tobytes("png")
+                        ocr_text = _ocr(img_data)
                         if ocr_text.strip():
                             cleaned = self._clean_extracted_text(ocr_text)
                             text.append(f"[Page {page_num + 1}]\n{cleaned}")
+                finally:
+                    with pdf_lock.PYMUPDF_LOCK:
+                        doc.close()
 
             extracted_text = "\n\n".join(text)
 
@@ -556,15 +659,9 @@ class ProcessingPipeline:
     def _extract_text_from_spreadsheet(self, file_path: str) -> str:
         """Extract text from spreadsheet file"""
         try:
-            import pandas as pd
-
-            if file_path.endswith(".csv"):
-                df = pd.read_csv(file_path)
-            else:
-                df = pd.read_excel(file_path)
-            return df.to_string()
-        except Exception as e:
-            logger.error(f"Spreadsheet extraction failed: {str(e)}")
+            return extract_bounded_spreadsheet_text(file_path)
+        except SpreadsheetParserUnavailable:
+            logger.warning("Read-only spreadsheet parser is unavailable")
             return ""
 
     def _extract_text_from_presentation(self, file_path: str) -> str:
@@ -696,14 +793,20 @@ class ProcessingPipeline:
 
     async def process_entity_extraction(
         self, document: Document, text: str
-    ) -> List[Entity]:
-        """Extract entities from text using enhanced entity extraction service"""
+    ) -> Optional[List[Entity]]:
+        """Extract entities from text using enhanced entity extraction service.
+
+        Returns ``None`` when extraction errored, so the caller keeps the
+        document's existing entities instead of replacing them with nothing.
+        A failure to build the extractor (spaCy load) is not caught: it fails
+        the task, as it did when the extractor was built in ``__init__``.
+        """
+        extractor = self.entity_extractor
         try:
-            # Use the enhanced entity extraction service
-            entities = self.entity_extractor.extract_entities_from_text(document, text)
+            entities = extractor.extract_entities_from_text(document, text)
 
             # Get statistics about extracted entities
-            stats = self.entity_extractor.get_entity_statistics(entities)
+            stats = extractor.get_entity_statistics(entities)
             logger.info(f"Entity extraction stats for document {document.id}: {stats}")
 
             return entities
@@ -712,7 +815,7 @@ class ProcessingPipeline:
             logger.error(
                 f"Entity extraction failed for document {document.id}: {str(e)}"
             )
-            return []
+            return None
 
     async def process_embedding_generation(self, document: Document, text: str) -> str:
         """Generate embeddings for document text using Azure OpenAI"""
@@ -804,7 +907,7 @@ class ProcessingPipeline:
             "processing_status": document.processing_status.value,
             "is_embedded": document.is_embedded,
             "is_indexed": document.is_indexed,
-            "processing_error": document.processing_error,
+            "processing_error": public_processing_error(document.processing_error),
             "jobs": [job.to_dict() for job in jobs],
         }
 

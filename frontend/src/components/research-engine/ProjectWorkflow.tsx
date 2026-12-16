@@ -2,14 +2,15 @@
 
 import {
   useCallback,
+  useRef,
   useState,
   type ReactElement,
   type ReactNode,
 } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Loader2, Trash2, Workflow } from 'lucide-react';
 import { DraftClaimsPanel } from '@/components/research/DraftClaimsPanel';
-import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { useAuth } from '@/hooks/useAuth';
 import { projectService, type Project } from '@/services/projectService';
 import { useProjectStore } from '@/store/projectStore';
@@ -20,6 +21,7 @@ import {
   removeProjectRole,
   type ResearchProjectRole,
 } from '@/services/researchEngineService';
+import { DAILY_BRIEF_TEMPLATE_SOURCE } from '@/utils/dailyBriefProtocol';
 import { AppraisalPanel } from './AppraisalPanel';
 import { BlueprintEditor } from './BlueprintEditor';
 import { CorpusPanel } from './CorpusPanel';
@@ -104,18 +106,24 @@ export function ProjectWorkflow({
   const [savedBlueprint, setSavedBlueprint] = useState<{
     projectId: string;
     blueprintId: string;
+    templateSource: string | null;
   } | null>(null);
   const approvedProtocolVersionId =
     approvedProtocol?.projectId === project.id
       ? approvedProtocol.versionId
       : undefined;
-  const blueprintId =
-    savedBlueprint?.projectId === project.id
-      ? savedBlueprint.blueprintId
-      : undefined;
+  const currentBlueprint =
+    savedBlueprint?.projectId === project.id ? savedBlueprint : null;
+  const blueprintId = currentBlueprint?.blueprintId;
+  const savedDailyBrief =
+    currentBlueprint?.templateSource === DAILY_BRIEF_TEMPLATE_SOURCE;
   const handleBlueprintSaved = useCallback(
-    (savedId: string) =>
-      setSavedBlueprint({ projectId: project.id, blueprintId: savedId }),
+    (savedId: string, templateSource: string | null) =>
+      setSavedBlueprint({
+        projectId: project.id,
+        blueprintId: savedId,
+        templateSource,
+      }),
     [project.id]
   );
   const handleApprovedProtocolChange = useCallback(
@@ -239,6 +247,7 @@ export function ProjectWorkflow({
         <ProtocolPanel
           projectId={project.id}
           blueprintId={blueprintId}
+          dailyBrief={savedDailyBrief}
           readOnly={!canEdit}
           onApprovedVersionChange={handleApprovedProtocolChange}
         />
@@ -340,6 +349,7 @@ function ProjectRoles({
       void queryClient.invalidateQueries({ queryKey });
     },
   });
+  const rolesHeadingRef = useRef<HTMLHeadingElement>(null);
   const remove = useMutation({
     mutationFn: (assignment: { user_id: string; role: ResearchProjectRole }) =>
       removeProjectRole(projectId, assignment.user_id, assignment.role),
@@ -348,7 +358,13 @@ function ProjectRoles({
 
   return (
     <section className="rounded-xl border border-border bg-card p-5">
-      <h2 className="font-medium text-foreground">Workflow role assignments</h2>
+      <h2
+        ref={rolesHeadingRef}
+        tabIndex={-1}
+        className="font-medium text-foreground"
+      >
+        Workflow role assignments
+      </h2>
       <p className="mt-1 text-sm text-muted-foreground">
         Reviewer, adjudicator, and supervisor are explicit independent roles.
       </p>
@@ -380,6 +396,7 @@ function ProjectRoles({
                   confirmLabel="Remove role"
                   variant="destructive"
                   onConfirm={() => remove.mutate(assignment)}
+                  focusAfterConfirmRef={rolesHeadingRef}
                   trigger={
                     <button
                       type="button"

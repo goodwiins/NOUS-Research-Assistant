@@ -20,23 +20,37 @@ export type TerminalMessage = RuntimeMessage & {
   threadId?: string;
 };
 
+/** A non-2xx API answer; `status` lets callers tell a gone resource from a failed request. */
+export class HttpError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
 export async function request<T>(
   path: string,
   method = "GET",
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
-  const base = getApiBase().replace(/\/api\/v1\/?$/, "/api/v2");
+  const apiBase = getApiBase();
+  const base = apiBase.replace(/\/api\/v1\/?$/, "/api/v2");
   const response = await fetch(`${base}${path}`, {
     method,
-    headers: getCliAuthHeaders(),
+    headers: getCliAuthHeaders(apiBase),
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     signal: signal
       ? AbortSignal.any([signal, AbortSignal.timeout(30000)])
       : AbortSignal.timeout(30000),
   });
   if (!response.ok)
-    throw new Error(`${method} ${path}: HTTP ${response.status}`);
+    throw new HttpError(
+      `${method} ${path}: HTTP ${response.status}`,
+      response.status,
+    );
   return response.status === 204 ? (undefined as T) : response.json();
 }
 
@@ -215,9 +229,10 @@ export const attachmentAdapter: AttachmentAdapter = {
     const form = new FormData();
     form.append("file", file);
     form.append("title", file.name);
-    const headers = getCliAuthHeaders();
+    const apiBase = getApiBase();
+    const headers = getCliAuthHeaders(apiBase);
     delete headers["Content-Type"];
-    const response = await fetch(`${getApiBase()}/files/upload`, {
+    const response = await fetch(`${apiBase}/files/upload`, {
       method: "POST",
       headers,
       body: form,

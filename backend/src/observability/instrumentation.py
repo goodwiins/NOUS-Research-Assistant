@@ -46,6 +46,20 @@ from .tracer import (
 logger = get_logger(__name__)
 
 
+def _route_template(request: Request) -> str:
+    """The matched route's path template (``/api/v1/threads/{thread_id}``).
+
+    Metric labels must have bounded cardinality: the raw URL path carries
+    ids, so every thread or document would become its own time series.
+    Routing records the matched route on the shared ASGI scope, which is
+    readable here after ``call_next``. Requests no route matched (404s,
+    probes for random paths) collapse into one ``unmatched`` series.
+    """
+    route = request.scope.get("route")
+    path = getattr(route, "path", None)
+    return path if isinstance(path, str) and path else "unmatched"
+
+
 class ObservabilityMiddleware(BaseHTTPMiddleware):
     """Middleware for automatic HTTP request tracing and metrics"""
 
@@ -54,9 +68,13 @@ class ObservabilityMiddleware(BaseHTTPMiddleware):
         # Generate correlation ID
         correlation_id = request.headers.get("x-correlation-id") or get_correlation_id()
 
-        # Extract user and tenant information
-        user_id = request.headers.get("x-user-id")
-        tenant_id = request.headers.get("x-tenant-id")
+        # MultiTenancyMiddleware runs before this middleware and places the
+        # verified identity on request.state. Public routes have neither field.
+        # Caller-supplied x-user-id/x-tenant-id headers are never identity.
+        verified_user_id = getattr(request.state, "user_id", None)
+        verified_tenant_id = getattr(request.state, "tenant_id", None)
+        user_id = str(verified_user_id) if verified_user_id is not None else None
+        tenant_id = str(verified_tenant_id) if verified_tenant_id is not None else None
         request_id = request.headers.get("x-request-id")
 
         # Start correlation context
@@ -67,7 +85,9 @@ class ObservabilityMiddleware(BaseHTTPMiddleware):
                 span_name,
                 attributes={
                     "http.method": request.method,
-                    "http.url": str(request.url),
+                    # Query strings can contain CLI poll tokens and other
+                    # bearer capabilities; never export them in traces.
+                    "http.url": str(request.url.replace(query="")),
                     "http.scheme": request.url.scheme,
                     "http.host": request.url.hostname,
                     "http.target": request.url.path,
@@ -75,7 +95,6 @@ class ObservabilityMiddleware(BaseHTTPMiddleware):
                     "http.client_ip": (
                         request.client.host if request.client else "unknown"
                     ),
-                    "http.referer": request.headers.get("referer", ""),
                 },
             ) as span:
                 start_time = time.time()
@@ -99,15 +118,12 @@ class ObservabilityMiddleware(BaseHTTPMiddleware):
                     # Record metrics
                     attributes = {
                         "method": request.method,
-                        "path": request.url.path,
+                        "path": _route_template(request),
                         "status_code": str(status_code),
                         "status_class": f"{status_code // 100}xx",
                     }
-
-                    if user_id:
-                        attributes["user_id"] = user_id
-                    if tenant_id:
-                        attributes["tenant_id"] = tenant_id
+                    # User and tenant stay out of metric labels to preserve
+                    # bounded cardinality; logs use verified request state.
 
                     record_histogram(
                         "http_request_duration_seconds", duration, attributes
@@ -136,7 +152,7 @@ class ObservabilityMiddleware(BaseHTTPMiddleware):
                     duration = time.time() - start_time
                     error_attrs = {
                         "method": request.method,
-                        "path": request.url.path,
+                        "path": _route_template(request),
                         "error_type": type(e).__name__,
                     }
 
@@ -337,7 +353,7 @@ class HTTPClientInstrumentation:
                 "http.client.request",
                 attributes={
                     "http.method": method.upper(),
-                    "http.url": str(url),
+                    "http.url": str(parsed_url.copy_with(query=None)),
                     "http.scheme": parsed_url.scheme,
                     "http.host": parsed_url.host,
                     "http.target": str(parsed_url.path),

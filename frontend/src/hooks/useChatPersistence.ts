@@ -12,6 +12,7 @@ import {
   useChatStore,
   onChatSessionReset,
   captureChatSession,
+  MAX_REINIT_RETRIES,
 } from '@/store/chat-store';
 import { useAuthStore } from '@/stores/authStore';
 import { workspaceService } from '@/services/workspaceService';
@@ -22,7 +23,6 @@ import {
   ThreadStatus,
 } from '@/types/workspace';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
-import { MAX_REINIT_RETRIES } from '@/store/chat/initialState';
 
 const debugLog =
   process.env.NODE_ENV === 'development'
@@ -312,7 +312,9 @@ onChatSessionReset(resetChatPersistenceInitGuard);
 
 export function useChatPersistence(): UseChatPersistenceReturn {
   const isCurrentSession = useChatSessionGuard();
-  const { isAuthenticated, user } = useAuthStore();
+  const { isAuthenticated, user } = useAuthStore(
+    useShallow((s) => ({ isAuthenticated: s.isAuthenticated, user: s.user }))
+  );
   const userId = user?.id ?? null;
 
   // Per-instance ref is still useful for noting whether *this* consumer has

@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from datetime import timezone as dt_timezone
 from enum import Enum
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 import redis.asyncio as redis
 from fastapi import HTTPException, WebSocket, WebSocketDisconnect, status
@@ -102,6 +102,51 @@ class WebSocketMessage:
             self.priority = Priority(self.priority)
 
 
+_FILTER_SCALARS = (str, int, float, bool, type(None))
+
+# Cluster publishes run on the HTTP request path (thread/message events), so
+# a black-holed Redis must cost a bounded, short wait and then be skipped for
+# a while instead of stalling every request.
+_REDIS_CONNECT_TIMEOUT_S = 1.0
+_REDIS_SOCKET_TIMEOUT_S = 2.0  # > the listener's 1s get_message poll
+_PUBLISH_TIMEOUT_S = 0.5
+_PUBLISH_BACKOFF_S = 10.0
+
+
+def _validated_message_filter(raw: Any) -> Optional[Dict[str, Any]]:
+    """A client-supplied ``message_filter``, or None when it is malformed.
+
+    The filter arrives from the client (connect payload or status frame) and
+    is applied to every broadcast this connection is a candidate for. Only a
+    flat ``{str: scalar | [scalar, ...]}`` object is accepted; anything else
+    is dropped so one bad frame cannot raise inside delivery.
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        logger.warning(
+            "Ignoring non-object websocket message_filter type=%s", type(raw).__name__
+        )
+        return None
+    for key, value in raw.items():
+        if not isinstance(key, str):
+            logger.warning("Ignoring websocket message_filter with non-string key")
+            return None
+        if isinstance(value, list):
+            if not all(isinstance(item, _FILTER_SCALARS) for item in value):
+                logger.warning(
+                    "Ignoring websocket message_filter with non-scalar list item"
+                )
+                return None
+        elif not isinstance(value, _FILTER_SCALARS):
+            logger.warning(
+                "Ignoring websocket message_filter value type=%s",
+                type(value).__name__,
+            )
+            return None
+    return raw
+
+
 @dataclass
 class ConnectionInfo:
     """Connection metadata"""
@@ -152,7 +197,11 @@ class ConnectionInfo:
             return False
 
         # Check message filter
-        if self.message_filter and message.data:
+        if (
+            isinstance(self.message_filter, dict)
+            and self.message_filter
+            and isinstance(message.data, dict)
+        ):
             # Apply filtering logic based on connection's filter
             for key, filter_value in self.message_filter.items():
                 if key in message.data:
@@ -171,6 +220,56 @@ class ConnectionInfo:
 # enforces the same gate — otherwise a non-admin could connect with no channels
 # and then subscribe to an admin channel at runtime.
 _ADMIN_ONLY_CHANNELS = {"system_status", "admin_alerts"}
+
+# GOO-726: the per-resource channels the thread events publish to
+# (``thread_event_service``): ``thread:<id>``, ``conversation:<id>`` and
+# ``user:<id>:threads``. Delivery only checks ``target_organization``, so a
+# subscribe to one of these must pass the same read rule as the HTTP reads.
+_RESOURCE_CHANNEL_KINDS = frozenset({"thread", "conversation", "user"})
+
+
+def _is_resource_channel(channel: str) -> bool:
+    kind, sep, _ = channel.partition(":")
+    return bool(sep) and kind in _RESOURCE_CHANNEL_KINDS
+
+
+async def _may_subscribe_to_resource_channel(user_id: str, channel: str) -> bool:
+    """Whether ``user_id`` may read the resource behind ``channel``.
+
+    Reuses the thread read endpoints' rule (``workspace_access``: a live
+    thread/conversation in a live workspace the caller owns, is a member of,
+    or that is public). ``user:<id>:threads`` is the caller's own only. Any
+    malformed name, missing row or error is a refusal (fail closed); the
+    caller sends one generic denial for all of them, so the answer never
+    says whether the resource exists.
+    """
+    kind, _, rest = channel.partition(":")
+    try:
+        caller = uuid.UUID(str(user_id))
+        if kind == "user":
+            owner, sep, suffix = rest.partition(":")
+            return sep == ":" and suffix == "threads" and uuid.UUID(owner) == caller
+        resource = uuid.UUID(rest)
+    except (ValueError, TypeError):
+        return False
+
+    from src.services.threads import workspace_access
+
+    try:
+        async with get_async_session() as db:
+            if kind == "thread":
+                thread = await workspace_access.get_thread_lean(db, resource, caller)
+                return thread is not None
+            if kind == "conversation":
+                conversation = await workspace_access.get_conversation(
+                    db, resource, caller, load_threads=False
+                )
+                return conversation is not None
+    except Exception as e:
+        logger.error(
+            "WebSocket %s channel access check failed: %s", kind, type(e).__name__
+        )
+    return False
 
 
 async def _resolve_current_db_role(user_id: str) -> str:
@@ -200,6 +299,68 @@ async def _resolve_current_db_role(user_id: str) -> str:
             e,
         )
     return UserRole.USER.value
+
+
+def _is_protected_admin_message(message: WebSocketMessage) -> bool:
+    """Whether *message* is addressed to an admin-only channel."""
+    return any(ch in _ADMIN_ONLY_CHANNELS for ch in message.target_channels or ())
+
+
+async def _load_admin_recipient_state(
+    user_ids: Set[str],
+) -> Optional[Dict[str, Tuple[str, str]]]:
+    """Current persisted ``(role, organization_id)`` per active user id.
+
+    GOO-918: the subscribe-time check only guards *new* admin subscriptions,
+    while the organization role update just persists the new role. A socket
+    subscribed while its user was an admin therefore kept receiving admin
+    events after a demotion. Delivery re-reads the active role for every
+    admin-channel recipient. Inactive/deleted users are absent from the
+    result (confirmed revoked). Returns ``None`` when the lookup itself fails,
+    so the caller can fail closed without treating it as a revocation.
+    """
+    if not user_ids:
+        return {}
+    stmt = select(User.id, User.role, User.organization_id).where(
+        User.id.in_(list(user_ids)),
+        User.is_active == True,  # noqa: E712
+        User.is_deleted == False,  # noqa: E712
+    )
+    try:
+        async with get_async_session() as db:
+            rows = (await db.execute(stmt)).all()
+    except Exception as e:
+        logger.error("WebSocket admin-event role check failed: %s", type(e).__name__)
+        return None
+    state: Dict[str, Tuple[str, str]] = {}
+    for user_id, role, organization_id in rows:
+        state[str(user_id)] = (
+            str(getattr(role, "value", role) or "").lower(),
+            str(organization_id) if organization_id is not None else "",
+        )
+    return state
+
+
+def _holds_admin_scope(
+    record: Optional[Tuple[str, str]],
+    conn: "ConnectionInfo",
+    message: WebSocketMessage,
+) -> bool:
+    """Whether the persisted *record* still entitles *conn* to an admin event:
+    an active admin of the connection's organization (and of the message's
+    target organization, when it has one)."""
+    if record is None:
+        return False
+    role, organization_id = record
+    if role != UserRole.ADMIN.value or not organization_id:
+        return False
+    if organization_id != str(conn.organization_id):
+        return False
+    if message.target_organization is not None and organization_id != str(
+        message.target_organization
+    ):
+        return False
+    return True
 
 
 class EnhancedConnectionManager(BaseService):
@@ -254,6 +415,7 @@ class EnhancedConnectionManager(BaseService):
             settings, "WS_MAX_CONNECTIONS_PER_USER", 100
         )
         self.message_queue = asyncio.Queue(maxsize=1000)
+        self._publish_suspended_until = 0.0
 
     async def initialize(self):
         """Initialize the connection manager"""
@@ -266,6 +428,8 @@ class EnhancedConnectionManager(BaseService):
                 encoding="utf-8",
                 decode_responses=True,
                 health_check_interval=30,
+                socket_connect_timeout=_REDIS_CONNECT_TIMEOUT_S,
+                socket_timeout=_REDIS_SOCKET_TIMEOUT_S,
             )
 
             # Test Redis connection
@@ -357,7 +521,11 @@ class EnhancedConnectionManager(BaseService):
             connected_at=datetime.now(dt_timezone.utc),
             last_heartbeat=datetime.now(dt_timezone.utc),
             subscribed_channels=set(),
-            message_filter=client_info.get("message_filter") if client_info else None,
+            message_filter=(
+                _validated_message_filter(client_info.get("message_filter"))
+                if client_info
+                else None
+            ),
             client_info=client_info or {},
             expires_at=expires_at,
         )
@@ -629,6 +797,21 @@ class EnhancedConnectionManager(BaseService):
             "target_organization": message.target_organization,
         }
 
+    @staticmethod
+    def _accepts(conn: "ConnectionInfo", message: WebSocketMessage) -> bool:
+        """Per-connection gate that can never abort a whole broadcast: a gate
+        error skips this one connection (fail closed) and the rest still get it.
+        """
+        try:
+            return conn.should_receive_message(message)
+        except Exception:
+            logger.warning(
+                "Websocket delivery gate failed; skipping connection %s",
+                conn.connection_id,
+                exc_info=True,
+            )
+            return False
+
     async def _deliver_local(self, connection_ids: Set[str], message: WebSocketMessage):
         """Deliver to the given locally-connected ids CONCURRENTLY, honouring the
         per-connection tenant/channel/filter gate. Concurrency plus the per-send
@@ -644,8 +827,12 @@ class EnhancedConnectionManager(BaseService):
             cid
             for cid in list(connection_ids)
             if (conn := self.active_connections.get(cid))
-            and conn.should_receive_message(message)
+            and self._accepts(conn, message)
         ]
+        if targets and _is_protected_admin_message(message):
+            # GOO-918: admin events need the recipient's CURRENT role, not the
+            # one it held when it subscribed.
+            targets = await self._authorize_admin_recipients(targets, message)
         if not targets:
             return
         # send_message_to_connection swallows its own exceptions (returns False),
@@ -654,8 +841,70 @@ class EnhancedConnectionManager(BaseService):
             *(self.send_message_to_connection(cid, message) for cid in targets)
         )
 
+    async def _authorize_admin_recipients(
+        self, connection_ids: List[str], message: WebSocketMessage
+    ) -> List[str]:
+        """Keep only recipients whose persisted role still allows *message*.
+
+        Runs on the common local-delivery path, so it covers broadcasts
+        produced on this worker and ones forwarded from peers over Redis.
+        Fails closed: if the role lookup cannot complete, nobody receives the
+        admin event, but subscriptions are left alone because nothing was
+        confirmed. A confirmed revocation also drops that connection's stale
+        admin-channel subscriptions.
+        """
+        conns = {
+            cid: conn
+            for cid in connection_ids
+            if (conn := self.active_connections.get(cid)) is not None
+        }
+        if not conns:
+            return []
+        state = await _load_admin_recipient_state(
+            {str(conn.user_id) for conn in conns.values()}
+        )
+        if state is None:
+            logger.warning(
+                "Withholding admin event from %d connection(s): role check unavailable",
+                len(conns),
+            )
+            return []
+        allowed: List[str] = []
+        for cid, conn in conns.items():
+            if _holds_admin_scope(state.get(str(conn.user_id)), conn, message):
+                allowed.append(cid)
+            else:
+                self._drop_admin_subscriptions(cid)
+        return allowed
+
+    def _drop_admin_subscriptions(self, connection_id: str) -> None:
+        """Remove admin-only channels from a connection whose admin access was
+        confirmed revoked. Ordinary subscriptions are untouched."""
+        conn = self.active_connections.get(connection_id)
+        if conn is None:
+            return
+        stale = conn.subscribed_channels & _ADMIN_ONLY_CHANNELS
+        for channel in stale:
+            conn.subscribed_channels.discard(channel)
+            subscribers = self.channel_subscribers.get(channel)
+            if subscribers is not None:
+                subscribers.discard(connection_id)
+                if not subscribers:
+                    del self.channel_subscribers[channel]
+        if stale:
+            logger.warning(
+                "Removed admin channel subscriptions %s from connection %s: "
+                "admin role no longer held",
+                sorted(stale),
+                connection_id,
+            )
+
     async def _publish_to_cluster(
-        self, kind: str, target: str, message: WebSocketMessage
+        self,
+        kind: str,
+        target: str,
+        message: WebSocketMessage,
+        targets: Optional[List[str]] = None,
     ):
         """Publish to the OTHER worker processes / replicas so a push produced on
         one worker reaches sockets held by another. ``kind`` is
@@ -663,6 +912,8 @@ class EnhancedConnectionManager(BaseService):
         id. No-op in single-instance mode (no Redis)."""
         if not self.redis_client:
             return
+        if time.monotonic() < self._publish_suspended_until:
+            return  # Redis failed recently: local delivery only for now.
         try:
             payload = {
                 "kind": kind,
@@ -674,9 +925,21 @@ class EnhancedConnectionManager(BaseService):
                 "message": self._serialize_for_cluster(message),
                 "source_instance": self.instance_id,
             }
-            await self.redis_client.publish("websocket_broadcast", json.dumps(payload))
+            if targets is not None:
+                # kind="channels": a multi-channel broadcast. Workers that
+                # predate it fall back to ``channel`` (the first one) above.
+                payload["targets"] = list(targets)
+            await asyncio.wait_for(
+                self.redis_client.publish("websocket_broadcast", json.dumps(payload)),
+                timeout=_PUBLISH_TIMEOUT_S,
+            )
         except Exception as e:
-            logger.error(f"Failed to broadcast via Redis (kind={kind}): {e}")
+            # Never fatal: local subscribers already received the message.
+            self._publish_suspended_until = time.monotonic() + _PUBLISH_BACKOFF_S
+            logger.error(
+                f"Failed to broadcast via Redis (kind={kind}): {type(e).__name__}; "
+                f"skipping cluster publish for {_PUBLISH_BACKOFF_S:.0f}s"
+            )
 
     async def broadcast_to_channel(self, channel: str, message: WebSocketMessage):
         """Broadcast message to all subscribers of a channel (local + cluster)."""
@@ -690,6 +953,33 @@ class EnhancedConnectionManager(BaseService):
 
         await self._deliver_local(self.channel_subscribers.get(channel, set()), message)
         await self._publish_to_cluster("channel", channel, message)
+
+    async def broadcast_to_channels(
+        self, channels: List[str], message: WebSocketMessage
+    ) -> None:
+        """Broadcast one message to the union of several channels' subscribers
+        (local + cluster), delivering at most once per connection.
+
+        The subscriber sets are snapshotted before any await, so a connect or
+        disconnect mid-broadcast cannot raise "set changed size during
+        iteration"; delivery is concurrent with the per-send timeout of
+        ``_deliver_local``. Other workers get ONE publish carrying every
+        channel so they de-duplicate the same way.
+        """
+        channels = list(dict.fromkeys(channels))
+        if not channels:
+            return
+        for channel in channels:
+            if not re.match(r"^[a-zA-Z0-9_.:\-]+$", channel):
+                raise ValueError(f"Invalid channel name: {channel}")
+            if channel not in message.target_channels:
+                message.target_channels.append(channel)
+
+        recipients: Set[str] = set()
+        for channel in channels:
+            recipients |= set(self.channel_subscribers.get(channel, ()))
+        await self._deliver_local(recipients, message)
+        await self._publish_to_cluster("channels", channels[0], message, channels)
 
     async def broadcast_to_user(self, user_id: str, message: WebSocketMessage):
         """Broadcast message to all connections for a user (local + cluster).
@@ -774,6 +1064,36 @@ class EnhancedConnectionManager(BaseService):
                     # connect-time snapshot: a connection can outlive a
                     # demotion for the life of a long-lived CLI token (R4-M8).
                     conn = self.active_connections.get(connection_id)
+                    if _is_resource_channel(channel):
+                        # GOO-726: thread/conversation/user channels need
+                        # read access to that resource, not just the org.
+                        if (
+                            conn is not None
+                            and await _may_subscribe_to_resource_channel(
+                                conn.user_id, channel
+                            )
+                        ):
+                            await self.subscribe_to_channel(connection_id, channel)
+                        else:
+                            logger.warning(
+                                "Denied mid-session subscribe to a %s channel "
+                                "for connection %s",
+                                channel.partition(":")[0],
+                                connection_id,
+                            )
+                            await self.send_message_to_connection(
+                                connection_id,
+                                WebSocketMessage(
+                                    type=MessageType.ERROR,
+                                    data={
+                                        "error": "subscription_denied",
+                                        "channel": channel,
+                                        "reason": "not_authorized",
+                                    },
+                                    timestamp=datetime.now(dt_timezone.utc),
+                                ),
+                            )
+                        return
                     if channel in _ADMIN_ONLY_CHANNELS:
                         role = (
                             await _resolve_current_db_role(conn.user_id)
@@ -863,7 +1183,9 @@ class EnhancedConnectionManager(BaseService):
 
         # Update message filter if provided
         if "message_filter" in status_data:
-            connection_info.message_filter = status_data["message_filter"]
+            connection_info.message_filter = _validated_message_filter(
+                status_data["message_filter"]
+            )
 
         # Record status update in database
         await self._log_connection_event(
@@ -1006,7 +1328,13 @@ class EnhancedConnectionManager(BaseService):
         # ``target`` is the new field; fall back to the legacy ``channel`` key so
         # an in-flight message from a not-yet-upgraded worker still routes.
         target = broadcast_data.get("target") or broadcast_data.get("channel")
-        if kind == "user":
+        if kind == "channels":
+            recipients: Set[str] = set()
+            for channel in broadcast_data.get("targets") or [target]:
+                if isinstance(channel, str):
+                    recipients |= set(self.channel_subscribers.get(channel, ()))
+            await self._deliver_local(recipients, message)
+        elif kind == "user":
             await self._deliver_local(self.user_connections.get(target, set()), message)
         elif kind == "organization":
             await self._deliver_local(
@@ -1071,15 +1399,42 @@ class EnhancedConnectionManager(BaseService):
         except Exception as e:
             logger.error(f"Failed to record message metrics: {e}")
 
-    def get_connection_stats(self) -> Dict[str, Any]:
-        """Get connection statistics"""
+    def get_connection_stats(
+        self, organization_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Get global or organization-scoped connection statistics."""
+        if organization_id is None:
+            return {
+                "total_connections": len(self.active_connections),
+                "unique_users": len(self.user_connections),
+                "unique_organizations": len(self.organization_connections),
+                "channel_subscriptions": {
+                    channel: len(subscribers)
+                    for channel, subscribers in self.channel_subscribers.items()
+                },
+                "max_connections": self.max_connections,
+                "max_connections_per_user": self.max_connections_per_user,
+                "redis_enabled": self.redis_client is not None,
+            }
+
+        scoped_connections = [
+            connection
+            for connection in self.active_connections.values()
+            if str(connection.organization_id) == organization_id
+        ]
+        scoped_ids = {connection.connection_id for connection in scoped_connections}
         return {
-            "total_connections": len(self.active_connections),
-            "unique_users": len(self.user_connections),
-            "unique_organizations": len(self.organization_connections),
+            "total_connections": len(scoped_connections),
+            "unique_users": len(
+                {connection.user_id for connection in scoped_connections}
+            ),
+            "unique_organizations": len(
+                {connection.organization_id for connection in scoped_connections}
+            ),
             "channel_subscriptions": {
-                channel: len(subscribers)
+                channel: len(subscribers & scoped_ids)
                 for channel, subscribers in self.channel_subscribers.items()
+                if subscribers & scoped_ids
             },
             "max_connections": self.max_connections,
             "max_connections_per_user": self.max_connections_per_user,

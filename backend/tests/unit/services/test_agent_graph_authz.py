@@ -220,7 +220,7 @@ class TestGraphMermaid:
 class TestFindPathsNodeScoping:
     """Unit tests for intermediate-node org scoping in find_paths."""
 
-    def _run_find_paths(self, organization_id):
+    def _run_find_paths(self, organization_id, source_document_ids=None):
         """Run find_paths with a fake session; return the captured query."""
         from src.services.knowledge_graph.knowledge_graph_service import (
             knowledge_graph_service,
@@ -250,7 +250,10 @@ class TestFindPathsNodeScoping:
             knowledge_graph_service, "get_session", return_value=fake_session_cm
         ):
             knowledge_graph_service.find_paths(
-                "a", "b", organization_id=organization_id
+                "a",
+                "b",
+                organization_id=organization_id,
+                source_document_ids=source_document_ids,
             )
 
         return captured.get("query", "")
@@ -265,3 +268,12 @@ class TestFindPathsNodeScoping:
         """When organization_id is None, intermediate node filter is absent."""
         query = self._run_find_paths(organization_id=None)
         assert "nodes(path)" not in query
+
+    def test_find_paths_rejects_foreign_stamped_intermediate(self):
+        query = self._run_find_paths("org-1", ["doc-1"])
+        assert "all(n IN nodes(path)" in query
+        assert (
+            "n.organization_id = $organization_id OR "
+            "(n.organization_id IS NULL AND "
+            "(n.source_document_id IN $source_document_ids"
+        ) in query

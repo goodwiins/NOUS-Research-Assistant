@@ -139,6 +139,20 @@ features:
       - "backend/src/api/arxiv/papers.py"
       - "backend/src/services/arxiv/papers.py"
       - "backend/src/services/arxiv/recent.py"
+  - id: draft-capability-discovery
+    status: planned
+    surfaces:
+      web: []
+      api: ["GET /api/v1/backend-capabilities"]
+      cli: []
+    states: [available, unavailable]
+    pass_criteria:
+      - "A production backend hides /openapi.json while reporting the draft features it serves."
+      - "An older backend or failed feature probe leaves the frontend draft controls disabled."
+    scenarios: []
+    owns:
+      - "backend/src/api/backend_capabilities.py"
+      - "frontend/app/api/backend-capabilities/route.ts"
 ignore:
   # Shrink-only. Remove a path when a feature claims it; the checker fails on
   # entries that no longer exist, that a feature also claims, or (with --base)
@@ -178,17 +192,12 @@ ignore:
     - "frontend/app/visual-test/chat-mobile-controls/page.tsx"
     - "frontend/app/visual-test/response-renderer/page.tsx"
   routers:
-    - "backend/src/api/analytics/dashboards.py"
-    - "backend/src/api/analytics/metrics.py"
-    - "backend/src/api/analytics/realtime.py"
-    - "backend/src/api/analytics/reports.py"
     - "backend/src/api/arxiv/arxiv_bulk.py"
     - "backend/src/api/arxiv/arxiv_change_tracking.py"
     - "backend/src/api/arxiv/arxiv_extraction.py"
     - "backend/src/api/arxiv/arxiv_knowledge_graph.py"
     - "backend/src/api/arxiv/arxiv_llm_bulk.py"
     - "backend/src/api/arxiv/arxiv_local.py"
-    - "backend/src/api/arxiv/arxiv_local_simple.py"
     - "backend/src/api/arxiv/core.py"
     - "backend/src/api/auth/api_keys.py"
     - "backend/src/api/auth/auth.py"
@@ -209,13 +218,11 @@ ignore:
     - "backend/src/api/integrations/handoffs.py"
     - "backend/src/api/integrations/selected_context.py"
     - "backend/src/api/integrations/tools.py"
-    - "backend/src/api/quality/ab_testing.py"
     - "backend/src/api/quality/performance_dashboard.py"
     - "backend/src/api/quality/quality_metrics.py"
     - "backend/src/api/quality/quality_recommendations.py"
     - "backend/src/api/quality/user_behavior.py"
     - "backend/src/api/realtime/realtime_document_status.py"
-    - "backend/src/api/realtime/realtime_quality_metrics.py"
     - "backend/src/api/realtime/websocket_v2.py"
     - "backend/src/api/research/chat.py"
     - "backend/src/api/research/citations.py"
