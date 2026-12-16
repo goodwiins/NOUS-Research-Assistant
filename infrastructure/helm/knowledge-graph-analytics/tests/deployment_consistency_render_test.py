@@ -450,9 +450,7 @@ class AppDatabaseRole(unittest.TestCase):
                     self.assertNotIn("APP_DB_ROLE", env, (overlay, container["name"]))
                     for entry in env.values():
                         ref = entry.get("valueFrom", {}).get("secretKeyRef", {})
-                        self.assertNotEqual(
-                            ref.get("name"), "app-database-credentials"
-                        )
+                        self.assertNotEqual(ref.get("name"), "app-database-credentials")
 
     def test_default_aws_app_containers_use_the_owner_secret(self) -> None:
         docs = render()
@@ -516,7 +514,8 @@ class AppDatabaseRole(unittest.TestCase):
             elif role == "migrations":
                 self.assertNotIn("DATABASE_URL", after_env, "owner login via envFrom")
                 self.assertEqual(
-                    after_env["APP_DB_ROLE"], {"name": "APP_DB_ROLE", "value": "nous_app"}
+                    after_env["APP_DB_ROLE"],
+                    {"name": "APP_DB_ROLE", "value": "nous_app"},
                 )
                 del after_env["APP_DB_ROLE"]
                 self.assertEqual(before_env, after_env)
@@ -527,9 +526,7 @@ class AppDatabaseRole(unittest.TestCase):
     def test_legacy_init_migrations_keep_the_owner_login(self) -> None:
         docs = render(*APP_DB_SET, overlay="dev")
         backend = next(
-            d
-            for d in docs
-            if d["kind"] == "Deployment" and component(d) == "backend"
+            d for d in docs if d["kind"] == "Deployment" and component(d) == "backend"
         )
         pod = backend["spec"]["template"]["spec"]
         init = next(c for c in pod["initContainers"] if c["name"] == "run-migrations")
