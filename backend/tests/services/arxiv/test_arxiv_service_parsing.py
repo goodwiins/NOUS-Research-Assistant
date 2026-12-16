@@ -232,6 +232,10 @@ class TestEmptyPageRetry:
                 query="all:test",
                 max_results=1,
                 date_from=datetime(2024, 1, 1),
+                # Relevance order says nothing about dates, so an out-of-window
+                # paper cannot prove the window complete (see
+                # TestCappedSearchDateWindow for the date-sorted case).
+                sort_by="relevance",
                 max_pages=10,
             )
         assert calls == 5  # max_results * 5 offset cap, before the page cap
@@ -415,3 +419,111 @@ class TestEmptyPageRetry:
             "2401.00001v1",
             "2401.00002v1",
         ]
+
+
+def _dated_entry(entry_id: str, published: str) -> str:
+    return _entry(entry_id=entry_id).replace(
+        "<published>2017-06-12T17:57:34Z</published>",
+        f"<published>{published}</published>",
+    )
+
+
+class TestCappedSearchDateWindow:
+    """A capped scan sorted by submission date can see the window's far edge.
+
+    The date window is filtered client-side. Once a submittedDate-sorted scan
+    reads a paper past the window in its sort direction, every later result
+    is outside the window too, so the in-window papers already read are the
+    whole answer. Raising ``ArxivSearchBudgetExceeded`` there turned a small
+    window (``/bulk-extract`` with ``days_back=7``) into an HTTP 422.
+    """
+
+    @pytest.mark.asyncio
+    async def test_descending_scan_past_window_start_returns_in_window_papers(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        svc = ArXivIngestionService()
+        svc.session = cast(Any, object())
+        offsets = []
+
+        async def _fake_request(url: str, params: dict, **_options: Any) -> str:
+            offsets.append(params["start"])
+            if params["start"] == 0:
+                return _feed(
+                    _dated_entry(
+                        "http://arxiv.org/abs/2406.00001v1", "2024-06-01T00:00:00Z"
+                    ),
+                    total=1000,
+                )
+            return _feed(
+                _dated_entry(
+                    "http://arxiv.org/abs/2312.00001v1", "2023-12-01T00:00:00Z"
+                ),
+                total=1000,
+            )
+
+        monkeypatch.setattr(svc, "_make_async_request", _fake_request)
+        svc.BATCH_SIZE = 1
+        papers = await svc.search_papers(
+            query="cat:cs.LG",
+            max_results=3,
+            date_from=datetime(2024, 1, 1),
+            max_pages=10,
+        )
+        assert [p["id"] for p in papers] == ["2406.00001v1"]
+        assert offsets == [0, 1]
+
+    @pytest.mark.asyncio
+    async def test_ascending_scan_past_window_end_returns_in_window_papers(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        svc = ArXivIngestionService()
+        svc.session = cast(Any, object())
+        offsets = []
+
+        async def _fake_request(url: str, params: dict, **_options: Any) -> str:
+            offsets.append(params["start"])
+            if params["start"] == 0:
+                return _feed(_entry(), total=1000)
+            return _feed(
+                _dated_entry(
+                    "http://arxiv.org/abs/2406.00001v1", "2024-06-01T00:00:00Z"
+                ),
+                total=1000,
+            )
+
+        monkeypatch.setattr(svc, "_make_async_request", _fake_request)
+        svc.BATCH_SIZE = 1
+        papers = await svc.search_papers(
+            query="cat:cs.CL",
+            max_results=3,
+            date_to=datetime(2018, 1, 1),
+            sort_order="ascending",
+            max_pages=10,
+        )
+        assert [p["id"] for p in papers] == ["1706.03762v5"]
+        assert offsets == [0, 1]
+
+    @pytest.mark.asyncio
+    async def test_page_cap_inside_window_still_rejects_partial_results(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        svc = ArXivIngestionService()
+        svc.session = cast(Any, object())
+        calls = 0
+
+        async def _fake_request(url: str, params: dict, **_options: Any) -> str:
+            nonlocal calls
+            calls += 1
+            return _feed(_entry(), total=1000)
+
+        monkeypatch.setattr(svc, "_make_async_request", _fake_request)
+        svc.BATCH_SIZE = 1
+        with pytest.raises(ArxivSearchBudgetExceeded):
+            await svc.search_papers(
+                query="cat:cs.CL",
+                max_results=5,
+                date_from=datetime(2017, 1, 1),
+                max_pages=2,
+            )
+        assert calls == 2
