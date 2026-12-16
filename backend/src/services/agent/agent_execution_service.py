@@ -902,6 +902,111 @@ async def build_graph_input_messages(
             await _release_seed_lock(thread_id)
 
 
+async def build_deleted_history_input_messages(
+    db: AsyncSession,
+    graph: Any,
+    thread_id: str,
+    request_messages: List[Any],
+    *,
+    current_user: Optional[User] = None,
+) -> Optional[List[Any]]:
+    """Model input for a turn on a thread with soft-deleted messages (BD-4).
+
+    Such a turn must never take the legacy path: ``build_user_history_messages``
+    replays the client's resent window, which can still carry a deleted turn
+    back into the checkpoint. The caller has already run
+    ``reconcile_deleted_thread_messages``, so the checkpoint holds only live DB
+    rows. The request contributes its newest user turn and nothing else; every
+    older entry in ``request_messages`` is ignored.
+
+    With a client_message_id this is Option B (``build_graph_input_messages``),
+    whatever ``AGENT_SERVER_SIDE_HISTORY`` says. Without one, the turn's id may
+    come from its persisted row, so a checkpoint reseeded on this turn holds
+    the turn once. The candidate is the newest live user row, if it has no
+    client_message_id and the same content. A content match alone does not
+    prove the row is this turn's: if this turn's persist failed, it can be an
+    earlier, already-answered turn with the same text. So the row's seed id is
+    reused only when the checkpoint does not hold it, or holds it as its LAST
+    message (the reseed-on-this-turn case, where the upsert must stay in
+    place). If the checkpoint holds it with later messages, or there is no
+    candidate row, or the checkpoint cannot be read, a fresh random id is
+    used; it cannot overwrite an existing checkpoint message.
+
+    Returns ``None`` only when the request has no user turn. The caller must
+    then refuse the turn rather than fall back to the legacy path.
+    """
+    messages = await build_graph_input_messages(
+        db, graph, thread_id, request_messages, current_user=current_user
+    )
+    if messages is not None:
+        return messages
+
+    last = next(
+        (m for m in reversed(request_messages) if getattr(m, "role", None) == "user"),
+        None,
+    )
+    if last is None:
+        return None
+
+    from langchain_core.messages import HumanMessage
+    from sqlalchemy import select
+
+    from src.models.chat_message import ChatMessage, MessageRole
+
+    newest_row = (
+        await db.execute(
+            select(ChatMessage)
+            .where(
+                ChatMessage.thread_id == _uuid.UUID(thread_id),
+                ChatMessage.role == MessageRole.USER,
+                ChatMessage.is_deleted.is_(False),
+                ChatMessage.superseded_by_message_id.is_(None),
+            )
+            .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    newest_id = str(_uuid.uuid4())
+    if (
+        newest_row is not None
+        and newest_row.client_message_id is None
+        and newest_row.content == last.content
+    ):
+        row_id = _seed_message_id(thread_id, newest_row)
+        try:
+            snapshot = await graph.aget_state(
+                {"configurable": {"thread_id": thread_id}}
+            )
+            values = getattr(snapshot, "values", None) or {}
+            checkpoint_ids = [
+                getattr(m, "id", None) for m in values.get("messages", [])
+            ]
+        except Exception:
+            logger.warning(
+                "Deleted-history input: checkpoint read failed for thread %s; "
+                "using a fresh id for the newest turn",
+                thread_id,
+                exc_info=True,
+            )
+            checkpoint_ids = None
+        # Followed by later messages means an earlier, answered turn: reusing
+        # its id would overwrite it in place and drop this turn.
+        if checkpoint_ids is not None and (
+            row_id not in checkpoint_ids or checkpoint_ids[-1] == row_id
+        ):
+            newest_id = row_id
+    newest = HumanMessage(content=last.content, id=newest_id)
+
+    # Same rule as Option B: seed only a genuinely empty checkpoint, from the
+    # live DB rows; otherwise append the newest turn alone.
+    if await _checkpoint_human_count(graph, thread_id) == 0:
+        seed = await build_thread_seed_messages(db, thread_id)
+        if not _seed_has_id(seed, newest.id):
+            seed.append(newest)
+        return seed
+    return [newest]
+
+
 def build_user_history_messages(messages: List[Any], thread_id: str) -> List[Any]:
     """LAST-RESORT fallback: rebuild resent request history into HumanMessages
     with deterministic-where-possible ids.
@@ -2898,9 +3003,19 @@ async def _run_agent_graph(
                     )
                     messages = None
             if deleted_history and messages is None:
-                raise RuntimeError(
-                    "Deleted thread history requires verified server-side input"
+                # BD-4: never replay the client window on a deleted thread.
+                # Build from the reconciled checkpoint instead, flag on or off.
+                messages = await build_deleted_history_input_messages(
+                    db,
+                    graph,
+                    resolved_thread_id or "",
+                    request.messages,
+                    current_user=current_user,
                 )
+                if messages is None:
+                    raise RuntimeError(
+                        "Deleted thread history requires verified server-side input"
+                    )
             if messages is None:
                 # Legacy path (flag off, or Option B declined/failed): B1's
                 # deterministic-id rebuild of the resent history.

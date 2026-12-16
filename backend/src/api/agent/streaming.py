@@ -2627,9 +2627,15 @@ async def stream_event_generator(
                 )
                 messages = None
         if has_deleted_history and messages is None:
-            raise RuntimeError(
-                "Deleted thread history requires verified server-side input"
+            # BD-4: never replay the client window on a deleted thread. Build
+            # from the reconciled checkpoint instead, flag on or off.
+            messages = await _jobs_mod.build_deleted_history_input_messages(
+                db, graph, resolved_thread_id or "", request_body.messages
             )
+            if messages is None:
+                raise RuntimeError(
+                    "Deleted thread history requires verified server-side input"
+                )
         if messages is None:
             # Legacy path (flag off, or Option B declined/failed): B1's
             # deterministic-id rebuild of the resent history.
