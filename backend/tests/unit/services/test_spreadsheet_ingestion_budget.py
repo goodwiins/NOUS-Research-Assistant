@@ -330,6 +330,108 @@ def test_canonical_styles_without_manifest_override_still_bounded(
     parser.assert_not_called()
 
 
+def test_styles_up_to_record_budget_fit_member_budget(tmp_path: Path) -> None:
+    base = tmp_path / "base.xlsx"
+    path = tmp_path / "boundary-styles.xlsx"
+    _workbook(base, [[1]])
+    with zipfile.ZipFile(base) as source:
+        base_styles = budget._Styles()
+        budget.parse_xml(io.BytesIO(source.read("xl/styles.xml")), base_styles)
+    added = budget.MAX_XLSX_STYLE_RECORDS - base_styles.records
+    assert added > budget.MAX_XLSX_METADATA_ELEMENTS_PER_MEMBER
+    styles = b"".join(
+        b'<xf numFmtId="' + str(number).encode() + b'"/>' for number in range(added)
+    )
+    with (
+        zipfile.ZipFile(base) as source,
+        zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive,
+    ):
+        for name in source.namelist():
+            content = source.read(name)
+            if name == "xl/styles.xml":
+                before, separator, remaining = content.partition(b'<cellXfs count="1">')
+                assert separator
+                _, separator, after = remaining.partition(b"</cellXfs>")
+                assert separator
+                content = (
+                    before
+                    + b'<cellXfs count="'
+                    + str(added + 1).encode()
+                    + b'"><xf numFmtId="0"/>'
+                    + styles
+                    + b"</cellXfs>"
+                    + after
+                )
+            archive.writestr(name, content)
+
+    budget._check_xlsx_archive(str(path))
+
+
+def _with_xml_part(tmp_path: Path, part: str, children: int) -> Path:
+    """Copy a small workbook and add one XML part with a root and N children."""
+    base = tmp_path / "base.xlsx"
+    path = tmp_path / "extra-part.xlsx"
+    _workbook(base, [[1]])
+    cells = b"".join(
+        b'<c r="A' + str(number).encode() + b'" i="1"/>'
+        for number in range(1, children + 1)
+    )
+    with (
+        zipfile.ZipFile(base) as source,
+        zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive,
+    ):
+        for name in source.namelist():
+            archive.writestr(name, source.read(name))
+        archive.writestr(
+            part,
+            b'<calcChain xmlns="http://schemas.openxmlformats.org/'
+            b'spreadsheetml/2006/main">' + cells + b"</calcChain>",
+        )
+    return path
+
+
+@pytest.mark.parametrize(
+    "formula_cells",
+    [
+        budget.MAX_XLSX_METADATA_ELEMENTS_PER_MEMBER + 1,
+        budget.MAX_SPREADSHEET_CELLS,
+    ],
+)
+def test_calc_chain_within_cell_budget_is_accepted(
+    tmp_path: Path, formula_cells: int
+) -> None:
+    path = _with_xml_part(tmp_path, "xl/calcChain.xml", formula_cells)
+
+    budget._check_xlsx_archive(str(path))
+
+
+def test_calc_chain_over_cell_budget_rejected_before_parser(tmp_path: Path) -> None:
+    path = _with_xml_part(
+        tmp_path, "xl/calcChain.xml", budget.MAX_SPREADSHEET_CELLS + 1
+    )
+
+    with patch("openpyxl.load_workbook") as parser:
+        with pytest.raises(budget.SpreadsheetLimitExceeded, match="XML member"):
+            budget.extract_bounded_spreadsheet_text(str(path))
+    parser.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "part",
+    ["xl/custom/calcChain.xml", "xl/pivotCache/pivotCacheRecords1.xml"],
+)
+def test_unrelated_metadata_part_keeps_generic_member_cap(
+    tmp_path: Path, part: str
+) -> None:
+    # Root plus MAX children is one element over the generic per-member cap.
+    path = _with_xml_part(tmp_path, part, budget.MAX_XLSX_METADATA_ELEMENTS_PER_MEMBER)
+
+    with patch("openpyxl.load_workbook") as parser:
+        with pytest.raises(budget.SpreadsheetLimitExceeded, match="XML member"):
+            budget.extract_bounded_spreadsheet_text(str(path))
+    parser.assert_not_called()
+
+
 def test_workbook_defined_names_metadata_is_bounded(tmp_path: Path) -> None:
     base = tmp_path / "base.xlsx"
     path = tmp_path / "defined-names.xlsx"
