@@ -67,7 +67,11 @@ const OPTIONAL_ATTACHMENT_FIELDS = [
 ] as const;
 
 /** An attachment as the composer renders it: string ids and, if present,
- * string labels. Anything else makes the whole record unreadable. */
+ * string labels. Anything else makes its thread's slot unreadable, and
+ * `readRecord` drops that slot rather than the whole record. The server's
+ * `MessageAttachmentResponse` sends a label it does not have as `null` (a
+ * thumbnail-less file, a deleted document), and a failed Edit or Regenerate
+ * stores that attachment verbatim, so `null` is a valid label too (BD-2). */
 function isAttachment(value: unknown): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const attachment = value as Record<string, unknown>;
@@ -78,7 +82,9 @@ function isAttachment(value: unknown): boolean {
     attachment.document_id.length > 0 &&
     OPTIONAL_ATTACHMENT_FIELDS.every(
       (field) =>
-        attachment[field] === undefined || typeof attachment[field] === 'string'
+        attachment[field] === undefined ||
+        attachment[field] === null ||
+        typeof attachment[field] === 'string'
     )
   );
 }
@@ -112,7 +118,10 @@ function isThreadSlot(value: unknown): value is ThreadSlot {
   );
 }
 
-function isRecord(value: unknown): value is UnsentChatRecord {
+/** The record's envelope; each slot is checked on its own in `readRecord`. */
+function isRecord(
+  value: unknown
+): value is Omit<UnsentChatRecord, 'threads'> & { threads: Record<string, unknown> } {
   if (!value || typeof value !== 'object') return false;
   const record = value as Record<string, unknown>;
   return (
@@ -121,8 +130,7 @@ function isRecord(value: unknown): value is UnsentChatRecord {
     record.ownerUserId.length > 0 &&
     !!record.threads &&
     typeof record.threads === 'object' &&
-    !Array.isArray(record.threads) &&
-    Object.values(record.threads).every(isThreadSlot)
+    !Array.isArray(record.threads)
   );
 }
 
@@ -131,7 +139,18 @@ function readRecord(storage: Storage): UnsentChatRecord | null {
     const raw = storage.getItem(UNSENT_CHAT_STORAGE_KEY);
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
-    if (isRecord(parsed)) return parsed;
+    if (isRecord(parsed)) {
+      // A malformed slot costs only that slot, not every thread's unsent
+      // sends and drafts (BD-2). The next write persists the record without
+      // it; a record with nothing valid left is dropped below.
+      const slots = Object.entries(parsed.threads);
+      const valid = slots.filter((entry): entry is [string, ThreadSlot] =>
+        isThreadSlot(entry[1])
+      );
+      if (slots.length === 0 || valid.length > 0) {
+        return { ...parsed, threads: Object.fromEntries(valid) };
+      }
+    }
   } catch {
     // Unreadable or corrupt: drop it below rather than restore garbage.
   }
