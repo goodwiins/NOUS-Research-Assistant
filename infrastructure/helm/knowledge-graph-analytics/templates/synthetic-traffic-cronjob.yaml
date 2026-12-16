@@ -77,7 +77,8 @@ spec:
               env:
                 {{- $defaults := list (dict "name" "ENVIRONMENT" "value" (.Values.global.environment | default "dev")) (dict "name" "PYTHONPATH" "value" "/app") }}
                 {{- $base := include "knowledge-graph-analytics.mergedEnv" (dict "base" $defaults "override" .Values.backend.env) | fromYamlArray }}
-                {{- include "knowledge-graph-analytics.mergedEnv" (dict "base" $base "override" .Values.syntheticTraffic.env) | nindent 16 }}
+                {{- $syntheticOverrideEnv := concat (.Values.syntheticTraffic.env | default list) (include "knowledge-graph-analytics.appDatabaseEnv" . | fromYamlArray) }}
+                {{- include "knowledge-graph-analytics.mergedEnv" (dict "base" $base "override" $syntheticOverrideEnv) | nindent 16 }}
               # The job loads the full LangGraph agent (model clients, tool
               # registry, embeddings) once per run — the same stack the backend
               # serving pod runs. 512Mi OOM-killed every fire; size the floor to

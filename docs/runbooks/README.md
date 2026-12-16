@@ -12,3 +12,4 @@ Target-specific procedures for AWS lifecycle operations and DNS migration. Confi
 | [aws-decommission.md](aws-decommission.md) | Decommission Runbook: DigitalOcean (post-AWS cutover) |
 | [eks-backup-recovery.md](eks-backup-recovery.md) | EKS backup prerequisites, isolated Neo4j recovery and failure alerts |
 | [cloudflare-dns-migration.md](cloudflare-dns-migration.md) | Cloudflare DNS migration for goodwiinz.tech |
+| [app-database-role.md](app-database-role.md) | Non-owner application database role: create, grant, switch, verify, roll back (GOO-454) |

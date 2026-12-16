@@ -364,6 +364,35 @@ def get_url():
         return config.get_main_option("sqlalchemy.url")
 
 
+class _AppRoleSync:
+    """Re-apply the application role's privileges after a schema change.
+
+    Opt-in (GOO-454): only when ``APP_DB_ROLE`` names the non-owner role the
+    API and workers log in as. Unset, nothing changes. Set, and once at least
+    one upgrade step ran, the idempotent SQL from ``src.core.app_db_role``
+    runs at the end of the same transaction as the owner, so a table a new
+    revision creates with row-level security gets the role's policy before
+    the new code can use it. A missing role is a NOTICE; an unsafe one
+    aborts the migration. ``python3 src/core/app_db_role.py <role>`` prints
+    the same SQL for the first grant and for ad-hoc re-syncs.
+    """
+
+    def __init__(self) -> None:
+        from src.core.app_db_role import role_from_env, sync_privileges_sql
+
+        role = role_from_env()  # validates before any revision runs
+        self.sql = sync_privileges_sql(role) if role else None
+        self.upgraded = False
+
+    def on_version_apply(self, *, step, **_kwargs) -> None:
+        if step.is_upgrade:
+            self.upgraded = True
+
+    def apply(self) -> None:
+        if self.sql and self.upgraded:
+            context.execute(self.sql)
+
+
 def run_migrations_offline() -> None:
     """Run migrations in 'offline' mode.
 
@@ -377,6 +406,7 @@ def run_migrations_offline() -> None:
 
     """
     url = get_url()
+    app_role_sync = _AppRoleSync()
     context.configure(
         url=url,
         target_metadata=target_metadata,
@@ -385,10 +415,12 @@ def run_migrations_offline() -> None:
         dialect_opts={"paramstyle": "named"},
         compare_type=True,
         compare_server_default=compare_server_default,
+        on_version_apply=app_role_sync.on_version_apply,
     )
 
     with context.begin_transaction():
         context.run_migrations()
+        app_role_sync.apply()
 
 
 def run_migrations_online() -> None:
@@ -401,6 +433,7 @@ def run_migrations_online() -> None:
     configuration["sqlalchemy.url"] = get_url()
 
     _install_idempotent_op_guards()
+    app_role_sync = _AppRoleSync()
 
     connectable = engine_from_config(
         configuration,
@@ -415,10 +448,12 @@ def run_migrations_online() -> None:
             include_object=include_object,
             compare_type=True,
             compare_server_default=compare_server_default,
+            on_version_apply=app_role_sync.on_version_apply,
         )
 
         with context.begin_transaction():
             context.run_migrations()
+            app_role_sync.apply()
 
 
 if context.is_offline_mode():

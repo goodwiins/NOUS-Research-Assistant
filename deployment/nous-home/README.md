@@ -12,7 +12,7 @@ Design: [2026-12-10 design](../../docs/plans/2026-12-10-nous-home-auto-deploy-de
 | File | What it does |
 | --- | --- |
 | `poll.sh` | The LaunchAgent runs it every 120 s. It asks GitHub for the newest green `develop` commit, and runs `deploy.sh` if that commit is new, is on `develop` and moves forward along it. It always exits 0. |
-| `deploy.sh` | Deploys one commit. It refuses to run without `HEALTH_EXPOSE_BUILD_SHA=true`. It checks out the commit, scans the rendered compose config for AWS or DigitalOcean endpoints, and builds `nous-home/backend:<sha>`. If migrations are pending, it runs `pg_dump` and then `alembic upgrade heads`. It restarts `backend`, `celery-worker` and `celery-beat`, and waits until `/health` reports the new `git_sha`, `backend` and `celery-worker` report healthy, and `celery-beat` runs without restarting. If any step after the switch fails, it rolls back. |
+| `deploy.sh` | Deploys one commit. It refuses to run without `HEALTH_EXPOSE_BUILD_SHA=true`. It checks out the commit, scans the rendered compose config for AWS or DigitalOcean endpoints, and builds `nous-home/backend:<sha>`. If migrations are pending, it runs `pg_dump` and then `alembic upgrade heads`. With the optional application role (below), it then runs the LangGraph schema setup as the owner. It restarts `backend`, `celery-worker` and `celery-beat`, and waits until `/health` reports the new `git_sha`, `backend` and `celery-worker` report healthy, and `celery-beat` runs without restarting. If any step after the switch fails, it rolls back. |
 | `lib.sh` | Settings (most are overridable by env, such as `NOUS_ROOT`) and helpers that the other scripts source. |
 | `install.sh` | Copies `lib.sh`, `deploy.sh` and `poll.sh` to `~/nous/deployer/`, then writes and loads the LaunchAgent. |
 | `com.nous-home.deployer.plist` | The LaunchAgent template. `install.sh` fills in `NOUS_ROOT`. |
@@ -29,6 +29,7 @@ Tests: `tests/unit/scripts/test_nous_home_deployer.py`.
 | `gh` is logged in with the `repo` scope, which posting commit statuses needs. | `gh auth status` |
 | Colima is running and has the `colima-nous-home` context. | `docker --context colima-nous-home info` |
 | The compose file from #2436 is on `develop`. | `git ls-tree origin/develop config/docker-compose/docker-compose.nous-home.yml` |
+| Optional: the application role (GOO-454). With `APP_DATABASE_URL` and `APP_DB_ROLE` in the env file, `backend`, `celery-worker` and `celery-beat` log in as that role; migrations, the LangGraph setup and `pg_dump` keep the owner login. Unset, nothing changes. Set them only after the role exists: [runbook](../../docs/runbooks/app-database-role.md). | `deploy.sh --dry-run <sha>` fails if `APP_DATABASE_URL` is set without `APP_DB_ROLE`. |
 
 ## Commands
 
@@ -80,14 +81,14 @@ minutes (`NOUS_INSTALL_STALE`), which a crashed install left behind.
 
 | Situation | What the deployer does | What you do |
 | --- | --- | --- |
-| A step fails before the switch: the env flag, fetch, compose scan, build, `pg_dump` or migration | The old containers keep running and the status is `failure`. If a migration failed, the status and the log name the pre-migration dump. | Read the log. |
+| A step fails before the switch: the env flag, fetch, compose scan, build, `pg_dump`, migration or (with the application role) the LangGraph setup | The old containers keep running and the status is `failure`. If a migration failed, the status and the log name the pre-migration dump. | Read the log. |
 | The new version fails after the switch | Auto-rollback: the running image is tagged back and the previous commit's compose file is started. The status reads `rolled back to <sha>` or `ROLLBACK NOT VERIFIED`. If the database was migrated, it stays migrated, and the status names the dump. Auto-deploy is not paused. | Check `/health`. Restore the dump only if the old version cannot run on the new schema, and pause first (see below). |
 | `deploy.sh` exits with anything but 0 or 75 | `poll.sh` logs `deploy.sh <sha> exited <rc>; failure N/2` and writes `~/nous/state/failures/<sha>`. It tries the commit once more, then logs `giving up on <sha>`. A newer green commit is still deployed. | To retry a commit it gave up on: `rm ~/nous/state/failures/<sha>`. |
 | `deploy.sh --rollback` | First writes `~/nous/state/paused` and marks the current commit failed twice. Then it starts the `:previous` image and checks `/health` for the commit that image was built from. If that fails halfway, it logs `ROLLBACK FAILED`, exits 1 and stays paused. | `deploy.sh --resume` once a fix is on `develop`. |
 | `deploy.sh --pause [reason]` | Writes `~/nous/state/paused` without a lock, then waits until no deploy runs: 0 once idle, or 75 after `NOUS_PAUSE_WAIT` (1800 s), still paused. It changes nothing else. | `deploy.sh --resume`. |
 | Paused | `poll.sh` does nothing. | `deploy.sh --resume`. |
 | The backend already runs the commit being deployed (a redeploy, or a deploy killed after the switch) | `deploy.sh` keeps `:previous` and `previous_sha` as they are, so a rollback never "returns" to the same commit. | Nothing. |
-| A power loss or SIGKILL during a deploy | The deploy stops where it was. `:local` may point at an untested build; the next deploy clears a stale lock. | Before any manual `compose up`, run `deploy.sh <deployed_sha>` or `deploy.sh --rollback`. |
+| A power loss or SIGKILL during a deploy | The deploy stops where it was. `:local` may point at an untested build; the next deploy clears a stale lock. | Before any manual `compose up`, run `deploy.sh <deployed_sha>` or `deploy.sh --rollback`. A manual `compose up` without `-f config/docker-compose/docker-compose.nous-home.app-role.yml` starts the app services on the owner login. |
 | The running backend's image is gone: Docker deleted it after it lost its last name (Docker's containerd image store does that even while containers run it) | `deploy.sh` fails before building, and the status reads `the running image is gone`. Nothing changes. | Deploy once by hand without a rollback target: `NOUS_ALLOW_NO_ROLLBACK=1 ~/nous/deployer/deploy.sh <sha>`. Later deploys name the running image first and keep it. |
 | Docker or Colima is unreachable (for example, at login) | `poll.sh` logs `docker (colima-nous-home) unreachable; will retry next poll`. No failure is counted. | Start Colima if it does not come up. |
 | GitHub is unreachable, or a deploy is already running | `poll.sh` logs it and tries again next poll. No failure is counted. | Nothing. |
@@ -130,5 +131,9 @@ The restore replaces the database's contents.
    docker --context colima-nous-home exec -i nous-home-postgres-1 sh -c 'pg_restore --clean --if-exists -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < ~/nous/backups/pre-SHA12-TIME.dump
    ```
 
-5. Start them again with `docker --context colima-nous-home start <names>`.
+5. With the application role on: a dump taken before the role existed has no
+   grants for it. Run the role's sync SQL again before starting the app
+   services ([runbook](../../docs/runbooks/app-database-role.md), step 1,
+   without `--create-role`).
+6. Start them again with `docker --context colima-nous-home start <names>`.
    Run `deploy.sh --resume` once a fix is on `develop`.
