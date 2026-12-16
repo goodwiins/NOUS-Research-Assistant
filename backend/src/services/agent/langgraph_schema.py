@@ -31,10 +31,14 @@ logger = logging.getLogger(__name__)
 
 INSUFFICIENT_PRIVILEGE = "42501"
 
-# Only these names are ever interpolated into the version query.
-_MIGRATION_TABLES = frozenset(
-    {"checkpoint_migrations", "store_migrations", "vector_migrations"}
-)
+# The version query of each known migration table, as fixed text: no name is
+# ever interpolated into SQL.
+_VERSION_QUERIES: Mapping[str, str] = {
+    "checkpoint_migrations": "SELECT max(v) AS v FROM checkpoint_migrations",
+    "store_migrations": "SELECT max(v) AS v FROM store_migrations",
+    "vector_migrations": "SELECT max(v) AS v FROM vector_migrations",
+}
+_MIGRATION_TABLES = frozenset(_VERSION_QUERIES)
 
 OWNER_SETUP_COMMAND = (
     "DATABASE_URL=<owner url> python -m src.services.agent.langgraph_schema"
@@ -67,7 +71,7 @@ async def _recorded_versions(pool: Any, tables: list[str]) -> dict[str, Any]:
     found: dict[str, Any] = {}
     async with pool.connection() as conn:
         for table in tables:
-            cursor = await conn.execute(f"SELECT max(v) AS v FROM {table}")
+            cursor = await conn.execute(_VERSION_QUERIES[table])
             row = await cursor.fetchone()
             if row is None:
                 found[table] = None
