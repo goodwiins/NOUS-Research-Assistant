@@ -3,6 +3,8 @@
 > **Stale / historical (2026-10-17):** It describes a design from an earlier infrastructure generation (standalone microservices, Qdrant, multiple environments) that is not what runs today. Only `dev` is live and services run inside the single FastAPI backend. Check the code before relying on any statement here. Current contracts: [`docs/engineering/`](../engineering/README.md).
 >
 > **Amendment (2026-12-16, GOO-484):** `api_gateway.py`, `user_management.py`, the standalone `backend/src/websocket` app and `tests/microservices/test_api_gateway.py` named below were deleted. None was mounted in the running app.
+>
+> **Amendment (2026-12-17, GOO-485):** `backend/docker/Dockerfile.services` named below was deleted with the other unused backend Dockerfiles. The backend, Celery worker and beat all build `backend/docker/Dockerfile.prod`.
 
 ## Overview
 
