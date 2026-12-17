@@ -23,7 +23,6 @@ overrides:
   '@isaacs/brace-expansion': '^5.0.1'
   '@modelcontextprotocol/sdk': '^1.32.2'
   '@opentelemetry/core': 2.10.0
-  '@trigger.dev/core': 4.5.6
   # Scoped per major: minimatch@10 needs brace-expansion@^5, so a blanket v1 pin
   # downgrades it and its CJS `expand` named export disappears.
   brace-expansion@1: 1.1.21
