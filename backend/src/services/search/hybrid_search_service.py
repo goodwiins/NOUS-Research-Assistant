@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from sqlalchemy.orm import Session
 
 from src.core.database import get_db
+from src.core.tenant_rls import run_in_current_context
 from src.models.document import Document, DocumentType, ProcessingStatus
 from src.models.search_schemas import (
     SearchFilter,
@@ -657,7 +658,11 @@ class HybridSearchService:
                 ordered.append((source_type, None))
                 continue
             try:
-                future = self.executor.submit(search_func, *args)
+                # The pool thread has its own context: carry the tenant DB
+                # scope into it, or its sessions see no organization (GOO-455).
+                future = self.executor.submit(
+                    run_in_current_context(search_func, *args)
+                )
             except Exception as e:
                 self._search_slots.release()
                 logger.error(f"Error submitting {source_type.value} search: {e}")

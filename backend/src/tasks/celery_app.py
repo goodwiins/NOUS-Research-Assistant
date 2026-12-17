@@ -14,6 +14,7 @@ from celery.signals import beat_init, celeryd_init, worker_process_init
 from src.core.config import settings
 from src.core.redis_tls import redis_tls_options, verified_redis_url
 from src.core.url_redaction import redact_url
+from src.tasks.tenant_db_scope import connect_signals as connect_tenant_db_scope_signals
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,11 @@ celery_app = Celery(
         "src.tasks.arxiv_paper_tasks",
     ],
 )
+
+# Tenant row-level security (GOO-455): enter the named exemptions of
+# src/tasks/tenant_db_scope.py around each listed task. No effect on SQL
+# unless DB_TENANT_CONTEXT_ENABLED installs the per-transaction listener.
+connect_tenant_db_scope_signals()
 
 _ssl_conf = {}
 if _tls_options:

@@ -31,6 +31,7 @@ from src.core.dependencies import (
     get_current_user,
     require_admin,
 )
+from src.core.tenant_rls import db_tenant_scope
 from src.models.document import Document, ProcessingStatus
 from src.models.organization import Organization
 from src.models.processing import JobStatus, JobType, ProcessingJob
@@ -237,18 +238,21 @@ async def start_trigger_batch_document(
         capability = await batch_trigger_admission.claim_document(
             x_trigger_batch_capability, document_id
         )
-        user = await _load_trigger_batch_user(
-            db, capability.user_id, capability.organization_id
-        )
-        job = await processing_service.process_document(
-            document_id=str(document_id),
-            user_id=str(user.id),
-            organization_id=str(capability.organization_id),
-            is_admin=user.has_permission(UserRole.ADMIN),
-            trigger_batch_capability_hash=hashlib.sha256(
-                x_trigger_batch_capability.encode()
-            ).hexdigest(),
-        )
+        # No tenancy middleware on this route: act for the capability's
+        # organization before the first transaction begins (GOO-455).
+        with db_tenant_scope(capability.organization_id):
+            user = await _load_trigger_batch_user(
+                db, capability.user_id, capability.organization_id
+            )
+            job = await processing_service.process_document(
+                document_id=str(document_id),
+                user_id=str(user.id),
+                organization_id=str(capability.organization_id),
+                is_admin=user.has_permission(UserRole.ADMIN),
+                trigger_batch_capability_hash=hashlib.sha256(
+                    x_trigger_batch_capability.encode()
+                ).hexdigest(),
+            )
         await batch_trigger_admission.bind_job(
             x_trigger_batch_capability, document_id, job.id
         )
@@ -280,28 +284,31 @@ async def get_trigger_batch_job_status(
         )
     except BatchAdmissionError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-    user = await _load_trigger_batch_user(
-        db, capability.user_id, capability.organization_id
-    )
-    conditions = [
-        ProcessingJob.id == job_id,
-        ProcessingJob.document_id == document_id,
-        ProcessingJob.organization_id == capability.organization_id,
-        ProcessingJob.is_deleted.is_(False),
-        Document.organization_id == capability.organization_id,
-        Document.is_deleted.is_(False),
-    ]
-    if not user.has_permission(UserRole.ADMIN):
-        conditions.append(Document.uploaded_by_user_id == user.id)
-    result = await db.execute(
-        select(ProcessingJob)
-        .join(Document, ProcessingJob.document_id == Document.id)
-        .where(*conditions)
-    )
-    job = result.scalar_one_or_none()
-    if job is None:
-        raise HTTPException(status_code=404, detail="Batch work not found")
-    return ProcessingJobResponse(**job.to_dict())
+    # No tenancy middleware on this route: act for the capability's
+    # organization before the first transaction begins (GOO-455).
+    with db_tenant_scope(capability.organization_id):
+        user = await _load_trigger_batch_user(
+            db, capability.user_id, capability.organization_id
+        )
+        conditions = [
+            ProcessingJob.id == job_id,
+            ProcessingJob.document_id == document_id,
+            ProcessingJob.organization_id == capability.organization_id,
+            ProcessingJob.is_deleted.is_(False),
+            Document.organization_id == capability.organization_id,
+            Document.is_deleted.is_(False),
+        ]
+        if not user.has_permission(UserRole.ADMIN):
+            conditions.append(Document.uploaded_by_user_id == user.id)
+        result = await db.execute(
+            select(ProcessingJob)
+            .join(Document, ProcessingJob.document_id == Document.id)
+            .where(*conditions)
+        )
+        job = result.scalar_one_or_none()
+        if job is None:
+            raise HTTPException(status_code=404, detail="Batch work not found")
+        return ProcessingJobResponse(**job.to_dict())
 
 
 @router.post("/documents/{document_id}/process")

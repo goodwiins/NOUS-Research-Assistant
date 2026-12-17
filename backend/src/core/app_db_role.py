@@ -39,7 +39,9 @@ What ``sync_privileges_sql`` grants, all in schema ``public``:
   roles out); the owner bypasses that, a non-owner role does not, so without
   this policy the role would read no row of ``agent_runs`` and dozens of
   other tables. The policy keeps today's behavior for the role and nothing
-  else; GOO-455 replaces it with tenant policies.
+  else. GOO-455's organization policies (``src/core/tenant_rls_sql.py``) are
+  RESTRICTIVE and narrow this permissive base where an operator switches
+  them on; they need it to stay, so the sync keeps creating it everywhere.
 
 The role name is the only input. It is validated against a strict pattern
 and embedded as a literal, never taken from a request.

@@ -61,8 +61,9 @@ and `agent_runs`, `agent_outbox` and `agent_run_events` are among them. The
 owner bypasses RLS and a new role does not, so without the policy the new role
 reads no rows from those tables and cannot insert into them. The policy is
 scoped to `nous_app` only, so it gives that role exactly what the owner has
-today and gives nothing to anyone else. GOO-455 must replace it with tenant
-policies. Until then, the sync recreates it whenever it is missing.
+today and gives nothing to anyone else. The sync recreates it whenever it is
+missing. GOO-455's tenant policies are restrictive and need this permissive
+base, so it stays; see [tenant-row-level-security.md](tenant-row-level-security.md).
 
 The sync stops with an error and grants nothing when the role is unsafe:
 superuser, `BYPASSRLS`, `CREATEROLE`, `CREATEDB`, `REPLICATION`, a member
@@ -396,7 +397,8 @@ after migrations has been exercised.
   policies with the tables. Run step 1's SQL again (without `--create-role`)
   before starting the app services.
 - `nous_app_full_access` gives the role every row, exactly as the owner has
-  today. Tenant isolation in the database is GOO-455.
+  today. Tenant isolation in the database is opt-in, per table; see
+  [tenant-row-level-security.md](tenant-row-level-security.md) (GOO-455).
 - On a cluster, a `langgraph-checkpoint-postgres` upgrade that adds a
   migration needs step 2 before rollout (nous-home's `deploy.sh` runs it on
   every deploy). Without it, the new API fails at startup and stays on the
