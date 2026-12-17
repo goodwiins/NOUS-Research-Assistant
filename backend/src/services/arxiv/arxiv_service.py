@@ -643,6 +643,11 @@ class ArXivIngestionService:
         page_attempts = 0
         exhausted_upstream = False
         known_total_available: Optional[int] = None
+        # The date window is filtered client-side. When results come sorted by
+        # submission date (``published``), the first paper past the window in
+        # the sort direction proves every later result is outside it too, so
+        # the in-window papers already read are complete.
+        passed_date_window = False
         empty_page_retries = 0  # arXiv sporadically returns empty mid-scan pages
         max_api_results = (
             max_results * 5
@@ -715,8 +720,15 @@ class ArXivIngestionService:
                             date_to = date_to.replace(tzinfo=timezone.utc)
 
                         if date_from and pub_date < date_from:
+                            if (
+                                sort_by == "submittedDate"
+                                and sort_order == "descending"
+                            ):
+                                passed_date_window = True
                             continue
                         if date_to and pub_date > date_to:
+                            if sort_by == "submittedDate" and sort_order == "ascending":
+                                passed_date_window = True
                             continue
 
                     papers.append(paper_data)
@@ -755,6 +767,12 @@ class ArXivIngestionService:
                         logger.info(f"Reached end of available results")
                         exhausted_upstream = True
                         break
+
+                if passed_date_window and max_pages is not None:
+                    # A capped search stops here: later pages cannot hold
+                    # in-window papers, so reading them only spends budget.
+                    logger.info("Passed the requested date window; scan complete")
+                    break
 
                 if entries_in_batch == 0:
                     # arXiv sporadically returns an empty page mid-pagination
@@ -806,6 +824,7 @@ class ArXivIngestionService:
         if (
             max_pages is not None
             and not exhausted_upstream
+            and not passed_date_window
             and len(papers) < max_results
             and (page_attempts >= max_pages or api_offset >= max_api_results)
         ):
@@ -1270,25 +1289,27 @@ class ArXivIngestionService:
         """
         import random
 
+        # Keep the established dataset size, while limiting paid question
+        # generation to the first ten sampled papers. Remaining papers use the
+        # existing template fallback and still appear in the dataset.
+        sample_papers = random.sample(papers, min(50, len(papers)))
         evaluation_data = {
             "dataset_info": {
                 "name": "ArXiv RAG Evaluation Dataset",
                 "created_at": datetime.now().isoformat(),
-                "num_papers": len(papers),
+                "num_papers": len(sample_papers),
                 "questions_per_paper": num_questions,
             },
             "test_cases": [],
         }
 
-        # Sample papers (limit to reasonable number for demo)
-        sample_papers = random.sample(papers, min(50, len(papers)))
-
-        for paper in sample_papers:
+        for index, paper in enumerate(sample_papers):
             # Generate questions based on paper content
             questions = await self._generate_questions_for_paper(
                 paper,
                 num_questions,
                 deadline=deadline,
+                allow_paid_model=index < 10,
             )
 
             test_case = {
@@ -1322,6 +1343,7 @@ class ArXivIngestionService:
         paper: Dict[str, Any],
         num_questions: int,
         deadline: Optional[float] = None,
+        allow_paid_model: bool = True,
     ) -> List[Dict[str, Any]]:
         """
         Generate questions for a specific paper using Azure OpenAI
@@ -1329,7 +1351,7 @@ class ArXivIngestionService:
         questions = []
 
         # Try to use LLM first
-        if azure_openai_service.is_chat_available():
+        if allow_paid_model and azure_openai_service.is_chat_available():
             try:
                 system_prompt = """
                 You are an expert research evaluator. Generate evaluation questions for a research paper based on its title and abstract.

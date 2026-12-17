@@ -2,6 +2,7 @@
 
 import os
 import tempfile
+from contextlib import suppress
 from typing import Any, List, Optional
 
 import structlog
@@ -11,6 +12,10 @@ from src.core.config import settings
 logger = structlog.get_logger(__name__)
 
 _s3_client = None
+
+
+class S3DownloadLimitExceeded(ValueError):
+    """An S3 object exceeded its caller's maximum download size."""
 
 
 def missing_s3_credentials() -> list[str]:
@@ -218,7 +223,9 @@ class S3StorageHelper:
             return f"{settings.S3_CDN_ENDPOINT.rstrip('/')}/{key}"
         return None
 
-    def download_to_tempfile(self, key: str, suffix: str = "") -> str:
+    def download_to_tempfile(
+        self, key: str, suffix: str = "", max_bytes: Optional[int] = None
+    ) -> str:
         """Download a file from S3/Spaces to a temporary file on disk.
 
         The caller is responsible for cleaning up the temp file.
@@ -226,26 +233,52 @@ class S3StorageHelper:
         Args:
             key: Object key within the bucket.
             suffix: Optional file extension suffix (e.g. '.pdf').
+            max_bytes: Optional cap on bytes read from the object.
 
         Returns:
             Absolute path to the temporary file.
         """
+        if max_bytes is not None and max_bytes < 0:
+            raise ValueError("max_bytes must be nonnegative")
+
         temp_dir = settings.S3_STORAGE_TEMP_DIR
         os.makedirs(temp_dir, exist_ok=True)
-
-        data = self.download_file(key)
-
-        fd, temp_path = tempfile.mkstemp(suffix=suffix, dir=temp_dir)
+        response = self.client.get_object(Bucket=self.bucket, Key=key)
+        body = response["Body"]
+        temp_path = None
+        size_bytes = 0
         try:
-            os.write(fd, data)
+            with tempfile.NamedTemporaryFile(
+                mode="wb", suffix=suffix, dir=temp_dir, delete=False
+            ) as output:
+                temp_path = output.name
+                while True:
+                    read_size = 64 * 1024
+                    if max_bytes is not None:
+                        read_size = min(read_size, max_bytes - size_bytes + 1)
+                    chunk = body.read(read_size)
+                    if not chunk:
+                        break
+                    size_bytes += len(chunk)
+                    if max_bytes is not None and size_bytes > max_bytes:
+                        raise S3DownloadLimitExceeded(
+                            "S3 object exceeds download limit"
+                        )
+                    output.write(chunk)
+        except BaseException:
+            if temp_path is not None:
+                with suppress(FileNotFoundError):
+                    os.remove(temp_path)
+            raise
         finally:
-            os.close(fd)
+            with suppress(Exception):
+                body.close()
 
         self._log.info(
             "s3_download_to_tempfile",
             key=key,
             temp_path=temp_path,
-            size_bytes=len(data),
+            size_bytes=size_bytes,
         )
         return temp_path
 

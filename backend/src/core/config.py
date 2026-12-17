@@ -388,6 +388,16 @@ class Settings(BaseSettings):
     # heuristics during PDF ingestion. Off by default; flip per-env in Infisical.
     FIGURE_EXTRACTION_ENABLED: bool = False
 
+    # First-line admission for automatic research matrix extraction. Project
+    # writers serialize on the Collection row before checking these limits.
+    EXTRACTION_MATRIX_MAX_ACTIVE_PER_PROJECT: int = Field(default=10, ge=1)
+    EXTRACTION_MATRIX_MAX_CREATIONS_PER_DAY: int = Field(default=10, ge=1)
+    EXTRACTION_MATRIX_MAX_AUTO_DOCUMENTS: int = Field(default=10, ge=1)
+    # Upper-bound token estimate for matrix extraction admitted in a rolling
+    # hour. Active reservations continue to count if a queue stalls past 1h.
+    EXTRACTION_MATRIX_USER_TOKENS_PER_HOUR: int = Field(default=2_000_000, ge=1)
+    EXTRACTION_MATRIX_ORG_TOKENS_PER_HOUR: int = Field(default=8_000_000, ge=1)
+
     # DigitalOcean Knowledge Base (GenAI Platform / GradientAI)
     # Public Preview — API may churn. One KB per organization.
     DO_KB_ENABLED: bool = False
@@ -839,6 +849,10 @@ class Settings(BaseSettings):
     # rebuild. Unknown values degrade to "background" with a warning (a typo
     # in values must not crash the pod at boot).
     AGENT_DISPATCH_BACKEND: str = "background"
+
+    # A committed, nonterminal top-level agent_runs row occupies one slot.
+    # All API workers use the same PostgreSQL admission lock and count.
+    AGENT_MAX_ACTIVE_RUNS_PER_USER: int = Field(default=4, ge=1, le=32)
 
     # Execution-lease TTL the Celery runner stamps on the agent_runs row when
     # it claims a job. Must exceed the graph's own 360s hard timeout so a live

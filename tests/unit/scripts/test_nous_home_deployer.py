@@ -47,9 +47,14 @@ DOCKER_STUB = r'''
 import subprocess
 
 def resolve(images, ref):
-    """An image reference -> the commit it was built from, or None."""
+    """An image reference -> the commit it was built from, or None.
+
+    Like Docker's containerd image store, an image is gone once no name
+    points at it, even while a container still runs it: its ID no longer
+    resolves.
+    """
     if ref.startswith("img-"):
-        return ref[4:]
+        return ref[4:] if ref[4:] in images.values() else None
     return images.get(ref)
 
 def release_head():
@@ -123,7 +128,12 @@ def main(argv):
     if argv[0] == "inspect":
         fmt = argv[argv.index("--format") + 1]
         if fmt == "{{.Image}}":
-            print("img-" + state["live"])
+            # "crashed" marks the health, not an image: a crashed backend
+            # still runs the image :local named when it started.
+            live = state["live"]
+            if live == "crashed":
+                live = images.get(IMAGE + ":local", live)
+            print("img-" + live)
         elif fmt.startswith("{{.State.Status}}"):
             # "status restarts health", health "none" without a healthcheck.
             # service_states: per-service overrides while the given commit
@@ -493,6 +503,57 @@ def test_every_app_service_is_checked(rig: Rig) -> None:
         c.split()[-1] for c in rig.calls() if c.startswith("docker") and " ps -q " in c
     }
     assert {"backend", "celery-worker", "celery-beat"} <= checked
+
+
+def test_running_image_survives_the_build(rig: Rig) -> None:
+    # The build moves :local off the running image. Docker's containerd store
+    # would delete it then, unless the deploy named it first.
+    rig.update(crash_sha=rig.c2)
+    assert rig.run("deploy.sh", rig.c2).returncode == 1
+    state = rig.state()
+    assert state["live"] == OLD_SHA
+    assert state["images"][f"{IMAGE}:local"] == OLD_SHA
+    assert state["images"][f"{IMAGE}:rollback"] == OLD_SHA
+    assert "rolled back to " + OLD_SHA[:12] in state["statuses"][-1]["description"]
+
+
+def test_dry_run_keeps_the_running_image(rig: Rig) -> None:
+    result = rig.run("deploy.sh", "--dry-run", rig.c2)
+    assert result.returncode == 0, rig.log()
+    images = rig.state()["images"]
+    assert images[f"{IMAGE}:local"] == OLD_SHA
+    assert images[f"{IMAGE}:rollback"] == OLD_SHA
+    assert f"{IMAGE}:pre-build" not in images
+
+
+def test_dry_run_keeps_a_running_image_that_local_no_longer_names(rig: Rig) -> None:
+    # An earlier build moved :local; only the running containers use OLD_SHA.
+    rig.update(images={f"{IMAGE}:local": "f" * 40, f"{IMAGE}:keep": OLD_SHA})
+    assert rig.run("deploy.sh", "--dry-run", rig.c2).returncode == 0, rig.log()
+    images = rig.state()["images"]
+    assert images[f"{IMAGE}:rollback"] == OLD_SHA
+    assert images[f"{IMAGE}:local"] == "f" * 40
+    assert f"{IMAGE}:pre-build" not in images
+
+
+def test_gone_running_image_stops_the_deploy_before_the_build(rig: Rig) -> None:
+    # The running containers' image has no name left: Docker deleted it.
+    rig.update(images={f"{IMAGE}:local": "f" * 40})
+    assert rig.run("deploy.sh", rig.c2).returncode == 1
+    state = rig.state()
+    assert state["live"] == OLD_SHA
+    assert not any(" build " in c for c in rig.calls())
+    assert _ups(rig) == []
+    assert "running image is gone" in state["statuses"][-1]["description"]
+    assert "NOUS_ALLOW_NO_ROLLBACK=1" in rig.log()
+
+
+def test_gone_running_image_deploys_when_allowed(rig: Rig) -> None:
+    rig.update(images={f"{IMAGE}:local": "f" * 40})
+    result = rig.run("deploy.sh", rig.c2, NOUS_ALLOW_NO_ROLLBACK="1")
+    assert result.returncode == 0, rig.log()
+    assert rig.state()["live"] == rig.c2
+    assert rig.read_state("deployed_sha") == rig.c2
 
 
 def test_public_url_failure_does_not_roll_back(rig: Rig) -> None:

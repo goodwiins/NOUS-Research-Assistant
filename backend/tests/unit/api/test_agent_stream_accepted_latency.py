@@ -88,6 +88,11 @@ async def test_accepted_latency_measured_from_request_start(
     with (
         patch("src.api.agent.streaming.AsyncSessionLocal", return_value=AsyncMock()),
         patch(
+            "src.api.agent.streaming.start_ephemeral_stream_run",
+            new=AsyncMock(return_value="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"),
+        ),
+        patch("src.api.agent.streaming.finish_ephemeral_stream_run", new=AsyncMock()),
+        patch(
             "src.api.agent.streaming._resolve_thread",
             new=AsyncMock(return_value=(None, None)),
         ),

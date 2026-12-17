@@ -10,9 +10,11 @@ import os
 import time
 import uuid
 import uuid as uuid_module
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, BinaryIO, Callable, Dict, List, Optional, Tuple
+from threading import BoundedSemaphore, Lock
+from typing import Any, BinaryIO, Callable, Dict, Iterator, List, Optional, Tuple
 
 import aiofiles
 import magic
@@ -22,15 +24,7 @@ from pypdf import PdfReader
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-
-# Optional pandas import for spreadsheet processing
-try:
-    import pandas as pd
-
-    PANDAS_AVAILABLE = True
-except ImportError:
-    pd = None
-    PANDAS_AVAILABLE = False
+from sqlalchemy.orm import load_only
 
 from src.core.config import settings
 from src.core.database import get_db
@@ -40,6 +34,16 @@ from src.models.organization import Organization
 from src.models.processing import JobPriority, JobStatus, JobType, ProcessingJob
 from src.models.user import User, UserRole
 from src.services.bedrock_sync import mark_deleted as mark_bedrock_deleted
+from src.services.documents.spreadsheet_ingestion_budget import (
+    MAX_SPREADSHEET_INPUT_BYTES,
+    SpreadsheetParserUnavailable,
+    extract_bounded_spreadsheet_text,
+)
+from src.services.documents.text_ingestion_budget import (
+    MAX_TEXT_INGESTION_BYTES,
+    check_text_file_size,
+    read_bounded_text_file,
+)
 from src.shared.enums import SatelliteSyncStatus
 
 logger = logging.getLogger(__name__)
@@ -47,6 +51,57 @@ logger = logging.getLogger(__name__)
 # Partial unique index on documents(organization_id, checksum_sha256) WHERE live;
 # see alembic/versions/uq_documents_org_checksum.py (INDEX_NAME).
 _CHECKSUM_UNIQUE_INDEX = "uq_documents_org_checksum_live"
+
+
+class UploadTransferPermit:
+    """Keep one upload slot with its cloud worker after request cancellation.
+
+    The route owns the permit through validation and spooling. Once the
+    blocking transfer starts, the worker owns it until transfer and any
+    cancellation cleanup finish, even if the request stops waiting.
+    """
+
+    def __init__(self, semaphore: BoundedSemaphore) -> None:
+        self._semaphore = semaphore
+        self._lock = Lock()
+        self._owner = "request"
+
+    def hand_to_worker(self) -> None:
+        with self._lock:
+            if self._owner != "request":
+                raise RuntimeError("upload permit is no longer request-owned")
+            self._owner = "worker"
+
+    def _release(self, owner: str) -> None:
+        with self._lock:
+            if self._owner == owner:
+                self._owner = "released"
+                self._semaphore.release()
+
+    def release_request(self) -> None:
+        self._release("request")
+
+    def release_worker(self) -> None:
+        self._release("worker")
+
+
+# Native and alphaXiv uploads use the same process-wide storage-transfer pool.
+_UPLOAD_SLOTS = BoundedSemaphore(4)
+
+
+@contextmanager
+def admit_upload_transfer() -> Iterator[UploadTransferPermit]:
+    if not _UPLOAD_SLOTS.acquire(blocking=False):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many concurrent uploads",
+            headers={"Retry-After": "1"},
+        )
+    permit = UploadTransferPermit(_UPLOAD_SLOTS)
+    try:
+        yield permit
+    finally:
+        permit.release_request()
 
 
 def _duplicate_conflict() -> HTTPException:
@@ -81,7 +136,8 @@ _ACTIVE_CONTENT_MIME_TYPES = frozenset(
 class FileValidationError(Exception):
     """File validation related errors.
 
-    ``str(exc)`` is for logs only. ``public_detail`` is a candidate reason:
+    ``str(exc)`` is internal only and may contain private data; do not log it.
+    ``public_detail`` is a candidate reason:
     the upload endpoint permits only exact members of its authoritative
     ``_SAFE_FILE_VALIDATION_DETAILS`` allowlist (audit I8), otherwise returning
     a generic message. Supplying a string does not make it client-safe.
@@ -180,9 +236,22 @@ class FileService:
         self, file: UploadFile, bucket: str, key: str, mime_type: str
     ) -> str:
         """Upload file content to Supabase Storage. Returns the full storage key."""
-        content = await file.read()
-        file.file.seek(0)
-        return self.storage_helper.upload_file(bucket, key, content, mime_type)
+        spool_path, _ = await self._spool_and_hash(file)
+        try:
+            return await self._upload_off_loop(
+                lambda stored_key: (
+                    "supabase",
+                    stored_key,
+                    f"supabase://{stored_key}",
+                ),
+                spool_path,
+                self.storage_helper.upload_fileobj,
+                bucket,
+                key,
+                mime_type,
+            )
+        finally:
+            Path(spool_path).unlink(missing_ok=True)
 
     @staticmethod
     def calculate_file_hash_from_bytes(data: bytes) -> str:
@@ -225,24 +294,12 @@ class FileService:
 
         fd, spool_path = tempfile.mkstemp(prefix="upload_", suffix=".bin")
         hash_sha = hashlib.sha256()
-        # Some collaborators (and tests) expose a zero-arg read(); Starlette's
-        # UploadFile takes a size. Detect once and stream accordingly.
-        try:
-            await file.read(0)
-            sized_read = True
-        except TypeError:
-            sized_read = False
         try:
             with os.fdopen(fd, "wb") as out:
-                if sized_read:
-                    while chunk := await file.read(1024 * 1024):
-                        out.write(chunk)
-                        hash_sha.update(chunk)
-                else:
-                    data = await file.read()
-                    out.write(data)
-                    hash_sha.update(data)
-        except Exception:
+                while chunk := await file.read(1024 * 1024):
+                    out.write(chunk)
+                    hash_sha.update(chunk)
+        except (Exception, asyncio.CancelledError):
             try:
                 os.unlink(spool_path)
             except OSError:
@@ -258,6 +315,11 @@ class FileService:
 
     def get_file_type(self, filename: str, content: bytes = None) -> DocumentType:
         """Determine document type based on file extension and content"""
+        # CSV often sniffs as text/plain. Keep spreadsheet extensions on the
+        # bounded extraction path even when MIME detection is generic.
+        if Path(filename).suffix.lower() in {".xlsx", ".csv"}:
+            return DocumentType.SPREADSHEET
+
         # Get MIME type
         mime_type, _ = mimetypes.guess_type(filename)
 
@@ -265,8 +327,8 @@ class FileService:
         if content:
             try:
                 mime_type = magic.from_buffer(content, mime=True)
-            except (OSError, ValueError) as e:
-                logger.debug(f"Magic MIME detection failed: {e}")
+            except (OSError, ValueError):
+                logger.debug("Magic MIME detection failed")
 
         # Map MIME types to document types
         if mime_type:
@@ -395,6 +457,16 @@ class FileService:
                 f"File extension '{file_ext}' is not allowed",
                 public_detail="File type is not allowed",
             )
+        if file_ext == ".xls":
+            raise FileValidationError(
+                "Legacy XLS parser is not installed",
+                public_detail="Legacy XLS files are unsupported; save as XLSX or CSV",
+            )
+        if file_ext in {".xlsx", ".csv"} and file_size > MAX_SPREADSHEET_INPUT_BYTES:
+            raise FileValidationError(
+                "Spreadsheet exceeds processing input limit",
+                public_detail="Spreadsheet exceeds the processing size limit",
+            )
 
         # Read content for type detection
         file_content = file.file.read(min(file_size, 8192))  # Read first 8KB
@@ -402,6 +474,12 @@ class FileService:
 
         # Determine document type
         document_type = self.get_file_type(file.filename, file_content)
+        if document_type == DocumentType.TEXT and file_size > MAX_TEXT_INGESTION_BYTES:
+            raise FileValidationError(
+                f"Text file size ({file_size} bytes) exceeds processing limit "
+                f"({MAX_TEXT_INGESTION_BYTES} bytes)",
+                public_detail="Document exceeds the text processing size limit",
+            )
 
         # R2-L10: magic-byte sniff wins over the filename guess — the stored
         # mime_type previously trusted the client-controlled extension, so a
@@ -454,18 +532,21 @@ class FileService:
         return str(self.upload_dir / directory / f"{organization_id}" / filename)
 
     async def save_file(self, file: UploadFile, file_path: str) -> str:
-        """Save uploaded file to disk"""
+        """Save uploaded file to disk with bounded per-request memory."""
         try:
             # Ensure directory exists
             Path(file_path).parent.mkdir(parents=True, exist_ok=True)
 
             # Save file asynchronously
             async with aiofiles.open(file_path, "wb") as f:
-                content = await file.read()
-                await f.write(content)
+                while chunk := await file.read(1024 * 1024):
+                    await f.write(chunk)
 
             return file_path
 
+        except asyncio.CancelledError:
+            Path(file_path).unlink(missing_ok=True)
+            raise
         except Exception as e:
             # Clean up on failure
             if os.path.exists(file_path):
@@ -488,6 +569,7 @@ class FileService:
         organization: Organization,
         tags: List[str] = None,
         is_public: bool = False,
+        upload_permit: Optional[UploadTransferPermit] = None,
     ) -> Document:
         """Process and store uploaded file"""
         # Track what durably landed so a mid-upload failure can be compensated.
@@ -536,6 +618,7 @@ class FileService:
                         self.s3_helper.upload_fileobj,
                         s3_key,
                         mime_type,
+                        upload_permit=upload_permit,
                     )
                 finally:
                     try:
@@ -585,6 +668,7 @@ class FileService:
                         bucket,
                         key,
                         mime_type,
+                        upload_permit=upload_permit,
                     )
                 finally:
                     try:
@@ -616,12 +700,12 @@ class FileService:
                 )
                 file_path_with_ext = f"{file_path}{original_ext}"
                 saved_path = await self.save_file(file, file_path_with_ext)
-                file_hash = await asyncio.to_thread(
-                    self.calculate_file_hash, saved_path
-                )
                 try:
+                    file_hash = await asyncio.to_thread(
+                        self.calculate_file_hash, saved_path
+                    )
                     await self._assert_not_duplicate(file_hash, str(organization.id))
-                except Exception:
+                except (Exception, asyncio.CancelledError):
                     # Nothing references the saved file yet; don't orphan it.
                     Path(saved_path).unlink(missing_ok=True)
                     raise
@@ -752,7 +836,7 @@ class FileService:
                 logger.warning(
                     "upload commit outcome unknown for document %s; preserving storage",
                     document_id,
-                    exc_info=True,
+                    extra={"error_type": type(e).__name__},
                 )
                 if isinstance(e, asyncio.CancelledError):
                     raise
@@ -767,6 +851,15 @@ class FileService:
             reversal_ok = not document_committed
             if document_committed and document is not None:
                 try:
+                    if quota_committed:
+                        # Match processing's Organization -> Document/Job order.
+                        # A pending ORM change must not flush before this lock.
+                        await self.db.execute(
+                            select(Organization.id)
+                            .where(Organization.id == organization_id)
+                            .with_for_update(key_share=True, of=Organization)
+                            .execution_options(autoflush=False)
+                        )
                     # A committed job may survive reload, enqueue, or cancellation
                     # failure; drop it before deleting the document's object.
                     if processing_job_committed and processing_job is not None:
@@ -780,13 +873,13 @@ class FileService:
                         )
                     await self.db.commit()
                     reversal_ok = True
-                except Exception:
+                except Exception as cleanup_error:
                     await self.db.rollback()
                     logger.warning(
                         "upload rollback: failed to reverse committed row/quota for "
                         "document %s; leaving storage object as a sweepable orphan",
                         document_id,
-                        exc_info=True,
+                        extra={"error_type": type(cleanup_error).__name__},
                     )
             # Delete by captured primitives (never the possibly-expired instance).
             if reversal_ok and stored_object is not None:
@@ -795,12 +888,12 @@ class FileService:
                     await asyncio.to_thread(
                         self._delete_stored_object, backend, storage_path, obj_file_path
                     )
-                except Exception:
+                except Exception as cleanup_error:
                     logger.warning(
-                        "upload rollback: orphaned storage object %s (recoverable "
-                        "by a later sweep)",
-                        storage_path or obj_file_path,
-                        exc_info=True,
+                        "upload rollback: orphaned storage object for document %s "
+                        "(recoverable by a later sweep)",
+                        document_id,
+                        extra={"error_type": type(cleanup_error).__name__},
                     )
             if isinstance(
                 e, (FileValidationError, HTTPException, asyncio.CancelledError)
@@ -816,6 +909,8 @@ class FileService:
         from src.services.documents.storage_utils import local_file_for_document
 
         try:
+            if document.document_type == DocumentType.TEXT:
+                check_text_file_size(document.file_size_bytes)
             with local_file_for_document(document) as file_path:
                 return self._extract_text_from_path(file_path, document)
         except Exception:
@@ -840,8 +935,7 @@ class FileService:
         try:
             if document.document_type == DocumentType.TEXT:
                 # Simple text file
-                with open(file_path, "r", encoding="utf-8") as f:
-                    return f.read()
+                return read_bounded_text_file(file_path)
 
             elif document.document_type == DocumentType.PDF:
                 # PDF file
@@ -856,26 +950,15 @@ class FileService:
                 return "\n\n".join(text)
 
             elif document.document_type in [DocumentType.SPREADSHEET]:
-                # Excel file - process if pandas is available
-                if not PANDAS_AVAILABLE:
-                    logger.warning(
-                        "Pandas not available, skipping spreadsheet processing"
-                    )
-                    # Empty (no text), not a capability-gap string — the latter
-                    # would be indexed as the document's content.
-                    return ""
                 try:
-                    if file_path.endswith(".csv"):
-                        df = pd.read_csv(file_path)
-                    else:
-                        df = pd.read_excel(file_path)
-                    return df.to_string()
+                    return extract_bounded_spreadsheet_text(file_path)
+                except SpreadsheetParserUnavailable:
+                    logger.warning("Read-only spreadsheet parser is unavailable")
+                    # Preserve the existing capability-gap behavior.
+                    return ""
                 except Exception:
-                    # pandas IS available here (the missing-pandas capability
-                    # gap returned "" above), so this is a real parse failure of
-                    # an existing file. Raise — returning "" would index the
-                    # corrupt file as empty and mark it COMPLETED/indexed, i.e.
-                    # silently unqueryable. The pipeline catches this → FAILED.
+                    # A real parse or budget failure must not be indexed as
+                    # empty searchable content.
                     logger.error("Spreadsheet extraction failed")
                     raise
 
@@ -1018,6 +1101,7 @@ class FileService:
         spool_path: str,
         upload: Any,
         *args: Any,
+        upload_permit: Optional[UploadTransferPermit] = None,
     ) -> Any:
         """Run a blocking ``upload_fileobj`` in a worker thread.
 
@@ -1030,14 +1114,40 @@ class FileService:
         """
 
         def _delete_landed(result: Any) -> None:
-            self._delete_stored_object(*identity(result))
+            try:
+                self._delete_stored_object(*identity(result))
+            finally:
+                if upload_permit is not None:
+                    upload_permit.release_worker()
+
+        def _transfer() -> Any:
+            try:
+                return self._upload_spool(spool_path, upload, *args)
+            except BaseException:
+                if upload_permit is not None:
+                    upload_permit.release_worker()
+                raise
 
         # Waits through any number of cancellations (a second one used to
         # skip the delete, GOO-693) and logs a failed delete: the object is
         # then recoverable by a later sweep.
-        return await to_thread_finish_on_cancel(
-            self._upload_spool, spool_path, upload, *args, on_cancel=_delete_landed
-        )
+        if upload_permit is not None:
+            upload_permit.hand_to_worker()
+        try:
+            result = await to_thread_finish_on_cancel(
+                _transfer, on_cancel=_delete_landed
+            )
+        except asyncio.CancelledError:
+            # An abandoned transfer or cleanup owns the slot until its worker
+            # exits. The request's context manager must not release it here.
+            raise
+        except Exception:
+            if upload_permit is not None:
+                upload_permit.release_worker()
+            raise
+        if upload_permit is not None:
+            upload_permit.release_worker()
+        return result
 
     @staticmethod
     def _upload_spool(spool_path: str, upload: Any, *args: Any) -> Any:
@@ -1281,7 +1391,8 @@ class FileService:
         """Soft-delete live documents, cancel their unfinished jobs and release
         their quota, in one committed transaction.
 
-        Rows are locked Document -> ProcessingJob and re-read, so a concurrent
+        Rows are locked Organization -> Document -> ProcessingJob and re-read,
+        matching processing's actor-lock order. A concurrent
         delete of the same document waits, then finds it already deleted and
         releases nothing twice. ``cascade`` additionally soft-deletes the
         documents' entities and jobs; unfinished jobs are cancelled either way.
@@ -1297,6 +1408,15 @@ class FileService:
         try:
             if user is not None and user.organization_id != organization_id:
                 raise HTTPException(status_code=404, detail="Document not found")
+            # Processing holds an Organization SHARE lock before its Document
+            # lock. Take the conflicting storage-update lock in that same order
+            # so deletion cannot hold a Document while waiting for Organization.
+            await self.db.execute(
+                select(Organization.id)
+                .where(Organization.id == organization_id)
+                .with_for_update(key_share=True, of=Organization)
+                .execution_options(autoflush=False)
+            )
             documents = list(
                 (
                     await self.db.execute(
@@ -1502,6 +1622,18 @@ class FileService:
         document = (
             await self.db.execute(
                 select(Document)
+                .options(
+                    load_only(
+                        Document.id,
+                        Document.organization_id,
+                        Document.uploaded_by_user_id,
+                        Document.processing_status,
+                        Document.file_path,
+                        Document.document_type,
+                        Document.mime_type,
+                        raiseload=True,
+                    )
+                )
                 .where(
                     Document.id == document_id,
                     Document.organization_id == organization_id,

@@ -123,6 +123,7 @@ on_exit() {
     if [[ "$TAG_MOVED" == 1 ]]; then restore_local || true; fi
     if [[ "$DRY_RUN" == 0 ]]; then post_status "$SHA" failure "unexpected error (see log)"; fi
   fi
+  if [[ "$TAG_MOVED" == 0 ]]; then drop_pre_build; fi
   release_lock
   exit "$rc"
 }
@@ -254,6 +255,38 @@ inspect_current() {
   else
     PREVIOUS_SHA=""
     log "WARNING: the running commit is unknown; a rollback will check container health only"
+  fi
+}
+
+hold_images() {
+  # Docker's containerd image store (the default since Docker 29) deletes an
+  # image, layers included, as soon as its last name goes, even while
+  # containers still run it. The build moves :local off the image it named,
+  # so before building, give each image a restore or a rollback needs a name
+  # of its own, and use that name from here on. :rollback stays until the
+  # next deploy replaces it; :pre-build goes once :local is settled.
+  if [[ -n "$LOCAL_BEFORE" ]]; then
+    dk tag "$LOCAL_BEFORE" "$NOUS_IMAGE:pre-build" >>"$NOUS_LOG_FILE" 2>&1 ||
+      fail "could not name the current $NOUS_IMAGE:local image before building"
+    LOCAL_BEFORE="$NOUS_IMAGE:pre-build"
+  fi
+  if [[ -n "$RUNNING_IMAGE" ]]; then
+    if ! dk tag "$RUNNING_IMAGE" "$NOUS_IMAGE:rollback" >>"$NOUS_LOG_FILE" 2>&1; then
+      if [[ "${NOUS_ALLOW_NO_ROLLBACK:-0}" != 1 ]]; then
+        log "the running image $RUNNING_IMAGE is gone (Docker deleted it when it lost its last name); set NOUS_ALLOW_NO_ROLLBACK=1 to deploy without a rollback target"
+        fail "the running image is gone, so a failed deploy could not roll back"
+      fi
+      log "WARNING: NOUS_ALLOW_NO_ROLLBACK=1: the running image is gone; a failure cannot roll back"
+      RUNNING_IMAGE=""
+      return 0
+    fi
+    RUNNING_IMAGE="$NOUS_IMAGE:rollback"
+  fi
+}
+
+drop_pre_build() {  # once :local is settled, :pre-build is not needed
+  if [[ "$LOCAL_BEFORE" == "$NOUS_IMAGE:pre-build" ]]; then
+    dk image rm "$NOUS_IMAGE:pre-build" >/dev/null 2>&1 || true
   fi
 }
 
@@ -560,6 +593,7 @@ main() {
   checkout
   scan_compose
   inspect_current
+  hold_images
   build_image
   migrate
   if [[ "$DRY_RUN" == 1 ]]; then

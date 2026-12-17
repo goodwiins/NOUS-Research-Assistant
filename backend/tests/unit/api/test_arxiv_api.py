@@ -3,9 +3,10 @@
 import asyncio
 import uuid
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from src.core.dependencies import get_current_user
+from src.core.rate_limit import InMemoryRateLimiter
 from src.services.arxiv.arxiv_service import (
     ArxivRateGated,
     ArxivSearchBudgetExceeded,
@@ -282,7 +283,7 @@ def test_tracking_surfaces_upstream_rate_limits_as_service_unavailable(
     )
 
     try:
-        # GOO-289: the route consumes a shared admission slot first.
+        # GOO-289: an admitted scan also consumes the shared organization slot.
         with (
             patch(
                 "src.services.expensive_work_admission.admit_expensive_work",
@@ -311,3 +312,83 @@ def test_tracking_surfaces_upstream_rate_limits_as_service_unavailable(
         response.json()["error"]["message"]
         == "ArXiv is temporarily rate limiting category scans. Retry in about a minute or scan fewer categories."
     )
+
+
+def test_tracking_user_budget_rejects_before_upstream_work(
+    test_app, test_client
+) -> None:
+    test_app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+        id="tracking-budget-user", organization_id=str(uuid.uuid4()), organization=None
+    )
+    try:
+        with (
+            patch(
+                "src.services.expensive_work_admission.admit_expensive_work",
+                new=AsyncMock(return_value=True),
+            ) as shared_admission,
+            patch(
+                "src.api.arxiv.arxiv_change_tracking._tracking_user_limiter",
+                new=InMemoryRateLimiter(max_attempts=2, window_minutes=1),
+            ),
+            patch(
+                "src.api.arxiv.arxiv_change_tracking.track_arxiv_changes",
+                new=AsyncMock(return_value={}),
+            ) as track_all,
+            patch(
+                "src.api.arxiv.arxiv_change_tracking.change_tracker.track_category_changes",
+                new=AsyncMock(return_value={}),
+            ) as track_categories,
+        ):
+            first = test_client.get("/api/v1/arxiv/tracking/track-all")
+            second = test_client.post(
+                "/api/v1/arxiv/tracking/track-categories",
+                json={"categories": ["cs.AI"]},
+            )
+            denied = test_client.post(
+                "/api/v1/arxiv/tracking/track-categories",
+                json={"categories": ["cs.AI"]},
+            )
+    finally:
+        test_app.dependency_overrides.pop(get_current_user, None)
+
+    assert [first.status_code, second.status_code, denied.status_code] == [
+        200,
+        200,
+        429,
+    ]
+    track_all.assert_awaited_once()
+    track_categories.assert_awaited_once()
+    assert shared_admission.await_count == 2
+
+
+def test_invalid_tracking_request_consumes_neither_budget(
+    test_app, test_client
+) -> None:
+    test_app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+        id="invalid-tracking-user",
+        organization_id=str(uuid.uuid4()),
+        organization=None,
+    )
+    user_limiter = MagicMock(is_allowed=AsyncMock(return_value=True))
+    shared_admission = AsyncMock(return_value=True)
+    try:
+        with (
+            patch(
+                "src.api.arxiv.arxiv_change_tracking._tracking_user_limiter",
+                user_limiter,
+            ),
+            patch(
+                "src.services.expensive_work_admission.admit_expensive_work",
+                shared_admission,
+            ),
+        ):
+            response = test_client.post(
+                "/api/v1/arxiv/tracking/track-categories",
+                json={"categories": []},
+            )
+    finally:
+        test_app.dependency_overrides.pop(get_current_user, None)
+
+    assert response.status_code == 422
+    user_limiter.is_allowed.assert_not_awaited()
+    shared_admission.assert_not_awaited()

@@ -1,18 +1,11 @@
 {
   "tsconfigProductionExclusions": [
-    "app/components/AppNavbar.tsx",
-    "src/components/analytics/AnalyticsProvider.tsx",
-    "src/components/ui/shadcn-io/**/*",
-    "src/hooks/useAnalyticsTracking.ts",
-    "src/services/monitoringWebsocketService.ts",
     "src/stores/graphStore.ts",
-    "src/stores/monitoringStore.ts",
-    "src/trigger/**/*",
     "src/utils/analytics/**/*"
   ],
   "eslint": {
     "errors": 26,
-    "warnings": 1574,
+    "warnings": 1551,
     "rules": {
       "noExplicitAny": 438,
       "asUnknownAs": 258,
@@ -759,18 +752,6 @@
         "errors": 0,
         "warnings": 5
       },
-      "src/components/monitoring/AlertList.tsx": {
-        "errors": 0,
-        "warnings": 11
-      },
-      "src/components/monitoring/MetricCard.tsx": {
-        "errors": 0,
-        "warnings": 6
-      },
-      "src/components/monitoring/StatusGrid.tsx": {
-        "errors": 0,
-        "warnings": 4
-      },
       "src/components/notifications/BellPopover.tsx": {
         "errors": 0,
         "warnings": 2
@@ -1297,7 +1278,7 @@
       },
       "src/stores/analyticsStore.ts": {
         "errors": 0,
-        "warnings": 8
+        "warnings": 6
       },
       "src/stores/graphStore.ts": {
         "errors": 0,
@@ -1422,9 +1403,9 @@
     }
   },
   "coverage": {
-    "lines": 64.0,
-    "statements": 64.0,
-    "functions": 67.8,
-    "branches": 81.0
+    "lines": 67.06,
+    "statements": 67.06,
+    "functions": 66.43,
+    "branches": 82.0
   }
 }

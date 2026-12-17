@@ -24,6 +24,7 @@ pytestmark = pytest.mark.unit
 
 def _public_workspace(owner_id: UUID, member_id: UUID) -> Workspace:
     workspace_id = uuid4()
+    organization_id = uuid4()
     now = datetime.now(timezone.utc)
     member = SimpleNamespace(
         id=uuid4(),
@@ -35,7 +36,11 @@ def _public_workspace(owner_id: UUID, member_id: UUID) -> Workspace:
         created_at=now,
         updated_at=now,
         is_deleted=False,
-        user=SimpleNamespace(email="private@example.com", full_name="Private Member"),
+        user=SimpleNamespace(
+            email="private@example.com",
+            full_name="Private Member",
+            organization_id=organization_id,
+        ),
     )
     return cast(
         Workspace,
@@ -47,7 +52,7 @@ def _public_workspace(owner_id: UUID, member_id: UUID) -> Workspace:
             is_archived=False,
             is_deleted=False,
             owner_id=owner_id,
-            organization_id=uuid4(),
+            organization_id=organization_id,
             members=[member],
             conversations=[],
             collections=[],
@@ -125,9 +130,10 @@ def test_public_workspace_http_responses_redact_identity_for_nonmember(
     )
     app = FastAPI()
     app.include_router(workspace_routes.router)
-    viewer = {"id": visitor_id}
+    viewer = {"id": visitor_id, "organization_id": None}
     app.dependency_overrides[get_current_user] = lambda: cast(
-        User, SimpleNamespace(id=viewer["id"])
+        User,
+        SimpleNamespace(id=viewer["id"], organization_id=viewer["organization_id"]),
     )
     app.dependency_overrides[get_db] = lambda: cast(AsyncSession, AsyncMock())
 
@@ -135,6 +141,7 @@ def test_public_workspace_http_responses_redact_identity_for_nonmember(
         public_list = client.get("/api/v2/workspaces")
         public_detail = client.get(f"/api/v2/workspaces/{workspace.id}")
         viewer["id"] = owner_id
+        viewer["organization_id"] = workspace.organization_id
         owner_detail = client.get(f"/api/v2/workspaces/{workspace.id}")
 
     assert public_list.status_code == 200
@@ -167,7 +174,11 @@ async def test_workspace_participants_keep_member_roster(
         cast(UUID, workspace.id),
         db=cast(AsyncSession, AsyncMock()),
         current_user=cast(
-            User, SimpleNamespace(id=member_id if viewer == "member" else owner_id)
+            User,
+            SimpleNamespace(
+                id=member_id if viewer == "member" else owner_id,
+                organization_id=workspace.organization_id,
+            ),
         ),
     )
 

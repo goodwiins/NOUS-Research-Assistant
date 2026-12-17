@@ -363,6 +363,7 @@ async def _celery_dispatch(
       existing job_id is returned and NOTHING new is enqueued (retry of the
       same turn resolves to the original run).
     - ``"conflict"``  — another non-terminal run owns the thread.
+    - ``"rate_limited"`` — the user's active-run slots are full.
     - ``"unavailable"`` — the writer slot could not be checked for a
       thread-scoped request, so execution fails closed.
     - ``"failed"``    — the enqueue itself failed AFTER the durable writes;
@@ -371,9 +372,6 @@ async def _celery_dispatch(
       broker exception is ambiguous (the message may have been published),
       and running the turn in-process next to a possibly-delivered task
       would double-execute it.
-    - ``"fallback"``  — the durable row could not be written, so nothing was
-      enqueued and the caller may safely run the turn in-process instead.
-
     Ordering is the whole point (repo orphan-state lesson: flush-before-
     external): the ``agent_runs`` row commits FIRST, then the Redis job
     record, and the broker publish happens strictly last. A crash between
@@ -416,10 +414,12 @@ async def _celery_dispatch(
             if run is None:
                 logger.warning(
                     "celery dispatch: agent_runs row not created for job %s; "
-                    "falling back to in-process dispatch",
+                    "refusing dispatch",
                     job_id,
                 )
-                return "fallback", job_id
+                return "unavailable", job_id
+    except agent_run_service.ActiveUserRunLimit:
+        return "rate_limited", job_id
     except agent_run_service.ActiveRunConflict:
         return "conflict", job_id
     except Exception:
@@ -429,7 +429,7 @@ async def _celery_dispatch(
             job_id,
             exc_info=True,
         )
-        return ("unavailable" if request.thread_id else "fallback"), job_id
+        return "unavailable", job_id
 
     # 2. Job record for pollers (L1 + Redis + projection).
     _set_job(
@@ -590,6 +590,8 @@ async def execute_agent(
         "request": _stored_request_payload(request),
     }
 
+    from src.services.agent import agent_run_service
+
     if _resolve_dispatch_backend() == "celery":
         outcome, dispatched_job_id = await _celery_dispatch(
             job_id, job_payload, request, current_user
@@ -599,17 +601,17 @@ async def execute_agent(
                 status_code=409,
                 detail="A response is already in progress for this thread.",
             )
+        if outcome == "rate_limited":
+            raise HTTPException(
+                status_code=429,
+                detail=agent_run_service.ActiveUserRunLimit.client_message,
+            )
         if outcome == "unavailable":
             raise HTTPException(
                 status_code=503,
                 detail="Unable to reserve this thread. Please retry.",
             )
-        if outcome != "fallback":
-            return JobStartResponse(job_id=dispatched_job_id)
-        # "fallback": nothing was enqueued and no job record written — safe
-        # to run in-process below, exactly as if the flag were "background".
-
-    from src.services.agent import agent_run_service
+        return JobStartResponse(job_id=dispatched_job_id)
 
     idem_key = _client_idempotency_key(request, current_user)
     persistence_error = (
@@ -636,6 +638,11 @@ async def execute_agent(
             )
             if existing is not None:
                 return JobStartResponse(job_id=existing.job_id)
+    except agent_run_service.ActiveUserRunLimit as exc:
+        raise HTTPException(
+            status_code=429,
+            detail=agent_run_service.ActiveUserRunLimit.client_message,
+        ) from exc
     except agent_run_service.ActiveRunConflict as exc:
         raise HTTPException(
             status_code=409,
