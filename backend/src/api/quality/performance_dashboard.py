@@ -611,7 +611,6 @@ async def get_default_widget_configurations(
                 },
                 {"name": "cpu_usage", "label": "CPU Usage", "type": "percentage"},
                 {"name": "memory_usage", "label": "Memory Usage", "type": "percentage"},
-                {"name": "error_rate", "label": "Error Rate", "type": "percentage"},
                 {"name": "throughput", "label": "Throughput", "type": "counter"},
                 {"name": "latency", "label": "Latency", "type": "duration"},
             ],

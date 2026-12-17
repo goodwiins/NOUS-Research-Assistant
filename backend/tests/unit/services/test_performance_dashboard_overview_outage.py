@@ -140,3 +140,13 @@ async def test_available_metrics_do_not_offer_error_rate() -> None:
     ]
     assert names, "expected the metric groups in the response body"
     assert "error_rate" not in names
+
+
+@pytest.mark.asyncio
+async def test_widget_defaults_do_not_offer_error_rate() -> None:
+    # The widget builder must not offer a metric /charts rejects with 400.
+    body = await pd.get_default_widget_configurations(current_user=_user())
+
+    names = [metric["name"] for metric in body["available_metrics"]]
+    assert names, "expected available_metrics in the widget defaults"
+    assert "error_rate" not in names
