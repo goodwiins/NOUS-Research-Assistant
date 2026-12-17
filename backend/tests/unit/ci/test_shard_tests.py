@@ -695,11 +695,14 @@ def _skip_guard_files(tests_root: Path = _TESTS) -> set[Path]:
     return candidates
 
 
-def _unmarked_tests_that_skip(paths: set[Path], report: Path) -> list[str]:
+def _unmarked_tests_that_skip(
+    paths: set[Path], report: Path, *, root: Path = REPO_ROOT / "backend"
+) -> list[str]:
     """Run the tests of ``paths`` not marked requires_postgres without a
     database and return the ones that skip."""
     result = _pytest(
         *sorted(str(p) for p in paths),
+        f"--confcutdir={root}",
         "-m",
         "not requires_postgres",
         "-q",
@@ -774,7 +777,11 @@ def test_skip_guard_catches_a_skip_fixture_in_a_directory_conftest(
 
     guarded = _skip_guard_files(tests_root)
     assert test_file in guarded
-    skipped = _unmarked_tests_that_skip(guarded, tmp_path / "planted.xml")
+    # The planted suite lives outside the backend. Collect from its own root
+    # so pytest never needs to list the ancestors of the temporary directory.
+    skipped = _unmarked_tests_that_skip(
+        guarded, tmp_path / "planted.xml", root=tests_root
+    )
     assert [s.rsplit("::", 1)[-1] for s in skipped] == [
         "test_uses_the_directory_conftest_fixture"
     ], skipped
@@ -1039,6 +1046,8 @@ def test_two_account_postgres_search_step_requires_executed_tests(
     assert (
         "backend/tests/integration/test_search_vector_repair_postgres.py" in step["run"]
     )
+    # GOO-454: the application role's sync SQL runs on the same lane.
+    assert "backend/tests/integration/test_app_db_role_postgres.py" in step["run"]
 
     results = tmp_path / "test-results"
     results.mkdir()

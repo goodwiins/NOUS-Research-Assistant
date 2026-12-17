@@ -656,20 +656,19 @@ async def test_revision_instruction_cap_blocks_before_source_and_model() -> None
     model.assert_not_awaited()
 
 
-async def test_oversized_source_metadata_blocks_revision_before_model() -> None:
+async def test_oversized_source_metadata_does_not_block_revision() -> None:
+    # BD-6: one source with oversized metadata used to fail every revision.
+    # Its metadata is reduced to bounded fields and the revision proceeds.
     base = _draft(3, "Original [Doc 1].", current=True)
     service, session = await _service(base, [_document("Paper")])
     session.oversized_metadata = True
-    model = AsyncMock()
-    with (
-        patch.object(service, "_build_revision_with_llm", new=model),
-        pytest.raises(ValueError, match="metadata exceeds"),
-    ):
+    model = AsyncMock(return_value="Improved [Doc 1].")
+    with patch.object(service, "_build_revision_with_llm", new=model):
         await service.revise_draft(
             project_id=uuid4(), actor_user_id=ACTOR_ID, instructions="Clarify"
         )
-    model.assert_not_awaited()
-    assert session.commits == 0
+    model.assert_awaited_once()
+    assert any(isinstance(value, GeneratedDraft) for value in session.added)
 
 
 async def test_revoked_editor_during_revision_model_never_reaches_verifier() -> None:

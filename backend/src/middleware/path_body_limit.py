@@ -7,9 +7,21 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from src.middleware.responses import error_response
 
 MAX_TRIGGER_BATCH_BODY_BYTES = 4 * 1024
+MAX_DIRECT_PROCESSING_BODY_BYTES = 8 * 1024
+DASHBOARD_WIDGETS_PATH = "/api/v1/analytics/performance/widgets"
+MAX_DASHBOARD_WIDGET_BODY_BYTES = 32 * 1024
 PROCESSING_BODY_LIMITS: dict[str, int] = {
     "/api/v1/processing/trigger-batch-admission": MAX_TRIGGER_BATCH_BODY_BYTES,
     "/api/v1/processing/trigger-batch-completion": MAX_TRIGGER_BATCH_BODY_BYTES,
+    "/api/v1/processing/batch": MAX_DIRECT_PROCESSING_BODY_BYTES,
+    "/api/v1/processing/retry": MAX_DIRECT_PROCESSING_BODY_BYTES,
+}
+
+# Six enum categories and the two scalar criteria fit well below this cap.
+# Bound the actual JSON bytes before FastAPI builds a request model from them.
+MAX_RECOMMENDATION_GENERATE_BODY_BYTES = 4 * 1024
+RECOMMENDATION_BODY_LIMITS: dict[str, int] = {
+    "/api/v1/analytics/recommendations/generate": MAX_RECOMMENDATION_GENERATE_BODY_BYTES,
 }
 
 

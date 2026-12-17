@@ -112,6 +112,18 @@ updates:
     labels:
       - "dependencies"
       - "docker"
+    ignore:
+      # Dockerfile.prod pins python:3.11-slim by digest. A minor bump to 3.14+
+      # fails its PYTHON_VERSION check and the requirements that install on
+      # 3.11. Digest refreshes of the same 3.11-slim tag match no semver update
+      # type, so they still arrive. One update config covers the directory, so
+      # the python:3.14-slim images (no digest) get no Python version PRs; the
+      # ${PYTHON_VERSION}-slim Dockerfiles are not read by Dependabot either
+      # way. Drop or revisit it once the backend moves off 3.11.
+      - dependency-name: "python"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
 
   - package-ecosystem: "docker"
     directory: "/frontend"

@@ -103,6 +103,23 @@ Read-only rollout and environment checks (Helm 3.13.0, Python 3 + PyYAML):
 python3 infrastructure/helm/knowledge-graph-analytics/tests/deployment_consistency_render_test.py
 ```
 
+## Application database role (opt-in)
+
+`backend.appDatabase` (GOO-454) moves the API, celery-worker, celery-beat and
+synthetic-traffic containers to a non-owner PostgreSQL login. It is off by
+default, and while it is off the chart renders exactly what it rendered
+before. On, those containers read `DATABASE_URL` from
+`backend.appDatabase.secretName` / `secretKey`, and `SUPABASE_DB_URL`,
+`POSTGRES_USER` and `POSTGRES_PASSWORD` are set to `""`. The migration Job and
+the legacy `run-migrations` init container keep the owner login from
+`envFrom`, and get `APP_DB_ROLE=<roleName>` so that each applied migration
+re-syncs the role's grants and RLS policies. Rendering fails without
+`secretName`, or with an unsafe or reserved `roleName`. Create the role and the
+Secret before you switch it on:
+[the runbook](../../../docs/runbooks/app-database-role.md). The class
+`AppDatabaseRole` in `tests/deployment_consistency_render_test.py` pins both
+renders.
+
 ## Container hardening and Celery probes
 
 Every backend-image container (API `backend`, `celery-worker`, `celery-beat`,

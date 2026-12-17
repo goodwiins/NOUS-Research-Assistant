@@ -2592,7 +2592,7 @@ export interface paths {
         put?: never;
         /**
          * Clear LLM cache
-         * @description Clears all cached LLM responses. **Requires ADMIN role.** This is a destructive operation.
+         * @description Clears all cached LLM responses. Requires platform operator access; limited to one global clear per 60-second window.
          */
         post: operations["clear_cache_api_v1_chat_cache_clear_post"];
         delete?: never;
@@ -2610,7 +2610,7 @@ export interface paths {
         };
         /**
          * Get LLM cache statistics
-         * @description Returns cache hit/miss rates and entry counts. Requires authentication.
+         * @description Returns global cache hit/miss rates and entry counts. Requires platform operator access.
          */
         get: operations["get_cache_stats_api_v1_chat_cache_stats_get"];
         put?: never;
@@ -5254,7 +5254,7 @@ export interface paths {
         put?: never;
         /**
          * Retry Failed Jobs
-         * @description Retry failed processing jobs
+         * @description Retry at most one reserved batch of failed processing jobs.
          */
         post: operations["retry_failed_jobs_api_v1_processing_retry_post"];
         delete?: never;
@@ -13187,6 +13187,110 @@ export interface components {
             title: string;
         };
         /**
+         * BoundedEvaluationResponse
+         * @description Limit result objects before they reach synchronous evaluation work.
+         */
+        BoundedEvaluationResponse: {
+            /**
+             * Answer Type
+             * @description Deterministic answer strategy used
+             */
+            answer_type?: string | null;
+            /**
+             * Claims
+             * @description Deterministic extracted claims
+             */
+            claims?: string[];
+            /**
+             * Confidence
+             * @description Deterministic answer confidence
+             */
+            confidence?: number | null;
+            /**
+             * Coverage
+             * @description Deterministic evidence coverage
+             */
+            coverage?: number | null;
+            /**
+             * Decision Trace Id
+             * @description Deterministic decision trace identifier
+             */
+            decision_trace_id?: string | null;
+            /**
+             * Deterministic Message
+             * @description Deterministic gate explanation
+             */
+            deterministic_message?: string | null;
+            /**
+             * Deterministic Status
+             * @description Deterministic gate status (SUPPORTED, INSUFFICIENT_EVIDENCE, CONFLICTING_EVIDENCE, NO_MATCH)
+             */
+            deterministic_status?: string | null;
+            /**
+             * Filters Applied
+             * @description Applied filters
+             */
+            filters_applied?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Has More
+             * @description Whether more results are available
+             */
+            has_more: boolean;
+            /**
+             * Limit
+             * @description Results limit used
+             */
+            limit: number;
+            /**
+             * Offset
+             * @description Results offset used
+             */
+            offset: number;
+            /**
+             * Query
+             * @description Original search query
+             */
+            query: string;
+            /** Results */
+            results: components["schemas"]["SearchResult"][];
+            /**
+             * Returned Results
+             * @description Number of results returned
+             */
+            returned_results: number;
+            /**
+             * Search Id
+             * @description Unique identifier for this search
+             */
+            search_id: string;
+            /**
+             * Search Time Ms
+             * @description Search time in milliseconds
+             */
+            search_time_ms: number;
+            /** @description Type of search performed */
+            search_type: components["schemas"]["SearchType"];
+            /**
+             * Suggestions
+             * @description Search suggestions
+             */
+            suggestions?: string[] | null;
+            /**
+             * Synthesized Answer
+             * @description LLM-synthesized answer from retrieved context
+             */
+            synthesized_answer?: string | null;
+            /**
+             * Total Results
+             * @description Total number of results
+             */
+            total_results: number;
+            /** @description Deterministic trace object */
+            trace?: components["schemas"]["DeterministicTrace"] | null;
+        };
+        /**
          * BroadcastRequest
          * @description Broadcast message request
          */
@@ -17606,6 +17710,17 @@ export interface components {
             /** Text */
             text?: string | null;
         };
+        /** GenerateRecommendationsRequest */
+        GenerateRecommendationsRequest: {
+            /**
+             * Days Back
+             * @default 30
+             */
+            days_back: number;
+            /** Focus Areas */
+            focus_areas?: components["schemas"]["RecommendationCategory"][];
+            priority_filter?: components["schemas"]["RecommendationPriority"] | null;
+        };
         /** GrantDecision */
         GrantDecision: {
             /** Approved */
@@ -20502,6 +20617,18 @@ export interface components {
             /** Task Id */
             task_id: string;
         };
+        /**
+         * RecommendationCategory
+         * @description Categories of quality improvement recommendations
+         * @enum {string}
+         */
+        RecommendationCategory: "content" | "search_algorithm" | "indexing" | "user_experience" | "infrastructure" | "monitoring";
+        /**
+         * RecommendationPriority
+         * @description Priority levels for recommendations
+         * @enum {string}
+         */
+        RecommendationPriority: "critical" | "high" | "medium" | "low";
         /** ReferenceMapping */
         ReferenceMapping: {
             /** Entry Sha256 */
@@ -22726,7 +22853,7 @@ export interface components {
              */
             ground_truth_docs?: string[] | null;
             search_query: components["schemas"]["SearchQuery"];
-            search_response: components["schemas"]["SearchResponse-Input"];
+            search_response: components["schemas"]["BoundedEvaluationResponse"];
         };
         /**
          * SearchEvaluationResponse
@@ -22997,113 +23124,6 @@ export interface components {
             max_results: number;
             /** Query */
             query: string;
-        };
-        /**
-         * SearchResponse
-         * @description Search response with results and metadata
-         */
-        "SearchResponse-Input": {
-            /**
-             * Answer Type
-             * @description Deterministic answer strategy used
-             */
-            answer_type?: string | null;
-            /**
-             * Claims
-             * @description Deterministic extracted claims
-             */
-            claims?: string[];
-            /**
-             * Confidence
-             * @description Deterministic answer confidence
-             */
-            confidence?: number | null;
-            /**
-             * Coverage
-             * @description Deterministic evidence coverage
-             */
-            coverage?: number | null;
-            /**
-             * Decision Trace Id
-             * @description Deterministic decision trace identifier
-             */
-            decision_trace_id?: string | null;
-            /**
-             * Deterministic Message
-             * @description Deterministic gate explanation
-             */
-            deterministic_message?: string | null;
-            /**
-             * Deterministic Status
-             * @description Deterministic gate status (SUPPORTED, INSUFFICIENT_EVIDENCE, CONFLICTING_EVIDENCE, NO_MATCH)
-             */
-            deterministic_status?: string | null;
-            /**
-             * Filters Applied
-             * @description Applied filters
-             */
-            filters_applied?: {
-                [key: string]: unknown;
-            } | null;
-            /**
-             * Has More
-             * @description Whether more results are available
-             */
-            has_more: boolean;
-            /**
-             * Limit
-             * @description Results limit used
-             */
-            limit: number;
-            /**
-             * Offset
-             * @description Results offset used
-             */
-            offset: number;
-            /**
-             * Query
-             * @description Original search query
-             */
-            query: string;
-            /**
-             * Results
-             * @description Search results
-             */
-            results: components["schemas"]["SearchResult"][];
-            /**
-             * Returned Results
-             * @description Number of results returned
-             */
-            returned_results: number;
-            /**
-             * Search Id
-             * @description Unique identifier for this search
-             */
-            search_id: string;
-            /**
-             * Search Time Ms
-             * @description Search time in milliseconds
-             */
-            search_time_ms: number;
-            /** @description Type of search performed */
-            search_type: components["schemas"]["SearchType"];
-            /**
-             * Suggestions
-             * @description Search suggestions
-             */
-            suggestions?: string[] | null;
-            /**
-             * Synthesized Answer
-             * @description LLM-synthesized answer from retrieved context
-             */
-            synthesized_answer?: string | null;
-            /**
-             * Total Results
-             * @description Total number of results
-             */
-            total_results: number;
-            /** @description Deterministic trace object */
-            trace?: components["schemas"]["DeterministicTrace"] | null;
         };
         /**
          * SearchResult
@@ -27384,6 +27404,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Widget request body too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -27777,9 +27804,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["GenerateRecommendationsRequest"];
             };
         };
         responses: {
@@ -27791,6 +27816,13 @@ export interface operations {
                 content: {
                     "application/json": unknown;
                 };
+            };
+            /** @description Recommendation request body too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -30083,8 +30115,22 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Insufficient permissions (requires ADMIN role) */
+            /** @description Platform operator access required */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Global cache clear rate limit exceeded */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Shared cache clear admission unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -30112,6 +30158,13 @@ export interface operations {
             };
             /** @description Not authenticated */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Platform operator access required */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -34593,6 +34646,13 @@ export interface operations {
                     };
                 };
             };
+            /** @description Processing request body too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -34836,6 +34896,13 @@ export interface operations {
                         [key: string]: unknown;
                     };
                 };
+            };
+            /** @description Processing request body too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

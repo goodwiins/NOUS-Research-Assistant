@@ -345,7 +345,43 @@ def _client_idempotency_key(request: "AgentExecuteRequest", current_user: User):
     cmid = getattr(last, "client_message_id", None) if last is not None else None
     if cmid is None:
         return None
-    return f"agent-execute:{current_user.id}:{cmid}"
+    return _execute_idempotency_key(current_user.id, cmid)
+
+
+def _execute_idempotency_key(user_id: object, client_message_id: object) -> str:
+    """The ``agent_runs.idempotency_key`` an /execute dispatch stores."""
+    return f"agent-execute:{user_id}:{client_message_id}"
+
+
+async def _enforce_ticket_job_run(
+    http_request: Optional[Request],
+    db: AsyncSession,
+    job_id: str,
+    current_user: User,
+) -> None:
+    """Keep a Trigger agent ticket on the one run it was minted for.
+
+    ``get_current_user_token`` sets ``trigger_run_key`` only for an agent
+    ticket. Such a caller may poll or confirm only the job that /execute
+    dispatched under the ticket's ``client_message_id``; any other job of the
+    same user, or a job whose run identity cannot be read, is refused. A
+    normal session (no ``trigger_run_key``) is not affected.
+    """
+    ticket_run_key = getattr(
+        getattr(http_request, "state", None), "trigger_run_key", None
+    )
+    if ticket_run_key is None:
+        return
+    from src.services.agent import agent_run_service
+
+    if not await agent_run_service.run_has_idempotency_key(
+        db,
+        job_id,
+        _execute_idempotency_key(current_user.id, ticket_run_key),
+        organization_id=getattr(current_user, "organization_id", None),
+        user_id=current_user.id,
+    ):
+        raise HTTPException(status_code=403, detail="Not allowed for this run")
 
 
 async def _celery_dispatch(
@@ -540,6 +576,7 @@ async def execute_agent(
     background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    http_request: Request = None,  # type: ignore[assignment]
 ):
     """Execute an agent chat completion via LangGraph.
 
@@ -557,6 +594,19 @@ async def execute_agent(
         raise HTTPException(
             status_code=422, detail="Message branches require /api/v1/agent/stream."
         )
+    # get_current_user_token records the run a Trigger agent ticket was minted
+    # for. Such a ticket starts only that run: the newest user turn must carry
+    # the ticket's client_message_id, the key both dispatch modes dedupe on.
+    ticket_run_key = getattr(
+        getattr(http_request, "state", None), "trigger_run_key", None
+    )
+    if ticket_run_key is not None:
+        last_user = next(
+            (m for m in reversed(request.messages) if m.role == "user"), None
+        )
+        cmid = getattr(last_user, "client_message_id", None)
+        if cmid is None or str(cmid).lower() != ticket_run_key:
+            raise HTTPException(status_code=403, detail="Not allowed for this run")
     await _enforce_rate_limit(
         _agent_rate_limiter, str(current_user.id), _AGENT_TURN_PREFIX
     )
@@ -710,6 +760,7 @@ async def get_job_status(
     job_id: str = Path(pattern=r"^[0-9a-fA-F-]{36}$"),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    http_request: Request = None,  # type: ignore[assignment]
 ):
     """Poll for agent job status — L1 cache, then Redis, then Postgres.
 
@@ -721,6 +772,7 @@ async def get_job_status(
     await _enforce_rate_limit(
         _agent_read_rate_limiter, str(current_user.id), _AGENT_READ_PREFIX
     )
+    await _enforce_ticket_job_run(http_request, db, job_id, current_user)
     # L1 is only trustworthy for terminal records (immutable). A non-terminal
     # L1 entry may be a stale seed while another PROCESS owns the run's writes
     # (Celery dispatch mode, multi-replica API) — without the fresh read the
@@ -819,6 +871,7 @@ async def confirm_agent_action(
     background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    http_request: Request = None,  # type: ignore[assignment]
 ):
     """Confirm or deny a pending agent action (human-in-the-loop).
 
@@ -830,6 +883,7 @@ async def confirm_agent_action(
     await _enforce_rate_limit(
         _agent_rate_limiter, str(current_user.id), _AGENT_TURN_PREFIX
     )
+    await _enforce_ticket_job_run(http_request, db, job_id, current_user)
     from src.services.agent.job_store import (
         ConfirmationCoordinationUnavailable,
         compare_and_set_status,

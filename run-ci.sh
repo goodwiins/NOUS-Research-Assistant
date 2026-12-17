@@ -89,8 +89,6 @@ cleanup() {
     docker rm backend-local-ci frontend-local-ci 2>/dev/null || true
 }
 
-trap cleanup EXIT INT TERM
-
 # ─── Stale Container Cleanup ─────────────────────────────────────────────────
 
 cleanup_stale() {
@@ -405,6 +403,9 @@ main() {
 
     check_prereqs
     parse_args "$@"
+
+    # Arm cleanup only once CI setup begins, so help and early exits never touch Docker
+    trap cleanup EXIT INT TERM
 
     # Clean up stale containers from previous runs
     cleanup_stale

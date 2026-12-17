@@ -223,4 +223,99 @@ describe('useDailyBriefProtocolSync', () => {
       researchProtocolService.createQuestionVersion
     ).not.toHaveBeenCalled();
   });
+
+  it('does not guess between protocols sharing a historical binding', async () => {
+    vi.mocked(researchProtocolService.listProtocols).mockResolvedValue(
+      ['first', 'second'].map((id) => ({
+        id,
+        name: id,
+        current_draft_version_id: 'current',
+        versions: [
+          { id: 'past', blueprint_id: 'previous' },
+          { id: 'current', blueprint_id: 'other' },
+        ],
+      })) as never
+    );
+    const { sync } = renderSync();
+    await expect(
+      sync('blueprint-1', BRIEF_PARAMETERS, 'previous')
+    ).rejects.toThrow('Multiple protocols match the previous brief.');
+    expect(researchProtocolService.createQuestion).not.toHaveBeenCalled();
+    expect(researchProtocolService.createProtocol).not.toHaveBeenCalled();
+    expect(
+      researchProtocolService.createProtocolVersion
+    ).not.toHaveBeenCalled();
+  });
+
+  // Mutation check for useResearchProtocols.ts:263. Disable the history lookup.
+  // pnpm --dir frontend exec vitest run useDailyBriefProtocolSync.test.tsx -t 'after another tab moved the draft'
+  it.each([
+    ['after a lost response', 'blueprint-unknown', 'blueprint-1'],
+    ['after another tab moved the draft', 'blueprint-0', 'blueprint-other'],
+  ])(
+    'amends the current legacy draft %s',
+    async (_, previousId, draftBinding) => {
+      vi.mocked(researchProtocolService.createQuestion).mockResolvedValue({
+        current_version_id: 'duplicate-question-version',
+      } as never);
+      vi.mocked(researchProtocolService.listProtocols).mockResolvedValue([
+        {
+          id: 'protocol-legacy',
+          project_id: 'project-1',
+          name: 'Research protocol',
+          current_draft_version_id: 'protocol-version-2',
+          current_approved_version_id: null,
+          versions: [
+            {
+              id: 'protocol-version-1',
+              question_version_id: 'question-version-1',
+              blueprint_id: 'blueprint-0',
+            },
+            {
+              id: 'protocol-version-2',
+              question_version_id: 'question-version-1',
+              blueprint_id: draftBinding,
+            },
+          ],
+        } as never,
+      ]);
+      vi.mocked(researchProtocolService.listQuestions).mockResolvedValue([
+        {
+          id: 'question-1',
+          project_id: 'project-1',
+          current_version_id: 'question-version-1',
+          current_version: questionVersion(
+            'question-version-1',
+            1,
+            'What changed?'
+          ),
+          versions: [],
+          created_at: '2026-11-20T00:00:00Z',
+        },
+      ]);
+      vi.mocked(
+        researchProtocolService.createProtocolVersion
+      ).mockResolvedValue({} as never);
+      const { sync } = renderSync();
+
+      await expect(
+        sync('blueprint-1', BRIEF_PARAMETERS, previousId)
+      ).resolves.toBe('synced');
+      expect(researchProtocolService.createQuestion).not.toHaveBeenCalled();
+      expect(researchProtocolService.createProtocol).not.toHaveBeenCalled();
+      expect(
+        researchProtocolService.createProtocolVersion
+      ).toHaveBeenCalledTimes(1);
+      expect(
+        researchProtocolService.createProtocolVersion
+      ).toHaveBeenCalledWith(
+        'protocol-legacy',
+        expect.objectContaining({
+          question_version_id: 'question-version-1',
+          blueprint_id: 'blueprint-1',
+          parent_version_id: 'protocol-version-2',
+        })
+      );
+    }
+  );
 });

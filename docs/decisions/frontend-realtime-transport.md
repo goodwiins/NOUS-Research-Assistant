@@ -52,7 +52,6 @@ were deleted in the C8 remediation PR.
 These have real importers and their own domains; they are not part of the
 "add a new socket" temptation this rule guards against:
 
-- `monitoringWebsocketService.ts` — admin monitoring feed (`MonitoringWebSocketClient`).
 - `realtimeWebSocketService.ts` — workspace realtime service (`useRealtimeProcessing`, `ConnectionManager`).
 
 When these overlap enough to consolidate, fold them toward the canonical
@@ -78,13 +77,17 @@ clients above. Progress:
   - `websocketService.ts` — an already-`@deprecated` standalone graph-updates
     socket that never touched `WebSocketManager`; its only consumer was the
     unmounted `components/graph/GraphWebSocketProvider.tsx`. Both removed.
+- **Monitoring chain (2026-12-12)** — deleted `monitoringWebsocketService.ts`,
+  `stores/monitoringStore.ts` and `types/monitoring.ts`, plus the store's only
+  test. No page rendered them; the monitoring components were deleted in #2452.
+  A revived monitoring UI feeds the TanStack Query keys `['monitoring', 'health']`
+  and `['monitoring', 'alerts']` with `setQueryData`, and keeps only
+  acknowledge/suppress UI state in Zustand.
 
 Remaining stacks and the order to fold them toward `WebSocketManager` (phase 2+,
-**not** done here — both are live and non-trivially consumed):
+**not** done here — it is live and non-trivially consumed):
 
 1. `realtimeWebSocketService.ts` — workspace realtime service; consumed via
    `useRealtimeProcessing` (NotificationCenter, RealtimeStatusDashboard,
    PerformanceMonitor) and `ConnectionManager`. Migrate those consumers onto
    `useWebSocket` topic subscriptions first (medium blast radius).
-2. `monitoringWebsocketService.ts` — admin monitoring feed; the largest client,
-   with its own auth/reconnect domain. Fold last.

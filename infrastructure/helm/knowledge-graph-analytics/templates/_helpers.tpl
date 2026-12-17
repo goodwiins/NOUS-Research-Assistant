@@ -368,6 +368,80 @@ spec:
 {{- end }}
 {{- end }}
 
+{{/*
+GOO-454 opt-in application database role (backend.appDatabase).
+
+appDatabaseEnv: env entries for the API, worker, beat and synthetic-traffic
+containers. Empty when the option is off, so callers render exactly what they
+rendered before. Explicit env wins over envFrom, so DATABASE_URL comes from
+the application secret and the owner's SUPABASE_DB_URL / POSTGRES_USER /
+POSTGRES_PASSWORD (from envFrom) are blanked.
+
+appDatabaseMigrationEnv: APP_DB_ROLE for the migration writers, which keep
+the owner login. Empty when the option is off.
+*/}}
+{{- define "knowledge-graph-analytics.appDatabaseEnabled" -}}
+{{- $cfg := .Values.backend.appDatabase | default dict -}}
+{{- if $cfg.enabled -}}
+{{- $role := toString ($cfg.roleName | default "") -}}
+{{- if not (regexMatch "^[a-z_][a-z0-9_]{0,47}$" $role) -}}
+{{- fail "backend.appDatabase.roleName must match ^[a-z_][a-z0-9_]{0,47}$" -}}
+{{- end -}}
+{{- /* Keep in step with RESERVED_ROLE_NAMES in backend/src/core/app_db_role.py. */ -}}
+{{- $reserved := list "public" "postgres" "anon" "authenticated" "service_role" "authenticator" "supabase_admin" "supabase_auth_admin" "dashboard_user" "pgbouncer" "rdsadmin" "rds_superuser" -}}
+{{- if or (has $role $reserved) (hasPrefix "pg_" $role) -}}
+{{- fail "backend.appDatabase.roleName is a reserved role name" -}}
+{{- end -}}
+{{- $_ := required "backend.appDatabase.secretName is required when backend.appDatabase.enabled is true" $cfg.secretName -}}
+true
+{{- end -}}
+{{- end }}
+
+{{- define "knowledge-graph-analytics.appDatabaseEnv" -}}
+{{- if include "knowledge-graph-analytics.appDatabaseEnabled" . -}}
+{{- $cfg := .Values.backend.appDatabase -}}
+- name: DATABASE_URL
+  valueFrom:
+    secretKeyRef:
+      name: {{ $cfg.secretName | quote }}
+      key: {{ $cfg.secretKey | default "DATABASE_URL" | quote }}
+- name: SUPABASE_DB_URL
+  value: ""
+- name: POSTGRES_USER
+  value: ""
+- name: POSTGRES_PASSWORD
+  value: ""
+{{- end -}}
+{{- end }}
+
+{{/*
+appMergedEnv: mergedEnv of .base and .override (component env winning), then
+appDatabaseEnv (from .root) merged over that result. Two steps, so a component
+env that names DATABASE_URL, SUPABASE_DB_URL, POSTGRES_USER or
+POSTGRES_PASSWORD is replaced by the application entry instead of rendering
+twice. With the option off it renders exactly mergedEnv of .base and .override.
+
+Usage:
+  {{- include "knowledge-graph-analytics.appMergedEnv"
+        (dict "root" . "base" .Values.backend.env "override" .Values.celeryBeat.env)
+        | nindent 12 }}
+*/}}
+{{- define "knowledge-graph-analytics.appMergedEnv" -}}
+{{- $merged := include "knowledge-graph-analytics.mergedEnv" (dict "base" .base "override" .override) -}}
+{{- $appDbEnv := include "knowledge-graph-analytics.appDatabaseEnv" .root | fromYamlArray -}}
+{{- if $appDbEnv -}}
+{{- $merged = include "knowledge-graph-analytics.mergedEnv" (dict "base" ($merged | fromYamlArray) "override" $appDbEnv) -}}
+{{- end -}}
+{{- $merged -}}
+{{- end }}
+
+{{- define "knowledge-graph-analytics.appDatabaseMigrationEnv" -}}
+{{- if include "knowledge-graph-analytics.appDatabaseEnabled" . -}}
+- name: APP_DB_ROLE
+  value: {{ .Values.backend.appDatabase.roleName | quote }}
+{{- end -}}
+{{- end }}
+
 {{/* Hash the exact immutable Job pod definition, including template defaults. */}}
 {{- define "knowledge-graph-analytics.migrationPod" -}}
 metadata:
@@ -398,7 +472,8 @@ spec:
       envFrom:
         {{- toYaml .Values.backend.envFrom | nindent 8 }}
       env:
-        {{- include "knowledge-graph-analytics.mergedEnv" (dict "base" .Values.backend.env) | nindent 8 }}
+        {{- $migrationEnv := include "knowledge-graph-analytics.appDatabaseMigrationEnv" . | fromYamlArray }}
+        {{- include "knowledge-graph-analytics.mergedEnv" (dict "base" .Values.backend.env "override" $migrationEnv) | nindent 8 }}
       resources:
         requests:
           cpu: 100m
