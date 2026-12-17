@@ -21,7 +21,7 @@ import magic
 from fastapi import Depends, HTTPException, UploadFile, status
 from PIL import Image
 from pypdf import PdfReader
-from sqlalchemy import select, update
+from sqlalchemy import Select, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
@@ -108,6 +108,31 @@ def _duplicate_conflict() -> HTTPException:
     return HTTPException(
         status_code=409,
         detail="Identical file already exists in this organization",
+    )
+
+
+def lock_organization_for_storage_release(organization_id: Any) -> Select[Any]:
+    """Organization row lock a storage release takes before any Document lock.
+
+    On PostgreSQL ``with_for_update(key_share=True)`` without ``read=True``
+    renders ``FOR NO KEY UPDATE`` (adding ``read=True`` would make it
+    ``FOR KEY SHARE``). ``FOR NO KEY UPDATE`` is the row lock the later
+    ``Organization.storage_usage_update`` UPDATE needs, so the transaction
+    never upgrades its Organization lock. It also conflicts with the
+    Organization ``FOR SHARE`` that drafts (``_require_live_editor``) and
+    processing (``lock_live_processing_actor``) take before they lock
+    Document rows. A delete therefore waits at the Organization row, holding
+    no Document lock, until such a transaction ends (GOO-1104).
+    ``FOR KEY SHARE`` here would not conflict with ``FOR SHARE``: the delete
+    would lock its Document rows and then deadlock on the storage UPDATE.
+    ``autoflush=False`` keeps pending ORM changes from flushing row locks
+    ahead of this one.
+    """
+    return (
+        select(Organization.id)
+        .where(Organization.id == organization_id)
+        .with_for_update(key_share=True, of=Organization)
+        .execution_options(autoflush=False)
     )
 
 
@@ -852,13 +877,10 @@ class FileService:
             if document_committed and document is not None:
                 try:
                     if quota_committed:
-                        # Match processing's Organization -> Document/Job order.
-                        # A pending ORM change must not flush before this lock.
+                        # Organization FOR NO KEY UPDATE before the Document and
+                        # Job writes below; see the helper for the lock order.
                         await self.db.execute(
-                            select(Organization.id)
-                            .where(Organization.id == organization_id)
-                            .with_for_update(key_share=True, of=Organization)
-                            .execution_options(autoflush=False)
+                            lock_organization_for_storage_release(organization_id)
                         )
                     # A committed job may survive reload, enqueue, or cancellation
                     # failure; drop it before deleting the document's object.
@@ -1391,8 +1413,9 @@ class FileService:
         """Soft-delete live documents, cancel their unfinished jobs and release
         their quota, in one committed transaction.
 
-        Rows are locked Organization -> Document -> ProcessingJob and re-read,
-        matching processing's actor-lock order. A concurrent
+        Rows are locked Organization (FOR NO KEY UPDATE) -> Document ->
+        ProcessingJob and re-read, matching the Organization-first order of
+        drafts and processing. A concurrent
         delete of the same document waits, then finds it already deleted and
         releases nothing twice. ``cascade`` additionally soft-deletes the
         documents' entities and jobs; unfinished jobs are cancelled either way.
@@ -1408,14 +1431,13 @@ class FileService:
         try:
             if user is not None and user.organization_id != organization_id:
                 raise HTTPException(status_code=404, detail="Document not found")
-            # Processing holds an Organization SHARE lock before its Document
-            # lock. Take the conflicting storage-update lock in that same order
-            # so deletion cannot hold a Document while waiting for Organization.
+            # Drafts and processing hold Organization FOR SHARE before their
+            # Document locks. Take Organization FOR NO KEY UPDATE (the lock the
+            # storage UPDATE below needs, and one that conflicts with FOR SHARE)
+            # before any Document lock, so deletion waits here holding no
+            # Document row instead of deadlocking on the storage UPDATE.
             await self.db.execute(
-                select(Organization.id)
-                .where(Organization.id == organization_id)
-                .with_for_update(key_share=True, of=Organization)
-                .execution_options(autoflush=False)
+                lock_organization_for_storage_release(organization_id)
             )
             documents = list(
                 (
