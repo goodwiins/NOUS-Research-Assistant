@@ -527,3 +527,78 @@ class TestCappedSearchDateWindow:
                 max_pages=2,
             )
         assert calls == 2
+
+    @pytest.mark.asyncio
+    async def test_descending_scan_keeps_reading_past_papers_newer_than_window(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Newest first: a paper newer than ``date_to`` comes BEFORE the
+        # window, so it proves nothing about later pages. Only a paper older
+        # than ``date_from`` ends a descending scan.
+        # Guard: arxiv_service.py search_papers, ``sort_order == "ascending"``
+        # on the ``date_to`` branch.
+        svc = ArXivIngestionService()
+        svc.session = cast(Any, object())
+        offsets = []
+
+        async def _fake_request(url: str, params: dict, **_options: Any) -> str:
+            offsets.append(params["start"])
+            if params["start"] == 0:
+                return _feed(
+                    _dated_entry(
+                        "http://arxiv.org/abs/2406.00001v1", "2024-06-01T00:00:00Z"
+                    ),
+                    total=2,
+                )
+            return _feed(
+                _dated_entry(
+                    "http://arxiv.org/abs/2312.00001v1", "2023-12-01T00:00:00Z"
+                ),
+                total=2,
+            )
+
+        monkeypatch.setattr(svc, "_make_async_request", _fake_request)
+        svc.BATCH_SIZE = 1
+        papers = await svc.search_papers(
+            query="cat:cs.LG",
+            max_results=3,
+            date_to=datetime(2024, 1, 1),
+            max_pages=10,
+        )
+        assert [p["id"] for p in papers] == ["2312.00001v1"]
+        assert offsets == [0, 1]
+
+    @pytest.mark.asyncio
+    async def test_ascending_scan_keeps_reading_past_papers_older_than_window(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Oldest first: a paper older than ``date_from`` comes BEFORE the
+        # window. Only a paper newer than ``date_to`` ends an ascending scan.
+        # Guard: arxiv_service.py search_papers, ``sort_order == "descending"``
+        # on the ``date_from`` branch.
+        svc = ArXivIngestionService()
+        svc.session = cast(Any, object())
+        offsets = []
+
+        async def _fake_request(url: str, params: dict, **_options: Any) -> str:
+            offsets.append(params["start"])
+            if params["start"] == 0:
+                return _feed(_entry(), total=2)
+            return _feed(
+                _dated_entry(
+                    "http://arxiv.org/abs/2406.00001v1", "2024-06-01T00:00:00Z"
+                ),
+                total=2,
+            )
+
+        monkeypatch.setattr(svc, "_make_async_request", _fake_request)
+        svc.BATCH_SIZE = 1
+        papers = await svc.search_papers(
+            query="cat:cs.CL",
+            max_results=3,
+            date_from=datetime(2024, 1, 1),
+            sort_order="ascending",
+            max_pages=10,
+        )
+        assert [p["id"] for p in papers] == ["2406.00001v1"]
+        assert offsets == [0, 1]

@@ -37,6 +37,7 @@ from src.services.agent._errors import (
 from src.services.agent._pii_redact import redact_pii, redact_tool_args
 from src.services.agent.agent_execution_service import (
     AgentThreadResolutionError,
+    DeletedTurnRefused,
     TombstoneReport,
     _clear_stale_pending_confirmation,
     _latest_user_client_message_id,
@@ -318,7 +319,7 @@ def _stream_failure_category(exc: BaseException) -> AgentErrorCategory:
         return AgentErrorCategory.RATE_LIMITED
     if isinstance(exc, ActiveRunConflict):
         return AgentErrorCategory.CONFLICT
-    if isinstance(exc, AgentThreadResolutionError):
+    if isinstance(exc, (AgentThreadResolutionError, DeletedTurnRefused)):
         return AgentErrorCategory.INVALID_REQUEST
     if isinstance(exc, DeviceBoundToAnotherChat):
         return AgentErrorCategory.DEVICE_BOUND_TO_ANOTHER_CHAT
@@ -343,6 +344,8 @@ def _stream_failure_message(exc: BaseException) -> BaseException | str:
         return "A response is already in progress for this thread."
     if isinstance(exc, AgentThreadResolutionError):
         return _CONFIRM_NOT_FOUND_MESSAGE
+    if isinstance(exc, DeletedTurnRefused):
+        return DeletedTurnRefused.client_message
     if isinstance(exc, DeviceBoundToAnotherChat):
         return DeviceBoundToAnotherChat.client_message
     if isinstance(exc, DeviceNotConnectedToProject):
@@ -2590,6 +2593,10 @@ async def stream_event_generator(
                 )
                 or has_deleted_history
             )
+            if has_deleted_history and await _jobs_mod.newest_turn_row_is_deleted(
+                db, resolved_thread_id, request_body.messages
+            ):
+                raise DeletedTurnRefused()
 
         messages = None
         if getattr(request_body, "branch_document_id", None) is not None:
@@ -2630,7 +2637,11 @@ async def stream_event_generator(
             # BD-4: never replay the client window on a deleted thread. Build
             # from the reconciled checkpoint instead, flag on or off.
             messages = await _jobs_mod.build_deleted_history_input_messages(
-                db, graph, resolved_thread_id or "", request_body.messages
+                db,
+                graph,
+                resolved_thread_id or "",
+                request_body.messages,
+                current_user=current_user,
             )
             if messages is None:
                 raise RuntimeError(

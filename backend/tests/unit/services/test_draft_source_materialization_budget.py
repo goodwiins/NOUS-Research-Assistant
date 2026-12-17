@@ -224,6 +224,50 @@ def test_oversized_source_metadata_is_reduced_to_essential_fields() -> None:
     }
 
 
+def test_oversized_source_keeps_a_marked_prefix_of_a_long_correction_notice() -> None:
+    # Dropping the notice would make the citation verifier report a corrected
+    # source as ``unknown``. The full notice must still stay in the database.
+    from src.models.document import Document
+    from src.services.research.citation_verification_service import (
+        CitationVerificationService,
+    )
+
+    bound = DraftGenerationService._MAX_SOURCE_METADATA_VALUE_CHARS
+    notice = "Corrected: " + "table 2 values were transposed. " * 100
+    assert len(notice) > bound
+    metadata = {
+        "doi": "10.1000/kept",
+        "correction_notice": notice,
+        "corrected_by": "10.1000/short-erratum",
+        "correction": {"note": "N" * 2_000},
+        "abstract": "A" * 20_000,
+    }
+    assert len(json.dumps(metadata)) > DraftGenerationService._MAX_SOURCE_METADATA_CHARS
+
+    reduced = _bounded_source_metadata(metadata)
+
+    assert len(json.dumps(reduced)) <= DraftGenerationService._MAX_SOURCE_METADATA_CHARS
+    assert reduced["doi"] == "10.1000/kept"
+    assert reduced["corrected_by"] == "10.1000/short-erratum"
+    assert reduced["correction_notice"] == notice[:bound] + "…"
+    assert reduced["correction"].startswith('{"note"')
+    assert reduced["correction"].endswith("…")
+    assert len(reduced["correction"]) == bound + 1
+    assert "abstract" not in reduced
+
+    # Over the bound only in its JSON encoding (every quote is escaped): the
+    # decoded text fits, so it is complete and must not be marked as cut.
+    quoted = '"' * 400
+    assert len(json.dumps(quoted)) > bound
+    whole = _bounded_source_metadata({"corrected_by": quoted, "abstract": "A" * 20_000})
+    assert whole["corrected_by"] == quoted
+
+    observation = CitationVerificationService._publication_observation(
+        Document(document_metadata={"correction_notice": reduced["correction_notice"]})
+    )
+    assert observation["observation_status"] == "corrected"
+
+
 def test_source_metadata_under_the_cap_is_unchanged() -> None:
     metadata = {
         "doi": "10.1000/kept",

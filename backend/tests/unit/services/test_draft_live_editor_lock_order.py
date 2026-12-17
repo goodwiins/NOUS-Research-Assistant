@@ -5,6 +5,17 @@ acceptance (``_register_shared_task``) lock the project's Collection row and
 then the Organization row. ``_require_live_editor`` must take them in that
 same order, or a concurrent draft review and matrix extract or draft start on
 one project can deadlock in PostgreSQL.
+
+Guard: ``_require_live_editor`` in
+``backend/src/services/research/draft_generation_service.py`` (lines 885-926
+when this was written): the ``resolve_project`` call stands between the User
+lock and the Organization lock.
+
+Mutation check: move the ``resolve_project`` call below the Organization
+``db.scalar`` statement. ``test_live_editor_locks_collection_before_organization``
+then fails with ``['users', 'organizations', 'collections']``. Focused command::
+
+    pytest -q backend/tests/unit/services/test_draft_live_editor_lock_order.py
 """
 
 from __future__ import annotations

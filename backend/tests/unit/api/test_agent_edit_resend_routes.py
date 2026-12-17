@@ -427,6 +427,7 @@ async def _run_graph_route(
     missing_cmid: bool = False,
     server_side_history: Optional[bool] = None,
     verified_input: Optional[list] = None,
+    deleted_turn: bool = False,
 ) -> SimpleNamespace:
     from src.api.agent import streaming as streaming_mod
     from src.api.agent.execute import AgentExecuteRequest, AgentMessage
@@ -486,6 +487,10 @@ async def _run_graph_route(
         ),
         return_value=deleted_history or late_deletion,
     )
+    deleted_turn_check = AsyncMock(return_value=deleted_turn)
+    # monkeypatch, not one more ``with`` item: the block below is already at
+    # Python's limit of 20 statically nested blocks.
+    monkeypatch.setattr(jobs_mod, "newest_turn_row_is_deleted", deleted_turn_check)
     reconcile_count_at_assembly: list[int] = []
 
     async def _build_after_reconcile(*_args: Any, **_kwargs: Any) -> Any:
@@ -597,6 +602,7 @@ async def _run_graph_route(
         events=events,
         verified_build=verified_build,
         reconcile_count_at_verified_build=reconcile_count_at_verified_build,
+        deleted_turn_check=deleted_turn_check,
     )
 
 
@@ -669,6 +675,7 @@ async def _run_execute_route(
     deleted_history: bool = False,
     server_side_history: bool = True,
     verified_input: Optional[list] = None,
+    deleted_turn: bool = False,
 ) -> SimpleNamespace:
     from src.core.config import get_settings
     from src.services.agent import agent_execution_service as aes
@@ -722,6 +729,7 @@ async def _run_execute_route(
     monkeypatch.setattr(
         aes, "build_deleted_history_input_messages", verified_build, raising=False
     )
+    deleted_turn_check = AsyncMock(return_value=deleted_turn)
     legacy_calls: list[Any] = []
     real_legacy = aes.build_user_history_messages
 
@@ -744,6 +752,7 @@ async def _run_execute_route(
         patch.object(aes, "_persist_user_message_guarded", new=persist),
         patch.object(aes, "resync_thread_checkpoint", new=resync),
         patch.object(aes, "reconcile_deleted_thread_messages", new=reconcile),
+        patch.object(aes, "newest_turn_row_is_deleted", new=deleted_turn_check),
         patch.object(
             aes,
             "build_graph_input_messages",
@@ -780,6 +789,7 @@ async def _run_execute_route(
         verified_build=verified_build,
         legacy_calls=legacy_calls,
         reconcile_count_at_verified_build=reconcile_count_at_verified_build,
+        deleted_turn_check=deleted_turn_check,
     )
 
 
@@ -824,6 +834,7 @@ async def test_deleted_thread_never_falls_back_to_resent_client_window(
     assert not any("event: error" in event for event in run.events)
     run.verified_build.assert_awaited_once()
     assert run.verified_build.await_args.args[2] == str(run.thread.id)
+    assert run.verified_build.await_args.kwargs["current_user"] is run.user
     # Built from the checkpoint only after deletion reconciliation ran.
     assert run.reconcile_count_at_verified_build == [1]
     assert run.resync_count_at_assembly == []  # legacy builder never ran
@@ -844,6 +855,70 @@ async def test_deleted_thread_refuses_turn_without_verified_input(
     assert run.graph.astream_called is False
     assert any("event: error" in event for event in run.events)
     assert run.resync_count_at_assembly == []
+
+
+@pytest.mark.parametrize("server_side_history", [True, False], ids=["on", "off"])
+async def test_deleted_thread_refuses_turn_that_names_a_deleted_message(
+    monkeypatch: pytest.MonkeyPatch, server_side_history: bool
+) -> None:
+    # A resent request can carry the client_message_id of a message deleted
+    # since. Option B would accept it (flag on), so the refusal must come
+    # before any model input is assembled, flag on or off.
+    # Guard: backend/src/api/agent/streaming.py:2596-2599, the
+    # ``newest_turn_row_is_deleted`` check in ``stream_event_generator``.
+    # Mutation check: make that ``if`` never true; both cases fail.
+    #   pytest -q backend/tests/unit/api/test_agent_edit_resend_routes.py \
+    #     -k refuses_turn_that_names_a_deleted_message
+    from langchain_core.messages import HumanMessage
+
+    run = await _run_graph_route(
+        monkeypatch,
+        tombstoned=False,
+        deleted_history=True,
+        server_side_history=server_side_history,
+        verified_input=[HumanMessage(content="Search my documents", id="turn")],
+        deleted_turn=True,
+    )
+    run.deleted_turn_check.assert_awaited_once()
+    assert run.deleted_turn_check.await_args.args[1] == str(run.thread.id)
+    assert run.graph.astream_called is False
+    assert any("event: error" in event for event in run.events)
+    assert run.reconcile_count_at_assembly == []
+    run.verified_build.assert_not_awaited()
+
+
+async def test_live_thread_does_not_pay_for_the_deleted_turn_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = await _run_graph_route(monkeypatch, tombstoned=False)
+
+    run.deleted_turn_check.assert_not_awaited()
+
+
+@pytest.mark.parametrize("server_side_history", [True, False], ids=["on", "off"])
+async def test_job_refuses_turn_that_names_a_deleted_message(
+    monkeypatch: pytest.MonkeyPatch, server_side_history: bool
+) -> None:
+    # Guard: backend/src/services/agent/agent_execution_service.py:3038-3041,
+    # the ``newest_turn_row_is_deleted`` check in ``_run_agent_graph``.
+    # Mutation check: make that ``if`` never true; both cases fail.
+    #   pytest -q backend/tests/unit/api/test_agent_edit_resend_routes.py \
+    #     -k refuses_turn_that_names_a_deleted_message
+    from langchain_core.messages import HumanMessage
+
+    run = await _run_execute_route(
+        monkeypatch,
+        tombstoned=False,
+        deleted_history=True,
+        server_side_history=server_side_history,
+        verified_input=[HumanMessage(content="hi", id="turn")],
+        deleted_turn=True,
+    )
+    run.deleted_turn_check.assert_awaited_once()
+    assert run.deleted_turn_check.await_args.args[1] == str(run.thread.id)
+    assert run.graph.entered is False
+    run.verified_build.assert_not_awaited()
+    assert run.legacy_calls == []
 
 
 async def test_job_stops_before_model_when_delete_repair_fails(
