@@ -402,8 +402,9 @@ export function useResearchEngineProjects(): UseQueryResult<
   return useQuery(researchEngineProjectsQuery());
 }
 
-// Run queries are loaded by RunView's refresh, never by a stale cache:
-// `staleTime: 0` makes every `fetchQuery` call reach the server.
+// Run queries are loaded by RunView's refresh, never by a stale cache. The
+// refresh writes run, steps and review itself and reads only the final status
+// with `fetchQuery`; `staleTime: 0` makes that read reach the server.
 export function researchEngineRunQuery(
   runId: string
 ): ResearchEngineQueryOptions<

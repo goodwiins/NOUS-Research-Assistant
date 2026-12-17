@@ -1305,6 +1305,201 @@ describe('RunView durable run state', () => {
     expect(screen.queryByText(/pause failed/i)).toBeNull();
   });
 
+  it('reports the newer refresh outcome when a superseded pause refresh fails', async () => {
+    let rejectOlder!: (error: Error) => void;
+    let resolveNewer!: (value: RunResponse) => void;
+    vi.mocked(getRun)
+      .mockResolvedValueOnce(run())
+      .mockReturnValueOnce(
+        new Promise((_resolve, reject) => {
+          rejectOlder = reject;
+        })
+      )
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveNewer = resolve;
+        })
+      );
+    vi.mocked(listSteps).mockResolvedValue([persistedStep()]);
+    vi.mocked(pauseRun).mockResolvedValue(
+      run({ status: 'paused', pause_reason: 'user_paused' })
+    );
+    const encoder = new TextEncoder();
+    let streamController!: ReadableStreamDefaultController<Uint8Array>;
+    vi.mocked(fetch).mockResolvedValue(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            streamController = controller;
+          },
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        }
+      )
+    );
+
+    renderView(<RunView runId={RUN_ID} />);
+    await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
+    await waitFor(() => expect(getRun).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      streamController.enqueue(
+        encoder.encode(
+          `event: step_complete\ndata: ${JSON.stringify({
+            run_id: RUN_ID,
+            step_index: 0,
+          })}\n\n`
+        )
+      );
+    });
+    await waitFor(() => expect(getRun).toHaveBeenCalledTimes(3));
+
+    // The older read fails only after the newer refresh started.
+    await act(async () => {
+      rejectOlder(new Error('internal reload failure'));
+    });
+    await act(async () => {
+      resolveNewer(run({ status: 'paused', pause_reason: 'user_paused' }));
+    });
+
+    expect(await screen.findByText('Paused')).toBeInTheDocument();
+    expect(screen.queryByText(/pause failed/i)).toBeNull();
+  });
+
+  it.each(['resolves', 'rejects'] as const)(
+    'reports the newer refresh outcome when a review refresh is superseded at its review read (stale read %s)',
+    async (staleRead) => {
+      const approvedPause = run({
+        status: 'paused',
+        pause_reason: 'review_required',
+        review_kind: 'screening',
+        step_index: 1,
+        output_hash: 'a'.repeat(64),
+      });
+      let resolveResumeRead!: (value: RunResponse) => void;
+      let resolveNewerRead!: (value: RunResponse) => void;
+      let markNewerReadStarted!: () => void;
+      const newerReadStarted = new Promise<void>((resolve) => {
+        markNewerReadStarted = resolve;
+      });
+      vi.mocked(getRun)
+        .mockResolvedValueOnce(approvedPause)
+        .mockReturnValueOnce(
+          new Promise((resolve) => {
+            resolveResumeRead = resolve;
+          })
+        )
+        .mockImplementationOnce(() => {
+          markNewerReadStarted();
+          return new Promise((resolve) => {
+            resolveNewerRead = resolve;
+          });
+        });
+      vi.mocked(listSteps).mockResolvedValue([persistedStep()]);
+      let settleStaleReview!: {
+        resolve: (value: PendingReviewResponse) => void;
+        reject: (error: Error) => void;
+      };
+      let markStaleReviewStarted!: () => void;
+      const staleReviewStarted = new Promise<void>((resolve) => {
+        markStaleReviewStarted = resolve;
+      });
+      vi.mocked(getPendingReview)
+        .mockResolvedValueOnce(acceptedScreeningReview())
+        .mockImplementationOnce(() => {
+          markStaleReviewStarted();
+          return new Promise((resolve, reject) => {
+            settleStaleReview = { resolve, reject };
+          });
+        })
+        .mockResolvedValue(acceptedScreeningReview());
+      vi.mocked(resumeRun).mockResolvedValue(approvedPause);
+      const encoder = new TextEncoder();
+      let streamController!: ReadableStreamDefaultController<Uint8Array>;
+      vi.mocked(fetch).mockResolvedValue(
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              streamController = controller;
+            },
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          }
+        )
+      );
+      const reviewKey = researchEngineKeys.pendingReview(RUN_ID);
+      const newerReviewPublished = new Promise<void>((resolve) => {
+        let cleared = false;
+        const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+          if (
+            event.type !== 'updated' ||
+            JSON.stringify(event.query.queryKey) !== JSON.stringify(reviewKey)
+          ) {
+            return;
+          }
+          if (event.query.state.data === null) cleared = true;
+          else if (cleared) {
+            unsubscribe();
+            resolve();
+          }
+        });
+      });
+
+      renderView(<RunView runId={RUN_ID} />);
+      fireEvent.click(
+        await screen.findByRole('button', { name: /resume approved run/i })
+      );
+      // The resume refresh is reading the run while the authorized stream opens.
+      await waitFor(() => expect(getRun).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+
+      // React renders nothing inside act, so the stream is still open when
+      // the resume refresh reaches its review read and a stream event starts
+      // a newer refresh.
+      await act(async () => {
+        resolveResumeRead(approvedPause);
+        await staleReviewStarted;
+        streamController.enqueue(
+          encoder.encode(
+            `event: step_complete\ndata: ${JSON.stringify({
+              run_id: RUN_ID,
+              step_index: 0,
+            })}\n\n`
+          )
+        );
+        await newerReadStarted;
+      });
+
+      // The stale review read settles first, then the newer refresh loads the
+      // same review. The panel stays mounted throughout.
+      await act(async () => {
+        if (staleRead === 'resolves') {
+          settleStaleReview.resolve(acceptedScreeningReview());
+        } else {
+          settleStaleReview.reject(new Error('internal review failure'));
+        }
+        resolveNewerRead(approvedPause);
+        await newerReviewPublished;
+      });
+
+      await waitFor(() =>
+        expect(
+          screen.getByRole('button', { name: /resume approved run/i })
+        ).toBeEnabled()
+      );
+      expect(screen.queryByText(/could not be resumed/i)).toBeNull();
+      expect(
+        screen.queryByText(/pending review could not be loaded/i)
+      ).toBeNull();
+      expect(getRun).toHaveBeenCalledTimes(3);
+      expect(getPendingReview).toHaveBeenCalledTimes(3);
+    }
+  );
+
   it('starts no refresh when a pause lands after the view moved to another run', async () => {
     const reads: Record<string, Array<(value: RunResponse) => void>> = {};
     vi.mocked(getRun).mockImplementation(
