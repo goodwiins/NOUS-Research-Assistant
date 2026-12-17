@@ -268,6 +268,53 @@ def test_oversized_source_keeps_a_marked_prefix_of_a_long_correction_notice() ->
     assert observation["observation_status"] == "corrected"
 
 
+def test_reduced_metadata_over_the_cap_drops_authors_before_a_correction_notice() -> (
+    None
+):
+    # Every complete value at its bound, twenty authors at theirs, and two
+    # correction values whose kept prefixes grow sixfold when re-encoded
+    # (control characters). The cap then needs a victim: trailing authors,
+    # never the notice the citation verifier reads.
+    # Guard: the ``while authors and over_cap()`` loop in
+    # ``_reduced_source_metadata``
+    # (backend/src/services/research/draft_generation_service.py:862-865).
+    # Mutation check: delete that loop; ``correction_notice`` is then dropped
+    # and this test fails with ``KeyError``.
+    #   pytest -q backend/tests/unit/services/test_draft_source_materialization_budget.py \
+    #     -k drops_authors_before
+    service = DraftGenerationService
+    bound = service._MAX_SOURCE_METADATA_VALUE_CHARS
+    complete = {
+        key: "x" * (bound - 2)
+        for key in service._SOURCE_METADATA_FALLBACK_KEYS
+        if key not in service._SOURCE_METADATA_PREFIX_KEYS
+    }
+    authors = [
+        f"{index:02d}" + "a" * (service._MAX_SOURCE_METADATA_AUTHOR_CHARS - 4)
+        for index in range(service._MAX_SOURCE_METADATA_AUTHORS)
+    ]
+    notice = "\x01" * (bound + 100)
+    metadata = {
+        **complete,
+        "authors": authors,
+        "corrected_by": notice,
+        "correction_notice": notice,
+        "abstract": "A" * 20_000,
+    }
+
+    reduced = _bounded_source_metadata(metadata)
+
+    assert len(json.dumps(reduced, ensure_ascii=False)) <= (
+        service._MAX_SOURCE_METADATA_CHARS
+    )
+    assert reduced["corrected_by"] == notice[:bound] + "…"
+    assert reduced["correction_notice"] == notice[:bound] + "…"
+    assert {key: reduced[key] for key in complete} == complete
+    kept = reduced["authors"]
+    assert 0 < len(kept) < len(authors)
+    assert kept == authors[: len(kept)]
+
+
 def test_source_metadata_under_the_cap_is_unchanged() -> None:
     metadata = {
         "doi": "10.1000/kept",

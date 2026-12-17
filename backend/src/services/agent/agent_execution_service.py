@@ -3395,6 +3395,22 @@ async def _run_agent_graph(
                 current_user,
                 thread_id=resolved_thread_id,
             )
+        except DeletedTurnRefused as refusal:
+            # The client's fault, with its own stable message: no traceback,
+            # and not the generic text that advises a retry.
+            logger.info(
+                "Agent graph refused a turn that names a deleted message",
+                extra={"job_id": job_id},
+            )
+            await _publish_producer_status(
+                job_id,
+                {
+                    "status": JobStatus.FAILED,
+                    "error": refusal.client_message,
+                },
+                current_user,
+                thread_id=resolved_thread_id,
+            )
         except Exception as e:
             logger.error("Agent graph execution failed", exc_info=e)
             await _publish_producer_status(
