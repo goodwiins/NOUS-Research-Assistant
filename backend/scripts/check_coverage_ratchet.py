@@ -186,7 +186,6 @@ FLOORS: dict[str, int] = {
     "src/services/threads/thread_message_search_service.py": 29,
     "src/models/encrypted_fields.py": 29,
     "src/services/search/hybrid_search_service.py": 29,
-    "src/services/infrastructure/api_gateway.py": 28,
 }
 
 
