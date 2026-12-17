@@ -89,7 +89,7 @@ spec:
             {{- $workerOverrideEnv = append $workerOverrideEnv . }}
             {{- end }}
             {{- end }}
-            {{- include "knowledge-graph-analytics.mergedEnv" (dict "base" $workerBaseEnv "override" $workerOverrideEnv) | nindent 12 }}
+            {{- include "knowledge-graph-analytics.appMergedEnv" (dict "root" . "base" $workerBaseEnv "override" $workerOverrideEnv) | nindent 12 }}
             - name: IMAGE_TAG
               value: {{ $workerImageTag | quote }}
           resources:

@@ -1046,6 +1046,8 @@ def test_two_account_postgres_search_step_requires_executed_tests(
     assert (
         "backend/tests/integration/test_search_vector_repair_postgres.py" in step["run"]
     )
+    # GOO-454: the application role's sync SQL runs on the same lane.
+    assert "backend/tests/integration/test_app_db_role_postgres.py" in step["run"]
 
     results = tmp_path / "test-results"
     results.mkdir()

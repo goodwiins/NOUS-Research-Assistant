@@ -109,6 +109,10 @@ def main(argv):
                 if state.get("fail_migrate"):
                     return 1
                 state["current"] = list(state["heads"])
+            elif alembic[:1] == ["-m"]:
+                # --entrypoint python backend -m <module>: the LangGraph setup.
+                if state.get("fail_langgraph"):
+                    return 1
         elif sub == "exec":
             if state.get("fail_dump"):
                 return 1
@@ -839,11 +843,31 @@ def test_env_flag_last_assignment_wins_when_off(rig: Rig, lines: str) -> None:
         "HEALTH_EXPOSE_BUILD_SHA=true\r\n",
         'HEALTH_EXPOSE_BUILD_SHA="Yes"  # on for deploys\n',
         "HEALTH_EXPOSE_BUILD_SHA='1'\n",
+        # Compose's env-file syntax: whitespace before the name and around "=".
+        "  HEALTH_EXPOSE_BUILD_SHA=true\n",
+        "HEALTH_EXPOSE_BUILD_SHA = true\n",
+        "\texport HEALTH_EXPOSE_BUILD_SHA =  'true'  # spaced\n",
+        "HEALTH_EXPOSE_BUILD_SHA=false\n  HEALTH_EXPOSE_BUILD_SHA =true\n",
     ],
 )
 def test_env_flag_accepted_forms(rig: Rig, lines: str) -> None:
     (rig.root / ".env.nous-home").write_text(ENV_BASE + lines)
     assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        "# HEALTH_EXPOSE_BUILD_SHA=true\n",
+        "HEALTH_EXPOSE_BUILD_SHA_OLD=true\n",
+        "XHEALTH_EXPOSE_BUILD_SHA=true\n",
+        "HEALTH_EXPOSE_BUILD_SHA = true\n HEALTH_EXPOSE_BUILD_SHA = no\n",
+    ],
+)
+def test_env_flag_other_names_and_comments_do_not_count(rig: Rig, lines: str) -> None:
+    (rig.root / ".env.nous-home").write_text(ENV_BASE + lines)
+    assert rig.run("deploy.sh", rig.c2).returncode == 1
+    assert "HEALTH_EXPOSE_BUILD_SHA" in rig.state()["statuses"][-1]["description"]
 
 
 @pytest.mark.parametrize("flag", ["true", "false"])
@@ -858,6 +882,225 @@ def test_env_file_secrets_never_leak(rig: Rig, flag: str) -> None:
         result.stdout + result.stderr + rig.log() + json.dumps(rig.state()["statuses"])
     )
     assert secret not in seen
+
+
+# --- application database role (GOO-454) ---------------------------------
+
+BASE_COMPOSE = ROOT / "config" / "docker-compose" / "docker-compose.nous-home.yml"
+APP_ROLE_COMPOSE = (
+    ROOT / "config" / "docker-compose" / "docker-compose.nous-home.app-role.yml"
+)
+APP_ROLE_NAME = APP_ROLE_COMPOSE.name
+APP_SERVICES = ["backend", "celery-worker", "celery-beat"]
+APP_DB_SECRET = "app-Pw-7731"
+APP_ROLE_ENV = (
+    "POSTGRES_PASSWORD=test\nHEALTH_EXPOSE_BUILD_SHA=true\n"
+    f"APP_DATABASE_URL=postgresql://nous_app:{APP_DB_SECRET}@postgres:5432/nous\n"
+    "APP_DB_ROLE=nous_app\n"
+)
+LANGGRAPH_SETUP = "-m src.services.agent.langgraph_schema"
+
+
+def _commit_app_role_overlay(rig: Rig) -> str:
+    """A develop commit that carries the real overlay; returns its SHA."""
+    overlay = rig.origin / "config/docker-compose" / APP_ROLE_NAME
+    overlay.write_text(APP_ROLE_COMPOSE.read_text())
+    _git(rig.origin, "add", ".")
+    _git(rig.origin, "commit", "-q", "-m", "app-role overlay")
+    return _git(rig.origin, "rev-parse", "HEAD")
+
+
+def _compose_calls(rig: Rig, sub: str) -> list[str]:
+    return [
+        c
+        for c in rig.calls()
+        if c.startswith("docker") and " compose " in c and f" {sub} " in f"{c} "
+    ]
+
+
+def test_app_role_overlay_is_not_used_without_app_database_url(rig: Rig) -> None:
+    # The overlay is on develop, but the env file has not opted in: every
+    # command is the one the deployer ran before the overlay existed.
+    sha = _commit_app_role_overlay(rig)
+    rig.update(current=["rev1"])
+    result = rig.run("deploy.sh", sha)
+    assert result.returncode == 0, rig.log()
+    assert not any(APP_ROLE_NAME in c for c in rig.calls())
+    assert not any(LANGGRAPH_SETUP in c for c in rig.calls())
+    assert _ups(rig)[0].endswith(
+        "up -d --no-build --no-deps backend celery-worker celery-beat"
+    )
+    assert "APP_DATABASE_URL" not in rig.log()
+
+
+def test_app_role_switches_only_the_app_services(rig: Rig) -> None:
+    sha = _commit_app_role_overlay(rig)
+    (rig.root / ".env.nous-home").write_text(APP_ROLE_ENV)
+    rig.update(current=["rev1"])
+    result = rig.run("deploy.sh", sha)
+    assert result.returncode == 0, rig.log()
+    assert rig.state()["live"] == sha
+    # Scan and start: base file plus overlay.
+    for sub in ("config", "up"):
+        calls = _compose_calls(rig, sub)
+        assert calls and all(APP_ROLE_NAME in c for c in calls), sub
+    # Migrations and the LangGraph setup: base file only, so the owner login.
+    runs = _compose_calls(rig, "run")
+    assert runs and not any(APP_ROLE_NAME in c for c in runs)
+    calls = rig.calls()
+    upgrade = next(i for i, c in enumerate(calls) if "upgrade heads" in c)
+    setup = next(i for i, c in enumerate(calls) if LANGGRAPH_SETUP in c)
+    up = next(i for i, c in enumerate(calls) if " up -d " in c)
+    assert upgrade < setup < up
+    # The database backup stays on the postgres container's owner login.
+    assert not any(APP_ROLE_NAME in c for c in _compose_calls(rig, "exec"))
+    seen = (
+        result.stdout + result.stderr + rig.log() + json.dumps(rig.state()["statuses"])
+    )
+    assert APP_DB_SECRET not in seen
+
+
+def test_app_role_runs_langgraph_setup_without_pending_migrations(rig: Rig) -> None:
+    sha = _commit_app_role_overlay(rig)
+    (rig.root / ".env.nous-home").write_text(APP_ROLE_ENV)
+    assert rig.run("deploy.sh", sha).returncode == 0, rig.log()
+    assert not any("upgrade heads" in c for c in rig.calls())
+    assert len([c for c in rig.calls() if LANGGRAPH_SETUP in c]) == 1
+
+
+def test_app_role_needs_app_db_role(rig: Rig) -> None:
+    sha = _commit_app_role_overlay(rig)
+    (rig.root / ".env.nous-home").write_text(
+        APP_ROLE_ENV.replace("APP_DB_ROLE=nous_app\n", "APP_DB_ROLE=\n")
+    )
+    assert rig.run("deploy.sh", sha).returncode == 1
+    assert not any(" build " in c for c in rig.calls())
+    assert _ups(rig) == []
+    assert "APP_DB_ROLE" in rig.state()["statuses"][-1]["description"]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        # Another login than the role the migrations grant: the owner, a typo.
+        f"postgresql://postgres:{APP_DB_SECRET}@postgres:5432/nous",
+        f"postgresql://nous_ap:{APP_DB_SECRET}@postgres:5432/nous",
+        f"postgresql://nous_app_2:{APP_DB_SECRET}@postgres:5432/nous",
+        # No user at all: libpq would pick one.
+        "postgresql://postgres:5432/nous",
+        f"nous_app:{APP_DB_SECRET}@postgres:5432/nous",
+    ],
+)
+def test_app_role_url_must_log_in_as_app_db_role(rig: Rig, url: str) -> None:
+    sha = _commit_app_role_overlay(rig)
+    (rig.root / ".env.nous-home").write_text(
+        "POSTGRES_PASSWORD=test\nHEALTH_EXPOSE_BUILD_SHA=true\n"
+        f"APP_DATABASE_URL={url}\nAPP_DB_ROLE=nous_app\n"
+    )
+    result = rig.run("deploy.sh", sha)
+    assert result.returncode == 1
+    assert not any(" build " in c for c in rig.calls())
+    assert _ups(rig) == []
+    description = rig.state()["statuses"][-1]["description"]
+    assert "user in APP_DATABASE_URL must be APP_DB_ROLE" in description
+    seen = result.stdout + result.stderr + rig.log() + json.dumps(rig.state())
+    assert APP_DB_SECRET not in seen
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"postgresql://nous_app:{APP_DB_SECRET}@postgres:5432/nous",
+        f"postgresql+asyncpg://nous_app:{APP_DB_SECRET}@postgres:5432/nous",
+        "postgresql://nous_app@postgres:5432/nous",
+        f"'postgresql://nous_app:{APP_DB_SECRET}@postgres:5432/nous'",
+    ],
+)
+def test_app_role_url_user_forms_accepted(rig: Rig, url: str) -> None:
+    sha = _commit_app_role_overlay(rig)
+    (rig.root / ".env.nous-home").write_text(
+        "POSTGRES_PASSWORD=test\nHEALTH_EXPOSE_BUILD_SHA=true\n"
+        f"APP_DATABASE_URL={url}\nAPP_DB_ROLE=nous_app\n"
+    )
+    assert rig.run("deploy.sh", sha).returncode == 0, rig.log()
+    assert all(APP_ROLE_NAME in c for c in _compose_calls(rig, "up"))
+
+
+def test_app_role_env_in_compose_spacing_is_read(rig: Rig) -> None:
+    # Whitespace before the names and around "=", as Compose accepts it: the
+    # deployer must see the same opt-in Compose will, not skip the overlay.
+    sha = _commit_app_role_overlay(rig)
+    (rig.root / ".env.nous-home").write_text(
+        "POSTGRES_PASSWORD=test\nHEALTH_EXPOSE_BUILD_SHA=true\n"
+        f"  APP_DATABASE_URL = postgresql://nous_app:{APP_DB_SECRET}@postgres:5432/nous\n"
+        "  export APP_DB_ROLE = nous_app  # the application role\n"
+    )
+    result = rig.run("deploy.sh", sha)
+    assert result.returncode == 0, rig.log()
+    ups = _compose_calls(rig, "up")
+    assert ups and all(APP_ROLE_NAME in c for c in ups)
+    seen = result.stdout + result.stderr + rig.log() + json.dumps(rig.state())
+    assert APP_DB_SECRET not in seen
+
+
+def test_failed_langgraph_setup_leaves_the_old_containers_running(rig: Rig) -> None:
+    sha = _commit_app_role_overlay(rig)
+    (rig.root / ".env.nous-home").write_text(APP_ROLE_ENV)
+    rig.update(current=["rev1"], fail_langgraph=True)
+    assert rig.run("deploy.sh", sha).returncode == 1
+    state = rig.state()
+    assert state["live"] == OLD_SHA
+    assert state["images"][f"{IMAGE}:local"] == OLD_SHA
+    assert _ups(rig) == []
+    description = state["statuses"][-1]["description"]
+    assert state["statuses"][-1]["state"] == "failure"
+    assert "LangGraph" in description and "backup" in description
+
+
+def test_app_role_dry_run_skips_langgraph_setup(rig: Rig) -> None:
+    sha = _commit_app_role_overlay(rig)
+    (rig.root / ".env.nous-home").write_text(APP_ROLE_ENV)
+    assert rig.run("deploy.sh", "--dry-run", sha).returncode == 0, rig.log()
+    assert not any(LANGGRAPH_SETUP in c for c in rig.calls())
+    assert _ups(rig) == []
+
+
+def test_app_role_commit_without_overlay_runs_as_before(rig: Rig) -> None:
+    # Opted in, but the commit predates the overlay (a rollback target, say):
+    # it starts as it always did, on the owner login.
+    (rig.root / ".env.nous-home").write_text(APP_ROLE_ENV)
+    assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+    assert not any(APP_ROLE_NAME in c for c in rig.calls())
+    assert not any(LANGGRAPH_SETUP in c for c in rig.calls())
+    assert "has no config/docker-compose/" + APP_ROLE_NAME in rig.log()
+
+
+def test_app_role_overlay_covers_every_app_service() -> None:
+    import yaml
+
+    base = yaml.safe_load(BASE_COMPOSE.read_text())
+    overlay = yaml.safe_load(APP_ROLE_COMPOSE.read_text())
+    # Every long-running service on the backend image is in the overlay and
+    # in deploy.sh's APP_SERVICES; a new one must be added to both.
+    on_backend_image = [
+        name
+        for name, svc in base["services"].items()
+        if svc.get("image") == f"{IMAGE}:local"
+    ]
+    assert sorted(on_backend_image) == sorted(APP_SERVICES)
+    assert sorted(overlay["services"]) == sorted(APP_SERVICES)
+    deploy = (DEPLOYER / "deploy.sh").read_text()
+    assert f"APP_SERVICES=({' '.join(APP_SERVICES)})" in deploy
+    for name in APP_SERVICES:
+        env = overlay["services"][name]["environment"]
+        assert env["DATABASE_URL"].startswith("${APP_DATABASE_URL:?")
+        # The env file hands every container the owner login; blank it.
+        assert env["POSTGRES_USER"] == "" and env["POSTGRES_PASSWORD"] == ""
+        assert set(overlay["services"][name]) == {"environment"}
+    # The base file, which migrations use, keeps the owner URL.
+    owner_url = base["services"]["backend"]["environment"]["DATABASE_URL"]
+    assert owner_url.startswith("postgresql://${POSTGRES_USER:-postgres}:")
+    assert "APP_DATABASE_URL" not in BASE_COMPOSE.read_text()
 
 
 # --- poll.sh -------------------------------------------------------------
