@@ -207,7 +207,7 @@ scikit-learn==1.9.1
 scipy==1.17.1
 sentence-transformers==6.3.0
 sentry-sdk==2.75.0
-setuptools==71.1.0
+setuptools==84.1.0
 shellingham==1.5.4
 six==1.17.0
 smart-open==10.0.0
