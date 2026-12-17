@@ -273,3 +273,93 @@ async def test_store_without_ddl_rights_uses_current_schema(
     store = await get_memory_store()
     assert isinstance(store, AsyncPostgresStore)
     assert pool.queries == ["SELECT max(v) AS v FROM store_migrations"]
+
+
+# --- owner setup re-syncs the application role ----------------------------
+
+
+@pytest.fixture
+def _owner_setup(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Wire run_owner_setup to a fake pool; returns the ordered events."""
+    from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+    from langgraph.store.postgres.aio import AsyncPostgresStore
+
+    import src.services.agent._pool_utils as pool_utils
+
+    events: list[str] = []
+
+    class _RecordingPool:
+        @asynccontextmanager
+        async def connection(self) -> AsyncIterator[Any]:
+            class _Conn:
+                async def execute(self, query: str, *args: Any) -> None:
+                    assert not args, "the DO block must go without parameters"
+                    events.append(query)
+
+            yield _Conn()
+
+    async def _pool(uri: str) -> _RecordingPool:
+        events.append("pool")
+        return _RecordingPool()
+
+    async def _close() -> None:
+        events.append("close")
+
+    async def _saver_setup(self: Any) -> None:
+        events.append("checkpointer setup")
+
+    async def _store_setup(self: Any) -> None:
+        events.append("store setup")
+
+    monkeypatch.setattr(pool_utils, "get_shared_langgraph_pool", _pool)
+    monkeypatch.setattr(pool_utils, "close_shared_langgraph_pool", _close)
+    monkeypatch.setattr(checkpointer_mod, "get_db_uri", lambda: "postgresql://o@x/db")
+    monkeypatch.setattr(memory_mod, "_build_memory_index_config", lambda: None)
+    monkeypatch.setattr(AsyncPostgresSaver, "setup", _saver_setup)
+    monkeypatch.setattr(AsyncPostgresStore, "setup", _store_setup)
+    monkeypatch.delenv("APP_DB_ROLE", raising=False)
+    return events
+
+
+async def test_owner_setup_without_app_role_runs_setup_only(
+    _owner_setup: list[str],
+) -> None:
+    from src.services.agent.langgraph_schema import run_owner_setup
+
+    await run_owner_setup()
+    assert _owner_setup == ["pool", "checkpointer setup", "store setup", "close"]
+
+
+async def test_owner_setup_resyncs_app_role_after_creating_tables(
+    _owner_setup: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # setup() may create the *_migrations tables, which inherit the role's
+    # default DML grants; the sync after it makes them read-only again. It
+    # runs on every owner setup, so a deploy without a migration syncs too.
+    from src.core.app_db_role import sync_privileges_sql
+    from src.services.agent.langgraph_schema import run_owner_setup
+
+    monkeypatch.setenv("APP_DB_ROLE", "nous_app")
+    await run_owner_setup()
+    assert _owner_setup == [
+        "pool",
+        "checkpointer setup",
+        "store setup",
+        sync_privileges_sql("nous_app"),
+        "close",
+    ]
+    sync = _owner_setup[3]
+    for table in ("checkpoint_migrations", "store_migrations", "vector_migrations"):
+        assert f"'{table}'" in sync
+    assert "'REVOKE INSERT, UPDATE, DELETE ON TABLE public.%I FROM %I'" in sync
+
+
+async def test_owner_setup_refuses_a_bad_app_role_before_any_ddl(
+    _owner_setup: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.services.agent.langgraph_schema import run_owner_setup
+
+    monkeypatch.setenv("APP_DB_ROLE", "nous_app; drop table users")
+    with pytest.raises(ValueError):
+        await run_owner_setup()
+    assert _owner_setup == []

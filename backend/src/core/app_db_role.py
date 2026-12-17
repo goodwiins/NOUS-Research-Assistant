@@ -16,8 +16,9 @@ Two pieces:
   more, and is safe to run again and again. It is a no-op (one ``NOTICE``)
   when the role does not exist, and it refuses (``RAISE EXCEPTION``) when the
   role is unsafe: superuser, ``BYPASSRLS``, ``CREATEROLE``, ``CREATEDB``,
-  ``REPLICATION``, a member of the owner or of a predefined bypass role, an
-  owner of anything in ``public``, or able to ``CREATE`` in ``public``.
+  ``REPLICATION``, a member of the owner, of any role with one of those
+  attributes or of a predefined bypass role, an owner of anything in
+  ``public``, or able to ``CREATE`` in ``public``.
 
 What ``sync_privileges_sql`` grants, all in schema ``public``:
 
@@ -27,7 +28,11 @@ What ``sync_privileges_sql`` grants, all in schema ``public``:
 * the same through ``ALTER DEFAULT PRIVILEGES`` for objects the running role
   (the owner) creates later, so a new migration needs no manual grant;
 * read-only access to the migration bookkeeping tables (``alembic_version``
-  and LangGraph's ``*_migrations``);
+  and LangGraph's ``*_migrations``) that exist when it runs. A table created
+  later inherits the default privileges (DML), so the sync must run again
+  after LangGraph's ``setup()`` creates its tables: ``python -m
+  src.services.agent.langgraph_schema`` does that when ``APP_DB_ROLE`` is
+  set;
 * a permissive ``FOR ALL ... USING (true)`` policy, scoped ``TO`` the role
   only, on every table that has row-level security enabled. Those tables have
   RLS on with no policies (to keep Supabase's ``anon``/``authenticated``
@@ -69,8 +74,11 @@ READ_ONLY_TABLES = (
     "vector_migrations",
 )
 
-# Predefined or managed roles whose membership would undo the restriction.
-# Missing ones (rds_superuser outside RDS) are skipped.
+# Predefined or managed roles whose membership would undo the restriction,
+# although they carry no dangerous attribute themselves. Membership in any
+# role that is SUPERUSER, BYPASSRLS, CREATEROLE, CREATEDB or REPLICATION is
+# refused separately, whatever its name. Missing ones (rds_superuser outside
+# RDS) are skipped.
 FORBIDDEN_MEMBERSHIPS = (
     "rds_superuser",
     "pg_write_all_data",
@@ -80,23 +88,41 @@ FORBIDDEN_MEMBERSHIPS = (
     "pg_write_server_files",
 )
 
-_RESERVED_ROLE_NAMES = frozenset(
-    {"public", "postgres", "anon", "authenticated", "service_role"}
+# Names that already mean something else: PostgreSQL's own, Supabase's
+# platform and API roles, PgBouncer's and RDS's managed roles. Keep in step
+# with ``knowledge-graph-analytics.appDatabaseEnabled`` in the Helm chart's
+# templates/_helpers.tpl.
+RESERVED_ROLE_NAMES = frozenset(
+    {
+        "public",
+        "postgres",
+        "anon",
+        "authenticated",
+        "service_role",
+        "authenticator",
+        "supabase_admin",
+        "supabase_auth_admin",
+        "dashboard_user",
+        "pgbouncer",
+        "rdsadmin",
+        "rds_superuser",
+    }
 )
 
 
 def validate_role_name(name: str) -> str:
     """Return ``name`` when it is a safe, plain role identifier.
 
-    Raises ``ValueError`` otherwise. Reserved names (``postgres``, ``public``
-    and the Supabase API roles) are refused: they already mean something else.
+    Raises ``ValueError`` otherwise. Reserved names (``postgres``, ``public``,
+    the Supabase, PgBouncer and RDS roles, anything ``pg_*``) are refused:
+    they already mean something else.
     """
     if not isinstance(name, str) or not _ROLE_NAME_RE.fullmatch(name):
         raise ValueError(
             "application database role must match "
             f"{_ROLE_NAME_RE.pattern} (got {name!r})"
         )
-    if name in _RESERVED_ROLE_NAMES or name.startswith("pg_"):
+    if name in RESERVED_ROLE_NAMES or name.startswith("pg_"):
         raise ValueError(f"application database role {name!r} is reserved")
     return name
 
@@ -151,7 +177,7 @@ DECLARE
     app_policy constant text := '{policy}';
     role_row record;
     rel record;
-    privileged text;
+    member_of record;
     bookkeeping text;
 BEGIN
     SELECT * INTO role_row FROM pg_roles WHERE rolname = app_role;
@@ -171,10 +197,33 @@ BEGIN
         RAISE EXCEPTION 'app_db_role: role % is a member of the owner role %',
             app_role, current_user;
     END IF;
-    FOREACH privileged IN ARRAY {forbidden} LOOP
-        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = privileged)
-           AND pg_has_role(app_role, privileged, 'MEMBER') THEN
-            RAISE EXCEPTION 'app_db_role: role % is a member of %', app_role, privileged;
+    -- Any role the app role is a member of (directly or through another
+    -- role), and so could switch to, that has a dangerous attribute,
+    -- whatever its name: Supabase's service_role or supabase_admin, a
+    -- managed superuser, the owner.
+    FOR member_of IN
+        SELECT r.rolname
+        FROM pg_roles r
+        WHERE (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb
+               OR r.rolreplication)
+          AND r.oid <> role_row.oid
+          AND pg_has_role(role_row.oid, r.oid, 'MEMBER')
+        ORDER BY r.rolname
+    LOOP
+        RAISE EXCEPTION 'app_db_role: role % is a member of %, which has SUPERUSER, '
+            'BYPASSRLS, CREATEROLE, CREATEDB or REPLICATION', app_role, member_of.rolname;
+    END LOOP;
+    -- Predefined roles that bypass the restriction without such an
+    -- attribute. Only the ones that exist are checked (no rds_superuser
+    -- outside RDS), and pg_has_role gets an OID that exists.
+    FOR member_of IN
+        SELECT r.oid, r.rolname
+        FROM pg_roles r
+        WHERE r.rolname = ANY ({forbidden})
+        ORDER BY r.rolname
+    LOOP
+        IF pg_has_role(role_row.oid, member_of.oid, 'MEMBER') THEN
+            RAISE EXCEPTION 'app_db_role: role % is a member of %', app_role, member_of.rolname;
         END IF;
     END LOOP;
     IF EXISTS (

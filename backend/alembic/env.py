@@ -364,6 +364,20 @@ def get_url():
         return config.get_main_option("sqlalchemy.url")
 
 
+def _moves_revision() -> bool:
+    """True when the running command has a destination revision.
+
+    Alembic passes ``destination_rev`` only to ``upgrade``, ``downgrade`` and
+    ``stamp``; ``current``, ``check`` and autogenerate run this file without
+    one, and ``get_revision_argument()`` then raises ``KeyError``.
+    """
+    try:
+        context.get_revision_argument()
+    except KeyError:
+        return False
+    return True
+
+
 class _AppRoleSync:
     """Re-apply the application role's privileges after a schema change.
 
@@ -375,12 +389,17 @@ class _AppRoleSync:
     the new code can use it. A missing role is a NOTICE; an unsafe one
     aborts the migration. ``python3 src/core/app_db_role.py <role>`` prints
     the same SQL for the first grant and for ad-hoc re-syncs.
+
+    ``APP_DB_ROLE`` is read and validated only for a command that moves the
+    revision (``upgrade``, ``downgrade``, ``stamp``), before any revision
+    runs. A read-only command such as ``alembic current`` or ``check`` never
+    syncs, so a bad role name cannot fail it.
     """
 
     def __init__(self) -> None:
         from src.core.app_db_role import role_from_env, sync_privileges_sql
 
-        role = role_from_env()  # validates before any revision runs
+        role = role_from_env() if _moves_revision() else None
         self.sql = sync_privileges_sql(role) if role else None
         self.upgraded = False
 
