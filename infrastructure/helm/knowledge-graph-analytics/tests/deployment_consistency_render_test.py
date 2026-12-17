@@ -58,6 +58,10 @@ def pod_specs(
             yield doc, doc["spec"]["jobTemplate"]["spec"]["template"]["spec"]
 
 
+def migration_job(*extra: str) -> dict[str, Any]:
+    return next(d for d in render(*extra) if d["kind"] == "Job")
+
+
 class DeploymentConsistency(unittest.TestCase):
     def test_dev_keda_redis_scaler_requests_verified_tls(self) -> None:
         docs = render(overlay="dev")
@@ -97,9 +101,26 @@ class DeploymentConsistency(unittest.TestCase):
         self.assertEqual(wave, 1, "secrets and service accounts must sync first")
         self.assertNotIn("argocd.argoproj.io/hook", job["metadata"]["annotations"])
         self.assertNotIn("ttlSecondsAfterFinished", job["spec"])
-        self.assertEqual(job["spec"]["backoffLimit"], 0)
+        self.assertEqual(job["spec"]["activeDeadlineSeconds"], 600)
         migration = job["spec"]["template"]["spec"]["containers"][0]
-        self.assertEqual(migration["command"], ["alembic", "upgrade", "heads"])
+        self.assertEqual(
+            migration["command"],
+            [
+                "sh",
+                "-c",
+                "alembic current || exit 75; exec alembic upgrade heads",
+            ],
+        )
+        self.assertEqual(
+            {e["name"] for e in migration.get("env") or []},
+            {"ENVIRONMENT", "SUPABASE_DB_URL"},
+            "the migration pod gets only the backend.env entries Alembic reads",
+        )
+        self.assertIn(
+            {"name": "SUPABASE_DB_URL", "value": ""},
+            migration["env"],
+            "a blank SUPABASE_DB_URL makes get_url() use the RDS DATABASE_URL",
+        )
         consumers = []
         for doc, pod in pod_specs(docs):
             component = doc["metadata"]["labels"].get("app.kubernetes.io/component")
@@ -124,16 +145,105 @@ class DeploymentConsistency(unittest.TestCase):
             consumers, ["backend", "celery-worker", "celery-beat", "synthetic-traffic"]
         )
 
+    def test_only_a_failed_connection_probe_is_retried(self) -> None:
+        """GOO-537: exit 75 (``alembic current`` failed, no DDL ran) is retried;
+        every other failure, eviction included, fails the Job. A retry after an
+        interrupted CREATE INDEX CONCURRENTLY would skip the INVALID index."""
+        job = migration_job()
+        spec = job["spec"]
+        self.assertEqual(spec["backoffLimit"], 2)
+        self.assertEqual(spec["template"]["spec"]["restartPolicy"], "Never")
+        rules = spec["podFailurePolicy"]["rules"]
+        self.assertEqual(
+            rules,
+            [
+                {
+                    "action": "Count",
+                    "onExitCodes": {
+                        "containerName": "run-migrations",
+                        "operator": "In",
+                        "values": [75],
+                    },
+                },
+                {
+                    "action": "FailJob",
+                    "onExitCodes": {
+                        "containerName": "run-migrations",
+                        "operator": "NotIn",
+                        "values": [0],
+                    },
+                },
+                {
+                    "action": "FailJob",
+                    "onPodConditions": [{"type": "DisruptionTarget", "status": "True"}],
+                },
+            ],
+        )
+        self.assertNotIn("Ignore", [rule["action"] for rule in rules])
+        script = spec["template"]["spec"]["containers"][0]["command"][-1]
+        self.assertTrue(script.startswith("alembic current || exit 75;"), script)
+
+    def test_probe_exit_code_maps_to_the_retry_rule(self) -> None:
+        """Run the rendered script with stub ``alembic`` binaries."""
+        script = migration_job()["spec"]["template"]["spec"]["containers"][0][
+            "command"
+        ][-1]
+        cases = {
+            # (current exit, upgrade exit): expected script exit
+            (1, 0): 75,  # probe failed: Count, retried
+            (0, 1): 1,  # upgrade failed: FailJob
+            (0, 0): 0,
+        }
+        for (current, upgrade), expected in cases.items():
+            with self.subTest(current=current, upgrade=upgrade):
+                with tempfile.TemporaryDirectory() as tmp:
+                    stub = Path(tmp) / "alembic"
+                    stub.write_text(
+                        "#!/bin/sh\n"
+                        f'[ "$1" = current ] && exit {current}\n'
+                        f'[ "$1" = upgrade ] && exit {upgrade}\n'
+                        "exit 99\n"
+                    )
+                    stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+                    env = {
+                        **os.environ,
+                        "PATH": f"{tmp}{os.pathsep}{os.environ.get('PATH', '')}",
+                    }
+                    result = subprocess.run(
+                        ["sh", "-c", script], env=env, timeout=10, check=False
+                    )
+                self.assertEqual(result.returncode, expected)
+
     def test_job_identity_changes_with_image_and_config(self) -> None:
         def name(*extra: str) -> str:
-            return next(
-                str(d["metadata"]["name"]) for d in render(*extra) if d["kind"] == "Job"
-            )
+            return str(migration_job(*extra)["metadata"]["name"])
+
+        aws_env = yaml.safe_load((CHART / "values-aws.yaml").read_text())["backend"][
+            "env"
+        ]
+
+        def with_env(entry_name: str, value: str) -> list[dict[str, Any]]:
+            """Render with one backend.env entry edited.
+
+            ``--set backend.env[N]`` replaces the whole list, so the override is
+            the full AWS list in an extra values file.
+            """
+            env = [dict(e) for e in aws_env]
+            matches = [e for e in env if e["name"] == entry_name]
+            self.assertEqual(len(matches), 1, entry_name)
+            self.assertNotEqual(matches[0]["value"], value)
+            matches[0]["value"] = value
+            with tempfile.NamedTemporaryFile(
+                "w", suffix=".yaml", encoding="utf-8"
+            ) as override:
+                yaml.safe_dump({"backend": {"env": env}}, override)
+                override.flush()
+                return render("-f", override.name)
 
         original = name()
         self.assertEqual(original, name())
         self.assertLessEqual(len(original), 63)
-        job = next(d for d in render() if d["kind"] == "Job")
+        job = migration_job()
         policy = job["spec"]["template"]["spec"]["containers"][0]["imagePullPolicy"]
         changed_policy = "Always" if policy != "Always" else "IfNotPresent"
         self.assertNotEqual(
@@ -142,13 +252,29 @@ class DeploymentConsistency(unittest.TestCase):
         self.assertNotEqual(
             original, name("--set", "backend.image.digest=sha256:" + "a" * 64)
         )
+        flag = next(e for e in aws_env if e["name"] == "AGENT_FAST_PATH_ENABLED")
+        flipped_value = "false" if flag["value"] == "true" else "true"
+        flipped_docs = with_env("AGENT_FAST_PATH_ENABLED", flipped_value)
+        backend = next(
+            d
+            for d in flipped_docs
+            if d["kind"] == "Deployment" and component(d) == "backend"
+        )
+        self.assertIn(
+            {"name": "AGENT_FAST_PATH_ENABLED", "value": flipped_value},
+            backend["spec"]["template"]["spec"]["containers"][0]["env"],
+            "the override must reach the API, or this test proves nothing",
+        )
+        flipped = next(d for d in flipped_docs if d["kind"] == "Job")
+        self.assertEqual(original, flipped["metadata"]["name"])
+        # Parsed manifests, not bytes: the whole Job is unchanged.
+        self.assertEqual(job, flipped, "a feature flag must not change the Job")
         self.assertNotEqual(
             original,
-            name(
-                "--set",
-                "backend.env[0].name=ENVIRONMENT",
-                "--set",
-                "backend.env[0].value=changed",
+            next(
+                str(d["metadata"]["name"])
+                for d in with_env("SUPABASE_DB_URL", "postgresql://changed")
+                if d["kind"] == "Job"
             ),
         )
 

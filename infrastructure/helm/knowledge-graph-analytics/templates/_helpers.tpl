@@ -442,7 +442,19 @@ Usage:
 {{- end -}}
 {{- end }}
 
-{{/* Hash the exact immutable Job pod definition, including template defaults. */}}
+{{/*
+Migration Job pod. The Job name hashes this exact definition (template
+defaults included) plus migrationFailurePolicy, so the identity is the image,
+the DB settings and the static pod settings.
+
+The pod gets only the backend.env entries Alembic reads: DATABASE_URL and
+SUPABASE_DB_URL (backend/alembic/env.py get_url), and ENVIRONMENT, which the
+src.core.config fallback in get_url validates against. Feature flags are left
+out on purpose, so flipping one neither reruns Alembic nor changes the Job.
+
+The command probes the database with the read-only `alembic current` first and
+exits 75 when that fails; migrationFailurePolicy retries only that exit code.
+*/}}
 {{- define "knowledge-graph-analytics.migrationPod" -}}
 metadata:
   {{- if .Values.backend.image.sourceSha }}
@@ -468,12 +480,23 @@ spec:
       securityContext:
         {{- include "knowledge-graph-analytics.containerSecurityContext" . | nindent 8 }}
       workingDir: /app
-      command: ["alembic", "upgrade", "heads"]
+      command:
+        - sh
+        - -c
+        - alembic current || exit 75; exec alembic upgrade heads
       envFrom:
         {{- toYaml .Values.backend.envFrom | nindent 8 }}
+      {{- $migrationEnv := include "knowledge-graph-analytics.appDatabaseMigrationEnv" . | fromYamlArray }}
+      {{- $dbEnv := list }}
+      {{- range .Values.backend.env }}
+      {{- if has .name (list "DATABASE_URL" "SUPABASE_DB_URL" "ENVIRONMENT") }}
+      {{- $dbEnv = append $dbEnv . }}
+      {{- end }}
+      {{- end }}
+      {{- with include "knowledge-graph-analytics.mergedEnv" (dict "base" $dbEnv "override" $migrationEnv) }}
       env:
-        {{- $migrationEnv := include "knowledge-graph-analytics.appDatabaseMigrationEnv" . | fromYamlArray }}
-        {{- include "knowledge-graph-analytics.mergedEnv" (dict "base" .Values.backend.env "override" $migrationEnv) | nindent 8 }}
+        {{- . | nindent 8 }}
+      {{- end }}
       resources:
         requests:
           cpu: 100m
@@ -481,4 +504,30 @@ spec:
         limits:
           cpu: 500m
           memory: 512Mi
+{{- end }}
+
+{{/*
+Retry only a failed connection probe. Exit 75 comes from `alembic current`
+before any DDL runs, so it counts against backoffLimit and the pod is
+retried. Any other failure fails the Job at once: an interrupted
+CREATE INDEX CONCURRENTLY leaves an INVALID index that a retry's IF NOT EXISTS
+would skip before Alembic stamps the revision. A pod disrupted without an exit
+code (node lost) fails the Job too; there is deliberately no Ignore rule.
+*/}}
+{{- define "knowledge-graph-analytics.migrationFailurePolicy" -}}
+rules:
+  - action: Count
+    onExitCodes:
+      containerName: run-migrations
+      operator: In
+      values: [75]
+  - action: FailJob
+    onExitCodes:
+      containerName: run-migrations
+      operator: NotIn
+      values: [0]
+  - action: FailJob
+    onPodConditions:
+      - type: DisruptionTarget
+        status: "True"
 {{- end }}
