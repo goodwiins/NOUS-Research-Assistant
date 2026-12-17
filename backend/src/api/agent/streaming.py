@@ -3640,7 +3640,16 @@ async def stream_event_generator(
 
     except Exception as e:
         ephemeral_terminal_status = JobStatus.FAILED
-        logger.error("SSE stream error", exc_info=e)
+        # A deleted-turn refusal is the client's fault and has its own stable
+        # message: no traceback here, and no generic retry text below.
+        refused_turn = isinstance(e, DeletedTurnRefused)
+        if refused_turn:
+            logger.info(
+                "SSE stream refused a turn that names a deleted message",
+                extra={"thread_id": stream_thread_id},
+            )
+        else:
+            logger.error("SSE stream error", exc_info=e)
         # Persist whatever was streamed before the failure (stopped=True) so the
         # partial answer survives a reload. Covers both the disconnected drain
         # dying (e.g. the 300s timeout) and an error while the client is still
@@ -3669,7 +3678,13 @@ async def stream_event_generator(
             # None` (the accept transaction itself failed) finalizes nothing.
             # A Stop that won the race is acknowledged instead of ERROR; any
             # bookkeeping failure still ends the stream with ERROR.
-            stream_error = client_safe_error(e)
+            # The replayed RUN_FAILED event and the run row carry the same
+            # text as the live ERROR frame.
+            stream_error = (
+                DeletedTurnRefused.client_message
+                if refused_turn
+                else client_safe_error(e)
+            )
             stop_acknowledged = await _fail_or_acknowledge_stop(
                 lambda: _finalize_run(
                     db,

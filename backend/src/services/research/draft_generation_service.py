@@ -844,17 +844,26 @@ class DraftGenerationService:
         ]
         if authors:
             reduced["authors"] = authors
-        # Last, so the trim below drops a prefix before any complete value.
+        # Last, so the final trim below drops a prefix before any other key.
         max_chars = cls._MAX_SOURCE_METADATA_VALUE_CHARS
         for key, cut in zip(cls._SOURCE_METADATA_PREFIX_KEYS, values[authors_end:]):
             if cut is not None:
                 reduced[key] = f"{cut[:max_chars]}…" if len(cut) > max_chars else cut
+
+        def over_cap() -> bool:
+            encoded = json.dumps(reduced, ensure_ascii=False)
+            return len(encoded) > cls._MAX_SOURCE_METADATA_CHARS
+
         # Complete values fit by their SQL bounds. A prefix is bounded in
         # decoded characters and can grow when re-encoded, so enforce the cap.
-        while (
-            len(json.dumps(reduced, ensure_ascii=False))
-            > cls._MAX_SOURCE_METADATA_CHARS
-        ):
+        # Trailing authors go first: the list is already a capped head of the
+        # stored one, and a correction notice decides how the citation
+        # verifier reports the source.
+        while authors and over_cap():
+            authors.pop()
+            if not authors:
+                del reduced["authors"]
+        while over_cap():
             reduced.popitem()
         return reduced
 
