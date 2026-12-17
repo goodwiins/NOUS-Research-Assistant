@@ -451,6 +451,24 @@ class Settings(BaseSettings):
     CLI_TOKEN_REVOCATION_FAIL_CLOSED: bool = False
 
     @model_validator(mode="after")
+    def _trigger_keys_not_shared_with_auth_secrets(self):
+        """A Trigger key must never equal a secret that signs user sessions.
+
+        The frontend holds the agent key and Trigger.dev holds the service
+        key. If either equals ``SUPABASE_JWT_SECRET`` or ``JWT_SECRET_KEY``,
+        that holder can sign an ordinary session or CLI token for any user,
+        and ``verify_token`` accepts it before any Trigger check runs. Only a
+        refusal at load closes that. Unset keys stay supported.
+        """
+        auth_secrets = {self.JWT_SECRET_KEY, self.SUPABASE_JWT_SECRET} - {""}
+        for name in ("TRIGGER_AGENT_SIGNING_KEY", "TRIGGER_SERVICE_SIGNING_KEY"):
+            if getattr(self, name) in auth_secrets:
+                raise ValueError(
+                    f"{name} must differ from JWT_SECRET_KEY and SUPABASE_JWT_SECRET"
+                )
+        return self
+
+    @model_validator(mode="after")
     def _zenodo_sandbox_only(self):
         """GOO-318 enables the sandbox only; production Zenodo is out of scope."""
         if self.ZENODO_SANDBOX_ONLY and (

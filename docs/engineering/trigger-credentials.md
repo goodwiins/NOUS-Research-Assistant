@@ -51,6 +51,10 @@ are equal, or when either equals `JWT_SECRET_KEY` or `SUPABASE_JWT_SECRET`:
 the frontend holds the agent key and Trigger.dev holds the service key, so a
 shared key would let one holder mint another credential.
 
+The backend also refuses to start when a Trigger key equals `JWT_SECRET_KEY`
+or `SUPABASE_JWT_SECRET`. A holder of such a key could sign an ordinary user
+session, which no Trigger check would see.
+
 `BACKEND_API_URL` in Trigger.dev defaults to `https://localhost:8000`. Set it
 to the deployed HTTPS backend URL. Local HTTP development needs an explicit
 `BACKEND_API_URL=http://localhost:8000` override.

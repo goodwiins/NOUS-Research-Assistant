@@ -500,3 +500,46 @@ def test_execute_route_enforces_the_ticket_run_over_http(
 
     assert post("33333333-3333-4333-8333-333333333333") == 403
     assert post(_RUN_KEY) == 418
+
+
+_AUTH_SECRET = "session-signing-secret-at-least-32-chars"
+
+
+def _load_settings(**overrides: str) -> object:
+    from src.core.config import Settings
+
+    values: dict[str, object] = {
+        "_env_file": None,
+        "ENVIRONMENT": "testing",
+        "DATABASE_URL": "postgresql://u:p@db.example.com:5432/db",
+        "SUPABASE_DB_URL": "",
+        "JWT_SECRET_KEY": "",
+        "SUPABASE_JWT_SECRET": "",
+        "TRIGGER_AGENT_SIGNING_KEY": "",
+        "TRIGGER_SERVICE_SIGNING_KEY": "",
+        **overrides,
+    }
+    return Settings(**values)
+
+
+@pytest.mark.parametrize(
+    "trigger_setting", ["TRIGGER_AGENT_SIGNING_KEY", "TRIGGER_SERVICE_SIGNING_KEY"]
+)
+@pytest.mark.parametrize("auth_setting", ["JWT_SECRET_KEY", "SUPABASE_JWT_SECRET"])
+def test_settings_refuse_trigger_key_equal_to_auth_secret(
+    trigger_setting: str, auth_setting: str
+) -> None:
+    """A holder of a shared key could sign an ordinary user session."""
+    with pytest.raises(ValueError, match=trigger_setting):
+        _load_settings(**{trigger_setting: _AUTH_SECRET, auth_setting: _AUTH_SECRET})
+
+
+def test_settings_accept_unset_and_independent_trigger_keys() -> None:
+    _load_settings()
+    _load_settings(JWT_SECRET_KEY=_AUTH_SECRET, SUPABASE_JWT_SECRET=_AUTH_SECRET)
+    loaded = _load_settings(
+        JWT_SECRET_KEY=_AUTH_SECRET,
+        TRIGGER_AGENT_SIGNING_KEY=_AGENT_KEY,
+        TRIGGER_SERVICE_SIGNING_KEY=_SERVICE_KEY,
+    )
+    assert getattr(loaded, "TRIGGER_AGENT_SIGNING_KEY") == _AGENT_KEY
