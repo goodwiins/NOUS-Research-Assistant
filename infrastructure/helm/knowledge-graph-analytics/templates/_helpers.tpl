@@ -387,7 +387,9 @@ the owner login. Empty when the option is off.
 {{- if not (regexMatch "^[a-z_][a-z0-9_]{0,47}$" $role) -}}
 {{- fail "backend.appDatabase.roleName must match ^[a-z_][a-z0-9_]{0,47}$" -}}
 {{- end -}}
-{{- if or (has $role (list "postgres" "public" "anon" "authenticated" "service_role")) (hasPrefix "pg_" $role) -}}
+{{- /* Keep in step with RESERVED_ROLE_NAMES in backend/src/core/app_db_role.py. */ -}}
+{{- $reserved := list "public" "postgres" "anon" "authenticated" "service_role" "authenticator" "supabase_admin" "supabase_auth_admin" "dashboard_user" "pgbouncer" "rdsadmin" "rds_superuser" -}}
+{{- if or (has $role $reserved) (hasPrefix "pg_" $role) -}}
 {{- fail "backend.appDatabase.roleName is a reserved role name" -}}
 {{- end -}}
 {{- $_ := required "backend.appDatabase.secretName is required when backend.appDatabase.enabled is true" $cfg.secretName -}}
@@ -410,6 +412,27 @@ true
 - name: POSTGRES_PASSWORD
   value: ""
 {{- end -}}
+{{- end }}
+
+{{/*
+appMergedEnv: mergedEnv of .base and .override (component env winning), then
+appDatabaseEnv (from .root) merged over that result. Two steps, so a component
+env that names DATABASE_URL, SUPABASE_DB_URL, POSTGRES_USER or
+POSTGRES_PASSWORD is replaced by the application entry instead of rendering
+twice. With the option off it renders exactly mergedEnv of .base and .override.
+
+Usage:
+  {{- include "knowledge-graph-analytics.appMergedEnv"
+        (dict "root" . "base" .Values.backend.env "override" .Values.celeryBeat.env)
+        | nindent 12 }}
+*/}}
+{{- define "knowledge-graph-analytics.appMergedEnv" -}}
+{{- $merged := include "knowledge-graph-analytics.mergedEnv" (dict "base" .base "override" .override) -}}
+{{- $appDbEnv := include "knowledge-graph-analytics.appDatabaseEnv" .root | fromYamlArray -}}
+{{- if $appDbEnv -}}
+{{- $merged = include "knowledge-graph-analytics.mergedEnv" (dict "base" ($merged | fromYamlArray) "override" $appDbEnv) -}}
+{{- end -}}
+{{- $merged -}}
 {{- end }}
 
 {{- define "knowledge-graph-analytics.appDatabaseMigrationEnv" -}}

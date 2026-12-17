@@ -843,11 +843,31 @@ def test_env_flag_last_assignment_wins_when_off(rig: Rig, lines: str) -> None:
         "HEALTH_EXPOSE_BUILD_SHA=true\r\n",
         'HEALTH_EXPOSE_BUILD_SHA="Yes"  # on for deploys\n',
         "HEALTH_EXPOSE_BUILD_SHA='1'\n",
+        # Compose's env-file syntax: whitespace before the name and around "=".
+        "  HEALTH_EXPOSE_BUILD_SHA=true\n",
+        "HEALTH_EXPOSE_BUILD_SHA = true\n",
+        "\texport HEALTH_EXPOSE_BUILD_SHA =  'true'  # spaced\n",
+        "HEALTH_EXPOSE_BUILD_SHA=false\n  HEALTH_EXPOSE_BUILD_SHA =true\n",
     ],
 )
 def test_env_flag_accepted_forms(rig: Rig, lines: str) -> None:
     (rig.root / ".env.nous-home").write_text(ENV_BASE + lines)
     assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        "# HEALTH_EXPOSE_BUILD_SHA=true\n",
+        "HEALTH_EXPOSE_BUILD_SHA_OLD=true\n",
+        "XHEALTH_EXPOSE_BUILD_SHA=true\n",
+        "HEALTH_EXPOSE_BUILD_SHA = true\n HEALTH_EXPOSE_BUILD_SHA = no\n",
+    ],
+)
+def test_env_flag_other_names_and_comments_do_not_count(rig: Rig, lines: str) -> None:
+    (rig.root / ".env.nous-home").write_text(ENV_BASE + lines)
+    assert rig.run("deploy.sh", rig.c2).returncode == 1
+    assert "HEALTH_EXPOSE_BUILD_SHA" in rig.state()["statuses"][-1]["description"]
 
 
 @pytest.mark.parametrize("flag", ["true", "false"])
@@ -957,6 +977,70 @@ def test_app_role_needs_app_db_role(rig: Rig) -> None:
     assert not any(" build " in c for c in rig.calls())
     assert _ups(rig) == []
     assert "APP_DB_ROLE" in rig.state()["statuses"][-1]["description"]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        # Another login than the role the migrations grant: the owner, a typo.
+        f"postgresql://postgres:{APP_DB_SECRET}@postgres:5432/nous",
+        f"postgresql://nous_ap:{APP_DB_SECRET}@postgres:5432/nous",
+        f"postgresql://nous_app_2:{APP_DB_SECRET}@postgres:5432/nous",
+        # No user at all: libpq would pick one.
+        "postgresql://postgres:5432/nous",
+        f"nous_app:{APP_DB_SECRET}@postgres:5432/nous",
+    ],
+)
+def test_app_role_url_must_log_in_as_app_db_role(rig: Rig, url: str) -> None:
+    sha = _commit_app_role_overlay(rig)
+    (rig.root / ".env.nous-home").write_text(
+        "POSTGRES_PASSWORD=test\nHEALTH_EXPOSE_BUILD_SHA=true\n"
+        f"APP_DATABASE_URL={url}\nAPP_DB_ROLE=nous_app\n"
+    )
+    result = rig.run("deploy.sh", sha)
+    assert result.returncode == 1
+    assert not any(" build " in c for c in rig.calls())
+    assert _ups(rig) == []
+    description = rig.state()["statuses"][-1]["description"]
+    assert "user in APP_DATABASE_URL must be APP_DB_ROLE" in description
+    seen = result.stdout + result.stderr + rig.log() + json.dumps(rig.state())
+    assert APP_DB_SECRET not in seen
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"postgresql://nous_app:{APP_DB_SECRET}@postgres:5432/nous",
+        f"postgresql+asyncpg://nous_app:{APP_DB_SECRET}@postgres:5432/nous",
+        "postgresql://nous_app@postgres:5432/nous",
+        f"'postgresql://nous_app:{APP_DB_SECRET}@postgres:5432/nous'",
+    ],
+)
+def test_app_role_url_user_forms_accepted(rig: Rig, url: str) -> None:
+    sha = _commit_app_role_overlay(rig)
+    (rig.root / ".env.nous-home").write_text(
+        "POSTGRES_PASSWORD=test\nHEALTH_EXPOSE_BUILD_SHA=true\n"
+        f"APP_DATABASE_URL={url}\nAPP_DB_ROLE=nous_app\n"
+    )
+    assert rig.run("deploy.sh", sha).returncode == 0, rig.log()
+    assert all(APP_ROLE_NAME in c for c in _compose_calls(rig, "up"))
+
+
+def test_app_role_env_in_compose_spacing_is_read(rig: Rig) -> None:
+    # Whitespace before the names and around "=", as Compose accepts it: the
+    # deployer must see the same opt-in Compose will, not skip the overlay.
+    sha = _commit_app_role_overlay(rig)
+    (rig.root / ".env.nous-home").write_text(
+        "POSTGRES_PASSWORD=test\nHEALTH_EXPOSE_BUILD_SHA=true\n"
+        f"  APP_DATABASE_URL = postgresql://nous_app:{APP_DB_SECRET}@postgres:5432/nous\n"
+        "  export APP_DB_ROLE = nous_app  # the application role\n"
+    )
+    result = rig.run("deploy.sh", sha)
+    assert result.returncode == 0, rig.log()
+    ups = _compose_calls(rig, "up")
+    assert ups and all(APP_ROLE_NAME in c for c in ups)
+    seen = result.stdout + result.stderr + rig.log() + json.dumps(rig.state())
+    assert APP_DB_SECRET not in seen
 
 
 def test_failed_langgraph_setup_leaves_the_old_containers_running(rig: Rig) -> None:

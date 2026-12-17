@@ -29,7 +29,7 @@ Tests: `tests/unit/scripts/test_nous_home_deployer.py`.
 | `gh` is logged in with the `repo` scope, which posting commit statuses needs. | `gh auth status` |
 | Colima is running and has the `colima-nous-home` context. | `docker --context colima-nous-home info` |
 | The compose file from #2436 is on `develop`. | `git ls-tree origin/develop config/docker-compose/docker-compose.nous-home.yml` |
-| Optional: the application role (GOO-454). With `APP_DATABASE_URL` and `APP_DB_ROLE` in the env file, `backend`, `celery-worker` and `celery-beat` log in as that role; migrations, the LangGraph setup and `pg_dump` keep the owner login. Unset, nothing changes. Set them only after the role exists: [runbook](../../docs/runbooks/app-database-role.md). | `deploy.sh --dry-run <sha>` fails if `APP_DATABASE_URL` is set without `APP_DB_ROLE`. |
+| Optional: the application role (GOO-454). With `APP_DATABASE_URL` and `APP_DB_ROLE` in the env file, `backend`, `celery-worker` and `celery-beat` log in as that role; migrations, the LangGraph setup (which re-syncs the role's grants on every deploy) and `pg_dump` keep the owner login. Unset, nothing changes. Set them only after the role exists: [runbook](../../docs/runbooks/app-database-role.md). | `deploy.sh --dry-run <sha>` fails if `APP_DATABASE_URL` is set without `APP_DB_ROLE`, or logs in as another user than `APP_DB_ROLE`. |
 
 ## Commands
 

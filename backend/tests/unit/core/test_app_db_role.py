@@ -63,6 +63,13 @@ def test_valid_role_names_are_accepted(name: str) -> None:
         "authenticated",
         "service_role",
         "pg_write_all_data",
+        "authenticator",
+        "supabase_admin",
+        "supabase_auth_admin",
+        "dashboard_user",
+        "pgbouncer",
+        "rdsadmin",
+        "rds_superuser",
     ],
 )
 def test_unsafe_or_reserved_role_names_are_refused(name: str) -> None:
@@ -162,9 +169,37 @@ def test_sync_refuses_a_privileged_role_before_granting() -> None:
     for role in app_db_role.FORBIDDEN_MEMBERSHIPS:
         assert f"'{role}'" in checks
     assert "c.relowner = role_row.oid" in checks
-    assert checks.count("RAISE EXCEPTION") >= 5
+    assert checks.count("RAISE EXCEPTION") >= 6
     # CREATE through PUBLIC (PostgreSQL <= 14) is refused, not ignored.
     assert "has_schema_privilege(app_role, 'public', 'CREATE')" in sql
+
+
+def test_sync_refuses_membership_in_any_privileged_role() -> None:
+    # Not only the owner and the named roles: any role the app role is a
+    # member of (so could switch to) that has a dangerous attribute, such as
+    # Supabase's service_role (BYPASSRLS).
+    sql = sync_privileges_sql("nous_app")
+    checks = " ".join(sql[: sql.index("GRANT CONNECT")].split())
+    assert (
+        "WHERE (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb "
+        "OR r.rolreplication) AND r.oid <> role_row.oid "
+        "AND pg_has_role(role_row.oid, r.oid, 'MEMBER')" in checks
+    )
+    member_check = checks.index("pg_has_role(role_row.oid, r.oid, 'MEMBER')")
+    assert "RAISE EXCEPTION" in checks[member_check:]
+
+
+def test_named_role_check_only_tests_roles_that_exist() -> None:
+    # pg_has_role on a missing name raises, and PostgreSQL does not promise
+    # to evaluate "EXISTS (...) AND pg_has_role(...)" left to right: the loop
+    # runs over pg_roles rows and passes their OIDs.
+    sql = sync_privileges_sql("nous_app")
+    statements = " ".join(sql.split())
+    forbidden = ", ".join(f"'{r}'" for r in app_db_role.FORBIDDEN_MEMBERSHIPS)
+    assert f"WHERE r.rolname = ANY (ARRAY[{forbidden}])" in statements
+    assert "IF pg_has_role(role_row.oid, member_of.oid, 'MEMBER') THEN" in statements
+    assert "pg_has_role(app_role, privileged" not in statements
+    assert not re.search(r"EXISTS \([^)]*\) AND pg_has_role", statements)
 
 
 def test_bookkeeping_tables_are_read_only() -> None:
@@ -298,3 +333,27 @@ def test_alembic_with_unsafe_app_db_role_fails_before_migrating() -> None:
     assert done.returncode != 0
     assert "UPDATE alembic_version" not in done.stdout
     assert "application database role must match" in done.stderr
+
+
+def test_alembic_current_ignores_app_db_role(tmp_path: Path) -> None:
+    """A read-only command never builds the sync, so a bad role name cannot
+    fail ``alembic current`` (deploy.sh reads the revision with it). An
+    empty SQLite file stands in for the database: nothing is migrated."""
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("SUPABASE_DB_URL", "APP_DB_ROLE")
+    }
+    env["DATABASE_URL"] = f"sqlite:///{tmp_path / 'current.db'}"
+    env["APP_DB_ROLE"] = "nous_app; drop table users"
+    done = subprocess.run(
+        [sys.executable, "-m", "alembic", "current"],
+        cwd=BACKEND_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert "application database role" not in done.stderr

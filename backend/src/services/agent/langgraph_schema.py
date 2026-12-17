@@ -18,7 +18,10 @@ owner::
     DATABASE_URL=<owner url> python -m src.services.agent.langgraph_schema
 
 That runs both ``setup()`` calls with the owner's login, exactly as the API
-does at startup today, and fails on any error.
+does at startup today, and fails on any error. When ``APP_DB_ROLE`` is set it
+then re-syncs that role's privileges (``src.core.app_db_role``), so the
+``*_migrations`` tables ``setup()`` may just have created stay read-only for
+the role.
 """
 
 from __future__ import annotations
@@ -135,14 +138,37 @@ async def setup_or_verify(
     )
 
 
+async def sync_app_role(pool: Any, role: str) -> None:
+    """Run the application role's privilege sync on ``pool`` (as its login).
+
+    ``setup()`` may just have created the ``*_migrations`` tables, and they
+    inherit the role's default privileges (DML). The sync makes them
+    read-only again and grants the role every other new table. It runs on
+    every owner setup, also when no Alembic revision was applied, so a
+    deploy without a migration still re-syncs. Idempotent; a missing role
+    is a ``NOTICE``, an unsafe one raises.
+    """
+    from src.core.app_db_role import sync_privileges_sql
+
+    sql = sync_privileges_sql(role)
+    async with pool.connection() as conn:
+        # No parameters: psycopg sends the DO block as it is, so its "%"
+        # placeholders are never read as bind parameters.
+        await conn.execute(sql)
+    logger.info("application role %s: privileges synced", role)
+
+
 async def run_owner_setup() -> None:
     """Run both LangGraph ``setup()`` calls with the configured login.
 
     For the owner (migration) login only. No fallback: any error raises.
+    When ``APP_DB_ROLE`` is set, the application role's privileges are
+    synced afterwards (:func:`sync_app_role`).
     """
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
     from langgraph.store.postgres.aio import AsyncPostgresStore
 
+    from src.core.app_db_role import role_from_env
     from src.services.agent._pool_utils import (
         close_shared_langgraph_pool,
         get_shared_langgraph_pool,
@@ -150,6 +176,7 @@ async def run_owner_setup() -> None:
     from src.services.agent.checkpointer import get_db_uri
     from src.services.agent.memory import _build_memory_index_config
 
+    app_role = role_from_env()  # a bad name fails before any DDL
     pool = await get_shared_langgraph_pool(get_db_uri())
     try:
         await AsyncPostgresSaver(pool).setup()
@@ -162,6 +189,8 @@ async def run_owner_setup() -> None:
             "LangGraph checkpointer and store schema set up (indexed=%s)",
             index_config is not None,
         )
+        if app_role:
+            await sync_app_role(pool, app_role)
     finally:
         await close_shared_langgraph_pool()
 

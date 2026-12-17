@@ -167,14 +167,16 @@ scan_compose() {
 
 env_file_value() {  # name -> its value in the env file, or nothing
   # The last assignment wins, as at runtime. Callers only compare or test the
-  # value; never print or log it or any other env-file line.
-  local value
-  value="$(grep -E "^(export[[:space:]]+)?$1=" "$NOUS_ENV_FILE" 2>/dev/null |
+  # value; never print or log it or any other env-file line. Accepts what
+  # Compose's env-file parser accepts around the name: leading whitespace, an
+  # "export " prefix and whitespace on either side of "=".
+  local line value
+  line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=" "$NOUS_ENV_FILE" 2>/dev/null |
     tail -n 1 || true)"
+  [[ -n "$line" ]] || return 0
+  value="${line#*=}"                           # the name holds no "="
   value="${value%$'\r'}"
-  value="${value#export}"
-  value="${value#"${value%%[![:space:]]*}"}"   # leading space left by "export"
-  value="${value#"$1"=}"
+  value="${value#"${value%%[![:space:]]*}"}"   # whitespace after "="
   value="${value%%[[:space:]]#*}"              # a trailing " # comment"
   value="${value%"${value##*[![:space:]]}"}"   # trailing whitespace
   case "$value" in
@@ -201,8 +203,8 @@ check_env_flag() {
 # $NOUS_APP_ROLE_COMPOSE_FILE. Everything that changes the schema keeps the
 # owner login of the base compose file: alembic, which also reads APP_DB_ROLE
 # from the env file and re-grants that role after each migration, and the
-# LangGraph schema setup. Without APP_DATABASE_URL nothing here changes a
-# command.
+# LangGraph schema setup, which re-grants it again on every deploy. Without
+# APP_DATABASE_URL nothing here changes a command.
 
 app_role_enabled() { [[ -n "$(env_file_value APP_DATABASE_URL)" ]]; }
 
@@ -210,11 +212,31 @@ app_role_active() {  # enabled, and the checked-out commit has the overlay
   app_role_enabled && [[ -f "$NOUS_RELEASE_DIR/$NOUS_APP_ROLE_COMPOSE_FILE" ]]
 }
 
+app_database_url_user() {  # the user name in APP_DATABASE_URL, or nothing
+  # Compared only; never print or log it. "scheme://user[:password]@host...":
+  # the user ends at the first ":" or "@" (neither may appear unencoded in it).
+  local url rest
+  url="$(env_file_value APP_DATABASE_URL)"
+  rest="${url#*://}"
+  [[ "$rest" != "$url" && "$rest" == *@* ]] || return 0
+  printf '%s' "${rest%%[:@]*}"
+}
+
 check_app_role_env() {
+  app_role_enabled || return 0
+  local role
+  role="$(env_file_value APP_DB_ROLE)"
   # Without APP_DB_ROLE, migrations would never grant the role a new table,
   # and the app would fail on it after the next migration.
-  if app_role_enabled && [[ -z "$(env_file_value APP_DB_ROLE)" ]]; then
+  if [[ -z "$role" ]]; then
     fail "APP_DATABASE_URL is set without APP_DB_ROLE in the env file; set both or neither"
+  fi
+  # The runbook gives the role itself LOGIN, so the app logs in as the role
+  # that every migration re-grants. Another user (the owner, a typo, a role
+  # the grants never reach) would either keep the owner's rights or lose
+  # the role's grants, so refuse it before building.
+  if [[ "$(app_database_url_user)" != "$role" ]]; then
+    fail "the user in APP_DATABASE_URL must be APP_DB_ROLE in the env file; see docs/runbooks/app-database-role.md"
   fi
 }
 
@@ -234,13 +256,18 @@ app_compose() {  # compose for the app services: the overlay too when active
 
 langgraph_owner_setup() {
   # The application role cannot run LangGraph's setup() (it needs CREATE on
-  # schema public), so the owner runs it before the app services switch.
+  # schema public), so the owner runs it before the app services switch, on
+  # every deploy, also when the database is already at head. With
+  # APP_DB_ROLE in the env file, the same command then re-syncs the role's
+  # privileges: setup() may have created the *_migrations tables, which
+  # inherit the role's default DML grants until the sync makes them
+  # read-only, and a deploy without a migration gets no sync from alembic.
   app_role_active || return 0
   if [[ "$DRY_RUN" == 1 ]]; then
-    log "dry run: the LangGraph schema setup would run as the owner"
+    log "dry run: the LangGraph schema setup and role sync would run as the owner"
     return 0
   fi
-  log "running the LangGraph schema setup as the owner"
+  log "running the LangGraph schema setup and role sync as the owner"
   if ! compose run --rm --no-deps -T --entrypoint python backend \
     -m src.services.agent.langgraph_schema >>"$NOUS_LOG_FILE" 2>&1; then
     if [[ -n "$MIGRATED" ]]; then

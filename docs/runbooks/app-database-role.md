@@ -25,8 +25,8 @@ GOO-455 (tenant RLS policies) builds on this role.
   chart renders byte-for-byte what it rendered before. Part B keeps the steps
   for a future cluster.
 
-Steps 1 to 3 (the role, its grants, the LangGraph tables) are the same for
-both.
+Steps 1 to 3 (the role, the LangGraph tables and the role sync, the checks)
+are the same for both.
 
 ## What the change does
 
@@ -34,7 +34,7 @@ both.
 | --- | --- | --- |
 | Role SQL | `backend/src/core/app_db_role.py` | Prints SQL; connects to nothing |
 | Re-sync after each migration | `backend/alembic/env.py` (`APP_DB_ROLE`) | `APP_DB_ROLE` unset: no change, offline `--sql` output identical |
-| LangGraph setup without DDL rights | `backend/src/services/agent/langgraph_schema.py` | The owner login still runs `setup()` as before |
+| LangGraph setup without DDL rights, owner setup plus re-sync | `backend/src/services/agent/langgraph_schema.py` | The owner login still runs `setup()` as before; `APP_DB_ROLE` unset: no sync |
 | nous-home overlay | `config/docker-compose/docker-compose.nous-home.app-role.yml` | Not loaded: the base compose file is unchanged |
 | nous-home deploy | `deployment/nous-home/deploy.sh` | No `APP_DATABASE_URL` in the env file: same commands as before |
 | Chart option (retired cluster) | `backend.appDatabase` in `values.yaml` | Off: identical render |
@@ -48,7 +48,10 @@ NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS`. Its sync SQL then grants:
   `USAGE, SELECT` on every sequence;
 - the same through `ALTER DEFAULT PRIVILEGES` for objects the owner creates
   later;
-- read-only access to `alembic_version` and LangGraph's `*_migrations` tables;
+- read-only access to `alembic_version` and LangGraph's `*_migrations` tables
+  that exist when it runs. A table created later inherits the default
+  privileges above, so it is writable by the role until the next sync. That is
+  why the owner LangGraph setup (step 2) syncs again after `setup()`;
 - a policy `nous_app_full_access` (`FOR ALL TO nous_app USING (true) WITH
   CHECK (true)`) on every table that has row-level security enabled.
 
@@ -63,8 +66,10 @@ missing. GOO-455's tenant policies are restrictive and need this permissive
 base, so it stays; see [tenant-row-level-security.md](tenant-row-level-security.md).
 
 The sync stops with an error and grants nothing when the role is unsafe:
-superuser, `BYPASSRLS`, `CREATEROLE`, `CREATEDB`, `REPLICATION`, a member of the
-owner, `rds_superuser` or a `pg_*_all_data` / server-file role, the owner of
+superuser, `BYPASSRLS`, `CREATEROLE`, `CREATEDB`, `REPLICATION`, a member
+(directly or through another role) of the owner, of any role with one of those
+attributes (Supabase's `service_role`, for example), of `rds_superuser` or of a
+`pg_*_all_data` / server-file role, the owner of
 anything in `public`, or still able to `CREATE` in `public` through `PUBLIC`
 (the default on PostgreSQL 14 and older). When the role does not exist, it does
 nothing and prints a `NOTICE`.
@@ -78,7 +83,7 @@ superuser that owns every table.
 | --- | --- | --- |
 | `backend`, `celery-worker`, `celery-beat` | `nous_app` (`APP_DATABASE_URL`, through the overlay) | The application. The overlay also blanks `POSTGRES_USER` and `POSTGRES_PASSWORD`, which the env file hands to every container; the application never reads them. |
 | `alembic heads`, `alembic current`, `alembic upgrade heads` in `deploy.sh` | owner | `compose run ... backend` with the base file only. Changes the schema; `APP_DB_ROLE` reaches it through the env file, so each upgrade re-grants the role. |
-| LangGraph schema setup in `deploy.sh` | owner | Runs after the migrations and before the switch, only with the option on (step 3). |
+| LangGraph schema setup and role sync in `deploy.sh` | owner | Runs after the migrations and before the switch, on every deploy with the option on, also when no migration is pending (step 2). |
 | `pg_dump` before a migration, `pg_restore` in a restore | owner | `compose exec postgres`; a dump must read every object. |
 | `pg_isready` healthcheck of `postgres` | owner name only | It does not log in. |
 | `nous-home-postgres-init.sql` | owner (superuser) | Runs once, when the data volume is created. It does not create `nous_app`: that needs a password, so step 1 does it. |
@@ -138,9 +143,51 @@ ALTER ROLE nous_app LOGIN;
 Running the file again is safe. The role is left as it is, and the grants and
 policies are applied again.
 
-## 2. Check the grants
+## 2. Run the LangGraph setup and role sync as the owner
 
-As the owner:
+`AsyncPostgresSaver.setup()` and `AsyncPostgresStore.setup()` run
+`CREATE TABLE IF NOT EXISTS`. PostgreSQL checks `CREATE` on the schema before
+it looks for the table, so the new role fails there even though the tables
+exist. When that happens, the application now checks
+`checkpoint_migrations`, `store_migrations` and (with the Cohere-indexed
+store) `vector_migrations` instead. If they record the newest migration of the
+installed `langgraph-checkpoint-postgres`, it continues. If not, the API
+startup fails with `LangGraphSchemaNotReady`, and the error names this command.
+
+`setup()` can also create those `*_migrations` tables (a fresh database, or a
+package upgrade that adds a vector or store migration table). A new table gets
+the role's default privileges, `INSERT`, `UPDATE` and `DELETE` included, so
+with `APP_DB_ROLE` set the same command then runs step 1's sync again as the
+owner, which makes them read-only for the role again (`SELECT` only) and
+grants the role every other table `setup()` created.
+
+The owner login has run `setup()` at every startup so far, so the tables are
+current today. Run the setup as the owner **before the switch**, and again
+**before rolling out any upgrade of `langgraph-checkpoint-postgres`**. Use the
+same backend image and environment as the API, with the owner URL and the
+role name:
+
+```sh
+APP_DB_ROLE=nous_app DATABASE_URL=<owner url> python -m src.services.agent.langgraph_schema
+```
+
+Run it in the backend image, for example as a one-off pod or container with
+the API's environment. It fails on any error, including an unsafe role.
+
+On nous-home, `deploy.sh` does this for you: with the option on, every deploy
+runs it as the owner after the migrations and before the switch, also when no
+migration is pending, and a failure stops the deploy with the old containers
+still running. `APP_DB_ROLE` reaches it through the env file. Run it by hand
+before the env file has `APP_DB_ROLE` (this step, the first time) and before a
+manual `compose up`:
+
+```sh
+nh run --rm --no-deps -T -e APP_DB_ROLE=nous_app --entrypoint python backend -m src.services.agent.langgraph_schema
+```
+
+## 3. Check the grants
+
+As the owner, after step 2:
 
 ```sql
 -- every flag false except rolcanlogin
@@ -164,43 +211,11 @@ WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm')
 SELECT tablename, tableowner FROM pg_tables WHERE schemaname = 'public' AND tableowner <> current_user;
 ```
 
-## 3. Check the LangGraph tables
-
-`AsyncPostgresSaver.setup()` and `AsyncPostgresStore.setup()` run
-`CREATE TABLE IF NOT EXISTS`. PostgreSQL checks `CREATE` on the schema before
-it looks for the table, so the new role fails there even though the tables
-exist. When that happens, the application now checks
-`checkpoint_migrations`, `store_migrations` and (with the Cohere-indexed
-store) `vector_migrations` instead. If they record the newest migration of the
-installed `langgraph-checkpoint-postgres`, it continues. If not, the API
-startup fails with `LangGraphSchemaNotReady`, and the error names this command.
-
-The owner login has run `setup()` at every startup so far, so the tables are
-current today. Run the setup as the owner **before the switch**, and again
-**before rolling out any upgrade of `langgraph-checkpoint-postgres`**. Use the
-same backend image and environment as the API, with the owner URL:
-
-```sh
-DATABASE_URL=<owner url> python -m src.services.agent.langgraph_schema
-```
-
-Run it in the backend image, for example as a one-off pod or container with
-the API's environment. It fails on any error.
-
-On nous-home, `deploy.sh` does this for you: with the option on, every deploy
-runs it as the owner after the migrations and before the switch, and a failure
-stops the deploy with the old containers still running. Run it by hand only
-before a manual `compose up`:
-
-```sh
-nh run --rm --no-deps -T --entrypoint python backend -m src.services.agent.langgraph_schema
-```
-
 ## Part A: nous-home
 
 ### A4. Add the credential to the env file
 
-Only after steps 1 and 2. Add both lines to the nous-home env file (it stays
+Only after steps 1 to 3. Add both lines to the nous-home env file (it stays
 `chmod 600`), with the password URL-encoded and the same database name as
 `POSTGRES_DB`:
 
@@ -211,7 +226,13 @@ APP_DB_ROLE=nous_app
 
 Set both or neither: `deploy.sh` fails before building when
 `APP_DATABASE_URL` is set without `APP_DB_ROLE`, because migrations would then
-never grant the role a new table. Nothing changes until the next deploy.
+never grant the role a new table. It also fails when the user in
+`APP_DATABASE_URL` is not `APP_DB_ROLE`: step 1 gives the role itself `LOGIN`,
+so the application logs in as the role every sync grants, never as the owner or
+another login. Nothing changes until the next deploy.
+
+`deploy.sh` reads both lines as Compose does: leading whitespace, an `export `
+prefix, spaces around `=`, quotes and a trailing ` # comment` are all fine.
 
 ### A5. Switch
 
@@ -225,7 +246,8 @@ deploy.sh "$(cat <deployer state>/deployed_sha)"
 
 The dry run checks the env file and scans the merged config (base file plus
 overlay). The deploy runs the migrations if any are pending, then the
-LangGraph setup as the owner, then recreates `backend`, `celery-worker` and
+LangGraph setup and the role sync as the owner (step 2, on every deploy),
+then recreates `backend`, `celery-worker` and
 `celery-beat` with the overlay, and waits for them to be healthy. If they do
 not come up, it rolls back as for any failed deploy (the previous commit's
 compose file, plus the overlay when that commit has it). From then on, every
@@ -378,8 +400,10 @@ after migrations has been exercised.
   today. Tenant isolation in the database is opt-in, per table; see
   [tenant-row-level-security.md](tenant-row-level-security.md) (GOO-455).
 - On a cluster, a `langgraph-checkpoint-postgres` upgrade that adds a
-  migration needs step 3 before rollout (nous-home's `deploy.sh` runs it on
+  migration needs step 2 before rollout (nous-home's `deploy.sh` runs it on
   every deploy). Without it, the new API fails at startup and stays on the
   old pods; it does not degrade silently.
-- The re-sync runs only when a migration applied at least one revision. After
-  a manual schema change, run step 1's SQL again (without `--create-role`).
+- On a cluster, the re-sync runs only when a migration applied at least one
+  revision. On nous-home, every deploy also runs it after the LangGraph setup
+  (step 2). After a manual schema change, run step 1's SQL again (without
+  `--create-role`).

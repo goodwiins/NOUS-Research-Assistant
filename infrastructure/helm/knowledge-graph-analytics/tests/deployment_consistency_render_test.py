@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import stat
@@ -561,6 +562,68 @@ class AppDatabaseRole(unittest.TestCase):
             )
             self.assertNotEqual(result.returncode, 0, message)
             self.assertIn(message, result.stderr)
+
+    def test_platform_role_names_are_reserved(self) -> None:
+        # Same list as RESERVED_ROLE_NAMES in backend/src/core/app_db_role.py.
+        for name in (
+            "authenticator",
+            "supabase_admin",
+            "supabase_auth_admin",
+            "dashboard_user",
+            "pgbouncer",
+            "rdsadmin",
+            "rds_superuser",
+        ):
+            result = subprocess.run(
+                helm_template(
+                    *APP_DB_SET, "--set", f"backend.appDatabase.roleName={name}"
+                ),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(result.returncode, 0, name)
+            self.assertIn("reserved role name", result.stderr, name)
+
+    def test_component_database_env_is_replaced_not_duplicated(self) -> None:
+        # A component env naming one of the variables the option sets must be
+        # replaced by the application entry, never rendered twice (Argo's
+        # strategic-merge patch rejects a duplicate env name).
+        owner_env = json.dumps(
+            [
+                {"name": "DATABASE_URL", "value": "postgresql://owner@db/x"},
+                {"name": "SUPABASE_DB_URL", "value": "postgresql://owner@db/x"},
+                {"name": "POSTGRES_USER", "value": "owner"},
+                {"name": "POSTGRES_PASSWORD", "value": "owner-pw"},
+                {"name": "COMPONENT_ONLY", "value": "kept"},
+            ]
+        )
+        docs = render(
+            *APP_DB_SET,
+            "--set-json",
+            f"celeryBeat.env={owner_env}",
+            "--set-json",
+            f"celeryWorker.env={owner_env}",
+            "--set-json",
+            f"syntheticTraffic.env={owner_env}",
+        )
+        seen = []
+        for doc, pod in pod_specs(docs):
+            role = component(doc)
+            if role not in ("celery-worker", "celery-beat", "synthetic-traffic"):
+                continue
+            seen.append(role)
+            env = env_by_name(pod["containers"][0])  # asserts unique names
+            self.assertEqual(
+                env["DATABASE_URL"]["valueFrom"]["secretKeyRef"],
+                {"name": "app-database-credentials", "key": "DATABASE_URL"},
+                role,
+            )
+            for blank in ("SUPABASE_DB_URL", "POSTGRES_USER", "POSTGRES_PASSWORD"):
+                self.assertEqual(env[blank], {"name": blank, "value": ""}, role)
+            self.assertEqual(env["COMPONENT_ONLY"]["value"], "kept", role)
+        self.assertCountEqual(
+            seen, ("celery-worker", "celery-beat", "synthetic-traffic")
+        )
 
 
 if __name__ == "__main__":
