@@ -40,6 +40,7 @@ from src.core.security import (
     cli_token_exceeds_max_age,
     verify_token,
     verify_token_async,
+    verify_trigger_token,
 )
 from src.core.user_provisioning import SupabaseEmailLookupError, ensure_user_and_org
 from src.exceptions.analytics_exceptions import PermissionDeniedException
@@ -179,7 +180,9 @@ async def _verified_token_data(request: Request) -> Optional[TokenData]:
     if token is None:
         return None
     try:
-        token_data = await verify_token_async(token, verify=verify_token)
+        token_data = await verify_token_async(
+            token, verify=verify_token
+        ) or verify_trigger_token(token, request.method, request.scope["path"])
     except Exception:
         return None
     if not token_data or not token_data.user_id:
@@ -390,7 +393,7 @@ class MultiTenancyMiddleware(BaseHTTPMiddleware):
         # lookup failures propagate (-> 500), never collapse into None (-> 401).
         result = await db.execute(select(User).where(*active_user))
         user = result.scalars().first()
-        if not user:
+        if not user and not token_data.is_trigger_service:
             # User doesn't exist yet — JIT-provision, then re-query.
             try:
                 async with AsyncSessionLocal() as prov_db:
