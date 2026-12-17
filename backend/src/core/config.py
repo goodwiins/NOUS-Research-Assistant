@@ -451,21 +451,35 @@ class Settings(BaseSettings):
     CLI_TOKEN_REVOCATION_FAIL_CLOSED: bool = False
 
     @model_validator(mode="after")
-    def _trigger_keys_not_shared_with_auth_secrets(self):
-        """A Trigger key must never equal a secret that signs user sessions.
+    def _trigger_keys_valid(self):
+        """Refuse a short Trigger key, or one shared with any other signer.
 
         The frontend holds the agent key and Trigger.dev holds the service
         key. If either equals ``SUPABASE_JWT_SECRET`` or ``JWT_SECRET_KEY``,
         that holder can sign an ordinary session or CLI token for any user,
-        and ``verify_token`` accepts it before any Trigger check runs. Only a
-        refusal at load closes that. Unset keys stay supported.
+        and ``verify_token`` accepts it before any Trigger check runs. If the
+        two Trigger keys are equal, each holder can mint the other's
+        credential. A key shorter than 32 bytes is too weak for HS256, and
+        ``verify_trigger_token`` would ignore it anyway. Refusing at load
+        makes each mistake visible at deploy instead of as a silent 401.
+        Unset keys stay supported.
         """
         auth_secrets = {self.JWT_SECRET_KEY, self.SUPABASE_JWT_SECRET} - {""}
-        for name in ("TRIGGER_AGENT_SIGNING_KEY", "TRIGGER_SERVICE_SIGNING_KEY"):
-            if getattr(self, name) in auth_secrets:
+        names = ("TRIGGER_AGENT_SIGNING_KEY", "TRIGGER_SERVICE_SIGNING_KEY")
+        for name in names:
+            key = getattr(self, name)
+            if key in auth_secrets:
                 raise ValueError(
                     f"{name} must differ from JWT_SECRET_KEY and SUPABASE_JWT_SECRET"
                 )
+            if key and len(key.encode("utf-8")) < 32:
+                raise ValueError(f"{name} must be at least 32 bytes")
+        if self.TRIGGER_AGENT_SIGNING_KEY and (
+            self.TRIGGER_AGENT_SIGNING_KEY == self.TRIGGER_SERVICE_SIGNING_KEY
+        ):
+            raise ValueError(
+                "TRIGGER_AGENT_SIGNING_KEY must differ from TRIGGER_SERVICE_SIGNING_KEY"
+            )
         return self
 
     @model_validator(mode="after")

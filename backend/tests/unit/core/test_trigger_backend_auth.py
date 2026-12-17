@@ -502,6 +502,156 @@ def test_execute_route_enforces_the_ticket_run_over_http(
     assert post(_RUN_KEY) == 418
 
 
+_JOB_A = "aa768cc4-e32e-43c5-aeb6-7a4a3cee601e"  # dispatched for the ticket's run
+_JOB_B = "bb768cc4-e32e-43c5-aeb6-7a4a3cee601e"  # same user, another run
+_JOB_LEGACY = "cc768cc4-e32e-43c5-aeb6-7a4a3cee601e"  # same user, no key stored
+_OTHER_CMID = "33333333-3333-4333-8333-333333333333"
+
+
+def _fake_get_run(user_id: str) -> AsyncMock:
+    """agent_runs rows of one user, keyed the way /execute stores them."""
+    rows = {
+        _JOB_A: MagicMock(idempotency_key=f"agent-execute:{user_id}:{_RUN_KEY}"),
+        _JOB_B: MagicMock(idempotency_key=f"agent-execute:{user_id}:{_OTHER_CMID}"),
+        _JOB_LEGACY: MagicMock(idempotency_key=None),
+    }
+
+    async def get_run(db: object, job_id: str, **_: object) -> object:
+        return rows.get(job_id)
+
+    return AsyncMock(side_effect=get_run)
+
+
+def _agent_ticket_request(method: str, path: str) -> Request:
+    token = _token("trigger:agent", _AGENT_KEY, "user-1")
+    http_request = _request(method, path)
+    creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+    get_current_user_token(creds, request=http_request)
+    return http_request
+
+
+async def _poll(job_id: str, http_request: Request) -> int:
+    from src.api.agent import execute
+
+    try:
+        await execute.get_job_status(
+            job_id,
+            MagicMock(id="user-1", organization_id=None),
+            AsyncMock(),
+            http_request,
+        )
+    except HTTPException as exc:
+        return exc.status_code
+    raise AssertionError("the poll should stop at the patched job read")
+
+
+async def _confirm(job_id: str, http_request: Request) -> int:
+    from fastapi import BackgroundTasks
+
+    from src.api.agent import execute
+
+    try:
+        await execute.confirm_agent_action(
+            job_id,
+            MagicMock(),
+            BackgroundTasks(),
+            MagicMock(id="user-1", organization_id=None),
+            AsyncMock(),
+            http_request,
+        )
+    except HTTPException as exc:
+        return exc.status_code
+    raise AssertionError("the confirm should stop at the patched job read")
+
+
+@pytest.fixture
+def _job_routes(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """Stop both handlers with 418 at their first job read, past the run check."""
+    from src.api.agent import execute
+    from src.services.agent import agent_run_service, job_store
+
+    reached = AsyncMock(side_effect=HTTPException(status_code=418))
+    monkeypatch.setattr(execute, "_enforce_rate_limit", AsyncMock())
+    monkeypatch.setattr(job_store, "get_job_for_poll", reached)
+    monkeypatch.setattr(job_store, "get_job_fresh", reached)
+    get_run = _fake_get_run("user-1")
+    monkeypatch.setattr(agent_run_service, "get_run", get_run)
+    return get_run
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "route"), [("GET", "jobs"), ("POST", "confirm")])
+async def test_agent_ticket_reaches_only_the_job_of_its_own_run(
+    _job_routes: AsyncMock, method: str, route: str
+) -> None:
+    call = _poll if route == "jobs" else _confirm
+
+    def ticket(job_id: str) -> Request:
+        return _agent_ticket_request(method, f"/api/v1/agent/{route}/{job_id}")
+
+    assert await call(_JOB_A, ticket(_JOB_A)) == 418
+    # Another run of the same user, a run stored without a key, and a job with
+    # no agent_runs row at all are all refused, without confirming existence.
+    assert await call(_JOB_B, ticket(_JOB_B)) == 403
+    assert await call(_JOB_LEGACY, ticket(_JOB_LEGACY)) == 403
+    missing = "dd768cc4-e32e-43c5-aeb6-7a4a3cee601e"
+    assert await call(missing, ticket(missing)) == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "route"), [("GET", "jobs"), ("POST", "confirm")])
+async def test_agent_ticket_run_check_fails_closed_on_read_error(
+    _job_routes: AsyncMock, method: str, route: str
+) -> None:
+    call = _poll if route == "jobs" else _confirm
+    _job_routes.side_effect = RuntimeError("database unavailable")
+    path = f"/api/v1/agent/{route}/{_JOB_A}"
+    assert await call(_JOB_A, _agent_ticket_request(method, path)) == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "route"), [("GET", "jobs"), ("POST", "confirm")])
+async def test_session_caller_is_not_bound_to_a_run(
+    _job_routes: AsyncMock, method: str, route: str
+) -> None:
+    call = _poll if route == "jobs" else _confirm
+    for job_id in (_JOB_A, _JOB_B):
+        session_request = _request(method, f"/api/v1/agent/{route}/{job_id}")
+        assert await call(job_id, session_request) == 418
+    _job_routes.assert_not_awaited()
+
+
+def test_job_poll_route_enforces_the_ticket_run_over_http(
+    monkeypatch: pytest.MonkeyPatch, _job_routes: AsyncMock
+) -> None:
+    """The poll route receives the Request through FastAPI's own wiring."""
+    from src.api.agent import execute
+    from src.core.database import get_db
+
+    app = FastAPI()
+    app.include_router(execute.router)
+
+    def current_user(
+        token_data: TokenData = Depends(get_current_user_token),
+    ) -> MagicMock:
+        return MagicMock(id=token_data.user_id, organization_id=None)
+
+    app.dependency_overrides[get_current_user] = current_user
+    app.dependency_overrides[get_db] = lambda: AsyncMock()
+    token = _token("trigger:agent", _AGENT_KEY, "user-1")
+    client = TestClient(app)
+
+    def get(job_id: str) -> int:
+        response = client.get(
+            f"/api/v1/agent/jobs/{job_id}",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        return int(response.status_code)
+
+    assert get(_JOB_B) == 403
+    assert get(_JOB_A) == 418
+
+
 _AUTH_SECRET = "session-signing-secret-at-least-32-chars"
 
 
@@ -543,3 +693,50 @@ def test_settings_accept_unset_and_independent_trigger_keys() -> None:
         TRIGGER_SERVICE_SIGNING_KEY=_SERVICE_KEY,
     )
     assert getattr(loaded, "TRIGGER_AGENT_SIGNING_KEY") == _AGENT_KEY
+
+
+def test_settings_refuse_equal_trigger_keys() -> None:
+    """Either holder could mint the other's credential with a shared key."""
+    with pytest.raises(ValueError, match="must differ from TRIGGER_SERVICE"):
+        _load_settings(
+            TRIGGER_AGENT_SIGNING_KEY=_AGENT_KEY,
+            TRIGGER_SERVICE_SIGNING_KEY=_AGENT_KEY,
+        )
+
+
+@pytest.mark.parametrize(
+    "trigger_setting", ["TRIGGER_AGENT_SIGNING_KEY", "TRIGGER_SERVICE_SIGNING_KEY"]
+)
+# 31 ASCII bytes; then 15 characters that are 30 UTF-8 bytes.
+@pytest.mark.parametrize("short_key", ["k" * 31, "é" * 15])
+def test_settings_refuse_short_trigger_key(
+    trigger_setting: str, short_key: str
+) -> None:
+    with pytest.raises(ValueError, match=f"{trigger_setting} must be at least 32"):
+        _load_settings(**{trigger_setting: short_key})
+
+
+def test_settings_measure_trigger_key_length_in_utf8_bytes() -> None:
+    # 16 characters but 32 UTF-8 bytes: long enough.
+    loaded = _load_settings(TRIGGER_AGENT_SIGNING_KEY="é" * 16)
+    assert getattr(loaded, "TRIGGER_AGENT_SIGNING_KEY") == "é" * 16
+
+
+def test_trigger_ticket_expiry_is_timezone_aware() -> None:
+    path = f"/api/v1/agent/jobs/{_JOB_A}"
+    actor = _authenticate(_token("trigger:agent", _AGENT_KEY, "user-1"), "GET", path)
+    assert actor.exp is not None and actor.exp.tzinfo is timezone.utc
+    assert actor.exp > datetime.now(timezone.utc)
+
+
+def test_expired_aware_trigger_expiry_is_refused() -> None:
+    """The dependency's own expiry check handles an aware ``exp``."""
+    expired = TokenData(
+        user_id="user-1",
+        exp=datetime.now(timezone.utc) - timedelta(seconds=1),
+        is_trigger=True,
+    )
+    with patch("src.core.security.verify_trigger_token", return_value=expired):
+        with pytest.raises(HTTPException) as exc:
+            _authenticate("not-a-session-token", "GET", f"/api/v1/agent/jobs/{_JOB_A}")
+    assert exc.value.status_code == 401

@@ -103,6 +103,13 @@ async function request<T>(
   throw lastError ?? new Error(`Failed after ${maxRetries + 1} attempts`);
 }
 
+// The backend checks the signed `path` claim against the request's ASGI path,
+// which never includes the query string or fragment. Sign the same thing.
+function signedPath(path: string): string {
+  const end = path.search(/[?#]/);
+  return end === -1 ? path : path.slice(0, end);
+}
+
 function authHeaders(method: string, path: string): Record<string, string> {
   const key = process.env.TRIGGER_SERVICE_SIGNING_KEY;
   const userId = process.env.TRIGGER_SERVICE_USER_ID;
@@ -120,7 +127,7 @@ function authHeaders(method: string, path: string): Record<string, string> {
       sub: userId,
       scope: "trigger:service",
       method,
-      path,
+      path: signedPath(path),
       iat: now,
       exp: now + 120,
     }),

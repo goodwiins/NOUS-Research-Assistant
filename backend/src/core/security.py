@@ -536,7 +536,7 @@ def verify_trigger_token(token: str, method: str, path: str) -> Optional[TokenDa
                 continue
             return TokenData(
                 user_id=payload["sub"],
-                exp=datetime.utcfromtimestamp(expires_at),
+                exp=datetime.fromtimestamp(expires_at, tz=timezone.utc),
                 is_trigger=True,
                 is_trigger_service=scope == "trigger:service",
                 trigger_run_key=run_key.lower() if scope == "trigger:agent" else None,
@@ -806,8 +806,12 @@ def get_current_user_token(
         if token_data is None:
             raise credentials_exception
 
-        # Check if token is expired
-        if token_data.exp and token_data.exp < datetime.utcnow():
+        # Check if token is expired. A Trigger ticket carries an aware UTC
+        # ``exp``; the other paths still carry a naive UTC one.
+        exp = token_data.exp
+        if exp and exp < (
+            datetime.now(timezone.utc) if exp.tzinfo else datetime.utcnow()
+        ):
             raise credentials_exception
 
         # Hard max-age cap on CLI tokens, independent of the token's own `exp`

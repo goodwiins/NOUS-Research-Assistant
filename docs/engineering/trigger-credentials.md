@@ -19,7 +19,11 @@ The Trigger payload carries that ticket and the user ID, never the access
 token. The ticket starts only its own run: `/agent/execute` returns 403 when
 the request's newest user turn carries another `client_message_id`, and both
 dispatch modes dedupe on that key, so a replayed ticket resolves to the same
-job. The backend tenant middleware and the HTTP auth dependency apply the same
+job. The job poll and confirm routes return 403 to a ticket unless the job's
+`agent_runs` row was dispatched under that same `client_message_id`; a missing
+row or a failed read is refused too. A normal user session is not bound to a
+run. When a call returns 401 after the task has waited, the task ends as
+`failed` with the error `agent ticket expired`. The backend tenant middleware and the HTTP auth dependency apply the same
 route allowlist. If the Trigger API rejects the run, the route logs only the
 status, because the error body could echo the ticket.
 
@@ -36,13 +40,15 @@ the same `TRIGGER_SERVICE_USER_ID` on both. The ID must name an existing active
 backend user; its organization and permissions bound service requests, and the
 backend will not provision it from a service JWT. The worker status and health
 routes also require that user in `PLATFORM_OPERATOR_USER_IDS`. The JWT binds
-one HTTP method and path, and the backend limits it to the allowlist in
+one HTTP method and path (the path without its query string or fragment, as
+the backend sees it), and the backend limits it to the allowlist in
 [`backend/src/core/security.py`](../../backend/src/core/security.py):
 `POST /api/v1/arxiv/search`, `POST /api/v1/arxiv/ingest`,
 `GET /api/v1/workers/status` and `GET /api/v1/workers/health`. Batch document
 processing sends only its capability header, and `/health` is public, so
 neither carries a service JWT. A task whose service key or user ID is missing
-fails its backend call before any request is sent.
+fails its backend call before any request is sent. The unused
+`cache-warm-after-processing` task makes no backend call (GOO-479).
 
 ## Key rules
 
@@ -52,8 +58,10 @@ the frontend holds the agent key and Trigger.dev holds the service key, so a
 shared key would let one holder mint another credential.
 
 The backend also refuses to start when a Trigger key equals `JWT_SECRET_KEY`
-or `SUPABASE_JWT_SECRET`. A holder of such a key could sign an ordinary user
-session, which no Trigger check would see.
+or `SUPABASE_JWT_SECRET`, when the two Trigger keys are equal, or when a set
+Trigger key is shorter than 32 bytes (UTF-8). A holder of a key shared with a
+session signer could sign an ordinary user session, which no Trigger check
+would see. Unset keys still load.
 
 `BACKEND_API_URL` in Trigger.dev defaults to `https://localhost:8000`. Set it
 to the deployed HTTPS backend URL. Local HTTP development needs an explicit

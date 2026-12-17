@@ -9,8 +9,9 @@ type TaskRun = (
 
 // The mocked `task` records each definition by id, so the test reaches the
 // task's `run` function without casting the SDK's task type.
-const { postMock, metadataSetMock, taskRuns } = vi.hoisted(() => ({
+const { postMock, getMock, metadataSetMock, taskRuns } = vi.hoisted(() => ({
   postMock: vi.fn(),
+  getMock: vi.fn(),
   metadataSetMock: vi.fn(),
   taskRuns: new Map<string, TaskRun>(),
 }));
@@ -26,15 +27,20 @@ vi.mock('@trigger.dev/sdk', () => ({
 }));
 
 vi.mock('../../../../src/trigger/_lib/backend-client', () => ({
-  backendClient: { post: postMock, get: vi.fn() },
+  backendClient: { post: postMock, get: getMock },
   backendTokenHeaders: (token: string) => ({
     Authorization: `Bearer ${token}`,
   }),
-  BackendApiError: class BackendApiError extends Error {},
+  BackendApiError: class BackendApiError extends Error {
+    constructor(public readonly status: number) {
+      super(`Backend API ${status}`);
+    }
+  },
 }));
 
 beforeEach(() => {
   postMock.mockReset();
+  getMock.mockReset();
   metadataSetMock.mockReset();
 });
 
@@ -57,4 +63,36 @@ it('records the verified user before backend job creation can fail', async () =>
     'backend unavailable'
   );
   expect(metadataSetMock).toHaveBeenCalledWith('userId', userId);
+});
+
+it('reports a 401 after the run has waited as an expired agent ticket', async () => {
+  const userId = 'user-1';
+  const backendToken = `x.${Buffer.from(JSON.stringify({ sub: userId })).toString('base64url')}.x`;
+  const { BackendApiError } =
+    await import('../../../../src/trigger/_lib/backend-client');
+  postMock.mockResolvedValue({ job_id: 'job-1' });
+  getMock
+    .mockResolvedValueOnce({ status: 'running' })
+    .mockRejectedValueOnce(
+      new BackendApiError(401, 'expired', '/api/v1/agent/jobs/job-1')
+    );
+
+  await import('../../../../src/trigger/agent/execute-agent');
+  const run = taskRuns.get('execute-agent');
+  if (!run) throw new Error('execute-agent task was not registered');
+
+  await expect(
+    run(
+      {
+        userId,
+        backendToken,
+        messages: [{ role: 'user', content: 'hi' }],
+        pageContext: { type: 'chat' },
+      },
+      { ctx: { run: { id: 'run_1' } } }
+    )
+  ).resolves.toEqual({
+    status: 'failed',
+    result: { error: 'agent ticket expired' },
+  });
 });
