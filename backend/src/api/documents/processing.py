@@ -47,6 +47,7 @@ from src.services.processing.batch_trigger_admission import (
 )
 from src.services.processing.job_retry_service import (
     JobRetryRejected,
+    RetryRollbackFailed,
     retry_failed_processing_jobs,
 )
 from src.services.processing.processing_service import (
@@ -702,6 +703,10 @@ async def retry_failed_jobs(
         )
     except (JobRetryRejected, BatchAdmissionError) as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except RetryRollbackFailed as exc:
+        # As before GOO-1087: a failed rollback reaches the app's database
+        # error handler rather than the generic retry-failure response.
+        raise exc.error
     except Exception:
         logger.error("Failed to retry jobs", exc_info=True)
         raise HTTPException(

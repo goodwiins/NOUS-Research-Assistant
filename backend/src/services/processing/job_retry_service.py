@@ -5,10 +5,12 @@ router keeps request validation and HTTP mapping only. This service owns
 candidate selection, the shared work reservation, row locks, job mutation and
 every commit/rollback of the retry.
 
-Lock order per job, unchanged from GOO-1060: the live actor/organization
-SHARE lock (``lock_live_processing_actor``), then ``Document`` FOR UPDATE for
-ingestion jobs, then ``ProcessingJob`` FOR UPDATE. Worker claims and new-job
-creation lock in the same order, so a retry serializes with sibling admission.
+Lock order per job, unchanged from GOO-1060: first the live actor/organization
+SHARE lock (``lock_live_processing_actor``), which authorizes the retry and
+belongs to the retry alone; then, for ingestion jobs only, ``Document`` FOR
+UPDATE; then ``ProcessingJob`` FOR UPDATE. Worker claims and new-job creation
+take no actor lock, but they share the Document-first order, so a retry
+serializes with sibling admission.
 """
 
 from typing import List, Optional, cast
@@ -28,6 +30,19 @@ from src.services.processing.batch_trigger_admission import (
     lock_live_processing_actor,
 )
 from src.services.processing.processing_service import ProcessingPipeline
+
+
+class RetryRollbackFailed(Exception):
+    """Rolling the session back after a failed retry itself failed.
+
+    ``error`` is the rollback's own exception. The router re-raises it so it
+    reaches the app's database error handler, as it did before GOO-1087,
+    instead of being reported as an ordinary retry failure.
+    """
+
+    def __init__(self, error: Exception):
+        super().__init__("Rollback after a failed retry failed")
+        self.error = error
 
 
 class JobRetryRejected(Exception):
@@ -60,7 +75,8 @@ async def retry_failed_processing_jobs(
 
     Raises ``JobRetryRejected`` (no rollback) for a non-admin actor or an
     over-limit batch, and rolls back before re-raising ``BatchAdmissionError``
-    or any other failure. The request-scoped session is shared with the rest
+    or any other failure. If that rollback fails too, raises
+    ``RetryRollbackFailed`` carrying the rollback's error. The request-scoped session is shared with the rest
     of the request (multi_tenancy middleware), so leaving it dirty after a
     mid-loop failure would poison whatever runs next on it.
     """
@@ -76,7 +92,10 @@ async def retry_failed_processing_jobs(
     except JobRetryRejected:
         raise
     except Exception:
-        await db.rollback()
+        try:
+            await db.rollback()
+        except Exception as rollback_error:
+            raise RetryRollbackFailed(rollback_error) from rollback_error
         raise
 
 
