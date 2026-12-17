@@ -1109,10 +1109,6 @@
         "errors": 2,
         "warnings": 7
       },
-      "src/integration/__tests__/monitoring-store.test.ts": {
-        "errors": 0,
-        "warnings": 5
-      },
       "src/lib/analytics.ts": {
         "errors": 0,
         "warnings": 27
