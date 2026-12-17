@@ -23,6 +23,7 @@ from src.models.document import Document, DocumentType, ProcessingStatus
 from src.models.organization import Organization
 from src.models.processing import JobType, ProcessingJob
 from src.models.user import User
+from src.services.processing import job_retry_service as retry_mod
 from src.services.processing.batch_trigger_admission import BatchAdmissionError
 from src.services.processing.processing_service import (
     ProcessingPipeline,
@@ -451,7 +452,7 @@ async def test_org_wide_retry_refuses_more_than_one_bounded_batch(
     reserve = AsyncMock(return_value=True)
     queue = AsyncMock(return_value=True)
     monkeypatch.setattr(
-        processing_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
+        retry_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
     )
     monkeypatch.setattr(
         processing_mod.batch_trigger_admission, "reserve_direct", reserve
@@ -496,7 +497,7 @@ async def test_explicit_retry_accepts_100_ids_with_50_eligible_jobs(
     reserve = AsyncMock(return_value=True)
     queue = AsyncMock(return_value=True)
     monkeypatch.setattr(
-        processing_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
+        retry_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
     )
     monkeypatch.setattr(
         processing_mod.batch_trigger_admission, "reserve_direct", reserve
@@ -541,7 +542,7 @@ async def test_retry_counts_only_published_jobs_after_one_reservation(
     reserve = AsyncMock(return_value=True)
     queue = AsyncMock(side_effect=[True, False])
     monkeypatch.setattr(
-        processing_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
+        retry_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
     )
     monkeypatch.setattr(
         processing_mod.batch_trigger_admission, "reserve_direct", reserve
@@ -585,7 +586,7 @@ async def test_retry_revocation_after_first_job_reports_partial_count(
         ]
     )
     queue = AsyncMock(return_value=True)
-    monkeypatch.setattr(processing_mod, "lock_live_processing_actor", lock_actor)
+    monkeypatch.setattr(retry_mod, "lock_live_processing_actor", lock_actor)
     monkeypatch.setattr(
         processing_mod.batch_trigger_admission,
         "reserve_direct",

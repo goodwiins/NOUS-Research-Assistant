@@ -17,6 +17,7 @@ from fastapi import HTTPException
 from src.api.documents import processing as processing_mod
 from src.core.config import settings
 from src.models.processing import JobType
+from src.services.processing import job_retry_service as retry_mod
 from src.services.processing.batch_trigger_admission import (
     CAPABILITY_TTL_SECONDS,
     BatchAdmissionError,
@@ -524,7 +525,7 @@ async def test_retry_route_fails_closed_when_five_shared_runs_are_spent(
     )
     queue = AsyncMock(return_value=True)
     monkeypatch.setattr(
-        processing_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
+        retry_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
     )
     monkeypatch.setattr(
         processing_mod.batch_trigger_admission,
