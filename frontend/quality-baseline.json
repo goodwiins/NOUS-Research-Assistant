@@ -1,14 +1,13 @@
 {
   "tsconfigProductionExclusions": [
     "src/components/ui/enhanced-new-chat-dialog.tsx",
-    "src/stores/graphStore.ts",
-    "src/utils/analytics/**/*"
+    "src/stores/graphStore.ts"
   ],
   "eslint": {
     "errors": 35,
-    "warnings": 1552,
+    "warnings": 1480,
     "rules": {
-      "noExplicitAny": 438,
+      "noExplicitAny": 403,
       "asUnknownAs": 258,
       "eslintDisable": 39
     },
@@ -1155,11 +1154,7 @@
       },
       "src/services/analytics/index.ts": {
         "errors": 0,
-        "warnings": 13
-      },
-      "src/services/analytics/websocketService.ts": {
-        "errors": 0,
-        "warnings": 4
+        "warnings": 11
       },
       "src/services/analyticsService.ts": {
         "errors": 0,
@@ -1265,22 +1260,6 @@
         "errors": 0,
         "warnings": 3
       },
-      "src/stores/analytics/analyticsStore.ts": {
-        "errors": 0,
-        "warnings": 10
-      },
-      "src/stores/analytics/graphStore.ts": {
-        "errors": 0,
-        "warnings": 2
-      },
-      "src/stores/analytics/index.ts": {
-        "errors": 0,
-        "warnings": 6
-      },
-      "src/stores/analytics/realtimeStore.ts": {
-        "errors": 0,
-        "warnings": 4
-      },
       "src/stores/analyticsStore.ts": {
         "errors": 0,
         "warnings": 6
@@ -1376,18 +1355,6 @@
       "src/utils/__tests__/publicEndpoints.test.ts": {
         "errors": 0,
         "warnings": 2
-      },
-      "src/utils/analytics/dataTransformers.ts": {
-        "errors": 0,
-        "warnings": 10
-      },
-      "src/utils/analytics/formatUtils.ts": {
-        "errors": 0,
-        "warnings": 9
-      },
-      "src/utils/analytics/index.ts": {
-        "errors": 0,
-        "warnings": 25
       },
       "src/utils/errorTracking.ts": {
         "errors": 0,

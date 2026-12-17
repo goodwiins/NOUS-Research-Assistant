@@ -78,6 +78,12 @@ clients above. Progress:
   - `websocketService.ts` — an already-`@deprecated` standalone graph-updates
     socket that never touched `WebSocketManager`; its only consumer was the
     unmounted `components/graph/GraphWebSocketProvider.tsx`. Both removed.
+- **Analytics stream (2026-12-12)** — deleted `services/analytics/websocketService.ts`
+  and `stores/analytics/realtimeStore.ts`, with the rest of the
+  `stores/analytics/` chain. They had no importers, and the backend has no
+  `/ws/analytics` route. If live analytics returns, it feeds TanStack Query keys
+  such as `['analytics', 'live', metricId]` with `setQueryData`; it does not get
+  a new store.
 
 Remaining stacks and the order to fold them toward `WebSocketManager` (phase 2+,
 **not** done here — both are live and non-trivially consumed):
