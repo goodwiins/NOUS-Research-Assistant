@@ -11,8 +11,14 @@ from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
+from asyncpg import exceptions as asyncpg_errors
 from sqlalchemy import text
-from sqlalchemy.exc import DisconnectionError, InterfaceError, OperationalError
+from sqlalchemy.exc import (
+    DBAPIError,
+    DisconnectionError,
+    InterfaceError,
+    OperationalError,
+)
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,17 +39,52 @@ logger = logging.getLogger(__name__)
 # Only these mean "the metrics store is unreachable right now". Anything else
 # (a wrong column, bad SQL, a TypeError) is a bug and must surface, not be
 # reported as "no data" (GOO-732; same rule as GOO-653).
-# asyncpg raises raw OSErrors on connect (ConnectionRefusedError, socket.gaierror
-# for DNS) and asyncio.TimeoutError when the connect times out; SQLAlchemy does
-# not wrap them, so they are listed here too.
 _TRANSIENT_DB_ERRORS = (
     OperationalError,
     InterfaceError,
     DisconnectionError,
     PoolTimeoutError,
+)
+
+# The driver-level causes of a connection failure. asyncpg raises a raw
+# OSError on connect (ConnectionRefusedError, socket.gaierror for DNS) and
+# asyncio.TimeoutError when the connect times out. The asyncpg classes are
+# the server refusing or dropping the connection: class 08 (connection
+# exception), 57P01-57P03 (shutdown / starting up) and 53300 (too many
+# connections). Bad credentials (28P01) and query errors are not listed.
+_CONNECTION_DRIVER_ERRORS: tuple[type[BaseException], ...] = (
     OSError,
     asyncio.TimeoutError,
+    asyncpg_errors.PostgresConnectionError,
+    asyncpg_errors.CannotConnectNowError,
+    asyncpg_errors.AdminShutdownError,
+    asyncpg_errors.CrashShutdownError,
+    asyncpg_errors.TooManyConnectionsError,
 )
+
+
+def is_transient_db_error(exc: BaseException) -> bool:
+    """True when ``exc`` means the database could not be reached.
+
+    SQLAlchemy 2.0 lets a connect-time asyncpg error escape raw, while 2.1
+    (the pinned runtime) wraps it in a plain ``DBAPIError`` that is not an
+    ``OperationalError``. So a ``DBAPIError`` counts when SQLAlchemy saw a
+    disconnect or when its driver cause is a connection failure; any other
+    ``DBAPIError`` (a ``ProgrammingError``, bad credentials) is a bug.
+    """
+    if isinstance(exc, _TRANSIENT_DB_ERRORS + _CONNECTION_DRIVER_ERRORS):
+        return True
+    if not isinstance(exc, DBAPIError):
+        return False
+    if exc.connection_invalidated:
+        return True
+    causes = (
+        exc.orig,
+        getattr(exc.orig, "__cause__", None),
+        getattr(exc, "driver_exception", None),
+        getattr(exc.orig, "driver_exception", None),
+    )
+    return any(isinstance(cause, _CONNECTION_DRIVER_ERRORS) for cause in causes)
 
 
 _NO_HOST_METRICS: Dict[str, Any] = {
@@ -294,16 +335,16 @@ class PerformanceDashboardService:
 
                 return overview
 
-        except _TRANSIENT_DB_ERRORS as exc:
-            # An outage is "unavailable" (503), never a 500 (GOO-750).
-            logger.warning(
-                "Dashboard overview unavailable (%s)",
-                type(exc).__name__,
-                exc_info=True,
-            )
-            raise MetricsUnavailable() from exc
-        except Exception as e:
-            logger.error(f"Failed to get dashboard overview: {e}")
+        except Exception as exc:
+            if is_transient_db_error(exc):
+                # An outage is "unavailable" (503), never a 500 (GOO-750).
+                logger.warning(
+                    "Dashboard overview unavailable (%s)",
+                    type(exc).__name__,
+                    exc_info=True,
+                )
+                raise MetricsUnavailable() from exc
+            logger.error(f"Failed to get dashboard overview: {exc}")
             raise
 
     async def get_system_health_metrics(
@@ -708,7 +749,9 @@ class PerformanceDashboardService:
             return await self._metric_chart_rows(
                 organization_id, metric_name, time_range
             )
-        except _TRANSIENT_DB_ERRORS as exc:
+        except Exception as exc:
+            if not is_transient_db_error(exc):
+                raise
             logger.warning(
                 "Metric chart data unavailable (%s)",
                 type(exc).__name__,
@@ -1028,7 +1071,9 @@ class PerformanceDashboardService:
                 "active_connections": active_connections,
             }
 
-        except _TRANSIENT_DB_ERRORS as exc:
+        except Exception as exc:
+            if not is_transient_db_error(exc):
+                raise
             logger.warning(
                 "DB health metrics unavailable (%s)", type(exc).__name__, exc_info=True
             )
