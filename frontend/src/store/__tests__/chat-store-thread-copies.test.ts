@@ -386,30 +386,42 @@ describe('chat-store thread copies', () => {
           updated_at: '2026-12-08T00:00:00Z',
           last_message_at: '2026-12-07T00:00:00Z',
         });
-        mockWorkspace[action].mockResolvedValue(
-          bulkResponse([
-            { thread_id: 't1', success: true, queued: false, thread: t1 },
-            // A failed result that still carries a row must not reach the
-            // copies.
-            {
-              thread_id: 't2',
-              success: false,
-              queued: false,
-              error: 'nope',
-              thread: makeThread({
-                id: 't2',
-                title: 'Failed row',
-                message_count: 99,
-              }),
-            },
-            { thread_id: 't3', success: true, queued: false },
-          ])
-        );
+        const response = bulkResponse([
+          { thread_id: 't1', success: true, queued: false, thread: t1 },
+          // A failed result that still carries a row must not reach the
+          // copies.
+          {
+            thread_id: 't2',
+            success: false,
+            queued: false,
+            error: 'nope',
+            thread: makeThread({
+              id: 't2',
+              title: 'Failed row',
+              message_count: 99,
+            }),
+          },
+          { thread_id: 't3', success: true, queued: false },
+        ]);
+        mockWorkspace[action].mockResolvedValue(response);
+        // t3 has copies but its successful result carries no row: they stay.
+        useAgentChatStore.setState((state) => ({
+          threads: [...state.threads, makeAgentThread('t3', 'Third')],
+        }));
+        useProjectChatStore.setState((state) => ({
+          linkedThreads: {
+            ...state.linkedThreads,
+            p2: [...state.linkedThreads.p2, makeLink('p2', 't3', 'Third')],
+          },
+        }));
         useChatStore.setState({
           selectedThreadIds: new Set(['t1', 't2', 't3']),
         });
 
-        await useChatStore.getState()[action]();
+        const result = await useChatStore.getState()[action]();
+
+        expect(result).toEqual(response);
+        expect(useChatStore.getState().error).toBeNull();
 
         expect(agentThread('t1')).toMatchObject({
           title: 'Bulk',
@@ -427,7 +439,8 @@ describe('chat-store thread copies', () => {
           thread_title: 'Other',
           message_count: 1,
         });
-        expect(agentThread('t3')).toBeUndefined();
+        expect(agentThread('t3')).toEqual(makeAgentThread('t3', 'Third'));
+        expect(linksFor('t3')).toEqual([makeLink('p2', 't3', 'Third')]);
         expect(invalidateQueries).toHaveBeenCalledWith(SEARCH_KEY);
       }
     );

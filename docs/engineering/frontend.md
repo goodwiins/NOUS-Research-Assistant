@@ -172,9 +172,14 @@ through its own action; the thread slice never writes their state.
   `conversation_id`), and the agent widget's `onTrace` when a send starts a
   new thread (search only).
 - A failed mutation, or one whose chat session changed, reconciles nothing.
-- It is not ordering-safe: a concurrent list load, a reload, pagination or a
-  delayed mutation response can still restore an older copy. A follow-up
-  issue tracks those races.
+- Only mutations through the chat store reconcile. The chat page's rename
+  dialog (`commitRename` in `hooks/chat/useChatThreadActions.ts`) calls
+  `workspaceService.updateThread` directly, so its renames do not reach the
+  copies yet; a follow-up issue routes it through the store.
+- It is not ordering-safe: a concurrent list load, a reload, pagination, a
+  delayed mutation response, or a confirmation stream of a deleted active
+  thread that settles after the delete can still restore an older copy. A
+  follow-up issue tracks those races.
 - Longer term, the agent widget should read its threads through chat-store
   selectors instead of keeping its own copy.
 
