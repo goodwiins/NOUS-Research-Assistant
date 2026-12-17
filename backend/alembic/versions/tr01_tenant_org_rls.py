@@ -85,11 +85,22 @@ DOWNGRADE_STATEMENTS = (
 )
 
 
+# DROP/CREATE POLICY takes ACCESS EXCLUSIVE on documents. Behind a long
+# ingestion transaction it would otherwise queue every documents read for as
+# long as it waits; give up instead and let the deploy retry. SET LOCAL ends
+# with the transaction, so a failed run leaves no setting behind.
+_LOCK_TIMEOUT = "30s"
+
+
 def upgrade() -> None:
+    op.execute(f"SET LOCAL lock_timeout = '{_LOCK_TIMEOUT}'")
     for statement in UPGRADE_STATEMENTS:
         op.execute(statement)
+    op.execute("RESET lock_timeout")
 
 
 def downgrade() -> None:
+    op.execute(f"SET LOCAL lock_timeout = '{_LOCK_TIMEOUT}'")
     for statement in DOWNGRADE_STATEMENTS:
         op.execute(statement)
+    op.execute("RESET lock_timeout")

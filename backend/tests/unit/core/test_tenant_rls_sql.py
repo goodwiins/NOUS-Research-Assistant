@@ -253,3 +253,6 @@ def test_migration_offline_sql() -> None:
     assert "ENABLE ROW LEVEL SECURITY" not in out
     assert "app_role" not in out  # no role needed, none named
     assert out.index("app_tenant_rls_enforced(tbl text)") < out.index("CREATE POLICY")
+    # The policy swap waits at most lock_timeout for documents, then gives up.
+    assert out.index("SET LOCAL lock_timeout = '30s'") < out.index("DROP POLICY")
+    assert out.index("CREATE POLICY") < out.index("RESET lock_timeout")
