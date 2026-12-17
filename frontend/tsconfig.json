@@ -81,9 +81,6 @@
     "**/*.stories.ts",
     "**/*.stories.tsx",
     "playwright.config.ts",
-    "src/components/ui/enhanced-new-chat-dialog.tsx",
-    "src/utils/analytics/**/*",
-    "src/stores/graphStore.ts",
     "src/test/setup.ts",
     "trigger.config.ts"
   ]

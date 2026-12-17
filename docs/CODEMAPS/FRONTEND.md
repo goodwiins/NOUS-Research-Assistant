@@ -64,11 +64,11 @@ src/
     agentChatStore.ts, llm-chat-store.ts, projectChatStore.ts, citationStore.ts,
     projectStore.ts, pipelineStore.ts, research-engine-store.ts, sidebar-store.ts,
     artifactPanelStore.ts, notificationStore.ts
-  stores/           Remaining legacy stores (authStore, graphStore, monitoringStore, analyticsStore, ...)
+  stores/           Remaining legacy stores (authStore, monitoringStore, analyticsStore, ...)
   hooks/            Cross-feature React hooks
   lib/              Framework glue (cn, Supabase client, animations)
   types/            Cross-feature TypeScript types
-  utils/            Shared utilities (formatUtils.ts, analytics/formatUtils.ts, ...)
+  utils/            Shared utilities (formatUtils.ts, ...)
   contexts/         React contexts (auth, theme)
   providers/        Provider wrappers
   styles/           Additional CSS
@@ -94,7 +94,7 @@ State that comes from requests is owned by TanStack Query; the exceptions are th
 | Concept | Files | Note |
 |---|---|---|
 | Store root | `src/store/` and `src/stores/` | `src/stores/` still holds several stores; migrate deliberately |
-| Format utils | `src/lib/format-utils.ts`, `src/utils/formatUtils.ts`, `src/utils/analytics/formatUtils.ts` | Three files, no single `utils/format.ts` exists |
+| Format utils | `src/lib/format-utils.ts`, `src/utils/formatUtils.ts` | Two files, no single `utils/format.ts` exists |
 
 ## Adding a new feature
 
