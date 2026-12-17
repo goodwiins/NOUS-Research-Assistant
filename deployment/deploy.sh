@@ -128,7 +128,7 @@ build_and_push_images() {
 
     # Build backend image
     log_info "Building backend image..."
-    docker build -f backend/Dockerfile.websocket.prod -t multimodal-rag/backend:latest .
+    docker build -f backend/docker/Dockerfile.prod -t multimodal-rag/backend:latest .
     docker push multimodal-rag/backend:latest
 
     # Build frontend image
