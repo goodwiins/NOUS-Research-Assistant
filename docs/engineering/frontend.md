@@ -137,6 +137,14 @@ The fifth, `authStore`, is a sanctioned owner, not a grandfathered one
   (for example `['auth', 'me']`) must not be added unless this contract is
   extended first.
 
+`research-engine-store` is not one of them: research-engine projects and
+runs are Query-owned (`src/hooks/useResearchEngine.ts`) under
+`['research-engine', 'projects']` and `['research-engine', 'run', runId]`,
+with the run's `'steps'`, `'pending-review'` and `'final-status'` keys
+below it. `RunView` applies each SSE event to those keys with
+`queryClient.setQueryData`, and the store holds only the selection,
+`activeProject` and `activeRunId`.
+
 Don't add a second cache for any of these entities; if one becomes
 necessary, extend the contract here first.
 
