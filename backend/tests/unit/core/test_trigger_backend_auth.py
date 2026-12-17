@@ -541,7 +541,7 @@ async def _poll(job_id: str, http_request: Request) -> int:
             http_request,
         )
     except HTTPException as exc:
-        return exc.status_code
+        return int(exc.status_code)
     raise AssertionError("the poll should stop at the patched job read")
 
 
@@ -560,7 +560,7 @@ async def _confirm(job_id: str, http_request: Request) -> int:
             http_request,
         )
     except HTTPException as exc:
-        return exc.status_code
+        return int(exc.status_code)
     raise AssertionError("the confirm should stop at the patched job read")
 
 
