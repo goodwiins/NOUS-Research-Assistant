@@ -2,8 +2,6 @@
 Security and authentication services
 """
 
-# Note: user_management.py has duplicate AuthService, RBACService - import module for access
-from . import user_management
 from .audit_service import AuditService
 from .auth_service import (
     AuthenticationError,
@@ -32,5 +30,4 @@ __all__ = [
     "SecuritySeverity",
     "TenantService",
     "AuditService",
-    "user_management",
 ]

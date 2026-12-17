@@ -108,6 +108,9 @@ class LLMCacheEntry:
     ttl: int = 3600
     hit_count: int = 0
     metadata: Dict[str, Any] = field(default_factory=dict)
+    # A semantic hit may reuse an answer only within this caller/context scope.
+    # Older entries have no scope and remain eligible for exact lookup only.
+    semantic_scope: Optional[str] = None
     # Store retrieved contexts for RAG responses to ensure consistency
     retrieved_contexts: Optional[List[Dict[str, Any]]] = None
 
@@ -132,6 +135,7 @@ class LLMCacheEntry:
             "ttl": self.ttl,
             "hit_count": self.hit_count,
             "metadata": self.metadata,
+            "semantic_scope": self.semantic_scope,
             "retrieved_contexts": self.retrieved_contexts,
         }
 
@@ -160,6 +164,7 @@ class LLMCacheEntry:
             ttl=data.get("ttl", 3600),
             hit_count=data.get("hit_count", 0),
             metadata=data.get("metadata", {}),
+            semantic_scope=data.get("semantic_scope"),
             retrieved_contexts=data.get("retrieved_contexts"),
         )
 
@@ -301,9 +306,10 @@ class LLMResponseCache:
         model: str,
         temperature: float,
         organization_id: str = "",
+        semantic_scope: Optional[str] = None,
     ) -> Optional[LLMCacheEntry]:
-        """Find a compatible semantic response within the same tenant scope."""
-        if not query_embedding:
+        """Find a response within the same tenant, user, and prompt context."""
+        if not query_embedding or not semantic_scope:
             return None
 
         best_match: Optional[LLMCacheEntry] = None
@@ -323,6 +329,8 @@ class LLMResponseCache:
             cache_key = self._generate_cache_key(query_hash)
             entry = self._memory_cache.get(cache_key)
             if not entry or entry.is_expired:
+                continue
+            if entry.semantic_scope != semantic_scope:
                 continue
 
             # A high vector similarity does not make responses generated with
@@ -359,6 +367,7 @@ class LLMResponseCache:
         temperature: float = 0.7,
         use_semantic: bool = True,
         organization_id: str = "",
+        semantic_scope: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """
         Get cached LLM response.
@@ -369,6 +378,7 @@ class LLMResponseCache:
             temperature: Sampling temperature
             use_semantic: Whether to use semantic similarity matching
             organization_id: Tenant scope; entries are never shared across orgs
+            semantic_scope: Trusted user and prompt-context identity for reuse
 
         Returns:
             Cached response dict or None if not found
@@ -464,7 +474,7 @@ class LLMResponseCache:
                     logger.warning(f"Redis get error: {e}")
 
             # Try semantic similarity matching
-            if use_semantic and self.config.use_semantic_cache:
+            if use_semantic and self.config.use_semantic_cache and semantic_scope:
                 query_embedding = await self._compute_embedding(query)
                 if query_embedding:
                     semantic_match = await self._find_semantic_match(
@@ -472,6 +482,7 @@ class LLMResponseCache:
                         model=model,
                         temperature=temperature,
                         organization_id=organization_id,
+                        semantic_scope=semantic_scope,
                     )
                     if semantic_match:
                         # Use lock for thread-safe hit_count increment
@@ -507,6 +518,7 @@ class LLMResponseCache:
         metadata: Optional[Dict[str, Any]] = None,
         retrieved_contexts: Optional[List[Dict[str, Any]]] = None,
         organization_id: str = "",
+        semantic_scope: Optional[str] = None,
     ) -> bool:
         """
         Cache an LLM response.
@@ -521,6 +533,7 @@ class LLMResponseCache:
             metadata: Additional metadata to store
             retrieved_contexts: RAG contexts used to generate the response (for consistency)
             organization_id: Tenant scope; entries are never shared across orgs
+            semantic_scope: Trusted user and prompt-context identity for reuse
 
         Returns:
             True if cached successfully
@@ -538,7 +551,7 @@ class LLMResponseCache:
 
             # Compute embedding for semantic search
             embedding = None
-            if self.config.use_semantic_cache:
+            if self.config.use_semantic_cache and semantic_scope:
                 embedding = await self._compute_embedding(query)
 
             entry = LLMCacheEntry(
@@ -552,6 +565,7 @@ class LLMResponseCache:
                 embedding=embedding,
                 ttl=effective_ttl,
                 metadata=metadata or {},
+                semantic_scope=semantic_scope,
                 retrieved_contexts=retrieved_contexts,
             )
 

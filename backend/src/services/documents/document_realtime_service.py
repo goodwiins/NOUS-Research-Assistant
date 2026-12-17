@@ -18,6 +18,10 @@ from sqlalchemy.orm import selectinload
 
 from src.core.config import settings
 from src.core.database import get_async_session
+from src.core.processing_error_policy import (
+    public_processing_error,
+    public_processing_event_data,
+)
 from src.models.document import Document
 from src.models.document import ProcessingStatus as DocumentProcessingStatus
 from src.models.processing import JobStatus, JobType, ProcessingJob
@@ -425,7 +429,7 @@ class DocumentRealtimeService(BaseService):
                     "current_step": job.current_step,
                     "total_steps": job.total_steps,
                     "completed_steps": job.completed_steps,
-                    "error": error or job.error_message,
+                    "error": public_processing_error(error or job.error_message),
                     "started_at": (
                         job.started_at.isoformat() if job.started_at else None
                     ),
@@ -476,8 +480,8 @@ class DocumentRealtimeService(BaseService):
                     "event_id": event.event_id,
                     "event_type": event.event_type.value,
                     "timestamp": event.timestamp.isoformat(),
-                    "data": event.data,
-                    "metadata": event.metadata,
+                    "data": public_processing_event_data(event.data),
+                    "metadata": public_processing_event_data(event.metadata),
                 }
                 for event in events
             ]
@@ -521,8 +525,8 @@ class DocumentRealtimeService(BaseService):
                         "document_id": event.document_id,
                         "job_id": event.job_id,
                         "timestamp": event.timestamp.isoformat(),
-                        "data": event.data,
-                        "metadata": event.metadata,
+                        "data": public_processing_event_data(event.data),
+                        "metadata": public_processing_event_data(event.metadata),
                     }
                 },
                 timestamp=event.timestamp,

@@ -1,6 +1,6 @@
 # Multimodal RAG System - Makefile
 
-.PHONY: help build up down clean test lint format init-db reset-db logs shell docs-lint docs-scaffold
+.PHONY: help build up down clean test lint format init-db reset-db logs shell docs-lint docs-snippets docs-scaffold
 
 # Default target
 help:
@@ -22,6 +22,7 @@ help:
 	@echo "  lint        Run linting"
 	@echo "  format      Format code"
 	@echo "  docs-lint   Check directory docs for placeholder/empty content"
+	@echo "  docs-snippets  Report syntax errors in python/bash blocks of living docs"
 	@echo "  docs-scaffold DIR=path  Scaffold a fill-me-in README for DIR"
 	@echo ""
 	@echo "Utility Commands:"
@@ -90,6 +91,10 @@ format:
 # Directory docs (README.md / doc.md). Runs locally — no containers, stdlib only.
 docs-lint:
 	@python3 scripts/docs/check_dir_docs.py
+
+# Syntax check of python/bash blocks in living docs. Report-only (always exits 0).
+docs-snippets:
+	@python3 scripts/docs/check_doc_snippets.py
 
 docs-scaffold:
 	@test -n "$(DIR)" || (echo "usage: make docs-scaffold DIR=path/to/dir" && exit 2)

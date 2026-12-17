@@ -6,6 +6,10 @@
  * floor committed in frontend/quality-baseline.json. Raising the floor
  * is an intentional JSON edit in the same PR — never automatic.
  */
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import { describe, expect, it } from 'vitest';
 
 // @ts-expect-error — plain .mjs module outside the frontend package root
@@ -33,6 +37,13 @@ function totals(
 }
 
 const BASELINE = { lines: 19, statements: 19, functions: 52, branches: 76 };
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+// frontend/src/test/quality/__tests__ -> frontend/ (4 levels up)
+const COMMITTED_BASELINE_PATH = resolve(
+  HERE,
+  '../../../../quality-baseline.json',
+);
 
 describe('compareCoverage', () => {
   it('passes when every metric meets its floor exactly', () => {
@@ -64,5 +75,16 @@ describe('compareCoverage', () => {
     expect(
       compareCoverage(totals(18.9999, 19, 52, 76), BASELINE),
     ).toHaveLength(1);
+  });
+
+  it('passes the committed floors for the develop totals at f5d8f504b', () => {
+    // The floors sit below the measured totals to absorb merge-order
+    // jitter (docs/engineering/frontend.md, "Coverage").
+    const { coverage } = JSON.parse(
+      readFileSync(COMMITTED_BASELINE_PATH, 'utf-8'),
+    ) as { coverage: Record<keyof MetricTotals, number> };
+    expect(
+      compareCoverage(totals(67.19, 67.19, 66.48, 82.39), coverage),
+    ).toEqual([]);
   });
 });

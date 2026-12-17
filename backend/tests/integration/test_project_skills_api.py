@@ -1,15 +1,17 @@
 """API schemas retain canonical document and acknowledgement boundaries."""
 
 import pytest
+from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.research.project_skills import (
     approve_change_request,
+    create_skill,
     get_skill,
     list_skills,
 )
-from src.models import Collection, User
+from src.models import Collection, User, Workspace
 from src.schemas.project_skills import ApprovalRequest, SkillDocumentRequest
 from src.services.project_skills.catalog_service import ProjectSkillCatalogService
 
@@ -81,3 +83,38 @@ async def test_catalog_endpoint_includes_active_version_summary(
     assert active.version == 1
     assert active.description == "Active list summary."
     assert active.scan_state == "passed"
+
+
+@pytest.mark.asyncio
+async def test_deleted_workspace_hides_skill_reads_and_blocks_proposals(
+    test_db: AsyncSession,
+    test_project: Collection,
+    test_workspace: Workspace,
+    test_user: User,
+) -> None:
+    document = "---\nname: deleted-parent\ndescription: Private instructions.\n---\nKeep private.\n"
+    await ProjectSkillCatalogService(test_db).create_skill(
+        project_id=test_project.id, user_id=test_user.id, document_text=document
+    )
+    await test_db.commit()
+    test_workspace.is_deleted = True
+    await test_db.commit()
+
+    for request in (
+        get_skill(
+            project_id=test_project.id,
+            skill_name="deleted-parent",
+            current_user=test_user,
+            db=test_db,
+        ),
+        list_skills(project_id=test_project.id, current_user=test_user, db=test_db),
+        create_skill(
+            project_id=test_project.id,
+            payload=SkillDocumentRequest(document_text=document),
+            current_user=test_user,
+            db=test_db,
+        ),
+    ):
+        with pytest.raises(HTTPException) as denied:
+            await request
+        assert denied.value.status_code == 404

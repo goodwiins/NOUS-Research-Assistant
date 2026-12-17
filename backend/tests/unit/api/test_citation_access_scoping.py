@@ -132,6 +132,96 @@ async def test_list_relationships_requires_anchor():
     assert exc.value.status_code == 400
 
 
+@pytest.mark.parametrize("anchor_is_source", [True, False])
+async def test_list_relationships_hides_inaccessible_opposite_endpoint(
+    monkeypatch, anchor_is_source
+):
+    caller = _user()
+    anchor_id, visible_id, foreign_id, deleted_id, private_message_id = (
+        uuid4() for _ in range(5)
+    )
+
+    def relationship(opposite_id, context):
+        return SimpleNamespace(
+            id=uuid4(),
+            source_citation_id=anchor_id if anchor_is_source else opposite_id,
+            target_citation_id=opposite_id if anchor_is_source else anchor_id,
+            relationship_type="CITES",
+            citation_context=context,
+            confidence=1.0,
+            created_at=None,
+        )
+
+    def citation(citation_id, organization_id, *, deleted=False):
+        return SimpleNamespace(
+            id=citation_id,
+            is_deleted=False,
+            document_id=uuid4(),
+            document=SimpleNamespace(
+                is_deleted=deleted,
+                organization_id=organization_id,
+            ),
+            message=None,
+        )
+
+    private_message_citation = SimpleNamespace(
+        id=private_message_id,
+        is_deleted=False,
+        document_id=None,
+        document=None,
+        message=SimpleNamespace(
+            is_deleted=False,
+            thread=SimpleNamespace(
+                is_deleted=False,
+                conversation=SimpleNamespace(
+                    is_deleted=False,
+                    workspace=SimpleNamespace(is_deleted=False, owner_id=uuid4()),
+                ),
+            ),
+        ),
+    )
+
+    def rows(values):
+        result = MagicMock()
+        result.scalars.return_value.all.return_value = values
+        return result
+
+    relationships = [
+        relationship(foreign_id, "foreign private context"),
+        relationship(deleted_id, "deleted private context"),
+        relationship(private_message_id, "private message context"),
+        relationship(visible_id, "visible context"),
+    ]
+    db = AsyncMock()
+    db.execute = AsyncMock(
+        side_effect=[
+            rows(relationships),
+            rows(
+                [
+                    citation(anchor_id, caller.organization_id),
+                    citation(visible_id, caller.organization_id),
+                    citation(foreign_id, uuid4()),
+                    citation(deleted_id, caller.organization_id, deleted=True),
+                    private_message_citation,
+                ]
+            ),
+        ]
+    )
+    monkeypatch.setattr(cit, "_load_accessible_citation", AsyncMock())
+
+    response = await cit.list_citation_relationships(
+        source_id=anchor_id if anchor_is_source else None,
+        target_id=None if anchor_is_source else anchor_id,
+        relationship_type=None,
+        current_user=caller,
+        db=db,
+    )
+
+    assert response["total"] == 1
+    assert response["relationships"][0]["citation_context"] == "visible context"
+    assert db.execute.await_count == 2
+
+
 async def test_citation_graph_requires_anchor():
     db = _db_returning(None)
     with pytest.raises(HTTPException) as exc:

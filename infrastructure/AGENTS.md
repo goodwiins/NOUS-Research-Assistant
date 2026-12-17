@@ -57,8 +57,10 @@ resource-selective sync/standalone Helm upgrade to bypass this barrier. Review t
 rendered selectors, image reference and full-SHA annotation, secret
 references, NetworkPolicy ingress/egress gates, and PDB settings together.
 Preserve the observed PDB split: dev enables `maxUnavailable: 1`, staging
-disables the PDB, and production enables `minAvailable: 1`. Keep staging and
-production render coverage even though their Argo CD applications are retired.
+disables the PDB, and production enables `minAvailable: 1`. The celery-worker
+PDB always sets `unhealthyPodEvictionPolicy: AlwaysAllow`, and the backend PDB
+does not. Keep staging and production render coverage even though their Argo
+CD applications are retired.
 
 The read-only checks below mirror the Helm workflow. They require Bash, Helm
 (the workflow pins 3.13.0), Python 3 with PyYAML, and Docker with a working Compose command for the

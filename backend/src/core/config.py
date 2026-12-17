@@ -13,6 +13,8 @@ from uuid import UUID
 from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings
 
+from src.core.redis_url_policy import verified_rediss_url
+
 _LOCAL_SECRET_KEY = "local-development-secret-key-not-for-production"
 _LOCAL_JWT_SECRET_KEY = "local-development-jwt-secret-not-for-production"
 
@@ -364,6 +366,12 @@ class Settings(BaseSettings):
 
     REDIS_URL: str = "redis://localhost:6379"
 
+    @field_validator("REDIS_URL")
+    @classmethod
+    def require_redis_tls_peer_verification(cls, value: str) -> str:
+        """Apply one peer policy to every consumer of the shared Redis URL."""
+        return verified_rediss_url(value)
+
     # Neo4j Configuration
     NEO4J_URI: str = "bolt://localhost:7687"
     NEO4J_USER: str = "neo4j"
@@ -379,6 +387,16 @@ class Settings(BaseSettings):
     # Figure extraction (PyMuPDF, Phase 1) — embedded raster figures + caption
     # heuristics during PDF ingestion. Off by default; flip per-env in Infisical.
     FIGURE_EXTRACTION_ENABLED: bool = False
+
+    # First-line admission for automatic research matrix extraction. Project
+    # writers serialize on the Collection row before checking these limits.
+    EXTRACTION_MATRIX_MAX_ACTIVE_PER_PROJECT: int = Field(default=10, ge=1)
+    EXTRACTION_MATRIX_MAX_CREATIONS_PER_DAY: int = Field(default=10, ge=1)
+    EXTRACTION_MATRIX_MAX_AUTO_DOCUMENTS: int = Field(default=10, ge=1)
+    # Upper-bound token estimate for matrix extraction admitted in a rolling
+    # hour. Active reservations continue to count if a queue stalls past 1h.
+    EXTRACTION_MATRIX_USER_TOKENS_PER_HOUR: int = Field(default=2_000_000, ge=1)
+    EXTRACTION_MATRIX_ORG_TOKENS_PER_HOUR: int = Field(default=8_000_000, ge=1)
 
     # DigitalOcean Knowledge Base (GenAI Platform / GradientAI)
     # Public Preview — API may churn. One KB per organization.
@@ -411,6 +429,11 @@ class Settings(BaseSettings):
 
     # JWT Configuration
     JWT_SECRET_KEY: str = ""
+    # Server-only keys for short-lived, narrowly scoped Trigger credentials.
+    TRIGGER_AGENT_SIGNING_KEY: str = ""
+    TRIGGER_SERVICE_SIGNING_KEY: str = ""
+    # An existing active user whose tenancy and permissions bound service jobs.
+    TRIGGER_SERVICE_USER_ID: str = ""
     JWT_ALGORITHM: str = "HS256"
     JWT_EXPIRE_HOURS: int = 24
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
@@ -426,6 +449,38 @@ class Settings(BaseSettings):
     # flag. Default False preserves current behavior — flip to True to harden;
     # rollback is a flag flip, no logic redeploy. (audit D7)
     CLI_TOKEN_REVOCATION_FAIL_CLOSED: bool = False
+
+    @model_validator(mode="after")
+    def _trigger_keys_valid(self):
+        """Refuse a short Trigger key, or one shared with any other signer.
+
+        The frontend holds the agent key and Trigger.dev holds the service
+        key. If either equals ``SUPABASE_JWT_SECRET`` or ``JWT_SECRET_KEY``,
+        that holder can sign an ordinary session or CLI token for any user,
+        and ``verify_token`` accepts it before any Trigger check runs. If the
+        two Trigger keys are equal, each holder can mint the other's
+        credential. A key shorter than 32 bytes is too weak for HS256, and
+        ``verify_trigger_token`` would ignore it anyway. Refusing at load
+        makes each mistake visible at deploy instead of as a silent 401.
+        Unset keys stay supported.
+        """
+        auth_secrets = {self.JWT_SECRET_KEY, self.SUPABASE_JWT_SECRET} - {""}
+        names = ("TRIGGER_AGENT_SIGNING_KEY", "TRIGGER_SERVICE_SIGNING_KEY")
+        for name in names:
+            key = getattr(self, name)
+            if key in auth_secrets:
+                raise ValueError(
+                    f"{name} must differ from JWT_SECRET_KEY and SUPABASE_JWT_SECRET"
+                )
+            if key and len(key.encode("utf-8")) < 32:
+                raise ValueError(f"{name} must be at least 32 bytes")
+        if self.TRIGGER_AGENT_SIGNING_KEY and (
+            self.TRIGGER_AGENT_SIGNING_KEY == self.TRIGGER_SERVICE_SIGNING_KEY
+        ):
+            raise ValueError(
+                "TRIGGER_AGENT_SIGNING_KEY must differ from TRIGGER_SERVICE_SIGNING_KEY"
+            )
+        return self
 
     @model_validator(mode="after")
     def _zenodo_sandbox_only(self):
@@ -831,6 +886,10 @@ class Settings(BaseSettings):
     # rebuild. Unknown values degrade to "background" with a warning (a typo
     # in values must not crash the pod at boot).
     AGENT_DISPATCH_BACKEND: str = "background"
+
+    # A committed, nonterminal top-level agent_runs row occupies one slot.
+    # All API workers use the same PostgreSQL admission lock and count.
+    AGENT_MAX_ACTIVE_RUNS_PER_USER: int = Field(default=4, ge=1, le=32)
 
     # Execution-lease TTL the Celery runner stamps on the agent_runs row when
     # it claims a job. Must exceed the graph's own 360s hard timeout so a live

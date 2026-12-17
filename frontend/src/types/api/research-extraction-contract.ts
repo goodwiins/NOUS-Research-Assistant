@@ -9,6 +9,7 @@ import type { components } from '@/types/generated/api';
 type Schemas = components['schemas'];
 
 export type ApiExtractionFormVersion = Schemas['ExtractionFormVersionResponse'];
+export type ApiCreateMatrixResult = Schemas['CreateMatrixResult'];
 export type ApiExtractionObservation = Schemas['ExtractionObservationResponse'];
 export type ApiExtractionObservationCreate =
   Schemas['ExtractionObservationCreate'];

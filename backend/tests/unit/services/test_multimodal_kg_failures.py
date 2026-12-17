@@ -9,8 +9,9 @@
 - ``DocumentQualityService`` stored raw exception text, and kept
   ``QualityIssue`` objects (not JSON) in ``dimension_scores``.
 
-Rule from #2253/#2272: a failure is stored as a fixed, safe message; the
-detail goes to the log with ``exc_info``.
+Rule from #2253/#2272: a failure is stored as a fixed, safe message. Graph
+indexing logs keep an error class and document ID without private entity data
+or exception text.
 """
 
 from __future__ import annotations
@@ -142,7 +143,9 @@ async def test_an_entity_write_error_leaves_the_graph_failed_for_the_reconciler(
     _assert_reconciler_picks_up(doc)
     _assert_kg_warning(results, doc)
     assert job.status == JobStatus.COMPLETED
-    assert any(r.exc_info for r in caplog.records if "entity" in r.getMessage())
+    assert "Failed to store graph entity" in caplog.text
+    assert SECRET not in caplog.text
+    assert ADA.name not in caplog.text
     _assert_no_secret(results, doc.get_metadata(), job.result, doc.processing_error)
 
 
@@ -172,7 +175,9 @@ async def test_a_relationship_write_error_leaves_the_graph_failed(
     assert create_relationship.call_count == 1
     _assert_reconciler_picks_up(doc)
     _assert_kg_warning(results, doc)
-    assert any(r.exc_info for r in caplog.records if "relationship" in r.getMessage())
+    assert "Failed to store a graph relationship" in caplog.text
+    assert SECRET not in caplog.text
+    assert ADA.name not in caplog.text
     _assert_no_secret(results, doc.get_metadata(), job.result)
 
 
@@ -249,7 +254,8 @@ async def test_an_unexpected_crash_fails_the_document_with_a_fixed_message(
     assert "from" not in doc.get_metadata()["processing_results"]
     assert job.status == JobStatus.FAILED
     svc.db.rollback.assert_called()  # the session may be the thing that broke
-    assert any(r.exc_info for r in caplog.records)
+    assert not any(r.exc_info for r in caplog.records)
+    assert SECRET not in caplog.text
     _assert_no_secret(doc.get_metadata(), job.error_message, doc.processing_error)
 
 
