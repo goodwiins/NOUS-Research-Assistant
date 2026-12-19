@@ -1,8 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('framer-motion', () => ({
-  motion: {
+vi.mock('framer-motion', () => {
+  const motionStub = {
     div: ({
       children,
       initial: _initial,
@@ -14,9 +14,13 @@ vi.mock('framer-motion', () => ({
       animate?: unknown;
       transition?: unknown;
     }) => <div {...props}>{children}</div>,
-  },
-  useReducedMotion: () => true,
-}));
+  };
+  return {
+    motion: motionStub,
+    m: motionStub,
+    useReducedMotion: () => true,
+  };
+});
 
 import { WelcomeState } from '../WelcomeState';
 
