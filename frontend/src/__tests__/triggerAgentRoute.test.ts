@@ -28,6 +28,7 @@ async function post(body: unknown): Promise<Response> {
 beforeEach(() => {
   vi.resetModules();
   vi.stubEnv('TRIGGER_SECRET_KEY', 'test-secret');
+  vi.stubEnv('TRIGGER_AGENT_SIGNING_KEY', 'agent-task-signing-secret-at-least-32-chars');
   vi.stubEnv('BACKEND_URL', 'https://backend.example');
   vi.stubGlobal('fetch', fetchMock);
   fetchMock.mockReset();

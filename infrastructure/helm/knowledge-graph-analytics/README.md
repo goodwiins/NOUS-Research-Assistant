@@ -54,19 +54,30 @@ instead of merging them, so `values-aws.yaml`'s `backend.env` replaces the one i
 AWS enables `backend.migrations.enabled` and disables
 `backend.initContainers.runMigrations`. The chart rejects enabling both.
 One ordinary, digest-pinned Job runs `alembic upgrade heads` with the backend's
-shared secret references and environment. Argo applies shared resources in
+shared secret references (`envFrom`) and only the `backend.env` entries Alembic
+reads (`DATABASE_URL`, `SUPABASE_DB_URL`, `ENVIRONMENT`). Argo applies shared resources in
 wave 0, waits for the migration Job in wave 1 to complete, then updates the
 API, worker, beat and synthetic CronJob in wave 2. A failure or the ten-minute
 deadline blocks new consumers; old pods may continue serving during migration.
 Migrations must remain compatible with those old pods during rollout.
 
-The Job name hashes its image and pod configuration, so a new image/configuration
-creates a new Job rather than modifying an immutable completed pod template.
-Completed Jobs have no TTL: deleting them automatically would make Argo
-self-heal rerun migrations. The next successful rollout prunes the previous
-Job. The Job has no automatic retries; diagnose a failed migration before an
-explicitly authorized retry. Provider-side secret content changes alone do not
-change Job identity; a new image/configuration or an authorized retry is needed.
+The Job name hashes the image, those DB settings, the static pod settings and
+the failure policy, not feature flags: the pod leaves out every other
+`backend.env` entry, so flipping a flag neither reruns Alembic nor changes the
+Job. A new image or DB setting creates a new Job rather than modifying an
+immutable completed pod template. Completed Jobs have no TTL: deleting them
+automatically would make Argo self-heal rerun migrations. The next successful
+rollout prunes the previous Job.
+
+The pod first runs the read-only `alembic current` as a connection probe and
+exits 75 if it fails. `podFailurePolicy` counts only exit 75 against
+`backoffLimit: 2`, so a transient connection or startup failure is retried
+inside the ten-minute deadline. Any other failure fails the Job at once, as
+does a pod disrupted without an exit code: a retry after an interrupted
+`CREATE INDEX CONCURRENTLY` would skip the INVALID index it left (`IF NOT
+EXISTS`) and stamp the revision. Diagnose a failed Job before an explicitly
+authorized retry. Provider-side secret content changes alone do not change Job
+identity; a new image/DB setting or an authorized retry is needed.
 
 Use a full application Argo sync. Resource-selective sync and standalone Helm
 upgrade do not enforce this wave barrier and must not be used to promote AWS
@@ -102,6 +113,23 @@ Read-only rollout and environment checks (Helm 3.13.0, Python 3 + PyYAML):
 ```sh
 python3 infrastructure/helm/knowledge-graph-analytics/tests/deployment_consistency_render_test.py
 ```
+
+## Application database role (opt-in)
+
+`backend.appDatabase` (GOO-454) moves the API, celery-worker, celery-beat and
+synthetic-traffic containers to a non-owner PostgreSQL login. It is off by
+default, and while it is off the chart renders exactly what it rendered
+before. On, those containers read `DATABASE_URL` from
+`backend.appDatabase.secretName` / `secretKey`, and `SUPABASE_DB_URL`,
+`POSTGRES_USER` and `POSTGRES_PASSWORD` are set to `""`. The migration Job and
+the legacy `run-migrations` init container keep the owner login from
+`envFrom`, and get `APP_DB_ROLE=<roleName>` so that each applied migration
+re-syncs the role's grants and RLS policies. Rendering fails without
+`secretName`, or with an unsafe or reserved `roleName`. Create the role and the
+Secret before you switch it on:
+[the runbook](../../../docs/runbooks/app-database-role.md). The class
+`AppDatabaseRole` in `tests/deployment_consistency_render_test.py` pins both
+renders.
 
 ## Container hardening and Celery probes
 

@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { motion } from "framer-motion";
+import { m } from "framer-motion";
 import { Command, Search } from "lucide-react";
 import {
   Dialog,
@@ -83,7 +83,7 @@ export const KeyboardShortcuts: React.FC<KeyboardShortcutsProps> = ({
 
           <div className="space-y-3">
             {shortcuts.map((shortcut, index) => (
-              <motion.div
+              <m.div
                 key={index}
                 initial={{ opacity: 0, x: -20 }}
                 animate={{ opacity: 1, x: 0 }}
@@ -110,7 +110,7 @@ export const KeyboardShortcuts: React.FC<KeyboardShortcutsProps> = ({
                     </React.Fragment>
                   ))}
                 </div>
-              </motion.div>
+              </m.div>
             ))}
           </div>
 

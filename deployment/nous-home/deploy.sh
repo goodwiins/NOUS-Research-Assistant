@@ -154,7 +154,7 @@ scan_compose() {
   # The rendered config holds secrets: keep it in memory and never log it.
   local rendered
   # Statuses are public: they name the env file, never its local path.
-  rendered="$(GIT_SHA="$SHA" compose config 2>/dev/null)" || {
+  rendered="$(GIT_SHA="$SHA" app_compose config 2>/dev/null)" || {
     log "compose config failed with the env file $NOUS_ENV_FILE"
     fail "compose config failed (check ${NOUS_ENV_FILE##*/})"
   }
@@ -165,28 +165,117 @@ scan_compose() {
   fi
 }
 
-check_env_flag() {
-  # The new build is verified by the git_sha /health reports, which needs
-  # this flag. The last assignment wins, as at runtime. The value is only
-  # compared here; never print or log it or any other env-file line.
-  local value
-  value="$(grep -E '^(export[[:space:]]+)?HEALTH_EXPOSE_BUILD_SHA=' "$NOUS_ENV_FILE" 2>/dev/null |
+env_file_value() {  # name -> its value in the env file, or nothing
+  # The last assignment wins, as at runtime. Callers only compare or test the
+  # value; never print or log it or any other env-file line. Accepts what
+  # Compose's env-file parser accepts around the name: leading whitespace, an
+  # "export " prefix and whitespace on either side of "=".
+  local line value
+  line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=" "$NOUS_ENV_FILE" 2>/dev/null |
     tail -n 1 || true)"
+  [[ -n "$line" ]] || return 0
+  value="${line#*=}"                           # the name holds no "="
   value="${value%$'\r'}"
-  value="${value#export}"
-  value="${value#"${value%%[![:space:]]*}"}"   # leading space left by "export"
-  value="${value#HEALTH_EXPOSE_BUILD_SHA=}"
+  value="${value#"${value%%[![:space:]]*}"}"   # whitespace after "="
   value="${value%%[[:space:]]#*}"              # a trailing " # comment"
   value="${value%"${value##*[![:space:]]}"}"   # trailing whitespace
   case "$value" in
     \"*\") value="${value:1:${#value}-2}" ;;
     \'*\') value="${value:1:${#value}-2}" ;;
   esac
-  value="$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]')"
+  printf '%s' "$value"
+}
+
+check_env_flag() {
+  # The new build is verified by the git_sha /health reports, which needs
+  # this flag.
+  local value
+  value="$(env_file_value HEALTH_EXPOSE_BUILD_SHA | tr '[:upper:]' '[:lower:]')"
   case "$value" in
     true | 1 | yes) ;;
     *) fail "set HEALTH_EXPOSE_BUILD_SHA=true in the env file; without it the new build cannot be verified" ;;
   esac
+}
+
+# --- application database role (GOO-454), opt-in --------------------------
+# With APP_DATABASE_URL in the env file, backend, celery-worker and
+# celery-beat log in as the non-owner application role through the overlay
+# $NOUS_APP_ROLE_COMPOSE_FILE. Everything that changes the schema keeps the
+# owner login of the base compose file: alembic, which also reads APP_DB_ROLE
+# from the env file and re-grants that role after each migration, and the
+# LangGraph schema setup, which re-grants it again on every deploy. Without
+# APP_DATABASE_URL nothing here changes a command.
+
+app_role_enabled() { [[ -n "$(env_file_value APP_DATABASE_URL)" ]]; }
+
+app_role_active() {  # enabled, and the checked-out commit has the overlay
+  app_role_enabled && [[ -f "$NOUS_RELEASE_DIR/$NOUS_APP_ROLE_COMPOSE_FILE" ]]
+}
+
+app_database_url_user() {  # the user name in APP_DATABASE_URL, or nothing
+  # Compared only; never print or log it. "scheme://user[:password]@host...":
+  # the user ends at the first ":" or "@" (neither may appear unencoded in it).
+  local url rest
+  url="$(env_file_value APP_DATABASE_URL)"
+  rest="${url#*://}"
+  [[ "$rest" != "$url" && "$rest" == *@* ]] || return 0
+  printf '%s' "${rest%%[:@]*}"
+}
+
+check_app_role_env() {
+  app_role_enabled || return 0
+  local role
+  role="$(env_file_value APP_DB_ROLE)"
+  # Without APP_DB_ROLE, migrations would never grant the role a new table,
+  # and the app would fail on it after the next migration.
+  if [[ -z "$role" ]]; then
+    fail "APP_DATABASE_URL is set without APP_DB_ROLE in the env file; set both or neither"
+  fi
+  # The runbook gives the role itself LOGIN, so the app logs in as the role
+  # that every migration re-grants. Another user (the owner, a typo, a role
+  # the grants never reach) would either keep the owner's rights or lose
+  # the role's grants, so refuse it before building.
+  if [[ "$(app_database_url_user)" != "$role" ]]; then
+    fail "the user in APP_DATABASE_URL must be APP_DB_ROLE in the env file; see docs/runbooks/app-database-role.md"
+  fi
+}
+
+app_compose() {  # compose for the app services: the overlay too when active
+  if app_role_active; then
+    dk compose -f "$NOUS_RELEASE_DIR/$NOUS_COMPOSE_FILE" \
+      -f "$NOUS_RELEASE_DIR/$NOUS_APP_ROLE_COMPOSE_FILE" \
+      --project-directory "$NOUS_RELEASE_DIR" --env-file "$NOUS_ENV_FILE" "$@"
+    return
+  fi
+  if app_role_enabled; then
+    # An older commit, such as a rollback target: it runs as it always did.
+    log "WARNING: APP_DATABASE_URL is set but this commit has no $NOUS_APP_ROLE_COMPOSE_FILE; the app services use the owner login"
+  fi
+  compose "$@"
+}
+
+langgraph_owner_setup() {
+  # The application role cannot run LangGraph's setup() (it needs CREATE on
+  # schema public), so the owner runs it before the app services switch, on
+  # every deploy, also when the database is already at head. With
+  # APP_DB_ROLE in the env file, the same command then re-syncs the role's
+  # privileges: setup() may have created the *_migrations tables, which
+  # inherit the role's default DML grants until the sync makes them
+  # read-only, and a deploy without a migration gets no sync from alembic.
+  app_role_active || return 0
+  if [[ "$DRY_RUN" == 1 ]]; then
+    log "dry run: the LangGraph schema setup and role sync would run as the owner"
+    return 0
+  fi
+  log "running the LangGraph schema setup and role sync as the owner"
+  if ! compose run --rm --no-deps -T --entrypoint python backend \
+    -m src.services.agent.langgraph_schema >>"$NOUS_LOG_FILE" 2>&1; then
+    if [[ -n "$MIGRATED" ]]; then
+      log "database backup: $MIGRATED"
+      fail "LangGraph schema setup failed; db migrated, backup ${MIGRATED##*/}"
+    fi
+    fail "LangGraph schema setup failed"
+  fi
 }
 
 image_git_sha() {  # image -> the GIT_SHA baked into it, or nothing
@@ -390,7 +479,7 @@ checkout_rollback_commit() {  # sha
 }
 
 start_app_services() {
-  compose up -d --no-build --no-deps "${APP_SERVICES[@]}" >>"$NOUS_LOG_FILE" 2>&1
+  app_compose up -d --no-build --no-deps "${APP_SERVICES[@]}" >>"$NOUS_LOG_FILE" 2>&1
 }
 
 rollback_and_fail() {
@@ -590,12 +679,14 @@ main() {
     post_status "$SHA" pending "deploying to nous-home"
   fi
   check_env_flag
+  check_app_role_env
   checkout
   scan_compose
   inspect_current
   hold_images
   build_image
   migrate
+  langgraph_owner_setup
   if [[ "$DRY_RUN" == 1 ]]; then
     restore_local
     log "dry run ok for ${SHA:0:12}"

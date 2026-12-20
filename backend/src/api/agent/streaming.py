@@ -37,6 +37,7 @@ from src.services.agent._errors import (
 from src.services.agent._pii_redact import redact_pii, redact_tool_args
 from src.services.agent.agent_execution_service import (
     AgentThreadResolutionError,
+    DeletedTurnRefused,
     TombstoneReport,
     _clear_stale_pending_confirmation,
     _latest_user_client_message_id,
@@ -318,7 +319,7 @@ def _stream_failure_category(exc: BaseException) -> AgentErrorCategory:
         return AgentErrorCategory.RATE_LIMITED
     if isinstance(exc, ActiveRunConflict):
         return AgentErrorCategory.CONFLICT
-    if isinstance(exc, AgentThreadResolutionError):
+    if isinstance(exc, (AgentThreadResolutionError, DeletedTurnRefused)):
         return AgentErrorCategory.INVALID_REQUEST
     if isinstance(exc, DeviceBoundToAnotherChat):
         return AgentErrorCategory.DEVICE_BOUND_TO_ANOTHER_CHAT
@@ -343,6 +344,8 @@ def _stream_failure_message(exc: BaseException) -> BaseException | str:
         return "A response is already in progress for this thread."
     if isinstance(exc, AgentThreadResolutionError):
         return _CONFIRM_NOT_FOUND_MESSAGE
+    if isinstance(exc, DeletedTurnRefused):
+        return DeletedTurnRefused.client_message
     if isinstance(exc, DeviceBoundToAnotherChat):
         return DeviceBoundToAnotherChat.client_message
     if isinstance(exc, DeviceNotConnectedToProject):
@@ -2590,6 +2593,10 @@ async def stream_event_generator(
                 )
                 or has_deleted_history
             )
+            if has_deleted_history and await _jobs_mod.newest_turn_row_is_deleted(
+                db, resolved_thread_id, request_body.messages
+            ):
+                raise DeletedTurnRefused()
 
         messages = None
         if getattr(request_body, "branch_document_id", None) is not None:
@@ -2627,9 +2634,19 @@ async def stream_event_generator(
                 )
                 messages = None
         if has_deleted_history and messages is None:
-            raise RuntimeError(
-                "Deleted thread history requires verified server-side input"
+            # BD-4: never replay the client window on a deleted thread. Build
+            # from the reconciled checkpoint instead, flag on or off.
+            messages = await _jobs_mod.build_deleted_history_input_messages(
+                db,
+                graph,
+                resolved_thread_id or "",
+                request_body.messages,
+                current_user=current_user,
             )
+            if messages is None:
+                raise RuntimeError(
+                    "Deleted thread history requires verified server-side input"
+                )
         if messages is None:
             # Legacy path (flag off, or Option B declined/failed): B1's
             # deterministic-id rebuild of the resent history.
@@ -3623,7 +3640,16 @@ async def stream_event_generator(
 
     except Exception as e:
         ephemeral_terminal_status = JobStatus.FAILED
-        logger.error("SSE stream error", exc_info=e)
+        # A deleted-turn refusal is the client's fault and has its own stable
+        # message: no traceback here, and no generic retry text below.
+        refused_turn = isinstance(e, DeletedTurnRefused)
+        if refused_turn:
+            logger.info(
+                "SSE stream refused a turn that names a deleted message",
+                extra={"thread_id": stream_thread_id},
+            )
+        else:
+            logger.error("SSE stream error", exc_info=e)
         # Persist whatever was streamed before the failure (stopped=True) so the
         # partial answer survives a reload. Covers both the disconnected drain
         # dying (e.g. the 300s timeout) and an error while the client is still
@@ -3652,7 +3678,13 @@ async def stream_event_generator(
             # None` (the accept transaction itself failed) finalizes nothing.
             # A Stop that won the race is acknowledged instead of ERROR; any
             # bookkeeping failure still ends the stream with ERROR.
-            stream_error = client_safe_error(e)
+            # The replayed RUN_FAILED event and the run row carry the same
+            # text as the live ERROR frame.
+            stream_error = (
+                DeletedTurnRefused.client_message
+                if refused_turn
+                else client_safe_error(e)
+            )
             stop_acknowledged = await _fail_or_acknowledge_stop(
                 lambda: _finalize_run(
                     db,

@@ -79,7 +79,6 @@ isort==5.12.0
 EOF
 
         echo "Created requirements.simple.txt for easier installation"
-        echo "Try: docker build -f Dockerfile.simple -t rag-backend-simple ."
 
     fi
 

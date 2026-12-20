@@ -141,6 +141,14 @@ The fifth, `authStore`, is a sanctioned owner, not a grandfathered one
   (for example `['auth', 'me']`) must not be added unless this contract is
   extended first.
 
+`research-engine-store` is not one of them: research-engine projects and
+runs are Query-owned (`src/hooks/useResearchEngine.ts`) under
+`['research-engine', 'projects']` and `['research-engine', 'run', runId]`,
+with the run's `'steps'`, `'pending-review'` and `'final-status'` keys
+below it. `RunView` applies each SSE event to those keys with
+`queryClient.setQueryData`, and the store holds only the selection,
+`activeProject` and `activeRunId`.
+
 **Chat-thread copies contract.** The chat store owns chat thread rows.
 Three other copies exist: thread search's Query cache
 (`['chat-thread-search', workspaceId, term]` in
@@ -270,6 +278,43 @@ URL literals and template text in runtime `frontend/src` files. Colocated
 tests, `src/test`, comments, and the shared resolver's intentional development
 defaults are exempt. Endpoint and caller regression tests live in
 `src/utils/__tests__` and `src/services/__tests__/publicEndpoints.integration.test.ts`.
+
+## Animation
+
+- The app loads framer-motion through `<LazyMotion strict>` in
+  `frontend/app/providers.tsx`, which wraps every route. Its features load
+  asynchronously from `frontend/src/lib/motion-features.ts` (`domAnimation`)
+  through `loadMotionFeatures` in `src/lib/motion-loader.ts`, so they stay out
+  of each route's first-load chunk. `providers.tsx` preloads them when the
+  module evaluates, so the chunk downloads alongside the route's JavaScript.
+- Without features an `m.*` element keeps the `initial` style it mounted
+  with, such as `opacity: 0`. `createFeatureLoader` retries a failed import
+  twice (after 250 ms and 1 s). If every attempt fails, or none has succeeded
+  5 s after the load started (a request that stalls without failing), it logs
+  it and resolves with `staticFeatures` (`src/lib/motion-fallback.ts`). A
+  chunk that arrives after that deadline is not used. That renderer
+  writes each element's `animate` target to the DOM in place, on mount and on
+  every update, so content shows and follows its props without animating.
+  Nothing remounts, and client state survives. Gestures do nothing, exits
+  finish at once, and an element driven by `useAnimation()` controls keeps
+  its current style.
+- Components render `m.*` (`import { m } from 'framer-motion'`), never
+  `motion.*`. `AnimatePresence`, `useAnimation`, `useReducedMotion` and types
+  import from `framer-motion` as before.
+- `strict` throws in dev and tests when a `motion.*` component renders inside
+  `LazyMotion`. `src/test/motion/__tests__/lazyMotion.test.tsx` also fails on
+  any production import of `motion`, and on a static import of a feature
+  bundle (`domAnimation`, `domMax`, `domMin`) outside the two lazy
+  `motion-features*.ts` modules.
+- A feature beyond `domAnimation` (`layout`, `layoutId`, drag) needs `domMax`.
+  Wrap that subtree in `<LazyMotion features={loadMaxMotionFeatures} strict>`
+  and call `preloadFeatures(loadMaxMotionFeatures)` in its module, as
+  `src/components/ui/agent-plan.tsx`, `new-chat-dialog.tsx` and
+  `enhanced-new-chat-dialog.tsx` do for their `layout` animations. That loads
+  `src/lib/motion-features-max.ts` asynchronously, after the app-wide
+  features. If the app-wide load fell back to `staticFeatures`, the subtree
+  uses it too; if only the `domMax` chunk fails, the subtree keeps
+  `domAnimation` and loses only its layout animations.
 
 ## Toolchain
 

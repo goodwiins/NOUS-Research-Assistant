@@ -8,6 +8,11 @@ ALB Ingress through the Argo CD application `nous-dev-aws-ingress`
 (`infrastructure/kubernetes/overlays/aws-dev`); see the
 [AWS deployment overview](../docs/deployment/aws-overview.md).
 
+The two upstream nodes no longer exist: GOO-484 removed the standalone
+WebSocket app they ran and their services in
+`config/docker-compose/docker-compose.websocket.yml`. Nothing in the repo
+starts this config any more.
+
 ## What the config does
 
 - Listens on 80 (health check and redirect), 443 with TLS 1.2/1.3, and 8080

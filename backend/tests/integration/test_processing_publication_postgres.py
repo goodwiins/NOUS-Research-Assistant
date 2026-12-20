@@ -60,6 +60,15 @@ backend/src/api/documents/processing.py:822 locked document-state recheck:
 backend/src/api/documents/processing.py:870 locked active-sibling recheck:
   PYTHONPATH=backend pytest -q backend/tests/integration/test_processing_publication_postgres.py::test_retry_rechecks_new_ingestion_sibling_after_reservation
 
+GOO-1087 amendment (2026-12-17): the retry transaction moved unchanged, in
+the same statement order, from processing.py into
+backend/src/services/processing/job_retry_service.py. The guards above now
+sit at job_retry_service.py:168 (active-sibling preflight), :169
+(earlier-failed-sibling deduplication), :141 (requested-ID scope), :167
+(processable-document preflight), :225 (locked document-state recheck) and
+:273 (locked active-sibling recheck). The focused commands are unchanged;
+retry tests patch ``lock_live_processing_actor`` on the service module.
+
 Completion of a real broker/worker process lifecycle belongs to GOO-360;
 this file proves PostgreSQL publication/claim transitions, not deployed health.
 """
@@ -87,6 +96,7 @@ from src.api.documents.processing import cleanup_old_jobs
 from src.models import Base
 from src.models.document import Document, DocumentType, ProcessingStatus
 from src.models.processing import JobStatus, JobType, ProcessingJob
+from src.services.processing import job_retry_service as retry_mod
 from src.services.processing.batch_trigger_admission import authorize_batch_documents
 from src.services.processing.processing_service import ProcessingPipeline
 from src.tasks.replay_guard import claim_job_for_processing
@@ -394,7 +404,7 @@ async def test_retry_skips_failed_ingestion_with_active_sibling_before_quota(
     reserve = AsyncMock(return_value=True)
     queue = AsyncMock(return_value=True)
     monkeypatch.setattr(
-        processing_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
+        retry_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
     )
     monkeypatch.setattr(
         processing_mod.batch_trigger_admission, "reserve_direct", reserve
@@ -437,7 +447,7 @@ async def test_retry_mixed_busy_and_free_ingestion_reserves_only_free(
     reserve = AsyncMock(return_value=True)
     queue = AsyncMock(return_value=True)
     monkeypatch.setattr(
-        processing_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
+        retry_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
     )
     monkeypatch.setattr(
         processing_mod.batch_trigger_admission, "reserve_direct", reserve
@@ -507,7 +517,7 @@ async def test_retry_two_failed_ingestion_jobs_for_one_document_reserves_one(
     reserve = AsyncMock(return_value=True)
     queue = AsyncMock(return_value=True)
     monkeypatch.setattr(
-        processing_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
+        retry_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
     )
     monkeypatch.setattr(
         processing_mod.batch_trigger_admission, "reserve_direct", reserve
@@ -558,7 +568,7 @@ async def test_retry_explicit_later_failed_job_is_not_hidden_by_unrequested_olde
     reserve = AsyncMock(return_value=True)
     queue = AsyncMock(return_value=True)
     monkeypatch.setattr(
-        processing_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
+        retry_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
     )
     monkeypatch.setattr(
         processing_mod.batch_trigger_admission, "reserve_direct", reserve
@@ -607,7 +617,7 @@ async def test_retry_old_failure_skips_completed_document_before_quota(
     reserve = AsyncMock(return_value=True)
     queue = AsyncMock(return_value=True)
     monkeypatch.setattr(
-        processing_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
+        retry_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
     )
     monkeypatch.setattr(
         processing_mod.batch_trigger_admission, "reserve_direct", reserve
@@ -652,7 +662,7 @@ async def test_retry_rechecks_document_completion_after_reservation(
     actor = SimpleNamespace(id=uuid4(), has_permission=lambda _: True)
     queue = AsyncMock(return_value=True)
     monkeypatch.setattr(
-        processing_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
+        retry_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
     )
     async with publication_db.factory() as db:
         failed = await db.get(ProcessingJob, publication_db.job_id)
@@ -698,7 +708,7 @@ async def test_retry_rechecks_new_ingestion_sibling_after_reservation(
     actor = SimpleNamespace(id=uuid4(), has_permission=lambda _: True)
     queue = AsyncMock(return_value=True)
     monkeypatch.setattr(
-        processing_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
+        retry_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
     )
     async with publication_db.factory() as db:
         failed = await db.get(ProcessingJob, publication_db.job_id)
