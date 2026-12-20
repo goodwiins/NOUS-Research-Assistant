@@ -229,10 +229,14 @@ actions-runner/
 .claude/skills/*
 !.claude/skills/api-contract-sync/
 !.claude/skills/create-migration/
+!.claude/skills/pre-push-gates/
+!.claude/skills/agent-eval-run/
 !.claude/agents/
 .claude/agents/*
 !.claude/agents/tenant-scope-reviewer.md
 !.claude/agents/langgraph-invariant-reviewer.md
+!.claude/agents/frontend-state-reviewer.md
+!.claude/agents/mutation-verifier.md
 serena_repo/
 .serena/
 .opencode/

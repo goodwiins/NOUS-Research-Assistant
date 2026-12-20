@@ -22,6 +22,23 @@
             "command": "f=$(jq -r '.tool_input.file_path // empty'); case \"$f\" in \"$CLAUDE_PROJECT_DIR\"/backend/*.py) v=\"$CLAUDE_PROJECT_DIR/backend/.venv/bin\"; [ -x \"$v/black\" ] && [ -x \"$v/isort\" ] || exit 0; \"$v/isort\" -q --settings-path \"$CLAUDE_PROJECT_DIR\" \"$f\"; \"$v/black\" -q \"$f\";; esac; exit 0",
             "timeout": 30,
             "statusMessage": "Formatting Python (isort, black)"
+          },
+          {
+            "type": "command",
+            "command": "f=$(jq -r '.tool_input.file_path // empty'); case \"$f\" in \"$CLAUDE_PROJECT_DIR\"/backend/*.py) r=\"$CLAUDE_PROJECT_DIR/backend/.venv/bin/ruff\"; [ -x \"$r\" ] || exit 0; out=$(cd \"$CLAUDE_PROJECT_DIR\" && \"$r\" check --output-format concise \"$f\" 2>&1) || { printf 'ruff check failed on %s (CI Lint Backend blocks this):\\n%s\\n' \"$f\" \"$out\" >&2; exit 2; };; esac; exit 0",
+            "timeout": 30,
+            "statusMessage": "Linting Python (ruff)"
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=$(jq -r '.tool_input.file_path // empty'); case \"$f\" in \"$CLAUDE_PROJECT_DIR\"/frontend/app/*.ts|\"$CLAUDE_PROJECT_DIR\"/frontend/app/*.tsx|\"$CLAUDE_PROJECT_DIR\"/frontend/src/*.ts|\"$CLAUDE_PROJECT_DIR\"/frontend/src/*.tsx) e=\"$CLAUDE_PROJECT_DIR/node_modules/.bin/eslint\"; [ -x \"$e\" ] || exit 0; out=$(cd \"$CLAUDE_PROJECT_DIR/frontend\" && \"$e\" --quiet \"$f\" 2>&1) && exit 0; jq -n --arg f \"$f\" --arg o \"$out\" '{hookSpecificOutput:{hookEventName:\"PostToolUse\",additionalContext:(\"ESLint errors in \" + $f + \". Some may predate this edit; CI blocks only new ones (pnpm --dir frontend lint:changed). Fix any this edit introduced:\\n\" + $o)}}';; esac; exit 0",
+            "timeout": 60,
+            "statusMessage": "Linting TypeScript (eslint)"
           }
         ]
       }
