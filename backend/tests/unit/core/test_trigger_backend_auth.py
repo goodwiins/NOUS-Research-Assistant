@@ -1,7 +1,9 @@
 """Trigger credentials stay scoped to the routes that consume them."""
 
 import asyncio
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from typing import TYPE_CHECKING, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
@@ -147,14 +149,20 @@ def test_service_ticket_cannot_change_method_or_path(
     assert exc.value.status_code == 401
 
 
+def _claim_from_now(name: str, offset: timedelta) -> dict[str, object]:
+    # Built when the test runs, not at collection, so a long lane cannot shrink
+    # the offset from the verifier's clock. A partial keeps the claimsN node id.
+    return {name: int((datetime.now(timezone.utc) + offset).timestamp())}
+
+
 @pytest.mark.parametrize(
     "claims",
     [
         {"exp": None},
         {"exp": 1},
-        {"exp": int((datetime.now(timezone.utc) + timedelta(hours=3)).timestamp())},
+        partial(_claim_from_now, "exp", timedelta(hours=3)),
         {"iat": 1},
-        {"iat": int((datetime.now(timezone.utc) + timedelta(minutes=5)).timestamp())},
+        partial(_claim_from_now, "iat", timedelta(minutes=5)),
         {"scope": "cli"},
         {"aud": "authenticated"},
         {"iss": "attacker"},
@@ -163,7 +171,11 @@ def test_service_ticket_cannot_change_method_or_path(
         {"run": 7},
     ],
 )
-def test_agent_ticket_rejects_invalid_claims(claims: dict[str, object]) -> None:
+def test_agent_ticket_rejects_invalid_claims(
+    claims: dict[str, object] | Callable[[], dict[str, object]],
+) -> None:
+    if callable(claims):
+        claims = claims()
     token = _token("trigger:agent", _AGENT_KEY, "user-1", **claims)
     with pytest.raises(HTTPException) as exc:
         _authenticate(token, "POST", "/api/v1/agent/execute")
