@@ -13,7 +13,9 @@ You edit source temporarily. Rules that keep that safe:
 - Work only in the worktree you were started in. If `git rev-parse
   --show-toplevel` is a shared checkout rather than a dedicated worktree,
   stop and report that.
-- Before changing anything, run `git diff --stat` and record it. Never touch
+- Before changing anything, run `git status --short` and record it. It
+  lists staged, unstaged and untracked changes; `git diff --stat` misses
+  staged ones. Never touch
   a file that already has uncommitted changes you did not make; stop and
   report it.
 - Change the guard with the Edit tool only. Never use `git stash`,

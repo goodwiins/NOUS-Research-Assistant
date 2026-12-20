@@ -19,8 +19,17 @@ status, baseline rules). They win over this skill if they disagree.
 If no task was named, map the diff to tasks:
 
 ```bash
-git diff --name-only origin/develop...HEAD -- backend/src/services/agent backend/src/api/agent
+base=$(git merge-base origin/develop HEAD)
+{ git diff --name-only "$base"; git ls-files --others --exclude-standard; } | sort -u
 ```
+
+`git diff "$base"` compares the base with the working tree, so the list
+includes committed, staged and unstaged changes; `ls-files --others` adds
+new untracked files. Read the whole list, not only `services/agent` and
+`api/agent`: shared services that agent tools call count too. For example,
+`backend/src/services/research_engine/project_access.py` backs the project
+checks in `backend/src/services/agent/tool_helpers.py`, so a change there
+goes to `agent-project-management-v1` and `agent-direct-project-action-v1`.
 
 Match each changed node, tool or service to the capability column of the
 task table in `evals/README.md`. For example: HITL and `interrupt()` changes
@@ -64,9 +73,15 @@ For each task:
   infrastructure verdicts, kept separate;
 - an adapter, dependency, credential, timeout, judge or verifier failure is
   `infra-degraded`, not reward 0. Say it needs a retry;
+- the revision that ran. Tasks pin `source_revision` (`run_agent.py`
+  writes a fixed `SOURCE_REVISION`), while the image copies the current
+  checkout's `backend/`. Compare `git rev-parse HEAD` with `source_revision`
+  in the trial's `evidence.json`. On a mismatch, say the evidence names the
+  pinned revision, not the code that ran, and report the real HEAD;
 - the comparison with the recorded baseline only if the task digest,
-  repository revision, harness digest and `env_flags` match it. Otherwise
-  say the baseline does not apply and a new dated baseline is needed.
+  repository revision (the real HEAD, not the evidence label), harness
+  digest and `env_flags` match it. Otherwise say the baseline does not
+  apply and a new dated baseline is needed.
 
 Never edit a source manifest or baseline, never commit anything under
 `evals/jobs/`, and never weaken a verifier, fixture or probe to make a task

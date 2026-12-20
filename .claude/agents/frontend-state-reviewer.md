@@ -23,8 +23,10 @@ they may have changed, and they list the sanctioned exceptions):
    A new `useState`, Zustand store or module cache that holds a copy of
    server data another owner already holds is a finding, unless the docs
    list it as a sanctioned exception.
-2. Chat state is imported only from `@/store/chat-store`, never from
-   `store/chat/*` slices.
+2. Code outside `frontend/src/store/` imports chat state only from
+   `@/store/chat-store`, never from the `store/chat/*` slices. The facade
+   (`chat-store.ts`) and the store's own tests compose those slices, so
+   their imports are not findings.
 3. The backend is the only persisted-chat writer. A hook or component that
    adds a second create-message call is a finding. Terminal reconciliation
    belongs to `chat-store`'s `refreshMessages`.
