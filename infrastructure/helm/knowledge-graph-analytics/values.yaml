@@ -60,6 +60,20 @@ backend:
   # AWS Argo rollout barrier; other overlays retain their existing init path.
   migrations:
     enabled: false
+  # GOO-454: opt-in non-owner application database role. Off (the default)
+  # renders exactly what the chart rendered before. On, the backend,
+  # celery-worker, celery-beat and synthetic-traffic containers read
+  # DATABASE_URL from <secretName>/<secretKey>, with SUPABASE_DB_URL,
+  # POSTGRES_USER and POSTGRES_PASSWORD blanked so the owner login in envFrom
+  # can neither win nor leak. The migration writers keep the owner login and
+  # get APP_DB_ROLE=<roleName>, so every applied migration re-syncs the role's
+  # grants and RLS policies (backend/src/core/app_db_role.py). Create the role
+  # and the secret first: docs/runbooks/app-database-role.md.
+  appDatabase:
+    enabled: false
+    secretName: ""
+    secretKey: DATABASE_URL
+    roleName: nous_app
   enabled: true
   replicaCount: 3
 

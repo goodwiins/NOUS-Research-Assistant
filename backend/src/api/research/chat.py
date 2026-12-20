@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from src.core.config import settings
 from src.core.dependencies import get_current_user, require_platform_operator
+from src.core.tenant_rls import run_in_current_context
 from src.models.search_schemas import (
     SearchQuery,  # Pydantic schema, not SQLAlchemy model
 )
@@ -160,7 +161,9 @@ async def retrieve_context(
         loop = asyncio.get_event_loop()
         search_response, trace = await loop.run_in_executor(
             None,
-            lambda: hybrid_search_service.search_with_diagnostics(
+            # Carry the tenant DB scope into the executor thread (GOO-455).
+            run_in_current_context(
+                hybrid_search_service.search_with_diagnostics,
                 search_request=search_request,
                 user_id=user_id,
                 organization_id=organization_id,

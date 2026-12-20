@@ -10,6 +10,7 @@ import asyncio
 import logging
 from typing import Any, Dict, Optional
 
+from src.core.tenant_rls import run_in_current_context
 from src.models.user import User
 
 from .error_recovery import tool_error_payload
@@ -53,11 +54,14 @@ async def _tool_search_knowledge_graph(
         entities = await asyncio.wait_for(
             loop.run_in_executor(
                 None,
-                lambda: knowledge_graph_service.search_entities(
-                    query=query,
-                    entity_types=type_filters,
-                    limit=limit,
-                    organization_id=org_id,
+                # Tenant DB scope into the executor thread (GOO-455).
+                run_in_current_context(
+                    lambda: knowledge_graph_service.search_entities(
+                        query=query,
+                        entity_types=type_filters,
+                        limit=limit,
+                        organization_id=org_id,
+                    )
                 ),
             ),
             timeout=15.0,
@@ -106,11 +110,14 @@ async def _tool_explore_entity_neighborhood(
         neighborhood = await asyncio.wait_for(
             loop.run_in_executor(
                 None,
-                lambda: knowledge_graph_service.get_neighborhood(
-                    entity_id=entity_id,
-                    max_depth=max_depth,
-                    limit=limit,
-                    organization_id=org_id,
+                # Tenant DB scope into the executor thread (GOO-455).
+                run_in_current_context(
+                    lambda: knowledge_graph_service.get_neighborhood(
+                        entity_id=entity_id,
+                        max_depth=max_depth,
+                        limit=limit,
+                        organization_id=org_id,
+                    )
                 ),
             ),
             timeout=15.0,
@@ -184,11 +191,14 @@ async def _tool_find_entity_paths(
         paths = await asyncio.wait_for(
             loop.run_in_executor(
                 None,
-                lambda: knowledge_graph_service.find_paths(
-                    source_id=source_id,
-                    target_id=target_id,
-                    max_depth=max_depth,
-                    organization_id=org_id,
+                # Tenant DB scope into the executor thread (GOO-455).
+                run_in_current_context(
+                    lambda: knowledge_graph_service.find_paths(
+                        source_id=source_id,
+                        target_id=target_id,
+                        max_depth=max_depth,
+                        organization_id=org_id,
+                    )
                 ),
             ),
             timeout=15.0,
@@ -250,8 +260,11 @@ async def _tool_get_graph_stats(
         analytics = await asyncio.wait_for(
             loop.run_in_executor(
                 None,
-                lambda: knowledge_graph_service.get_graph_analytics(
-                    organization_id=org_id,
+                # Tenant DB scope into the executor thread (GOO-455).
+                run_in_current_context(
+                    lambda: knowledge_graph_service.get_graph_analytics(
+                        organization_id=org_id,
+                    )
                 ),
             ),
             timeout=15.0,

@@ -23,17 +23,16 @@ overrides:
   '@isaacs/brace-expansion': '^5.0.1'
   '@modelcontextprotocol/sdk': '^1.32.2'
   '@opentelemetry/core': 2.10.0
-  '@trigger.dev/core': 4.5.6
   # Scoped per major: minimatch@10 needs brace-expansion@^5, so a blanket v1 pin
   # downgrades it and its CJS `expand` named export disappears.
-  brace-expansion@1: 1.1.18
-  brace-expansion@2: 2.1.4
+  brace-expansion@1: 1.1.21
+  brace-expansion@2: 2.1.7
   cookie: 0.7.2
-  dompurify: 3.4.17
-  engine.io: 6.6.11
+  dompurify: 3.5.0
+  engine.io: 6.6.13
   form-data: 4.0.6
   hono: 4.13.16
-  js-yaml: 4.3.1
+  js-yaml: 4.3.2
   jsonpath: '^1.2.0'
   nanoid: 3.3.18
   postcss: 8.5.23
@@ -46,12 +45,13 @@ overrides:
   vitest@3>tinypool: 2.1.2
   tmp: 0.2.7
   uuid: 11.1.1
-  ws: 8.21.0
+  ws: 8.23.0
   # Security (dev test-toolchain): the vitest 3 bump pulls vite, but pnpm kept
   # vite 5.4.21 (range already satisfied) which still carries the high-sev
   # `server.fs.deny` advisory (only patched in >=6.4.3). Force vite 6 + the
   # esbuild patch so the vitest/vite/esbuild cluster is fully clear.
-  # vite 6.x only: >=6.4.3 clears the advisory; capped <7 to stay inside
-  # vitest 3.2.6's supported peer range (^5 || ^6 || ^7) and avoid vite 8.
-  vite: '^6.4.3'
+  # vite 6.x only: 6.4.4 is the first release that clears the advisories
+  # (GOO-595). Pinned exactly, like the frontend's direct pin, so pnpm does not
+  # float to a later 6.x; stays inside vitest 3.2.6's peer range (^5 || ^6 || ^7).
+  vite: 6.4.4
   esbuild: '>=0.28.1'

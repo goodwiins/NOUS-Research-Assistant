@@ -316,17 +316,24 @@ async def _execute_agent_job(
         )
         return {"job_id": job_id, "outcome": "bad-payload"}
 
-    await _mark_job_running(job_id, request_payload, user)
+    from src.core.tenant_rls import db_tenant_scope, org_id_or_none
 
-    # The shared runner — the same coroutine the background dispatch runs.
-    # It updates the job record itself on every outcome (including its own
-    # timeout/cancel/exception paths), so nothing to do afterwards. The
-    # execution lease is intentionally NOT released: terminal status ends the
-    # run's lifecycle, and a NULL lease would re-open the one-shot claim.
-    from src.services.agent.typesafe_classifier import start_typesafe_client
+    # Tenant row-level security (GOO-455): the worker has no request, so the
+    # run acts for its owner's organization explicitly, as the API-process
+    # dispatch does through the tenancy middleware. An org-less owner gets no
+    # organization (fail closed on enforced tables).
+    with db_tenant_scope(org_id_or_none(getattr(user, "organization_id", None))):
+        await _mark_job_running(job_id, request_payload, user)
 
-    start_typesafe_client()
-    await _run_agent_graph(job_id, request, user)
+        # The shared runner — the same coroutine the background dispatch runs.
+        # It updates the job record itself on every outcome (including its own
+        # timeout/cancel/exception paths), so nothing to do afterwards. The
+        # execution lease is intentionally NOT released: terminal status ends the
+        # run's lifecycle, and a NULL lease would re-open the one-shot claim.
+        from src.services.agent.typesafe_classifier import start_typesafe_client
+
+        start_typesafe_client()
+        await _run_agent_graph(job_id, request, user)
     return {"job_id": job_id, "outcome": "ran"}
 
 

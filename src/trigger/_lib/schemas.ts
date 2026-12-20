@@ -44,7 +44,15 @@ export const ProcessingJobResponseSchema = z.object({
 });
 
 export const AgentExecutePayloadSchema = z.object({
-  messages: z.array(z.object({ role: z.string(), content: z.string() })),
+  // client_message_id on the newest user turn is the run the backendToken is
+  // bound to; /api/v1/agent/execute rejects the ticket for any other key.
+  messages: z.array(
+    z.object({
+      role: z.string(),
+      content: z.string(),
+      client_message_id: z.string().optional(),
+    }),
+  ),
   pageContext: z.object({
     type: z.string(),
     project_id: z.string().optional(),
@@ -55,7 +63,7 @@ export const AgentExecutePayloadSchema = z.object({
   maxContextDocs: z.number().optional(),
   threadId: z.string().optional(),
   userId: z.string(),
-  accessToken: z.string(),
+  backendToken: z.string(),
 });
 
 export const ArxivBulkIngestPayloadSchema = z.object({

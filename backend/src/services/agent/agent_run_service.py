@@ -1051,6 +1051,34 @@ async def get_run_by_idempotency_key(
     return (await db.execute(stmt)).scalar_one_or_none()
 
 
+async def run_has_idempotency_key(
+    db: AsyncSession,
+    job_id: str,
+    idempotency_key: str,
+    *,
+    organization_id: Any,
+    user_id: Any,
+) -> bool:
+    """True only when this tenant's run *job_id* was dispatched under the key.
+
+    A Trigger agent ticket is bound to one run: the ``client_message_id`` the
+    /execute dispatch stored in ``idempotency_key``. The job poll and confirm
+    routes use this to keep a ticket off the same user's other runs. Fails
+    closed: a missing row, a row without a key, or a read error is False.
+    """
+    try:
+        run = await get_run(
+            db, job_id, organization_id=organization_id, user_id=user_id
+        )
+    except Exception:
+        logger.warning(
+            "agent_runs run-identity read failed for job %s", job_id, exc_info=True
+        )
+        return False
+    stored = getattr(run, "idempotency_key", None) if run is not None else None
+    return isinstance(stored, str) and stored.lower() == idempotency_key.lower()
+
+
 async def claim_execution(
     db: AsyncSession,
     job_id: str,

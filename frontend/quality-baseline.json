@@ -1,8 +1,8 @@
 {
   "tsconfigProductionExclusions": [],
   "eslint": {
-    "errors": 34,
-    "warnings": 1482,
+    "errors": 26,
+    "warnings": 1481,
     "rules": {
       "noExplicitAny": 415,
       "asUnknownAs": 258,
@@ -18,7 +18,7 @@
         "warnings": 5
       },
       "app/(auth)/reset-password/page.tsx": {
-        "errors": 1,
+        "errors": 0,
         "warnings": 3
       },
       "app/(dashboard)/analytics/layout.tsx": {
@@ -94,7 +94,7 @@
         "warnings": 8
       },
       "app/(dashboard)/documents/upload/page.tsx": {
-        "errors": 1,
+        "errors": 0,
         "warnings": 17
       },
       "app/(dashboard)/entities/layout.tsx": {
@@ -154,7 +154,7 @@
         "warnings": 1
       },
       "app/(dashboard)/search/page.tsx": {
-        "errors": 4,
+        "errors": 0,
         "warnings": 7
       },
       "app/(dashboard)/settings/layout.tsx": {
@@ -223,7 +223,7 @@
       },
       "app/documents/components/DocumentList.tsx": {
         "errors": 0,
-        "warnings": 4
+        "warnings": 3
       },
       "app/global-error.tsx": {
         "errors": 0,
@@ -318,7 +318,7 @@
         "warnings": 6
       },
       "src/components/arxiv/ArxivManagement.tsx": {
-        "errors": 1,
+        "errors": 0,
         "warnings": 16
       },
       "src/components/arxiv/arxivTypes.ts": {
@@ -908,10 +908,6 @@
       "src/components/security/SecurityComplianceChecker.tsx": {
         "errors": 0,
         "warnings": 15
-      },
-      "src/components/ui/agent-plan.tsx": {
-        "errors": 1,
-        "warnings": 0
       },
       "src/components/ui/alert-dialog.tsx": {
         "errors": 0,

@@ -295,6 +295,17 @@ def test_active_user_run_limit_has_stable_rate_limited_stream_error() -> None:
     assert _stream_failure_message(denied) == ActiveUserRunLimit.client_message
 
 
+def test_deleted_turn_refusal_has_stable_message_without_retry_advice() -> None:
+    # The same client_message_id is refused again, so the generic
+    # "Please retry." would send the user into a loop.
+    from src.services.agent.agent_execution_service import DeletedTurnRefused
+
+    refused = DeletedTurnRefused()
+    assert _stream_failure_category(refused) is AgentErrorCategory.INVALID_REQUEST
+    assert _stream_failure_message(refused) == DeletedTurnRefused.client_message
+    assert "retry" not in DeletedTurnRefused.client_message.lower()
+
+
 def test_missing_user_message_rejection_is_invalid_request_not_internal() -> None:
     """`accept_submission` rejects a submission with no user turn — a client
     fault. Everything else keeps the generic classification."""

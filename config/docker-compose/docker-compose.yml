@@ -33,7 +33,7 @@ services:
     build:
       context: ../../
       target: production
-      dockerfile: backend/Dockerfile
+      dockerfile: backend/docker/Dockerfile.prod
     container_name: rag-backend
     ports:
       - "8000:8000"
@@ -83,8 +83,12 @@ services:
   celery-worker:
     build:
       context: ../../
-      target: worker
-      dockerfile: backend/Dockerfile
+      target: production
+      dockerfile: backend/docker/Dockerfile.prod
+    # Dockerfile.prod has one image for the API and Celery; skip its gunicorn
+    # entrypoint and run the worker command.
+    entrypoint: []
+    command: celery -A src.tasks.celery_app worker --loglevel=info --concurrency=4
     environment:
       - DATABASE_URL=postgresql://raguser:${DB_PASSWORD}@postgres:5432/ragdb
       - REDIS_URL=redis://redis:6379/0
@@ -121,9 +125,10 @@ services:
   celery-beat:
     build:
       context: ../../
-      target: worker
-      dockerfile: backend/Dockerfile
+      target: production
+      dockerfile: backend/docker/Dockerfile.prod
     container_name: rag-celery-beat
+    entrypoint: []
     command: celery -A src.tasks.celery_app beat --loglevel=info
     environment:
       - DATABASE_URL=postgresql://raguser:${DB_PASSWORD}@postgres:5432/ragdb
