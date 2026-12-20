@@ -19,15 +19,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "f=$(jq -r '.tool_input.file_path // empty'); case \"$f\" in \"$CLAUDE_PROJECT_DIR\"/backend/*.py) v=\"$CLAUDE_PROJECT_DIR/backend/.venv/bin\"; [ -x \"$v/black\" ] && [ -x \"$v/isort\" ] || exit 0; out=$(\"$v/isort\" -q --settings-path \"$CLAUDE_PROJECT_DIR\" \"$f\" 2>&1) || { printf 'isort failed on %s:\\n%s\\n' \"$f\" \"$out\" >&2; exit 2; }; out=$(\"$v/black\" -q \"$f\" 2>&1) || { printf 'black failed on %s:\\n%s\\n' \"$f\" \"$out\" >&2; exit 2; };; esac; exit 0",
-            "timeout": 30,
-            "statusMessage": "Formatting Python (isort, black)"
-          },
-          {
-            "type": "command",
-            "command": "f=$(jq -r '.tool_input.file_path // empty'); case \"$f\" in \"$CLAUDE_PROJECT_DIR\"/backend/*.py) r=\"$CLAUDE_PROJECT_DIR/backend/.venv/bin/ruff\"; [ -x \"$r\" ] || exit 0; out=$(cd \"$CLAUDE_PROJECT_DIR\" && \"$r\" check --output-format concise \"$f\" 2>&1) || { printf 'ruff check failed on %s (CI Lint Backend blocks this):\\n%s\\n' \"$f\" \"$out\" >&2; exit 2; };; esac; exit 0",
-            "timeout": 30,
-            "statusMessage": "Linting Python (ruff)"
+            "command": "f=$(jq -r '.tool_input.file_path // empty'); case \"$f\" in \"$CLAUDE_PROJECT_DIR\"/backend/*.py) v=\"$CLAUDE_PROJECT_DIR/backend/.venv/bin\"; if [ -x \"$v/isort\" ] && [ -x \"$v/black\" ]; then out=$(\"$v/isort\" -q --settings-path \"$CLAUDE_PROJECT_DIR\" \"$f\" 2>&1) || { printf 'isort failed on %s:\\n%s\\n' \"$f\" \"$out\" >&2; exit 2; }; out=$(\"$v/black\" -q \"$f\" 2>&1) || { printf 'black failed on %s:\\n%s\\n' \"$f\" \"$out\" >&2; exit 2; }; fi; if [ -x \"$v/ruff\" ]; then out=$(cd \"$CLAUDE_PROJECT_DIR\" && \"$v/ruff\" check --output-format concise \"$f\" 2>&1) || { printf 'ruff check failed on %s (CI Lint Backend blocks this):\\n%s\\n' \"$f\" \"$out\" >&2; exit 2; }; fi;; esac; exit 0",
+            "timeout": 60,
+            "statusMessage": "Formatting and linting Python (isort, black, ruff)"
           }
         ]
       },
