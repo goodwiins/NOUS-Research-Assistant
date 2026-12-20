@@ -228,9 +228,17 @@ actions-runner/
 !.claude/skills/
 .claude/skills/*
 !.claude/skills/api-contract-sync/
+.claude/skills/api-contract-sync/*
+!.claude/skills/api-contract-sync/SKILL.md
 !.claude/skills/create-migration/
+.claude/skills/create-migration/*
+!.claude/skills/create-migration/SKILL.md
 !.claude/skills/pre-push-gates/
+.claude/skills/pre-push-gates/*
+!.claude/skills/pre-push-gates/SKILL.md
 !.claude/skills/agent-eval-run/
+.claude/skills/agent-eval-run/*
+!.claude/skills/agent-eval-run/SKILL.md
 !.claude/agents/
 .claude/agents/*
 !.claude/agents/tenant-scope-reviewer.md

@@ -30,11 +30,15 @@ Run every command from the repository root, in this order.
    backend/.venv/bin/python scripts/ci/generate_openapi.py --check
    ```
 
-4. Show what changed and review it:
+4. Show what changed against the PR base and review it. Diffing the working
+   tree against the merge base includes committed, staged and unstaged
+   changes, so a schema change committed earlier on the branch is not missed:
 
    ```bash
-   git diff --stat -- backend/openapi.json frontend/src/types/generated/api.d.ts
-   git diff -- backend/openapi.json
+   git fetch origin develop
+   base=$(git merge-base origin/develop HEAD)
+   git diff --stat "$base" -- backend/openapi.json frontend/src/types/generated/api.d.ts
+   git diff "$base" -- backend/openapi.json
    ```
 
 ## Review the diff

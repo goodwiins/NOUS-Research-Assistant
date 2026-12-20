@@ -21,8 +21,14 @@ have changed):
    the pairs intact; the sanitizer's placeholders are a safety net, not a
    design.
 2. Destructive tools (ingest, `create_note`, `create_draft`, and any new tool
-   that writes or spends) call `interrupt()` for human confirmation before
-   acting.
+   that writes or spends) are confirmed by the graph, not by the tool. A
+   tool is gated when it carries the `ToolPolicyTag.DESTRUCTIVE` policy in
+   `TOOL_REGISTRY`: the router in `services/agent/_builders.py` then sends
+   its call to `interrupt_node` (`_nodes_tools.py`), which calls
+   `interrupt()` before the tool runs. Subgraphs keep their own sets
+   (`WRITING_DESTRUCTIVE_TOOLS`, `RESEARCH_DESTRUCTIVE_TOOLS`). A tool that
+   lacks the tag, or a path that executes tool calls without that routing,
+   is a finding. A tool that does not call `interrupt()` itself is not.
 3. After arXiv ingest, later steps use the `document_ids` (UUIDs) from the
    response, not arXiv paper ids.
 4. The checkpointer URL is `postgresql://` (psycopg v3), never

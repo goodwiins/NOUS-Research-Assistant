@@ -25,8 +25,11 @@ From `docs/engineering/gotchas.md` (read it; it may have changed):
    `_user_owns_project` before using a client-supplied `project_id`.
 4. A 409, suggestion or filter response that returns titles or ids must be
    scoped first; an unscoped one leaks other tenants' data.
-5. `require_admin` is a per-user role, not a tenant boundary. Admin routes
-   still scope by organization.
+5. `require_admin` is a per-user role, not a tenant boundary. An admin
+   route that reads or writes tenant data still scopes it by organization.
+   An admin route that serves only shared, non-tenant data (for example
+   `/graph/mermaid` in `api/agent/execute.py`, which returns the agent graph
+   structure) needs no organization filter and is not a finding.
 6. Count queries apply the same filters as the result query, through the
    shared `_apply_*_filters` helpers.
 7. Sort and filter values come from the validated enums in

@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "f=$(jq -r '.tool_input.file_path // empty'); b=$(basename \"$f\"); case \"$b\" in *.example) exit 0;; .env|.env.*|pnpm-lock.yaml|package-lock.json) echo \"Blocked: $f is protected (secrets file or lockfile). Ask the user to edit it, or regenerate the lockfile with pnpm/npm.\" >&2; exit 2;; esac; exit 0",
+            "command": "f=$(jq -r '.tool_input.file_path // empty') || { echo 'Blocked: could not read the edited path, so the protected-file check (.env and lockfiles) cannot run. Install jq (brew install jq) and retry.' >&2; exit 2; }; b=$(basename \"$f\"); case \"$b\" in *.example) exit 0;; .env|.env.*|pnpm-lock.yaml|package-lock.json) echo \"Blocked: $f is protected (secrets file or lockfile). Ask the user to edit it, or regenerate the lockfile with pnpm/npm.\" >&2; exit 2;; esac; exit 0",
             "timeout": 5,
             "statusMessage": "Checking protected files"
           }
@@ -19,7 +19,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "f=$(jq -r '.tool_input.file_path // empty'); case \"$f\" in \"$CLAUDE_PROJECT_DIR\"/backend/*.py) v=\"$CLAUDE_PROJECT_DIR/backend/.venv/bin\"; [ -x \"$v/black\" ] && [ -x \"$v/isort\" ] || exit 0; \"$v/isort\" -q --settings-path \"$CLAUDE_PROJECT_DIR\" \"$f\"; \"$v/black\" -q \"$f\";; esac; exit 0",
+            "command": "f=$(jq -r '.tool_input.file_path // empty'); case \"$f\" in \"$CLAUDE_PROJECT_DIR\"/backend/*.py) v=\"$CLAUDE_PROJECT_DIR/backend/.venv/bin\"; [ -x \"$v/black\" ] && [ -x \"$v/isort\" ] || exit 0; out=$(\"$v/isort\" -q --settings-path \"$CLAUDE_PROJECT_DIR\" \"$f\" 2>&1) || { printf 'isort failed on %s:\\n%s\\n' \"$f\" \"$out\" >&2; exit 2; }; out=$(\"$v/black\" -q \"$f\" 2>&1) || { printf 'black failed on %s:\\n%s\\n' \"$f\" \"$out\" >&2; exit 2; };; esac; exit 0",
             "timeout": 30,
             "statusMessage": "Formatting Python (isort, black)"
           },

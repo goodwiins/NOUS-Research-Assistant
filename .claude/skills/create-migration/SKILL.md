@@ -43,7 +43,7 @@ database steps, and report them as `NOT RUN`.
 2. Create the file:
 
    ```bash
-   cd backend && .venv/bin/alembic revision -m "<short imperative summary>"
+   (cd backend && .venv/bin/alembic revision -m "<short imperative summary>")
    ```
 
    The revision id must be 32 characters or fewer
@@ -86,17 +86,24 @@ database steps, and report them as `NOT RUN`.
    backend/.venv/bin/python -m pytest -q backend/tests/unit/test_<name>_migration.py backend/tests/unit/architecture
    ```
 
-7. Round-trip on your local database only (see Safety first):
+7. Round-trip on your local database only (see Safety first). The commands
+   are chained with `&&` so each runs only if the previous one succeeded: if
+   the new `upgrade head` fails, the database is still at the previous head,
+   and a `downgrade -1` would revert the previous migration instead of the
+   new one.
 
    ```bash
-   cd backend
-   env -u SUPABASE_DB_URL DATABASE_URL=<local url> .venv/bin/alembic upgrade head
-   env -u SUPABASE_DB_URL DATABASE_URL=<local url> .venv/bin/alembic downgrade -1
-   env -u SUPABASE_DB_URL DATABASE_URL=<local url> .venv/bin/alembic upgrade head
-   .venv/bin/python ../scripts/ci/check_alembic.py
+   (cd backend \
+     && env -u SUPABASE_DB_URL DATABASE_URL=<local url> .venv/bin/alembic upgrade head \
+     && env -u SUPABASE_DB_URL DATABASE_URL=<local url> .venv/bin/alembic downgrade -1 \
+     && env -u SUPABASE_DB_URL DATABASE_URL=<local url> .venv/bin/alembic upgrade head \
+     && .venv/bin/python ../scripts/ci/check_alembic.py)
    ```
 
-   `check_alembic.py` must still pass with one head: the new revision.
+   If any step fails, stop and report it. Check the current revision with
+   `env -u SUPABASE_DB_URL DATABASE_URL=<local url> .venv/bin/alembic current`
+   (from `backend/`) before running anything else. `check_alembic.py` must
+   pass with one head: the new revision.
 
 ## Report
 
