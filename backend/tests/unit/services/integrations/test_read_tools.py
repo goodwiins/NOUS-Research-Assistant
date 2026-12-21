@@ -449,10 +449,19 @@ async def test_scoped_limitation_from_tool_is_error(
     [
         _invocation("search_documents", query={"$gt": ""}),
         _invocation("search_documents", query="x", max_results=float("inf")),
+        _invocation("search_documents", query="x", max_results="10"),
+        _invocation("search_documents", query="x", max_results=True),
         _invocation("get_current_draft", include_content="false"),
         _invocation("do_kb_retrieve", query="q"),
     ],
-    ids=["dict-query", "infinite-limit", "string-bool", "retrieve-without-ids"],
+    ids=[
+        "dict-query",
+        "infinite-limit",
+        "string-limit",
+        "bool-limit",
+        "string-bool",
+        "retrieve-without-ids",
+    ],
 )
 async def test_wrongly_typed_arguments_are_rejected(
     db: AsyncSession, context: IntegrationContext, invocation: ToolInvocation

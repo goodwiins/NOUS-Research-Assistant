@@ -1865,7 +1865,7 @@ def _validated_tool_arguments(tool_name: str, args: Dict[str, Any]) -> Dict[str,
         return args
     validate = getattr(schema, "model_validate", None)
     if callable(validate):
-        parsed = validate(args)
+        parsed = validate(args, context={"coerce_model_counts": True})
         dump = getattr(parsed, "model_dump", None)
         if not callable(dump):
             raise TypeError("registered tool argument schema cannot be serialized")

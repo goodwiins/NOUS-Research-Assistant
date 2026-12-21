@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from pydantic import BeforeValidator
+from pydantic import BeforeValidator, ValidationInfo
 from pydantic_core import PydanticUseDefault
 
 
@@ -21,9 +21,11 @@ def _parse_count(value: object) -> int | None:
     return None
 
 
-def _model_count(value: object) -> int:
-    # Validation precedes dispatch. Preserve the declared default for malformed
-    # counts instead of rejecting the whole call or converting True to 1.
+def _model_count(value: object, info: ValidationInfo) -> object:
+    # The integrations gateway uses the same schemas with strict validation.
+    # Only agent dispatch opts in to coercion and fallback defaults.
+    if not (info.context or {}).get("coerce_model_counts"):
+        return value
     count = _parse_count(value)
     if count is None:
         raise PydanticUseDefault()
