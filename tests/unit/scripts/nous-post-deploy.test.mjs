@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { registry } from '../../e2e/qa/scenarios.mjs';
+import { registry, stoppedTextMatches } from '../../e2e/qa/scenarios.mjs';
 import { QASession } from '../../e2e/qa/session.mjs';
 import { capabilityProbe } from '../../e2e/qa/release.mjs';
 import { featuresForChangedPaths, loadFeatureMap, scenariosForFeatures } from '../../e2e/qa/feature-map.mjs';
@@ -66,6 +66,16 @@ test('a campaign submits credentials once and rejects expired protected access',
   await assert.rejects(session.login(), /protected route/);
   assert.equal(submits, 1);
   assert.equal(checks, 2);
+});
+
+test('Stop compares the entire rendered answer, allowing only whitespace and inline code markup', () => {
+  const message = 'The tide is at `Pier-17` right now.';
+  assert.ok(stoppedTextMatches(message, 'The tide is at Pier-17\nright now.'));
+  assert.ok(stoppedTextMatches('Ocean', 'Ocean'));
+  assert.ok(!stoppedTextMatches(message, 'The tide is at Pier-18 right now.'));
+  assert.ok(!stoppedTextMatches(message, 'The tide is at Pier-17'));
+  assert.ok(!stoppedTextMatches('A'.repeat(120) + 'X', 'A'.repeat(120) + 'Y'));
+  assert.ok(!stoppedTextMatches('  ', ''));
 });
 
 test('disabled capabilities are valid and missing flags fail discovery', async () => {

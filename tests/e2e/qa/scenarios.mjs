@@ -301,6 +301,14 @@ async function assertTranscriptContains(page, text, label, timeoutMs = 10_000) {
   assertThat(await marker.count() > 0, `${label} did not render the expected transcript message`);
 }
 
+// The stored text can contain inline code delimiters which disappear
+// when rendered. Keep the complete text, including case and punctuation.
+export function stoppedTextMatches(stored, rendered) {
+  const body = normalizedAnswer(rendered);
+  const source = normalizedAnswer(stored);
+  return body.length > 0 && (source === body || source.replace(/`([^`]+)`/g, '$1') === body);
+}
+
 async function waitForVisibleUnique(locator, label, timeoutMs) {
   try {
     await locator.first().waitFor({ state: 'visible', timeout: timeoutMs });
@@ -1070,7 +1078,7 @@ const scenarios = [
     mode: 'live-model',
     async run(session, evidence) {
       const fixture = await makeThread(session, evidence, 'stop');
-      const prompt = `Keep this bounded QA response working for ${evidence.fixturePrefix}; stop it after acceptance.`;
+      const prompt = 'Write one 150-word paragraph explaining ocean tides. Start with Ocean tides. Use plain text without Markdown or links.';
       let acceptedRunId = null;
       let partialSeen = false;
       let streamSettled = false;
@@ -1143,8 +1151,12 @@ const scenarios = [
         const assertStoppedRendered = async (label) => {
           await waitForCondition(() => new URL(page.url()).searchParams.get('thread') === fixture.threadId,
             stepTimeout(session), `${label} did not open the cancelled thread`);
-          const partial = page.locator('[data-role="assistant"]').filter({ hasText: stoppedContent.slice(0, 120) });
-          await waitForVisibleUnique(partial, `${label} stopped assistant text`, stepTimeout(session));
+          const partial = page.locator('[data-role="assistant"]');
+          await waitForVisibleUnique(partial, `${label} stopped response`, stepTimeout(session));
+          const body = partial.locator('.nous-chat-body');
+          await waitForVisibleUnique(body, `${label} stopped assistant text`, stepTimeout(session));
+          assertThat(stoppedTextMatches(stoppedContent, await body.innerText({ timeout: stepTimeout(session) })),
+            `${label} partial text differs from the saved response`);
           const marker = partial.locator('[title="You stopped this response; the text above is partial."]');
           await waitForVisibleUnique(marker, `${label} partial output marker`, stepTimeout(session));
           const stopControl = page.getByLabel('Stop agent');
