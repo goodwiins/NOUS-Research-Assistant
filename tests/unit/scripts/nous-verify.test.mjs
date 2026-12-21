@@ -303,7 +303,11 @@ test('credential login is never traced: tracing starts after login and pauses fo
     const firstStart = events.indexOf('tracing.start');
     assert.ok(firstStart > events.indexOf('submit'), `tracing started before login completed: ${events.join(', ')}`);
     events.length = 0;
+    // Reusing the signed-in page checks access without submitting credentials.
+    // A replacement page must sign in again with tracing paused.
+    session.page = { ...session.page };
     await session.login();
+    assert.ok(events.includes('submit'));
     assert.deepEqual(events.slice(0, 1), ['tracing.stop trace.zip']);
     assert.ok(events.indexOf('tracing.start') > events.indexOf('submit'));
     await session.close();
@@ -935,6 +939,9 @@ test('--features with an explicit non-all --suite is a configuration error', asy
 function fakeJourney({ onSend = () => {}, projects = () => [], messages = () => [], upload = null, deadlineInMs = null } = {}) {
   const state = { transcript: [], dialogVisible: false, registered: [], decision: null, attached: null, uploadWaitMs: null };
   const roleLocator = (selector) => {
+    if (selector === '[data-role="assistant"] [role="alert"]:visible') {
+      return { count: async () => state.transcript.filter((row) => row.role === 'assistant' && row.alert).length };
+    }
     const roles = [...selector.matchAll(/data-role="([a-z]+)"/g)].map((match) => match[1]);
     return {
       filter: ({ hasText }) => {
@@ -1078,6 +1085,12 @@ test('HITL deny passes only when no project appears and the transcript records t
   const clean = fakeJourney({ onSend: (state) => { state.dialogVisible = true; } });
   const result = await scenario.run(clean.session, clean.evidence);
   assert.match(result.assertion, /left no project behind/);
+
+  const conflicted = fakeJourney({ onSend: (state) => {
+    state.dialogVisible = true;
+    state.transcript.push({ role: 'assistant', text: 'This response failed to generate.', alert: true });
+  } });
+  await assert.rejects(scenario.run(conflicted.session, conflicted.evidence), /assistant error/);
 
   const silent = fakeJourney({ onSend: (state) => { state.dialogVisible = true; } });
   silent.session.page.getByRole = ((original) => (role, options) => {
