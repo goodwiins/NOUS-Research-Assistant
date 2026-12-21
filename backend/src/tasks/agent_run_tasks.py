@@ -65,6 +65,13 @@ _RUN_FUTURE_TIMEOUT_SECONDS = 420
 
 _SWEEP_FUTURE_TIMEOUT_SECONDS = 240
 
+# Tenant row-level security (GOO-455). run_agent_job is not a listed Celery
+# exemption (src/tasks/tenant_db_scope.py): the graph runs inside the owner's
+# db_tenant_scope. Only the steps that act on one run by its queued job_id
+# before that scope exists (the claim) or after it ended (fail writes) run
+# exempt, each in its own block.
+_JOB_ID_EXEMPTION = "run_agent_job: claims or fails the one queued run its job_id names"
+
 
 @worker_process_shutdown.connect
 def _on_worker_process_shutdown(**kwargs: Any) -> None:
@@ -169,33 +176,44 @@ async def _fail_job_record(
     otherwise writes a minimal record with whatever actor fields we have.
     Never raises — this is the last-resort path that stops a poller from
     spinning on a run that will never execute.
+
+    Tenant row-level security (GOO-455): runs exempt. It is called before the
+    run's owner is known (claim refused, owner or payload unusable) and after
+    the owner's scope has ended (wrapper failure), and it only touches the
+    one run its ``job_id`` names.
     """
+    from src.core.tenant_rls import tenant_rls_exempt
     from src.services.agent import agent_run_service, job_store
 
-    payload: dict = {}
-    try:
-        existing = await job_store.get_job(job_id)
-        if existing:
-            payload = dict(existing)
-    except Exception:
-        logger.warning("Failed to read job %s before fail-write", job_id, exc_info=True)
-    payload.update(
-        {
-            "status": JobStatus.FAILED,
-            "error": error,
-            "tool_executions": payload.get("tool_executions", []),
-        }
-    )
-    if user_id and not payload.get("user_id"):
-        payload["user_id"] = str(user_id)
-    if organization_id and not payload.get("organization_id"):
-        payload["organization_id"] = str(organization_id)
-    try:
-        await job_store.set_job(job_id, payload)
-    except Exception:
-        logger.warning("Failed to write failed job %s to store", job_id, exc_info=True)
-    # Direct, awaited projection write (record_job_status never raises).
-    await agent_run_service.record_job_status(job_id, payload)
+    with tenant_rls_exempt(_JOB_ID_EXEMPTION):
+        payload: dict = {}
+        try:
+            existing = await job_store.get_job(job_id)
+            if existing:
+                payload = dict(existing)
+        except Exception:
+            logger.warning(
+                "Failed to read job %s before fail-write", job_id, exc_info=True
+            )
+        payload.update(
+            {
+                "status": JobStatus.FAILED,
+                "error": error,
+                "tool_executions": payload.get("tool_executions", []),
+            }
+        )
+        if user_id and not payload.get("user_id"):
+            payload["user_id"] = str(user_id)
+        if organization_id and not payload.get("organization_id"):
+            payload["organization_id"] = str(organization_id)
+        try:
+            await job_store.set_job(job_id, payload)
+        except Exception:
+            logger.warning(
+                "Failed to write failed job %s to store", job_id, exc_info=True
+            )
+        # Direct, awaited projection write (record_job_status never raises).
+        await agent_run_service.record_job_status(job_id, payload)
 
 
 async def _mark_job_running(
@@ -252,14 +270,18 @@ async def _execute_agent_job(
     cancelled / timeout); this wrapper only handles what can go wrong BEFORE
     the runner starts.
     """
+    from src.core.tenant_rls import tenant_rls_exempt
     from src.services.agent import agent_run_service
 
     settings = get_settings()
-    claim = await agent_run_service.claim_execution_safe(
-        job_id,
-        lease_owner=lease_owner,
-        lease_seconds=settings.AGENT_RUN_EXECUTION_LEASE_SECONDS,
-    )
+    # GOO-455: the claim runs before the owner (and so the organization) is
+    # loaded; it reads and leases only the queued run its job_id names.
+    with tenant_rls_exempt(_JOB_ID_EXEMPTION):
+        claim = await agent_run_service.claim_execution_safe(
+            job_id,
+            lease_owner=lease_owner,
+            lease_seconds=settings.AGENT_RUN_EXECUTION_LEASE_SECONDS,
+        )
     if claim == "duplicate":
         logger.info(
             "run_agent_job: duplicate delivery for job %s — no-op (lease taken "
