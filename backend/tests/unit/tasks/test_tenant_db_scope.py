@@ -9,8 +9,10 @@ agent run task is not exempt, it scopes itself to the run owner.
 For threads, chat messages and agent runs (tr02) it also pins the beat
 sweeps and queue tasks that read them across organizations as exempt, the
 agent run's claim and fail writes as exempt blocks, the realtime
-WebSocket's channel check as acting for the connection's organization, and
-the harness socket's organization lookup as skipped while the context is off.
+WebSocket's channel check as acting for the connection's organization, the
+harness socket's organization lookup as skipped while the context is off,
+and, while on, the harness socket's sessions as acting for the bridge user's
+organization, with the scope reset when the socket fails after auth.
 """
 
 from __future__ import annotations
@@ -210,3 +212,63 @@ async def test_harness_socket_organization_lookup_is_skipped_while_off(
     monkeypatch.setattr(harness, "AsyncSessionLocal", no_session)
 
     assert await harness._bridge_organization({"sub": "not-read"}) is None
+
+
+async def test_harness_socket_acts_for_the_bridge_user_organization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On: the socket's sessions run for the user's organization; an error
+    after authentication still resets the scope."""
+    import uuid
+    from typing import Any
+
+    from src.api import harness
+    from src.core import tenant_rls
+    from src.services.integrations.context import IntegrationAccessDenied
+
+    org, user = uuid.uuid4(), uuid.uuid4()
+    lookups: list[dict[str, str]] = []
+    grants: list[dict[str, str]] = []
+
+    class Session:
+        async def __aenter__(self) -> "Session":
+            return self
+
+        async def __aexit__(self, *_exc: object) -> None:
+            return None
+
+        async def scalar(self, _statement: object) -> uuid.UUID:
+            lookups.append(tenant_settings())
+            return org
+
+    async def authenticate(_websocket: object) -> dict[str, str]:
+        return {"sub": str(user)}
+
+    async def grant_context(_db: object, _token: str, _identity: object) -> None:
+        grants.append(tenant_settings())
+        raise IntegrationAccessDenied()
+
+    closed: list[Any] = []
+
+    class Socket:
+        url = SimpleNamespace(scheme="wss")
+        client = SimpleNamespace(host="203.0.113.7")
+        headers: dict[str, str] = {}
+
+        async def close(self, code: int, reason: str) -> None:
+            closed.append(code)
+
+    monkeypatch.setattr(tenant_rls, "is_installed", lambda: True)
+    monkeypatch.setattr(harness, "AsyncSessionLocal", Session)
+    monkeypatch.setattr(
+        harness.WebSocketAuthenticator, "authenticate", staticmethod(authenticate)
+    )
+    monkeypatch.setattr(harness, "_grant_context", grant_context)
+
+    await harness.connect(Socket())  # type: ignore[arg-type]
+
+    # The organization lookup itself runs unscoped (users has no policy).
+    assert lookups == [{"org_id": "", "exempt": ""}]
+    assert grants == [{"org_id": str(org), "exempt": ""}]
+    assert closed == [4403]
+    assert current_db_tenant_scope() is None
