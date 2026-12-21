@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { registry, stoppedTextMatches } from '../../e2e/qa/scenarios.mjs';
+import { assertProjectTranscript, registry, stoppedTextMatches } from '../../e2e/qa/scenarios.mjs';
 import { QASession } from '../../e2e/qa/session.mjs';
 import { runCampaign } from '../../e2e/qa/runner.mjs';
 import { capabilityProbe } from '../../e2e/qa/release.mjs';
@@ -51,9 +51,16 @@ test('a campaign submits credentials once and rejects expired protected access',
   session.page = {
     url: () => location,
     goto: async (url) => {
-      if (url === baseUrl + '/dashboard') checks++;
-      location = expired ? baseUrl + '/login' : url;
+      assert.equal(url, baseUrl + '/login');
+      location = url;
       return { status: () => 200 };
+    },
+    request: {
+      get: async (url, options) => {
+        assert.equal(url, baseUrl + '/dashboard');
+        assert.equal(options.maxRedirects, 0);
+        return { status: () => expired ? 307 : 200, dispose: async () => { checks++; } };
+      },
     },
     locator: (selector) => selector === 'form'
       ? { getByRole: () => ({ click: async () => { submits++; location = baseUrl + '/dashboard'; } }) }
@@ -77,6 +84,19 @@ test('Stop compares the entire rendered answer, allowing only whitespace and inl
   assert.ok(!stoppedTextMatches(message, 'The tide is at Pier-17'));
   assert.ok(!stoppedTextMatches('A'.repeat(120) + 'X', 'A'.repeat(120) + 'Y'));
   assert.ok(!stoppedTextMatches('  ', ''));
+});
+
+test('an error on an owned project thread fails even after approval or cancellation', async () => {
+  let alerts = 1;
+  const page = {
+    locator(selector) {
+      assert.equal(selector, '[data-role="assistant"] [role="alert"]:visible');
+      return { count: async () => alerts };
+    },
+  };
+  await assert.rejects(assertProjectTranscript(page), /assistant error/);
+  alerts = 0;
+  await assertProjectTranscript(page);
 });
 
 test('disabled capabilities are valid and missing flags fail discovery', async () => {

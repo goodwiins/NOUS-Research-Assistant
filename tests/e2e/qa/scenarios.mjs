@@ -543,6 +543,13 @@ async function sendFromComposer(page, content) {
   await page.getByRole('button', { name: 'Send', exact: true }).click();
 }
 
+// These fixtures start with an empty thread. An assistant error alongside
+// a successful project action is still a user-visible failure.
+export async function assertProjectTranscript(page) {
+  const count = await page.locator('[data-role="assistant"] [role="alert"]:visible').count();
+  assertThat(count === 0, 'Project action showed an assistant error alongside its result');
+}
+
 const DENY_SETTLE_MS = 10_000;
 // Emitted by the main graph when the user denies a destructive tool call
 // (backend/src/services/agent/_nodes_tools.py).
@@ -926,6 +933,7 @@ const scenarios = [
       const { page, match } = await driveProjectCreation(session, evidence, 'approve');
       assertThat(match && UUID.test(String(match.id)), 'Approved project creation produced no owned project');
       await evidence.checkpoint('hitl.approved');
+      await assertProjectTranscript(page);
       await session.goto(`/projects/${encodeURIComponent(match.id)}`);
       await page.getByRole('heading', { name: match.name }).first().waitFor({ state: 'visible', timeout: session.config.timeoutMs });
       await evidence.checkpoint('project.created');
@@ -945,6 +953,7 @@ const scenarios = [
       assertThat(match === null, 'Denied project creation still created a project');
       await assertAssistantContains(session.page, HITL_DENIED_TEXT, 'Denied run', session.config.timeoutMs);
       await evidence.checkpoint('hitl.denied');
+      await assertProjectTranscript(session.page);
       return { assertion: 'HITL Deny left no project behind', evidence: [{ created: false }] };
     },
   },

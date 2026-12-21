@@ -127,7 +127,8 @@ later scenarios. No model or mutation request is replayed.
 
 Use a dedicated synthetic account with `NOUS_QA_EMAIL` and `NOUS_QA_PASSWORD`
 configured in GitHub Actions. Each campaign signs in once and checks access
-to the dashboard on subsequent visits. If that session expires, the runner
+to the server-protected dashboard on subsequent visits without loading its
+analytics widgets again. If that session expires, the runner
 fails the check. Without that pair, three anonymous probes can
 run and the signed-in cases report BLOCKED. The job fails on blocked cases,
 assertion failures or incomplete cleanup. Only case names, statuses, durations
