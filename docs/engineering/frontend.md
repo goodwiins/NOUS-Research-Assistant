@@ -114,15 +114,19 @@ The fifth, `authStore`, is a sanctioned owner, not a grandfathered one
   `projectDataVersion`). `currentProject`/`projects`/`bibliography` have no
   Query duplicate. New consumers of project documents/notes/drafts should
   use the Query keys, not new store fields.
-- **`agentChatStore`** — sanctioned transcript owner, same status as the
-  chat store: server-canonical cache of the global agent widget's threads
-  and messages (`/api/v1/agent/*`), which no Query cache duplicates. Its
-  outbound obligation is the invalidation above whenever a
-  project-mutating tool completes.
+- **`agentChatStore`** — sanctioned transcript owner for the global agent
+  widget's messages (`/api/v1/agent/*`). Its `threads` list is a second
+  copy of the chat thread rows the chat store owns (`GET /agent/threads`
+  returns the same backend rows), reconciled by the chat-thread contract
+  below through its `reconcileChatThread` action. Its other outbound
+  obligation is the invalidation above whenever a project-mutating tool
+  completes.
 - **`projectChatStore`** — exemption: `linkedThreads` has no Query
-  duplicate. Its only second copy is the chat store's thread→project
-  binding mirror, reconciled by the in-file `threadBindingTokens`
-  contract (most recent link/unlink per thread wins).
+  duplicate. Each link copies `thread_title`, `message_count` and
+  `last_message_at` from a chat thread row, reconciled by the chat-thread
+  contract below through its `reconcileThreadLinks` action. The chat
+  store's thread→project binding mirror is reconciled by the in-file
+  `threadBindingTokens` contract (most recent link/unlink per thread wins).
 - **`pipelineStore`** — exemption: `PipelineState` has a single consumer
   (`ResearchPipeline`), no Query duplicate, and per-project supersession
   tokens; migrating it to Query would fix no live hazard.
@@ -144,6 +148,48 @@ with the run's `'steps'`, `'pending-review'` and `'final-status'` keys
 below it. `RunView` applies each SSE event to those keys with
 `queryClient.setQueryData`, and the store holds only the selection,
 `activeProject` and `activeRunId`.
+
+**Chat-thread copies contract.** The chat store owns chat thread rows.
+Three other copies exist: thread search's Query cache
+(`['chat-thread-search', workspaceId, term]` in
+`hooks/chat/useThreadSearch.ts`), the agent widget's `threads`, and the
+project links. `reconcileThreadCopies(change)` in
+`store/chat/slices/threadSlice.ts` (re-exported by `@/store/chat-store`) is
+the only place that reconciles them. Each owning store applies the change
+through its own action; the thread slice never writes their state.
+
+- Every change invalidates the `['chat-thread-search']` prefix (every
+  workspace and term) through `src/lib/query-client.ts`.
+- `updated` (`updateThread`, so also `resolveThread`, `reopenThread` and
+  rename; each successful result with a thread from `bulkResolveThreads`
+  and `bulkArchiveThreads`): the agent thread with that id gets `title`
+  (`?? 'Untitled'`), `messageCount` and `updatedAt`, and is never added
+  when the widget does not hold it. Every matching project link gets
+  `message_count` and `last_message_at`, and `thread_title` unless the row's
+  title is null.
+- `deleted` (`deleteThread`, each successful result of
+  `bulkDeleteThreads`): the agent widget drops the thread and only its
+  pending confirmation. When it is the active thread, the widget aborts the
+  generation and empties the transcript but keeps `inputValue`. Every
+  project link for the thread is removed.
+- `created` (`createThread`, search only): invalidates search, and reloads
+  the conversation's thread list with `loadThreads` only when the chat store
+  already holds that list.
+- Outside creators call it through `@/store/chat-store`:
+  `projectChatStore.startChatFromProject` on success (with the returned
+  `conversation_id`), and the agent widget's `onTrace` when a send starts a
+  new thread (search only).
+- A failed mutation, or one whose chat session changed, reconciles nothing.
+- Only mutations through the chat store reconcile. The chat page's rename
+  dialog (`commitRename` in `hooks/chat/useChatThreadActions.ts`) calls
+  `workspaceService.updateThread` directly, so its renames do not reach the
+  copies yet; a follow-up issue routes it through the store.
+- It is not ordering-safe: a concurrent list load, a reload, pagination, a
+  delayed mutation response, or a confirmation stream of a deleted active
+  thread that settles after the delete can still restore an older copy. A
+  follow-up issue tracks those races.
+- Longer term, the agent widget should read its threads through chat-store
+  selectors instead of keeping its own copy.
 
 Don't add a second cache for any of these entities; if one becomes
 necessary, extend the contract here first.

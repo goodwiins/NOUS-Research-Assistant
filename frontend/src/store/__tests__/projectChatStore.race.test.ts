@@ -38,6 +38,7 @@ const { mockSetThreadProjectBinding } = vi.hoisted(
 );
 
 vi.mock('@/store/chat-store', () => ({
+  reconcileThreadCopies: vi.fn(),
   useChatStore: {
     getState: (): { setThreadProjectBinding: Mock } => ({
       setThreadProjectBinding: mockSetThreadProjectBinding,
