@@ -437,13 +437,15 @@ def select_prior_papers(
     ):
         return []
     query = query[:4096]
-    ids = set(re.findall(r"\b\d{4}\.\d{4,5}(?:v\d+)?\b", query))
+    ids = dict.fromkeys(re.findall(r"\b\d{4}\.\d{4,5}(?:v\d+)?\b", query))
     terms = _topic_terms(query)
     if not ids and len(terms) < 2:
         return []
 
-    # An explicit paper ID takes precedence over loose topic matches. Keep
-    # only evidence fields from the latest matching observation of each ID.
+    # Keep revision-specific requests exact. A bare ID resolves to the
+    # highest observed revision, regardless of the order of search results.
+    requested_bases = {ref.partition("v")[0] for ref in ids}
+    newest: dict[str, tuple[int, str]] = {}
     matches: dict[str, tuple[int, int, dict[str, str]]] = {}
     for index, paper in enumerate(chain(earlier[:3], _prior_papers(clipped))):
         if not isinstance(paper, dict):
@@ -454,15 +456,40 @@ def select_prior_papers(
             continue
         title = _bounded_data_text(title[:240], max_chars=240)
         overlap = len(terms & _topic_terms(title))
-        matched = paper_id in ids if ids else overlap >= 2
-        if not matched:
+        base, _, revision = paper_id.partition("v")
+        if ids and base in requested_bases:
+            if base in ids:
+                newest[base] = max(
+                    newest.get(base, (-1, "")), (int(revision or 0), paper_id)
+                )
+            elif paper_id not in ids:
+                continue
+        elif overlap < 2:
+            continue
+        elif ids and not re.search(
+            rf"(?<!\w){re.escape(title)}(?!\w)", query, re.IGNORECASE
+        ):
+            # A named comparison partner is stronger than loose topic overlap.
             continue
         row = {"id": paper_id, "title": title}
         abstract = paper.get("abstract")
         if isinstance(abstract, str):
             row["abstract"] = _bounded_data_text(abstract[:500], max_chars=500)
         matches[paper_id] = (overlap, index, row)
-    return [row for _, _, row in sorted(matches.values(), reverse=True)[:3]]
+    # Reserve the limited evidence slots for explicit references first.
+    selected: dict[str, dict[str, str]] = {}
+    for ref in ids:
+        resolved = newest[ref][1] if ref in newest else ref
+        if resolved in matches:
+            selected[resolved] = matches[resolved][2]
+            if len(selected) == 3:
+                return list(selected.values())
+    for _, _, row in sorted(matches.values(), reverse=True):
+        if row["id"].partition("v")[0] not in requested_bases:
+            selected[row["id"]] = row
+            if len(selected) == 3:
+                break
+    return list(selected.values())
 
 
 def _prior_paper_blocks(rows: Sequence[dict[str, str]]) -> list[str]:
