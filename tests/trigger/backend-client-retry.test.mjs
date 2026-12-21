@@ -6,6 +6,10 @@
 import assert from "node:assert/strict";
 import { afterEach, mock, test } from "node:test";
 
+// Backend calls need the Trigger service identity; these are test values.
+process.env.TRIGGER_SERVICE_SIGNING_KEY ??= "trigger-service-test-key-at-least-32-bytes";
+process.env.TRIGGER_SERVICE_USER_ID ??= "9f181a6c-dcc0-42d8-b810-b20ad1d42bee";
+
 const quiet = { info() {}, warn() {}, error() {}, log() {} };
 mock.module("@trigger.dev/sdk", { namedExports: { logger: quiet } });
 

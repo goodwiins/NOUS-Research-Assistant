@@ -76,7 +76,9 @@ async def test_delete_memory_unindexed_uses_specific_substring_fallback():
         "the recovery contact email for my arXiv research",
     ],
 )
-async def test_delete_memory_unindexed_matches_redacted_paraphrase(query):
+async def test_delete_memory_unindexed_matches_redacted_paraphrase(
+    query, caplog: pytest.LogCaptureFixture
+):
     store = MagicMock()
     hit = MagicMock(key="k-hit", score=None)
     hit.value = {
@@ -90,10 +92,13 @@ async def test_delete_memory_unindexed_matches_redacted_paraphrase(query):
     store.asearch = AsyncMock(return_value=[hit, miss])
     store.adelete = AsyncMock(return_value=None)
 
-    out = await delete_memory_by_query(store, user_id="u1", query=query, limit=5)
+    with caplog.at_level("WARNING", logger="src.services.agent.memory"):
+        out = await delete_memory_by_query(store, user_id="u1", query=query, limit=5)
 
     assert out["deleted"] == 1
     store.adelete.assert_awaited_once_with(("user", "u1"), "k-hit")
+    assert query not in caplog.text
+    assert "deleted=1 of 2 candidates" in caplog.text
 
 
 @pytest.mark.unit
@@ -216,3 +221,49 @@ async def test_tool_reports_a_search_failure_as_an_error_not_completed():
     # as {"status": "completed", "deleted": 0}.
     assert "error" in out
     assert out.get("status") != "completed"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_forget_search_failure_does_not_log_private_query(
+    caplog: pytest.LogCaptureFixture,
+):
+    from src.services.agent import tools_impl
+
+    query = "forget recovery contact jordan.avery@example.com"
+    store = MagicMock()
+    store.asearch = AsyncMock(side_effect=RuntimeError(f"search failed for {query}"))
+
+    with (
+        patch(
+            "src.services.agent.memory.get_memory_store", AsyncMock(return_value=store)
+        ),
+        caplog.at_level("WARNING"),
+    ):
+        out = await tools_impl._tool_forget_memory(query=query, user_id="u1")
+
+    assert "error" in out
+    assert query not in caplog.text
+    assert "jordan.avery@example.com" not in caplog.text
+    assert "RuntimeError" in caplog.text
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_forget_delete_failure_does_not_log_private_key_or_error(
+    caplog: pytest.LogCaptureFixture,
+):
+    query = "forget recovery contact jordan.avery@example.com"
+    store = MagicMock()
+    hit = MagicMock(key=query, score=0.92)
+    hit.value = {"query": query}
+    store.asearch = AsyncMock(return_value=[hit])
+    store.adelete = AsyncMock(side_effect=RuntimeError(f"delete failed for {query}"))
+
+    with caplog.at_level("WARNING", logger="src.services.agent.memory"):
+        out = await delete_memory_by_query(store, user_id="u1", query=query)
+
+    assert out["deleted"] == 0
+    assert query not in caplog.text
+    assert "jordan.avery@example.com" not in caplog.text
+    assert "RuntimeError" in caplog.text

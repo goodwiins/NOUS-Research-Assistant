@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # run-ci.sh — Local CI Pipeline Runner
 # Mirrors the GitHub Actions test pipeline locally
-# See: specs/005-local-ci-pipeline/ for full specification
+# See: docs/archive/specs/005-local-ci-pipeline/ for full specification
 set -uo pipefail
 
 # ─── Project Root Detection ───────────────────────────────────────────────────
@@ -88,8 +88,6 @@ cleanup() {
     docker stop backend-local-ci frontend-local-ci 2>/dev/null || true
     docker rm backend-local-ci frontend-local-ci 2>/dev/null || true
 }
-
-trap cleanup EXIT INT TERM
 
 # ─── Stale Container Cleanup ─────────────────────────────────────────────────
 
@@ -405,6 +403,9 @@ main() {
 
     check_prereqs
     parse_args "$@"
+
+    # Arm cleanup only once CI setup begins, so help and early exits never touch Docker
+    trap cleanup EXIT INT TERM
 
     # Clean up stale containers from previous runs
     cleanup_stale

@@ -2,7 +2,7 @@
 
 import { createClient } from '@/lib/supabase/client';
 import { cn } from '@/lib/utils';
-import { motion } from 'framer-motion';
+import { m } from 'framer-motion';
 import {
   AlertTriangle,
   ArrowRight,
@@ -13,11 +13,18 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import React, { useEffect, useRef, useState } from 'react';
+import React, {
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 
 // Last-resort guard only: the recovery session is resolved from getSession()
 // below, so this fires only if that promise never settles at all.
 const SESSION_TIMEOUT_MS = 20000;
+
+const subscribeNothing = (): (() => void) => () => undefined;
 
 export default function ResetPasswordPage() {
   const router = useRouter();
@@ -27,14 +34,18 @@ export default function ResetPasswordPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [success, setSuccess] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
-  const [mounted, setMounted] = useState(false);
+  // False during SSR and hydration, true on the client afterwards, so the
+  // SSR skeleton is replaced without a mount-flag effect.
+  const mounted = useSyncExternalStore(
+    subscribeNothing,
+    () => true,
+    () => false
+  );
   const [sessionReady, setSessionReady] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
   const sessionDetected = useRef(false);
 
   useEffect(() => {
-    setMounted(true);
-
     const supabase = createClient();
     let cancelled = false;
 
@@ -134,7 +145,7 @@ export default function ResetPasswordPage() {
         className="min-h-screen flex items-center justify-center px-6"
         style={{ background: 'var(--nous-nyx)' }}
       >
-        <motion.div
+        <m.div
           initial={{ opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
@@ -191,7 +202,7 @@ export default function ResetPasswordPage() {
               <ArrowRight aria-hidden="true" className="w-4 h-4" />
             </Link>
           </div>
-        </motion.div>
+        </m.div>
       </div>
     );
   }
@@ -202,7 +213,7 @@ export default function ResetPasswordPage() {
         className="min-h-screen flex items-center justify-center px-6"
         style={{ background: 'var(--nous-nyx)' }}
       >
-        <motion.div
+        <m.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           transition={{ duration: 0.4 }}
@@ -217,7 +228,7 @@ export default function ResetPasswordPage() {
           >
             Verifying your recovery session…
           </p>
-        </motion.div>
+        </m.div>
       </div>
     );
   }
@@ -228,7 +239,7 @@ export default function ResetPasswordPage() {
         className="min-h-screen flex items-center justify-center px-6"
         style={{ background: 'var(--nous-nyx)' }}
       >
-        <motion.div
+        <m.div
           initial={{ opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
@@ -275,7 +286,7 @@ export default function ResetPasswordPage() {
               className="h-1 w-24 mx-auto rounded-full overflow-hidden"
               style={{ background: 'var(--nous-shade)' }}
             >
-              <motion.div
+              <m.div
                 initial={{ width: 0 }}
                 animate={{ width: '100%' }}
                 transition={{ duration: 3 }}
@@ -284,7 +295,7 @@ export default function ResetPasswordPage() {
               />
             </div>
           </div>
-        </motion.div>
+        </m.div>
       </div>
     );
   }
@@ -294,7 +305,7 @@ export default function ResetPasswordPage() {
       className="min-h-screen flex items-center justify-center px-6"
       style={{ background: 'var(--nous-nyx)' }}
     >
-      <motion.div
+      <m.div
         initial={{ opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
@@ -341,7 +352,7 @@ export default function ResetPasswordPage() {
 
           <form onSubmit={handleSubmit} className="space-y-5">
             {error && (
-              <motion.div
+              <m.div
                 role="alert"
                 initial={{ opacity: 0, y: -4 }}
                 animate={{ opacity: 1, y: 0 }}
@@ -354,7 +365,7 @@ export default function ResetPasswordPage() {
                 <p className="text-sm" style={{ color: 'var(--nous-mars)' }}>
                   {error}
                 </p>
-              </motion.div>
+              </m.div>
             )}
 
             <div className="space-y-2">
@@ -484,7 +495,7 @@ export default function ResetPasswordPage() {
             </Link>
           </div>
         </div>
-      </motion.div>
+      </m.div>
     </div>
   );
 }

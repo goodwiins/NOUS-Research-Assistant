@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import uuid
 from typing import Any
 
 import pytest
@@ -346,6 +347,222 @@ def _search_context(records: list[dict[str, Any]]) -> dict[str, Any]:
         "source_records": records,
         "stage_results": {"0": search},
     }
+
+
+_LARGE_SEARCH_PROVIDERS = ("openalex", "pubmed", "crossref", "semantic_scholar")
+
+
+def _large_search_coverage(results_per_provider: int = 50) -> dict[str, Any]:
+    """Search coverage shaped like discovery receipts after source linking."""
+
+    providers: dict[str, Any] = {}
+    for provider in _LARGE_SEARCH_PROVIDERS:
+        source_ids = [
+            str(uuid.uuid5(uuid.NAMESPACE_URL, f"{provider}/{index}"))
+            for index in range(results_per_provider)
+        ]
+        half = results_per_provider // 2
+        pages = []
+        for page_index, (start, end) in enumerate(
+            ((0, half), (half, results_per_provider))
+        ):
+            pages.append(
+                {
+                    "page_id": f"{provider}-page-{page_index}",
+                    "page_index": page_index,
+                    "attempt_id": f"{provider}-attempt",
+                    "page_status": "completed",
+                    "request": {"cursor": page_index},
+                    "response": {
+                        "parsed_count": end - start,
+                        "has_more": page_index == 0,
+                        "request_attempts": 1,
+                    },
+                    "record_keys": [
+                        {"provider": provider, "external_id": f"{provider}:{index}"}
+                        for index in range(start, end)
+                    ],
+                    "imported_count": end - start,
+                    "imported_source_ids": source_ids[start:end],
+                }
+            )
+        providers[provider] = {
+            "execution_id": f"{provider}-execution",
+            "attempt_id": f"{provider}-attempt",
+            "provider": provider,
+            "status": "completed",
+            "completion": "limit_reached",
+            "requested_limit": results_per_provider,
+            "returned_count": results_per_provider,
+            "imported_count": results_per_provider,
+            "unlinked_record_count": 0,
+            "error_type": None,
+            "started_at": "2026-11-30T12:00:00+00:00",
+            "completed_at": "2026-11-30T12:00:05+00:00",
+            "pages": pages,
+            "imported_source_ids": source_ids,
+            "returned": results_per_provider,
+            "limit": results_per_provider,
+        }
+    return {
+        "partial": False,
+        "exhaustive": False,
+        "providers": providers,
+        "retrieved_at": "2026-11-30T12:00:05+00:00",
+        "deduplication": {"input_count": 200, "output_count": 200},
+        "requested_sources": list(_LARGE_SEARCH_PROVIDERS),
+        "aliases": {},
+        "strategy_version": 1,
+        "search_strategy": {"queries": ["retention interventions"]},
+    }
+
+
+def _large_search_scope() -> dict[str, object]:
+    return {**_scope(), "providers": list(_LARGE_SEARCH_PROVIDERS)}
+
+
+def _large_search_capabilities() -> list[dict[str, object]]:
+    return [
+        {
+            "id": provider,
+            "label": provider,
+            "daily_brief_eligible": True,
+            "available": True,
+            "features": {"full_text": False, "date_filter": True, "cursor": True},
+        }
+        for provider in _LARGE_SEARCH_PROVIDERS
+    ]
+
+
+def test_screen_prompt_context_summarizes_large_search_coverage() -> None:
+    """Per-record receipt lists must not push the fixed context past the limit."""
+
+    envelope = {
+        "contract_version": 1,
+        "stage_type": "search",
+        "coverage": _large_search_coverage(),
+        "selected_sources": list(_LARGE_SEARCH_PROVIDERS),
+    }
+    snapshot = copy.deepcopy(envelope)
+
+    built = PromptContextBuilder.build(
+        stage_type="screen",
+        scope_confirmation=_large_search_scope(),
+        capability_manifest=_large_search_capabilities(),
+        upstream_envelope=envelope,
+        target_schema={"type": "object"},
+        budget={"max_model_calls": 10},
+    )
+
+    serialized = json.dumps(built.payload, separators=(",", ":"))
+    assert len(serialized.encode("utf-8")) < MAX_PROMPT_BYTES
+    assert "record_keys" not in serialized
+    assert "imported_source_ids" not in serialized
+    assert envelope == snapshot
+    coverage = built.payload["upstream_envelope"]["coverage"]
+    assert coverage == {
+        "partial": False,
+        "exhaustive": False,
+        "deduplication": {"input_count": 200, "output_count": 200},
+        "requested_sources": list(_LARGE_SEARCH_PROVIDERS),
+        "aliases": {},
+        "strategy_version": 1,
+        "providers": {
+            provider: {
+                "provider": provider,
+                "status": "completed",
+                "completion": "limit_reached",
+                "requested_limit": 50,
+                "returned_count": 50,
+                "returned": 50,
+                "limit": 50,
+                "imported_count": 50,
+                "unlinked_record_count": 0,
+                "error_type": None,
+                "page_count": 2,
+                "page_status_counts": {"completed": 2},
+            }
+            for provider in sorted(_LARGE_SEARCH_PROVIDERS)
+        },
+    }
+    assert list(coverage["providers"]) == sorted(_LARGE_SEARCH_PROVIDERS)
+
+
+def test_search_coverage_summary_ignores_malformed_values() -> None:
+    assert PromptContextBuilder._search_coverage_summary(None) == {}
+    assert PromptContextBuilder._search_coverage_summary(["partial"]) == {}
+    assert PromptContextBuilder._search_coverage_summary(
+        {
+            "partial": True,
+            "providers": {
+                "openalex": "not-a-receipt",
+                "pubmed": {
+                    "status": "failed",
+                    "pages": [
+                        {"page_status": "failed"},
+                        {"page_status": "completed"},
+                        {"page_status": "failed"},
+                        "not-a-page",
+                    ],
+                },
+            },
+        }
+    ) == {
+        "partial": True,
+        "providers": {
+            "pubmed": {
+                "status": "failed",
+                "page_count": 4,
+                "page_status_counts": {"completed": 1, "failed": 2},
+            }
+        },
+    }
+
+
+@pytest.mark.asyncio
+async def test_daily_brief_screening_fits_large_search_coverage() -> None:
+    records = [
+        {
+            "source_id": f"source-{index:02d}",
+            "title": f"Study {index}",
+            "abstract": f"Abstract {index}",
+            "evidence_level": "abstract",
+        }
+        for index in range(4)
+    ]
+    context = _search_context(records)
+    context["scope_confirmation"] = _large_search_scope()
+    context["provider_manifest"] = _large_search_capabilities()
+    search = context["stage_results"]["0"]
+    search["coverage"] = _large_search_coverage()
+    search["selected_sources"] = list(_LARGE_SEARCH_PROVIDERS)
+    snapshot = copy.deepcopy(context)
+    provider = _ScreeningProvider()
+    executor = StepExecutor(connectors={}, providers={"test-model": provider})  # type: ignore[dict-item]
+
+    await executor.execute(
+        {
+            "type": "screen",
+            "model_id": "test-model",
+            "system_prompt_template": "Screen against $research_question",
+            "parameters": {"contract_version": 1, "review_gate": "screening"},
+        },
+        context,
+    )
+
+    assert provider.requests
+    for request in provider.requests:
+        assert (
+            len(request.system_prompt.encode("utf-8"))
+            + len(request.prompt.encode("utf-8"))
+            <= MAX_PROMPT_BYTES
+        )
+        assert "record_keys" not in request.prompt
+        assert "imported_source_ids" not in request.prompt
+    assert context == snapshot
+    stored = context["stage_results"]["0"]["coverage"]["providers"]["pubmed"]
+    assert len(stored["imported_source_ids"]) == 50
+    assert sum(len(page["record_keys"]) for page in stored["pages"]) == 50
 
 
 @pytest.mark.asyncio

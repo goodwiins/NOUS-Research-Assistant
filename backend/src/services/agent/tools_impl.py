@@ -21,30 +21,6 @@ from uuid import UUID
 _ARXIV_VERSION_RE = re.compile(r"v\d+$")
 
 
-def coerce_int(value: Any, default: int, lo: int, hi: int) -> int:
-    """Coerce a model-supplied count argument to an int clamped to [lo, hi].
-
-    Accepts an int, an integral float and a numeric string; anything else
-    (bool, None, a non-integral float, a non-numeric string) yields
-    ``default``. Raw ``min(args.get(...), N)`` raised TypeError on a string,
-    failing an otherwise valid tool call and counting toward MAX_ERRORS.
-    """
-    if isinstance(value, bool):
-        coerced = default
-    elif isinstance(value, int):
-        coerced = value
-    elif isinstance(value, float) and value.is_integer():
-        coerced = int(value)
-    elif isinstance(value, str):
-        try:
-            coerced = int(value.strip())
-        except ValueError:
-            coerced = default
-    else:
-        coerced = default
-    return max(lo, min(coerced, hi))
-
-
 def _arxiv_paper_version(paper_id: str) -> int:
     """Trailing ``vN`` as an int; unversioned IDs sort lowest (0)."""
     match = re.search(r"v(\d+)$", paper_id)
@@ -121,6 +97,17 @@ from src.services.research_engine.report_rendering import publication_year
 if TYPE_CHECKING:
     from src.services.agent.tool_operations import ToolOperationKey
 
+from ._tool_limits import coerce_int
+from ._tools_external_db import (
+    _tool_list_external_databases,
+    _tool_search_external_database,
+)
+from ._tools_kg import (
+    _tool_explore_entity_neighborhood,
+    _tool_find_entity_paths,
+    _tool_get_graph_stats,
+    _tool_search_knowledge_graph,
+)
 from .error_recovery import tool_error_payload
 from .tool_helpers import (
     _escape_like,
@@ -492,6 +479,10 @@ AGENT_TOOLS = [
                         "type": "string",
                         "description": "Search query for knowledge graph entities",
                     },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum entities to return (1 to 50, default 20).",
+                    },
                     "entity_types": {
                         "type": "array",
                         "items": {"type": "string"},
@@ -617,6 +608,7 @@ AGENT_TOOLS = [
                     "instructions": {
                         "type": "string",
                         "description": "The requested changes. Do not include draft content.",
+                        "maxLength": 8000,
                     },
                     "base_version": {
                         "type": "integer",
@@ -5065,260 +5057,6 @@ async def _tool_extract_entities(
         return tool_error_payload("extract_entities", e)
 
 
-async def _tool_search_knowledge_graph(
-    args: Dict[str, Any],
-    current_user: Optional[User] = None,
-) -> Dict[str, Any]:
-    """Search the knowledge graph for entities."""
-    if current_user is None or current_user.organization_id is None:
-        return {"error": "Authentication required"}
-
-    query = args.get("query", "")
-    entity_types = args.get("entity_types")
-    limit = coerce_int(args.get("limit"), 20, 1, 50)
-
-    if not query:
-        return {"error": "query is required"}
-
-    try:
-        from src.models.graph import EntityType
-        from src.services.knowledge_graph.knowledge_graph_service import (
-            knowledge_graph_service,
-        )
-
-        type_filters = None
-        if entity_types:
-            type_filters = []
-            for et in entity_types:
-                try:
-                    type_filters.append(EntityType(et.upper()))
-                except ValueError:
-                    pass
-
-        org_id = str(current_user.organization_id)
-        loop = asyncio.get_running_loop()
-        entities = await asyncio.wait_for(
-            loop.run_in_executor(
-                None,
-                lambda: knowledge_graph_service.search_entities(
-                    query=query,
-                    entity_types=type_filters,
-                    limit=limit,
-                    organization_id=org_id,
-                ),
-            ),
-            timeout=15.0,
-        )
-
-        return {
-            "entities": [
-                {
-                    "id": e.id,
-                    "name": e.name,
-                    "type": e.entity_type.value if e.entity_type else "UNKNOWN",
-                    "confidence": e.confidence_score,
-                }
-                for e in entities
-            ],
-            "total": len(entities),
-            "query": query,
-        }
-    except Exception as e:
-        logger.error("search_knowledge_graph tool failed", exc_info=e)
-        return tool_error_payload("search_knowledge_graph", e)
-
-
-async def _tool_explore_entity_neighborhood(
-    args: Dict[str, Any],
-    current_user: Optional[User] = None,
-) -> Dict[str, Any]:
-    """Explore an entity's neighborhood — connected entities and relationships."""
-    if current_user is None or current_user.organization_id is None:
-        return {"error": "Authentication required"}
-
-    entity_id = args.get("entity_id", "")
-    max_depth = coerce_int(args.get("max_depth"), 2, 1, 3)
-    limit = coerce_int(args.get("limit"), 30, 1, 50)
-
-    if not entity_id:
-        return {"error": "entity_id is required"}
-
-    try:
-        from src.services.knowledge_graph.knowledge_graph_service import (
-            knowledge_graph_service,
-        )
-
-        org_id = str(current_user.organization_id)
-        loop = asyncio.get_running_loop()
-        neighborhood = await asyncio.wait_for(
-            loop.run_in_executor(
-                None,
-                lambda: knowledge_graph_service.get_neighborhood(
-                    entity_id=entity_id,
-                    max_depth=max_depth,
-                    limit=limit,
-                    organization_id=org_id,
-                ),
-            ),
-            timeout=15.0,
-        )
-
-        entities = neighborhood.get("entities", [])
-        relationships = neighborhood.get("relationships", [])
-
-        return {
-            "scope": "entity_neighborhood",
-            "center_entity_id": entity_id,
-            "requested_max_depth": max_depth,
-            "result_limit": limit,
-            "connected_entities_scope": "entity_neighborhood",
-            "connected_entities": [
-                {
-                    "id": e.id,
-                    "name": e.name,
-                    "type": e.entity_type.value if e.entity_type else "UNKNOWN",
-                    "confidence": e.confidence_score,
-                }
-                for e in entities
-            ],
-            "relationships_scope": "entity_neighborhood",
-            "relationships": [
-                {
-                    "source": r.source_entity_id,
-                    "target": r.target_entity_id,
-                    "type": (
-                        r.relationship_type.value
-                        if r.relationship_type
-                        else "RELATED_TO"
-                    ),
-                    "strength": r.strength,
-                }
-                for r in relationships
-            ],
-            "total_entities": len(entities),
-            "total_relationships": len(relationships),
-            "returned_counts_scope": "entity_neighborhood",
-            "returned_entity_count": len(entities),
-            "returned_relationship_count": len(relationships),
-        }
-    except Exception as e:
-        logger.error("explore_entity_neighborhood tool failed", exc_info=e)
-        return tool_error_payload("explore_entity_neighborhood", e)
-
-
-async def _tool_find_entity_paths(
-    args: Dict[str, Any],
-    current_user: Optional[User] = None,
-) -> Dict[str, Any]:
-    """Find relationship paths between two entities."""
-    if current_user is None or current_user.organization_id is None:
-        return {"error": "Authentication required"}
-
-    source_id = args.get("source_entity_id", "")
-    target_id = args.get("target_entity_id", "")
-    max_depth = coerce_int(args.get("max_depth"), 3, 1, 5)
-
-    if not source_id or not target_id:
-        return {"error": "source_entity_id and target_entity_id are required"}
-
-    try:
-        from src.services.knowledge_graph.knowledge_graph_service import (
-            knowledge_graph_service,
-        )
-
-        org_id = str(current_user.organization_id)
-        loop = asyncio.get_running_loop()
-        paths = await asyncio.wait_for(
-            loop.run_in_executor(
-                None,
-                lambda: knowledge_graph_service.find_paths(
-                    source_id=source_id,
-                    target_id=target_id,
-                    max_depth=max_depth,
-                    organization_id=org_id,
-                ),
-            ),
-            timeout=15.0,
-        )
-
-        return {
-            "source_entity_id": source_id,
-            "target_entity_id": target_id,
-            "paths_found": len(paths),
-            "paths": [
-                {
-                    "length": p.path_length,
-                    "strength": p.total_strength,
-                    "confidence": p.confidence_score,
-                    "entities": [
-                        {
-                            "id": e.id,
-                            "name": e.name,
-                            "type": e.entity_type.value if e.entity_type else "UNKNOWN",
-                        }
-                        for e in p.entities
-                    ],
-                    "relationships": [
-                        {
-                            "source": r.source_entity_id,
-                            "target": r.target_entity_id,
-                            "type": (
-                                r.relationship_type.value
-                                if r.relationship_type
-                                else "RELATED_TO"
-                            ),
-                        }
-                        for r in p.relationships
-                    ],
-                }
-                for p in paths[:5]  # Cap at 5 paths to keep response manageable
-            ],
-        }
-    except Exception as e:
-        logger.error("find_entity_paths tool failed", exc_info=e)
-        return tool_error_payload("find_entity_paths", e)
-
-
-async def _tool_get_graph_stats(
-    args: Dict[str, Any],
-    current_user: Optional[User] = None,
-) -> Dict[str, Any]:
-    """Get knowledge graph statistics."""
-    if current_user is None or current_user.organization_id is None:
-        return {"error": "Authentication required"}
-
-    try:
-        from src.services.knowledge_graph.knowledge_graph_service import (
-            knowledge_graph_service,
-        )
-
-        org_id = str(current_user.organization_id)
-        loop = asyncio.get_running_loop()
-        analytics = await asyncio.wait_for(
-            loop.run_in_executor(
-                None,
-                lambda: knowledge_graph_service.get_graph_analytics(
-                    organization_id=org_id,
-                ),
-            ),
-            timeout=15.0,
-        )
-
-        return {
-            "scope": "organization_graph",
-            "total_entities": analytics.total_entities,
-            "total_relationships": analytics.total_relationships,
-            "entity_type_distribution_scope": "organization_graph",
-            "entity_type_distribution": analytics.entity_type_counts,
-            "relationship_type_distribution_scope": "organization_graph",
-            "relationship_type_distribution": analytics.relationship_type_counts,
-            "average_degree": round(analytics.average_degree, 2),
-        }
-    except Exception as e:
-        logger.error("get_graph_stats tool failed", exc_info=e)
-        return tool_error_payload("get_graph_stats", e)
-
-
 async def _tool_create_draft(
     args: Dict[str, Any],
     db: Optional[AsyncSession],
@@ -5399,12 +5137,15 @@ async def _tool_create_draft(
             style=style,
             **native_kwargs,
         )
-        if result.get("error_category") == "draft_generation_conflict":
+        if result.get("error_category") in {
+            "draft_generation_conflict",
+            "draft_generation_rate_limited",
+        }:
             return {
                 **result,
                 "automatic_retry_allowed": False,
                 "retry_guidance": (
-                    "Wait for the active generation to finish, then use its status before starting another draft."
+                    "Wait before starting another draft generation; check an active task's status if available."
                 ),
             }
         task_id = str(result.get("task_id", ""))
@@ -5490,6 +5231,8 @@ async def _tool_revise_draft(
         return {"error": "project_id is required"}
     if not instructions:
         return {"error": "Revision instructions are required"}
+    if len(instructions) > 8_000:
+        return {"error": "Revision instructions exceed 8000 characters"}
     if base_version is not None and (
         not isinstance(base_version, int)
         or isinstance(base_version, bool)
@@ -5512,6 +5255,7 @@ async def _tool_revise_draft(
 
         result = await DraftGenerationService(db).revise_draft(
             project_id=project.id,
+            actor_user_id=current_user.id,
             instructions=instructions,
             base_version=base_version,
             mode=mode,
@@ -5682,12 +5426,15 @@ async def _tool_execute_code(
     if not code:
         return {"error": "No code provided"}
 
-    # Audit R7-L10: the sandbox is keyed by thread_id and is stateful, so an
-    # empty key would put every context-less call into one shared box. The
-    # wrapper's guard is unreachable — _nodes_tools calls execute_tool direct.
+    # The wrapper's guard is unreachable — _nodes_tools calls execute_tool direct.
     if not thread_id:
         return {"error": "Code execution requires a conversation thread."}
 
+    from src.services.agent.code_sandbox_access import (
+        SandboxAccessDenied,
+        SandboxScope,
+        run_sandbox_operation,
+    )
     from src.services.agent.tool_deadline import tool_call_deadline
     from src.services.sandbox.e2b_sandbox_manager import (
         AGENT_CELL_HEADROOM_SECONDS,
@@ -5699,6 +5446,16 @@ async def _tool_execute_code(
 
     if not manager.is_available:
         return {"error": "Code execution is not available. E2B_API_KEY not configured."}
+
+    scope = SandboxScope(
+        organization_id=(
+            str(current_user.organization_id)
+            if current_user.organization_id is not None
+            else None
+        ),
+        user_id=str(current_user.id),
+        thread_id=thread_id,
+    )
 
     # IN-2: package install and the cell share one budget below the agent's
     # SLOW tool limit, so the sandbox interrupts an over-long cell itself and
@@ -5745,9 +5502,16 @@ async def _tool_execute_code(
     # Install extra packages if requested
     install_warning: Optional[str] = None
     if packages:
-        install_result = await manager.install_packages(
-            thread_id, packages, timeout=budget_left()
-        )
+        try:
+            install_result = await run_sandbox_operation(
+                scope,
+                lambda: manager.install_packages(
+                    scope.key, packages, timeout=budget_left()
+                ),
+                manager=manager,
+            )
+        except SandboxAccessDenied:
+            return {"error": "Code execution access revoked"}
         if install_result.error == "timeout" or deadline - loop.time() < 1:
             # The install used the budget. Running the cell on the manager's
             # 1 s minimum would burn an execution and report the install's
@@ -5775,9 +5539,19 @@ async def _tool_execute_code(
             if install_result.stderr:
                 install_warning += f" {install_result.stderr}"
 
-    result = await manager.execute(
-        thread_id=thread_id, code=code, language=language, timeout=budget_left()
-    )
+    try:
+        result = await run_sandbox_operation(
+            scope,
+            lambda: manager.execute(
+                thread_id=scope.key,
+                code=code,
+                language=language,
+                timeout=budget_left(),
+            ),
+            manager=manager,
+        )
+    except SandboxAccessDenied:
+        return {"error": "Code execution access revoked"}
 
     response: Dict[str, Any] = {
         "status": "success" if result.exit_code == 0 else "error",
@@ -5808,232 +5582,6 @@ async def _tool_execute_code(
     return response
 
 
-# ---------------------------------------------------------------------------
-# External database connector tools
-# ---------------------------------------------------------------------------
-
-
-# GOO-713: bounds for the connector fan-out in search_external_database.
-# The deadline sits under _nodes_tools.TOOL_TIMEOUT_SECONDS (30s) so partial
-# results come back before the outer timeout would discard everything.
-_EXTERNAL_SEARCH_CONCURRENCY = 4
-_EXTERNAL_SEARCH_TIMEOUT_SECONDS = 25.0
-
-
-async def _tool_search_external_database(args: Dict[str, Any]) -> Dict[str, Any]:
-    """Search external databases via the connector registry."""
-    import asyncio
-
-    from src.services.connectors import connector_registry
-    from src.services.connectors.base import ConnectorDomain
-
-    query = args.get("query", "")
-    if not query:
-        return {"error": "query is required"}
-
-    connector_name = args.get("connector")
-    domain_name = args.get("domain")
-    max_results = coerce_int(args.get("max_results"), 5, 1, 20)
-    raw_filters = args.get("filters")
-    if raw_filters is not None and not isinstance(raw_filters, dict):
-        return {
-            "error": "filters must be an object",
-            "error_category": "invalid_connector_filter",
-        }
-    filters = raw_filters or {}
-
-    try:
-        if connector_name:
-            connector = connector_registry.get(connector_name)
-            if connector is None:
-                available = [c.info.name for c in connector_registry.list_all()]
-                return {
-                    "error": f"Unknown connector: {connector_name}",
-                    "available_connectors": available,
-                }
-            if not connector.is_available():
-                return {
-                    "error": (
-                        f"Connector '{connector_name}' requires API key "
-                        f"({connector.info.api_key_env_var})"
-                    )
-                }
-            targets = [connector]
-        elif domain_name:
-            try:
-                domain = ConnectorDomain(domain_name)
-            except ValueError:
-                return {
-                    "error": f"Invalid domain: {domain_name}",
-                    "valid_domains": [d.value for d in ConnectorDomain],
-                }
-            targets = connector_registry.search_by_domain(domain)
-        else:
-            targets = connector_registry.list_available()
-
-        if not targets:
-            return {"error": "No available connectors found for the given criteria"}
-
-        validated_filters = []
-        for connector in targets:
-            try:
-                validated_filters.append(connector.validate_search_filters(filters))
-            except (TypeError, ValueError) as exc:
-                return {
-                    "error": (
-                        f"Connector '{connector.info.name}' rejected the supplied "
-                        f"filters: {exc}"
-                    ),
-                    "error_category": "unsupported_connector_filter",
-                }
-
-        # GOO-713: an unscoped search fans out to every available connector.
-        # Bound it: at most _EXTERNAL_SEARCH_CONCURRENCY connectors in flight,
-        # and an overall deadline under the 30s tool timeout so a slow
-        # connector cannot cost the whole call. Connectors still running at
-        # the deadline are cancelled and reported, never silently dropped.
-        semaphore = asyncio.Semaphore(_EXTERNAL_SEARCH_CONCURRENCY)
-
-        async def _bounded_search(
-            connector: Any, connector_filters: Dict[str, Any]
-        ) -> Any:
-            async with semaphore:
-                return await connector.search(
-                    query,
-                    max_results=max_results,
-                    filters=connector_filters,
-                )
-
-        tasks = [
-            asyncio.ensure_future(_bounded_search(connector, connector_filters))
-            for connector, connector_filters in zip(targets, validated_filters)
-        ]
-        try:
-            _done, pending = await asyncio.wait(
-                tasks, timeout=_EXTERNAL_SEARCH_TIMEOUT_SECONDS
-            )
-        finally:
-            # Cancel stragglers at the deadline, and every search if this
-            # call is itself cancelled (asyncio.wait, unlike gather, does not).
-            for task in tasks:
-                task.cancel()
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
-
-        results = []
-        connectors_searched = []
-        unfinished_connectors = []
-        failures = 0
-        for connector, task in zip(targets, tasks):
-            if task in pending:
-                unfinished_connectors.append(connector.info.name)
-                continue
-            connectors_searched.append(connector.info.name)
-            result: Any = (
-                asyncio.CancelledError()
-                if task.cancelled()
-                else task.exception() or task.result()
-            )
-            if isinstance(result, BaseException):
-                logger.warning(
-                    "connector_search_failed: connector=%s error=%s",
-                    connector.info.name,
-                    str(result),
-                )
-                failures += 1
-                continue
-            for r in result:
-                results.append(
-                    {
-                        "id": r.id,
-                        "title": r.title,
-                        "source": r.source,
-                        "url": r.url,
-                        "content": r.content[:300],
-                        "authors": r.authors[:5],
-                        "published_date": r.published_date,
-                        "document_type": r.document_type,
-                    }
-                )
-
-        if failures == len(targets):
-            # Every attempted connector raised. `total_results: 0` here is
-            # indistinguishable from "searched and found nothing" to
-            # _nodes_tools' `"error" in result` classifier — that made a
-            # total outage look like a completed search, so tool_dedupe
-            # cached the empty payload as good (short-circuiting a same-turn
-            # retry) and find_repeated_failures never saw the failure to trip
-            # the circuit breaker. A partial failure is still a real result.
-            return {
-                "error": f"All {len(targets)} connector(s) failed",
-                "connectors_searched": connectors_searched,
-            }
-        if failures + len(unfinished_connectors) == len(targets):
-            # Nothing succeeded before the deadline: an error, not an empty
-            # (or "partial") result that reads as a completed search.
-            return {
-                "error": "No connector finished the search in time",
-                "connectors_searched": connectors_searched,
-                "unfinished_connectors": unfinished_connectors,
-            }
-
-        payload: Dict[str, Any] = {
-            "query": query,
-            "total_results": len(results),
-            "results": results,
-            "connectors_searched": connectors_searched,
-        }
-        if unfinished_connectors:
-            payload["partial"] = True
-            payload["unfinished_connectors"] = unfinished_connectors
-            payload["note"] = (
-                "Partial results: some connectors did not finish in time and "
-                "were not searched."
-            )
-        return payload
-    except Exception as exc:
-        logger.exception("external_db_search_failed")
-        return tool_error_payload("search_external_database", exc)
-
-
-async def _tool_list_external_databases(args: Dict[str, Any]) -> Dict[str, Any]:
-    """List available external database connectors."""
-    from src.services.connectors import connector_registry
-    from src.services.connectors.base import ConnectorDomain
-
-    domain_name = args.get("domain")
-
-    if domain_name:
-        try:
-            domain = ConnectorDomain(domain_name)
-        except ValueError:
-            return {
-                "error": f"Invalid domain: {domain_name}",
-                "valid_domains": [d.value for d in ConnectorDomain],
-            }
-        connectors = connector_registry.search_by_domain(domain)
-    else:
-        connectors = connector_registry.list_all()
-
-    return {
-        "total": len(connectors),
-        "available": sum(1 for c in connectors if c.is_available()),
-        "connectors": [
-            {
-                "name": c.info.name,
-                "display_name": c.info.display_name,
-                "description": c.info.description,
-                "domains": [d.value for d in c.info.domains],
-                "capabilities": [cap.value for cap in c.info.capabilities],
-                "supported_filter_keys": sorted(c.supported_filter_keys),
-                "requires_api_key": c.info.requires_api_key,
-                "available": c.is_available(),
-            }
-            for c in connectors
-        ],
-    }
-
-
 async def _tool_forget_memory(
     *,
     query: str,
@@ -6062,7 +5610,7 @@ async def _tool_forget_memory(
             organization_id=organization_id,
         )
     except Exception as exc:  # noqa: BLE001
-        logger.error("forget_memory tool failed", exc_info=exc)
+        logger.error("forget_memory tool failed (%s)", type(exc).__name__)
         return tool_error_payload("forget_memory", exc)
     return {
         "status": "completed",

@@ -26,9 +26,6 @@ metadata:
       proxy_cache_bypass $http_upgrade;
       proxy_set_header X-Connection $connection_upgrade;
     cert-manager.io/cluster-issuer: letsencrypt-prod
-    external-dns.alpha.kubernetes.io/hostname: dev-ws.goodwiinz.tech
-    external-dns.alpha.kubernetes.io/ttl: "300"
-    external-dns.alpha.kubernetes.io/provider: cloudflare
   labels:
     app: backend
     component: websocket-ingress

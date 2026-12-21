@@ -91,11 +91,11 @@ updates:
         update-types:
           - "major"
     ignore:
-      # numpy 2.5+ requires Python >=3.12. requirements.txt, -test, -minimal and
+      # numpy 2.5+ requires Python >=3.12. requirements.txt, -minimal and
       # constraints-ci.txt install on 3.11 (CI, Dockerfile.prod), which broke
-      # #2055. The graph-* images run 3.14 and could take 2.5, but one update
-      # config covers every pip manifest, so the ignore is global (it also
-      # suppresses numpy >=2.5 security PRs). Drop it once the backend is on 3.12.
+      # #2055. One update config covers every pip manifest, so the ignore is
+      # global (it also suppresses numpy >=2.5 security PRs). Drop it once the
+      # backend is on 3.12.
       - dependency-name: "numpy"
         versions: [">=2.5"]
 
@@ -112,6 +112,17 @@ updates:
     labels:
       - "dependencies"
       - "docker"
+    ignore:
+      # Dockerfile.prod pins python:3.11-slim by digest. A minor bump to 3.14+
+      # fails its PYTHON_VERSION check and the requirements that install on
+      # 3.11. Digest refreshes of the same 3.11-slim tag match no semver update
+      # type, so they still arrive. Dockerfile.lint's ${PYTHON_VERSION}-slim
+      # base is not read by Dependabot either way. Drop or revisit it once the
+      # backend moves off 3.11.
+      - dependency-name: "python"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
 
   - package-ecosystem: "docker"
     directory: "/frontend"

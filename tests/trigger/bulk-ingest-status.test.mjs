@@ -8,6 +8,10 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { afterEach, mock, test } from "node:test";
 
+// Backend calls need the Trigger service identity; these are test values.
+process.env.TRIGGER_SERVICE_SIGNING_KEY ??= "trigger-service-test-key-at-least-32-bytes";
+process.env.TRIGGER_SERVICE_USER_ID ??= "9f181a6c-dcc0-42d8-b810-b20ad1d42bee";
+
 const quiet = { info() {}, warn() {}, error() {}, log() {} };
 const meta = new Map();
 mock.module("@trigger.dev/sdk", {
@@ -93,6 +97,22 @@ test("an empty search is completed with nothing to ingest", async () => {
     failed: 0,
     total: 0,
   });
+});
+
+test("bulk search waits for the backend's bounded response", async () => {
+  arrange(new Set());
+  const originalSetTimeout = globalThis.setTimeout;
+  const timeouts = [];
+  globalThis.setTimeout = (callback, delay, ...args) => {
+    timeouts.push(delay);
+    return originalSetTimeout(callback, delay, ...args);
+  };
+  try {
+    await bulkIngestArxiv.run(payload);
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+  }
+  assert.ok(timeouts.includes(50_000));
 });
 
 test("bulkIngestStatus never says completed when anything failed", () => {

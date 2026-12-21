@@ -120,7 +120,11 @@ def _wire_compiled_graph(
 
     monkeypatch.setattr(_builders, "preprocessing_node", preprocess)
     monkeypatch.setattr(planner, "generate_plan", empty_plan)
-    monkeypatch.setattr(graph, "_build_llm", lambda model_override=None: model)
+    monkeypatch.setattr(
+        graph,
+        "_build_llm",
+        lambda model_override=None, reasoning_effort_override=None: model,
+    )
     monkeypatch.setattr(
         llm_factory,
         "resolve_chat_deployment",
@@ -131,6 +135,131 @@ def _wire_compiled_graph(
     )
     monkeypatch.setattr(llm_factory, "build_synthesis_llm", lambda **kwargs: model)
     return _builders.build_agent_graph().compile(), planner_names
+
+
+@pytest.mark.parametrize(
+    ("intent", "query", "tool"),
+    [
+        ("research", "Search arXiv for graph neural networks", "search_arxiv"),
+        ("research", "List my projects", "list_projects"),
+        ("general", "What projects do I have?", "list_projects"),
+        ("research", "List the documents in this project", "list_project_documents"),
+        ("general", "Show documents in this project.", "list_project_documents"),
+    ],
+)
+async def test_single_read_goes_straight_to_tool_then_synthesis(
+    monkeypatch: pytest.MonkeyPatch, intent: str, query: str, tool: str
+) -> None:
+    """Run both real graph routers with only classification, provider and IO stubbed."""
+    from src.services.agent import graph
+    from src.services.agent.tools_impl import _validated_tool_arguments
+
+    project_id = str(uuid4())
+    model = _CapturingModel([AIMessage(content="No results were returned.")])
+    compiled, plans = _wire_compiled_graph(
+        monkeypatch, intent, model, project_id=project_id
+    )
+    state = _compiled_driver_state()
+    state.update(
+        messages=[HumanMessage(content=query)],
+        page_context={"type": "project", "project_id": project_id},
+    )
+    execute = AsyncMock(return_value={"total": 0, "returned": 0})
+    monkeypatch.setattr(graph, "_get_execute_tool", lambda: execute)
+    result = await compiled.ainvoke(state, {"recursion_limit": 40})
+    assert plans == []
+    execute.assert_awaited_once()
+    assert execute.await_args.kwargs["tool_name"] == tool
+    args = _validated_tool_arguments(tool, execute.await_args.kwargs["args"])
+    if tool == "search_arxiv":
+        assert args["query"] == "graph neural networks"
+        assert args["max_results"] == 5
+    elif tool == "list_project_documents":
+        assert args["project_id"] == project_id
+    else:
+        assert args["search"] is None and args["tag"] is None
+        assert "project_id" not in args
+    assert len(model.calls) == 1
+    assert isinstance(model.calls[0]["messages"][-1], ToolMessage)
+    assert _final_ai_text(result) == "No results were returned."
+
+
+@pytest.mark.parametrize(
+    ("query", "extra"),
+    [
+        ("List my projects and create a note", {}),
+        ("List my projects tagged biology", {}),
+        ("List my projects\n", {}),
+        ("List my projects", {"attachment_ids": ["file"]}),
+        ("List my projects", {"project_skill_catalog": [{"name": "projects"}]}),
+        ("List documents in this project", {"page_context": {"type": "project"}}),
+        (
+            "List documents in this project",
+            {"page_context": {"type": "project", "project_id": "other"}},
+        ),
+        ("Search arXiv for recent graph papers", {}),
+        ("Search arXiv for graph neural networks sorted by date", {}),
+        ("Search arXiv for transformers plus save a note", {}),
+        ("Search arXiv for transformers then ingest them", {}),
+        ("Search arXiv for transformers", {"attachment_ids": ["file"]}),
+        ("Search arXiv for transformers", {"reasoning_effort": "high"}),
+        (
+            "Search arXiv for transformers",
+            {"project_skill_catalog": [{"name": "transformers"}]},
+        ),
+        (
+            "Search arXiv for transformers",
+            {"runtime_snapshot_id": "snapshot", "runtime_tool_names": []},
+        ),
+        (
+            "List my projects",
+            {"runtime_snapshot_id": "snapshot", "runtime_tool_names": []},
+        ),
+        ("List documents in this project", {"document_only": True}),
+    ],
+)
+async def test_constrained_reads_keep_model_planning(
+    monkeypatch: pytest.MonkeyPatch, query: str, extra: dict[str, Any]
+) -> None:
+    from src.services.agent import graph
+
+    model = _CapturingModel([AIMessage(content="Please clarify the request.")])
+    project_id = str(uuid4())
+    compiled, plans = _wire_compiled_graph(
+        monkeypatch, "research", model, project_id=project_id
+    )
+    state = _compiled_driver_state()
+    state.update(
+        messages=[HumanMessage(content=query)],
+        page_context={"type": "project", "project_id": project_id},
+    )
+    state.update(extra)
+    execute = AsyncMock(return_value={})
+    monkeypatch.setattr(graph, "_get_execute_tool", lambda: execute)
+    await compiled.ainvoke(state, {"recursion_limit": 40})
+    assert len(plans) == 1
+    execute.assert_not_awaited()
+    assert isinstance(model.calls[0]["messages"][-1], HumanMessage)
+
+
+async def test_multimodal_listing_keeps_original_request_for_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.services.agent import graph
+
+    model = _CapturingModel([AIMessage(content="Please clarify the request.")])
+    compiled, _ = _wire_compiled_graph(monkeypatch, "research", model)
+    state = _compiled_driver_state()
+    content = [
+        {"type": "text", "text": "List my projects"},
+        {"type": "image_url", "image_url": {"url": "https://example.invalid/image"}},
+    ]
+    state["messages"] = [HumanMessage(content=content)]
+    execute = AsyncMock(return_value={})
+    monkeypatch.setattr(graph, "_get_execute_tool", lambda: execute)
+    await compiled.ainvoke(state, {"recursion_limit": 40})
+    execute.assert_not_awaited()
+    assert model.calls[0]["messages"][-1].content == content
 
 
 @pytest.mark.parametrize(

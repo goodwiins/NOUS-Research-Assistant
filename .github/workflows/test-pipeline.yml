@@ -37,8 +37,7 @@ permissions:
   contents: read
 
 jobs:
-  # Selection is PR-only. Protected-branch pushes and manual runs retain full CI
-  # because release-dev.yml uses a successful develop push as release evidence.
+  # Selection is PR-only. Protected-branch pushes and manual runs retain full CI.
   ci-plan:
     name: CI Plan
     runs-on: ubuntu-latest
@@ -62,13 +61,11 @@ jobs:
           CI_EVENT_NAME: ${{ github.event_name }}
           PR_BASE_REF: ${{ github.base_ref }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          PR_HEAD_BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
           python3 scripts/ci/select_ci_jobs.py \
             --event-name "$CI_EVENT_NAME" \
             --base "origin/$PR_BASE_REF" \
             --head "$PR_HEAD_SHA" \
-            --head-branch "$PR_HEAD_BRANCH" \
             --output-file "$GITHUB_OUTPUT"
 
   lightweight-checks:
@@ -89,6 +86,55 @@ jobs:
         run: pip install pytest pytest-cov PyYAML
       - name: Directory docs lint
         run: python3 scripts/docs/check_dir_docs.py
+      - name: Shellcheck nous-home deployer
+        run: shellcheck -x -P SCRIPTDIR deployment/nous-home/*.sh
+      # Syntax-checks fenced python/bash blocks in the living docs: only the
+      # changed Markdown on PRs, every in-scope doc on pushes. The checker
+      # drops out-of-scope paths itself; it falls back to a full run on an
+      # empty path list, so it is not called when no Markdown changed.
+      - name: Doc snippet syntax (report-only)
+        continue-on-error: true # Report-only until the follow-up issues make it blocking (--strict)
+        env:
+          PR_BASE_REF: ${{ github.base_ref || '' }}
+        run: |
+          MODE="all in-scope docs"
+          WHAT="check_doc_snippets.py"
+          OUTPUT=""
+          RC=0
+          if [ -n "$PR_BASE_REF" ]; then
+            MODE="changed files vs origin/${PR_BASE_REF}"
+            LIST="$(python3 scripts/ci/changed_source_files.py --base "origin/${PR_BASE_REF}" --kind markdown)" || RC=$?
+            if [ "$RC" -ne 0 ]; then
+              WHAT="changed_source_files.py"
+            else
+              mapfile -t FILES < <(printf '%s' "$LIST")
+              if [ "${#FILES[@]}" -eq 0 ]; then
+                OUTPUT="No changed Markdown files; nothing to check."
+              else
+                OUTPUT="$(python3 scripts/docs/check_doc_snippets.py "${FILES[@]}" 2>&1)" || RC=$?
+              fi
+            fi
+          else
+            OUTPUT="$(python3 scripts/docs/check_doc_snippets.py 2>&1)" || RC=$?
+          fi
+          echo "Mode: ${MODE}"
+          printf '%s\n' "$OUTPUT"
+          {
+            echo "### Doc snippet syntax (report-only)"
+            echo ""
+            echo "Mode: ${MODE}"
+            echo ""
+            echo '```text'
+            printf '%s\n' "$OUTPUT"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$RC" -ne 0 ]; then
+            # Surface the crash instead of hiding it; continue-on-error keeps
+            # the job green while the check is report-only.
+            echo "::warning::${WHAT} exited ${RC}; doc snippet results are incomplete."
+            printf '\n**Warning:** %s exited %s; doc snippet results are incomplete.\n' "$WHAT" "$RC" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$RC"
       - name: Feature map (nous-verify upkeep)
         env:
           # Live base BRANCH, not the creation-time-frozen base.sha — same
@@ -114,7 +160,6 @@ jobs:
         run: |
           python3 -m pytest backend/tests/unit/ci/test_ci_scope.py \
             backend/tests/unit/ci/test_release_gate.py \
-            backend/tests/unit/ci/test_release_workflow.py \
             backend/tests/unit/ci/test_check_feature_map.py \
             --noconftest -c /dev/null -q -p no:cacheprovider --no-cov
 
@@ -133,18 +178,6 @@ jobs:
           # Full history: the changed-file ratchet diffs against the PR base
           # (or push `before`) via merge-base, which a shallow clone breaks.
           fetch-depth: 0
-      - name: Reject stale release proposals
-        env:
-          RELEASE_BRANCH: ${{ github.head_ref || github.ref_name }}
-        run: |
-          if [[ "$RELEASE_BRANCH" =~ ^codex/release-dev-([0-9a-f]{40})$ ]]; then
-            SOURCE_SHA="${BASH_REMATCH[1]}"
-            git fetch origin develop
-            if [ "$(git rev-parse origin/develop)" != "$SOURCE_SHA" ]; then
-              echo "::error::Release proposal is stale; use the newer source release"
-              exit 1
-            fi
-          fi
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6
         with:
@@ -199,6 +232,7 @@ jobs:
           # evals/ is excluded: those files are digest-pinned against recorded
           # trial evidence (evals/source-manifests/*.json), so an annotation
           # edit forced by this gate would invalidate a published baseline.
+          # Escape: grep -v exits 1 when every added file is under evals/.
           mapfile -t ADDED < <(python3 scripts/ci/changed_source_files.py "${BASE_FLAG[@]}" --kind python-added | grep -v '^evals/' || true)
           if [ "${#ADDED[@]}" -gt 0 ]; then
             printf 'Type-checking %d added Python file(s)\n' "${#ADDED[@]}"
@@ -220,7 +254,7 @@ jobs:
         run: isort --check-only backend/src
       - name: Advisory full-tree MyPy (type checking)
         run: mypy backend/src --ignore-missing-imports
-        continue-on-error: true # Advisory until full-tree debt reaches zero
+        continue-on-error: true # Advisory: fails today (follow-up: burn down full-tree mypy debt)
   lint-frontend:
     name: Lint Frontend
     runs-on: ubuntu-latest
@@ -239,7 +273,7 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'pnpm'
@@ -270,12 +304,13 @@ jobs:
           else
             BASE="origin/${DEFAULT_BRANCH}"
           fi
+          # Escape: eslint exits non-zero on findings; the blocking check below reads the report.
           pnpm exec eslint app src --format json --output-file /tmp/eslint-report.json || true
           node ../scripts/ci/check_frontend_quality.mjs --report /tmp/eslint-report.json --base "$BASE"
           python3 ../scripts/ci/check_tsconfig_exclusions.py --base "$BASE"
       - name: Advisory full lint (human-readable)
         run: pnpm run lint
-        continue-on-error: true # Advisory until full-tree debt reaches zero
+        continue-on-error: true # Advisory: fails today (follow-up: burn down full-tree ESLint debt)
   # ==========================================================================
   # Alembic Migration Guard (Fast - No DB, No App Deps)
   # ==========================================================================
@@ -353,10 +388,9 @@ jobs:
             ${{ runner.os }}-pip-test-
             ${{ runner.os }}-pip-
       # env.py imports the full model layer at runtime, so `alembic upgrade head`
-      # needs the same dependency set as the app. Advisory: a dependency hiccup
-      # must never fail the blocking static guard that already ran above.
+      # needs the same dependency set as the app. Blocking: the execution probes
+      # below need these dependencies, so an install failure fails the job.
       - name: Install backend requirements (for execution probes)
-        continue-on-error: true
         run: |
           set +e
           pip install --build-constraint backend/constraints-ci.txt -r backend/requirements-cpu-lock.txt -r backend/requirements-ci.txt
@@ -389,7 +423,7 @@ jobs:
           fi
           exit "$rc"
       - name: Advisory — upgrade head from empty DB
-        continue-on-error: true
+        continue-on-error: true # Advisory by design: replays the whole legacy chain, not this PR's delta
         working-directory: backend
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
@@ -420,7 +454,7 @@ jobs:
           fi
           exit $rc
       - name: Advisory — downgrade -1 then upgrade head (round-trip smoke)
-        continue-on-error: true
+        continue-on-error: true # Advisory by design: some migrations refuse downgrade on purpose
         working-directory: backend
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
@@ -463,6 +497,7 @@ jobs:
             echo "${avail_gb}G free (>= ${min_free_gb}G); skipping cleanup"
             exit 0
           fi
+          # Best-effort cleanup: a missing path or prune error must not fail the job.
           sudo rm -rf /usr/local/lib/android || true
           sudo rm -rf /usr/share/dotnet || true
           sudo rm -rf /opt/ghc || true
@@ -486,7 +521,7 @@ jobs:
           mkdir -p test-results
           pytest backend/tests/ \
             -c backend/pytest.ini \
-            -m "unit or not (integration or e2e or slow)" \
+            -m "(unit or not (integration or e2e or slow)) and not requires_postgres" \
             --cov=backend/src \
             --cov-report=xml \
             --cov-report=json \
@@ -563,6 +598,7 @@ jobs:
             echo "${avail_gb}G free (>= ${min_free_gb}G); skipping cleanup"
             exit 0
           fi
+          # Best-effort cleanup: a missing path or prune error must not fail the job.
           sudo rm -rf /usr/local/lib/android || true
           sudo rm -rf /usr/share/dotnet || true
           sudo rm -rf /opt/ghc || true
@@ -642,6 +678,7 @@ jobs:
             echo "${avail_gb}G free (>= ${min_free_gb}G); skipping cleanup"
             exit 0
           fi
+          # Best-effort cleanup: a missing path or prune error must not fail the job.
           sudo rm -rf /usr/local/lib/android || true
           sudo rm -rf /usr/share/dotnet || true
           sudo rm -rf /opt/ghc || true
@@ -683,7 +720,7 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'pnpm'
@@ -764,7 +801,7 @@ jobs:
       # Informational: full changelog into the job summary, never blocking.
       - name: API changelog (oasdiff, informational)
         if: github.event_name == 'pull_request'
-        continue-on-error: true
+        continue-on-error: true # Informational changelog only; the breaking-change step above blocks
         env:
           BASE_AVAILABLE: ${{ steps.oasdiff.outputs.base_available }}
         run: |
@@ -775,6 +812,7 @@ jobs:
           {
             echo "## API changelog (oasdiff)"
             echo '```'
+            # Escape: keep the closing code fence below even when the changelog errors.
             /tmp/oasdiff changelog /tmp/openapi-base.json backend/openapi.json 2>&1 || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
@@ -805,7 +843,7 @@ jobs:
         run: bandit -r backend/src -ll -ii -x tests -b backend/.bandit-baseline.json
       - name: Run Safety (dependency vulnerabilities)
         run: safety check -r backend/requirements-cpu-lock.txt
-        continue-on-error: true # Advisory only: flags unmaintained upstream packages we can't fix here
+        continue-on-error: true # Advisory: fails today (follow-up: replace deprecated `safety check`, fix 5 reported vulns)
   # ==========================================================================
   # Frontend Tests
   # ==========================================================================
@@ -823,7 +861,7 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'pnpm'
@@ -848,9 +886,14 @@ jobs:
         run: |
           pnpm --filter @nous/harness-bridge type-check
           pnpm --filter @nous/harness-bridge test
+      - name: Require Trigger.dev test files
+        working-directory: .
+        run: compgen -G 'tests/trigger/*.test.mjs'
       - name: Check Trigger.dev tasks (node:test)
         # src/trigger deploys from main with no other CI coverage. Includes
         # the backend-path contract against backend/openapi.json (GOO-678).
+        # node --test passes with zero tests when the glob matches no file,
+        # so the step above fails the job first.
         # src/trigger and backend/openapi.json changes select the full
         # profile, so this job runs for both.
         working-directory: .
@@ -865,7 +908,7 @@ jobs:
         # tests/e2e/qa (pnpm qa:nous) and its nous-verify selection/evidence
         # code have no other CI coverage; the suites need no browser.
         run: node --test ../tests/unit/scripts/nous-qa.test.mjs ../tests/unit/scripts/nous-verify.test.mjs
-      - name: Run credential-free chat and artifact browser checks
+      - name: Run credential-free chat, artifact and accessibility browser checks
         if: github.event_name == 'pull_request'
         run: |
           sudo python3 ../scripts/ci/quarantine_apt_sources.py
@@ -875,6 +918,8 @@ jobs:
           pnpm exec playwright test --config=playwright.chat-mobile-controls.config.ts --project=chromium-375
           pnpm exec playwright test --config=playwright.artifact-isolation.config.ts
           pnpm exec playwright test --config=playwright.artifact-sharing.config.ts
+          pnpm exec playwright test --config=playwright.response-layout.config.ts --ignore-snapshots
+          pnpm exec playwright test --config=playwright.a11y-smoke.config.ts
       - name: Upload frontend browser failures
         if: failure() && github.event_name == 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -912,7 +957,8 @@ jobs:
   # ==========================================================================
   integration-tests:
     name: Integration Tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
-    runs-on: ubuntu-latest
+    # Keep the PDF renderer packages on a runner with stable Ubuntu apt sources.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     # Gate on Lint Backend only. Waiting for Unit Tests (12-15 min) and
     # Frontend Tests queued the shards behind ~15 min of serial wait although
@@ -968,6 +1014,7 @@ jobs:
             echo "${avail_gb}G free (>= ${min_free_gb}G); skipping cleanup"
             exit 0
           fi
+          # Best-effort cleanup: a missing path or prune error must not fail the job.
           sudo rm -rf /usr/local/lib/android || true
           sudo rm -rf /usr/share/dotnet || true
           sudo rm -rf /opt/ghc || true
@@ -1036,6 +1083,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
           DATABASE_URL: "postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/test_db"
+          MATRIX_EXTRACTION_ADMISSION_TEST_DATABASE_URL: "postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/test_db"
           # These suites also fall back to ORCHESTRATION_TEST_DATABASE_URL;
           # their own variables keep them enrolled on their own. The third is
           # the retention-purge FK regression (HO-2).
@@ -1057,8 +1105,9 @@ jobs:
       - name: Run ingestion recovery PostgreSQL tests
         if: matrix.shard == 1
         # Every PostgreSQL test outside backend/tests/integration runs here,
-        # once, on a real database: the Unit Tests job has none, so they skip
-        # there (or, marked integration, are deselected). The lane started with
+        # once, on a real database. This lane is the only job that runs them:
+        # the Unit Tests job has no database and deselects requires_postgres
+        # (GOO-808), and integration as well. The lane started with
         # ingestion recovery and the PDF-chat branch suites (GOO-436); GOO-702
         # made it pick up every *_postgres.py file under backend/tests/unit.
         # GOO-731 added the directories whose tests use the local-database
@@ -1135,11 +1184,17 @@ jobs:
         # objects and /api/v2/search/health on a migration-built schema.
         # GOO-423 also replays handoff-key migration/rollback on a disposable
         # database; it needs PostgreSQL but deliberately does not need pgvector.
+        # GOO-455's tenant row-level security proof creates a throwaway role
+        # (CREATE ROLE needs the same superuser) and drops it again.
+        # GOO-454 runs the application role's privilege sync SQL (scratch
+        # database and roles; CREATE ROLE needs the service's superuser).
         run: |
           mkdir -p test-results
           pytest backend/tests/integration/two_account/test_search_isolation_postgres.py \
+            backend/tests/integration/two_account/test_tenant_rls_postgres.py \
             backend/tests/integration/test_search_vector_repair_postgres.py \
             backend/tests/integration/test_handoff_org_slots_postgres.py \
+            backend/tests/integration/test_app_db_role_postgres.py \
             -c backend/pytest.ini -m integration \
             --junitxml=test-results/two-account-pg-search.xml -q -ra
           python - <<'PY'
@@ -1215,6 +1270,7 @@ jobs:
             echo "${avail_gb}G free (>= ${min_free_gb}G); skipping cleanup"
             exit 0
           fi
+          # Best-effort cleanup: a missing path or prune error must not fail the job.
           sudo rm -rf /usr/local/lib/android || true
           sudo rm -rf /usr/share/dotnet || true
           sudo rm -rf /opt/ghc || true
@@ -1281,7 +1337,10 @@ jobs:
   # ==========================================================================
   e2e-tests:
     name: E2E Tests
-    runs-on: ubuntu-latest
+    # `playwright install --with-deps` needs Ubuntu's font packages; the
+    # rolling ubuntu-26.04 image (20261207) left apt with no usable sources
+    # (GOO-1032), so keep this job on 24.04 like the integration shards.
+    runs-on: ubuntu-24.04
     # Run on both push and PR, but use different test suites
     needs: [ci-plan, integration-tests, frontend-tests]
     if: >-
@@ -1307,6 +1366,7 @@ jobs:
             echo "${avail_gb}G free (>= ${min_free_gb}G); skipping cleanup"
             exit 0
           fi
+          # Best-effort cleanup: a missing path or prune error must not fail the job.
           sudo rm -rf /usr/local/lib/android || true
           sudo rm -rf /usr/share/dotnet || true
           sudo rm -rf /opt/ghc || true
@@ -1417,7 +1477,7 @@ jobs:
           SECONDS=0
           healthy_count() {
             docker compose -p rag_system -f docker-compose.ci.yml ps --format json 2>/dev/null \
-              | grep -c '"healthy"' || true
+              | grep -c '"healthy"' || true  # grep -c prints 0 but exits 1 on no match
           }
           while (( $(healthy_count) < 3 )); do
             if (( SECONDS > 300 )); then
@@ -1427,6 +1487,7 @@ jobs:
             fi
             if (( SECONDS % 30 == 0 )); then
               echo "  ${SECONDS}s — $(healthy_count)/3 healthy"
+              # Escape: diagnostic status dump while waiting; must not end the wait loop.
               docker compose -p rag_system -f docker-compose.ci.yml ps --format "table {{.Name}}\t{{.Status}}" 2>/dev/null || true
             fi
             sleep 5
@@ -1441,6 +1502,7 @@ jobs:
             until curl -sf "$url" >/dev/null 2>&1; do
               if (( t > 120 )); then
                 echo "::error::Timed out after 120s waiting for ${name}"
+                # Escape: diagnostic log dump; the real failure is the exit 124 below.
                 docker compose -p rag_system -f docker-compose.ci.yml logs "$name" --tail=50 || true
                 exit 124
               fi
@@ -1576,7 +1638,7 @@ jobs:
       - name: Set up pnpm for Playwright
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Setup Node.js for Playwright
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'pnpm'
@@ -1642,21 +1704,26 @@ jobs:
         if: failure()
         run: |
           echo "=== Backend Logs ==="
+          # Escape: diagnostic dump; the job has already failed and the container may be gone.
           docker logs backend-e2e --tail=100 2>&1 || true
           echo ""
           echo "=== Frontend Logs ==="
+          # Escape: diagnostic dump; the job has already failed and the container may be gone.
           docker logs frontend-e2e --tail=100 2>&1 || true
           echo ""
           # GoTrue logs the SQL error behind opaque 500s like "Database error
           # checking email" (seen from the seed-mirror step) only to its own
           # stdout — without this dump those failures are undiagnosable.
           echo "=== GoTrue Logs ==="
+          # Escape: diagnostic dump; the job has already failed and the container may be gone.
           docker logs rag_system-gotrue-1 --tail=100 2>&1 || true
           echo ""
           echo "=== Postgres Logs ==="
+          # Escape: diagnostic dump; the job has already failed and the container may be gone.
           docker logs rag_system-postgres-1 --tail=60 2>&1 || true
           echo ""
           echo "=== auth schema contents ==="
+          # Escape: diagnostic dump; the job has already failed and the container may be gone.
           docker exec rag_system-postgres-1 psql -U test -d test_db -c '\dt auth.*' 2>&1 || true
           echo ""
           echo "=== Docker Compose Status ==="
@@ -1664,80 +1731,10 @@ jobs:
       - name: Cleanup
         if: always()
         run: |
+          # Escape: teardown; the containers may not exist if an earlier step failed.
           docker stop backend-e2e frontend-e2e 2>/dev/null || true
           docker rm backend-e2e frontend-e2e 2>/dev/null || true
           docker compose -p rag_system -f docker-compose.ci.yml down -v --remove-orphans
-  # ==========================================================================
-  # Performance Tests (Main Branch Only)
-  # ==========================================================================
-  performance-tests:
-    name: Performance Tests
-    runs-on: ubuntu-latest
-    continue-on-error: true # Non-critical in PR checks; don't block merges
-    needs: integration-tests
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    services:
-      postgres:
-        image: docker.io/library/postgres:15@sha256:c961aa287d8698297cb26cdfadfbe9fd2cbaf77e53cfffe9636e8d8a1e4d842c
-        env:
-          POSTGRES_USER: test
-          POSTGRES_PASSWORD: test
-          POSTGRES_DB: test_db
-        ports:
-          - 5432/tcp
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-      - name: Free runner disk space
-        # ubuntu-latest now starts with ~86 GB free (145G disk, 59G used in
-        # run 43134323702) and this cleanup reclaimed ~20 GB in 1.5-2.4 min
-        # per job. No job here needs that. Keep it as a safety net that only
-        # runs if the hosted image shrinks below the threshold.
-        run: |
-          df -h
-          min_free_gb=40
-          avail_gb=$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')
-          if [ "${avail_gb:-0}" -ge "$min_free_gb" ]; then
-            echo "${avail_gb}G free (>= ${min_free_gb}G); skipping cleanup"
-            exit 0
-          fi
-          sudo rm -rf /usr/local/lib/android || true
-          sudo rm -rf /usr/share/dotnet || true
-          sudo rm -rf /opt/ghc || true
-          sudo rm -rf /opt/hostedtoolcache/CodeQL || true
-          docker system prune -af || true
-          df -h
-      - name: Cache pip dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
-        with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-test-${{ hashFiles('backend/requirements*.txt', 'backend/constraints-ci.txt') }}
-          restore-keys: |
-            ${{ runner.os }}-pip-test-
-            ${{ runner.os }}-pip-
-      - name: Install dependencies
-        run: |
-          pip install pytest pytest-asyncio pytest-benchmark locust
-          pip install --build-constraint backend/constraints-ci.txt -r backend/requirements-cpu-lock.txt -r backend/requirements-ci.txt
-      - name: Run performance tests
-        run: |
-          pytest backend/tests/ \
-            -c backend/pytest.ini \
-            -m "slow or scalability" \
-            --benchmark-only \
-            --benchmark-json=benchmark.json \
-            -v
-        env:
-          ENVIRONMENT: testing
-          DATABASE_URL: "postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/test_db"
-      - name: Store benchmark results
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: benchmark-results
-          path: benchmark.json
   # ==========================================================================
   # Fail-closed release authority
   # ==========================================================================

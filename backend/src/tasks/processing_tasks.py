@@ -27,6 +27,7 @@ from src.models.graph import EntityType as GraphEntityType
 from src.models.graph import ExtractionMethod as GraphExtractionMethod
 from src.models.graph import RelationshipType as GraphRelationshipType
 from src.models.processing import JobStatus, JobType, ProcessingJob
+from src.models.user import User
 from src.services.bedrock_sync import STAGE_WRITE_COLUMNS
 from src.services.bedrock_sync import WRITE_SATELLITE as BEDROCK_WRITE_SATELLITE
 from src.services.bedrock_sync import StageOutcome as BedrockStageOutcome
@@ -41,6 +42,11 @@ from src.services.documents.satellite_state import begin_write, finish_write
 from src.services.knowledge_graph.knowledge_graph_service import (
     GraphExtractor,
     knowledge_graph_service,
+)
+from src.services.knowledge_graph.mutation_access import (
+    GraphMutationPermissionError,
+    editable_graph_document_ids,
+    require_editable_graph_documents,
 )
 from src.services.processing.llm_entity_extraction import LLMEntityExtractionService
 from src.services.processing.processing_service import ProcessingPipeline
@@ -72,6 +78,14 @@ _PIPELINE_EXTRACTION_METHODS = (ExtractionMethod.SPACY, ExtractionMethod.REGEX)
 # documents.document_metadata key for the reconciler's Neo4j retry state:
 # {"attempts": int, "postgres_entities_stale": bool} (GOO-695).
 GRAPH_REDRIVE_KEY = "graph_redrive"
+
+
+def _job_editable_graph_document_ids(db, job: ProcessingJob) -> Optional[list[str]]:
+    """Recheck the submitting user's current graph edit rights in a worker."""
+    if not job.organization_id or not job.created_by_user_id:
+        raise GraphMutationPermissionError("Graph job has no authorized submitter")
+    actor = db.query(User).filter(User.id == job.created_by_user_id).first()
+    return editable_graph_document_ids(db, actor, str(job.organization_id))
 
 
 def _reset_pipeline_entities(db, document_id) -> int:
@@ -368,7 +382,7 @@ class ProcessingTask(Task):
 
     def on_failure(self, exc, task_id, args, kwargs, einfo):
         """Handle task failure"""
-        logger.error(f"Task {task_id} failed: {str(exc)}")
+        logger.error("Task %s failed (%s)", task_id, type(exc).__name__)
 
         # Update job status if this is a processing job
         if args and len(args) > 0:
@@ -396,7 +410,7 @@ class ProcessingTask(Task):
                         task_id,
                     )
             except Exception as e:
-                logger.error(f"Failed to update job status: {str(e)}")
+                logger.error("Failed to update job status (%s)", type(e).__name__)
             finally:
                 db.close()
 
@@ -971,9 +985,8 @@ def extract_entities(self, job_id: str):
         # Surface it instead of reporting unqualified success.
         if extraction_result.error:
             logger.warning(
-                "Entity extraction for document %s was partial: %s",
+                "Entity extraction for document %s was partial",
                 document.id,
-                extraction_result.error,
             )
 
         # Save entities
@@ -1036,13 +1049,15 @@ def extract_entities(self, job_id: str):
         }
 
     except Exception as e:
-        logger.error(f"Entity extraction failed for job {job_id}: {str(e)}")
+        logger.error(
+            "Entity extraction failed for job %s (%s)", job_id, type(e).__name__
+        )
         # Roll back a possibly-poisoned session before writing fail state.
         db.rollback()
         if job:
-            job.fail_job(str(e))
+            job.fail_job("Entity extraction failed")
             db.commit()
-        raise
+        raise RuntimeError("Entity extraction failed") from None
 
     finally:
         db.close()
@@ -1191,16 +1206,26 @@ def index_in_graph(self, job_id: str):
         }
 
     except Exception as e:
-        logger.error(f"Graph indexing failed for job {job_id}: {str(e)}")
+        logger.error("Graph indexing failed for job %s (%s)", job_id, type(e).__name__)
         # Roll back a possibly-poisoned session before writing fail state.
         db.rollback()
         if job:
-            job.fail_job(str(e))
+            job.fail_job("Graph indexing failed")
             db.commit()
-        raise
+        raise RuntimeError("Graph indexing failed") from None
 
     finally:
         db.close()
+
+
+# Private ProcessingJob.result key the KG batch dispatcher sets once its
+# per-document group is published. retry_job() -> RETRYING clears it.
+_KG_FANOUT_PUBLISHED_KEY = "_kg_fanout_published"
+_KG_DISPATCHER_LOST_MESSAGE = (
+    "KG batch dispatcher worker was lost before batch fanout was confirmed; "
+    "an explicit retry is required"
+)
+_KG_DISPATCHER_LOST_ERROR_TYPE = "DispatcherWorkerLost"
 
 
 def _skip_if_terminal_under_lock(db: Any, job: Any, job_id: str) -> dict | None:
@@ -1259,17 +1284,36 @@ def kg_extract_entities_job(self, job_id: str, document_index: int | None = None
         if skipped is not None:
             return skipped
         if document_index is None:
-            # The dispatcher has already published its document tasks. A late
-            # broker ack must not publish a second copy of the batch.
+            # A RUNNING batch is a second dispatcher delivery. A message with
+            # another task id is a separate duplicate (say a reconciler
+            # re-enqueue) while the owner may still be publishing: skip it.
+            # For the owner's own redelivery, the fanout marker written after
+            # the publish, or a child checkpoint, proves the document tasks
+            # exist; then a late broker ack must not publish a second copy.
+            # Without either the worker died between start_job and the
+            # publish, possibly mid-publish, so fail honestly under the lock
+            # and require an explicit retry rather than replay or drop it.
             if (
                 job.status == JobStatus.RUNNING
                 and len((job.parameters or {}).get("document_ids", [])) > 1
             ):
-                return {
-                    "status": "running",
-                    "job_id": job_id,
-                    "skipped": "duplicate_delivery",
-                }
+                dispatch_state = job.result or {}
+                if (
+                    job.celery_task_id != self.request.id
+                    or dispatch_state.get(_KG_FANOUT_PUBLISHED_KEY)
+                    or dispatch_state.get("_kg_document_results")
+                ):
+                    return {
+                        "status": "running",
+                        "job_id": job_id,
+                        "skipped": "duplicate_delivery",
+                    }
+                job.fail_job(
+                    _KG_DISPATCHER_LOST_MESSAGE,
+                    error_type=_KG_DISPATCHER_LOST_ERROR_TYPE,
+                )
+                db.commit()
+                return {"status": "failed", "job_id": job_id}
             # retry_job() leaves result intact. Its per-document checkpoints
             # belong to the previous attempt and must not skip this one.
             if job.status == JobStatus.RETRYING:
@@ -1288,6 +1332,8 @@ def kg_extract_entities_job(self, job_id: str, document_index: int | None = None
         if not document_ids:
             raise ValueError("Missing document_id(s) in job parameters")
 
+        editable_document_ids = _job_editable_graph_document_ids(db, job)
+
         all_document_ids = document_ids
         batch_total_docs = len(document_ids)
         if document_index is None and batch_total_docs > 1:
@@ -1301,6 +1347,22 @@ def kg_extract_entities_job(self, job_id: str, document_index: int | None = None
                     for index in range(batch_total_docs)
                 ]
             ).apply_async()
+            # Record the fanout under the row lock, merged with any child
+            # checkpoint already written. A terminal job keeps its final result.
+            # The group is already published, so a failed write must not fail
+            # the batch; a later redelivery falls back to child checkpoints.
+            try:
+                db.refresh(job, with_for_update=True)
+                if job.status not in _TERMINAL_PROCESSING_STATUSES:
+                    fanout_state = dict(job.result or {})
+                    fanout_state[_KG_FANOUT_PUBLISHED_KEY] = True
+                    job.result = fanout_state
+                db.commit()
+            except Exception:
+                db.rollback()
+                logger.exception(
+                    "Job %s: could not record KG batch fanout after publish", job_id
+                )
             return {"status": "running", "job_id": job_id}
 
         if document_index is not None:
@@ -1330,8 +1392,19 @@ def kg_extract_entities_job(self, job_id: str, document_index: int | None = None
         total_docs = len(document_ids)
         for index, document_id in enumerate(document_ids):
             progress_index = document_index if document_index is not None else index
-            document = db.query(Document).filter(Document.id == document_id).first()
-            if not document:
+            document = (
+                db.query(Document)
+                .filter(
+                    Document.id == document_id,
+                    Document.organization_id == job.organization_id,
+                    Document.is_deleted == False,  # noqa: E712
+                )
+                .first()
+            )
+            if not document or (
+                editable_document_ids is not None
+                and str(document.id) not in editable_document_ids
+            ):
                 errors_total += 1
                 continue
 
@@ -1353,15 +1426,19 @@ def kg_extract_entities_job(self, job_id: str, document_index: int | None = None
             if extraction_result.error:
                 extraction_errors_total += 1
                 logger.warning(
-                    "Entity extraction partial for document %s in KG job: %s",
+                    "Entity extraction partial for document %s in KG job",
                     document.id,
-                    extraction_result.error,
                 )
 
             extracted_entities = extraction_result.entities
             extracted_relationships = extraction_result.relationships
             entities_found_total += len(extracted_entities)
             relationships_found_total += len(extracted_relationships)
+
+            # Extraction can take minutes. Refresh rights after the LLM call;
+            # the Neo4j write then checks every affected node's membership.
+            editable_document_ids = _job_editable_graph_document_ids(db, job)
+            require_editable_graph_documents([str(document.id)], editable_document_ids)
 
             create_requests = []
             for ent in extracted_entities:
@@ -1395,6 +1472,7 @@ def kg_extract_entities_job(self, job_id: str, document_index: int | None = None
                     document_id=str(document.id),
                 ),
                 extractor=GraphExtractor.LLM,
+                editable_document_ids=editable_document_ids,
             )
 
             entities_created_total += len(entity_result.created_entities)
@@ -1455,6 +1533,7 @@ def kg_extract_entities_job(self, job_id: str, document_index: int | None = None
                         document_id=str(document.id),
                     ),
                     extractor=GraphExtractor.LLM,
+                    editable_document_ids=editable_document_ids,
                 )
                 relationships_created_total += len(
                     relationship_result.created_relationships
@@ -1490,7 +1569,7 @@ def kg_extract_entities_job(self, job_id: str, document_index: int | None = None
                     logger.warning(
                         "Graph reconcile failed for document %s in KG job: %s",
                         document.id,
-                        reconcile_error,
+                        type(reconcile_error).__name__,
                     )
 
         result = {
@@ -1575,9 +1654,11 @@ def kg_extract_entities_job(self, job_id: str, document_index: int | None = None
         if "job" in locals() and job:
             if document_index is not None:
                 job.result = None
-            job.fail_job(str(e), error_type=type(e).__name__)
+            job.fail_job(
+                "Knowledge graph extraction failed", error_type=type(e).__name__
+            )
             db.commit()
-        raise
+        raise RuntimeError("Knowledge graph extraction failed") from None
     finally:
         db.close()
 
@@ -1623,6 +1704,7 @@ def kg_merge_entities_job(self, job_id: str):
         skipped = _skip_if_terminal_under_lock(db, job, job_id)
         if skipped is not None:
             return skipped
+        _job_editable_graph_document_ids(db, job)
         job.start_job(worker_id=self.request.id, celery_task_id=self.request.id)
         db.commit()
 
@@ -1655,7 +1737,20 @@ def kg_merge_entities_job(self, job_id: str):
             db.commit()
 
             try:
-                merged_all_duplicates = True
+                # Permissions and memberships may have changed since enqueue.
+                # Reject the entire group before re-pointing its first edge.
+                editable_document_ids = _job_editable_graph_document_ids(db, job)
+                for entity_id in dict.fromkeys([primary_id, *duplicate_ids]):
+                    if not knowledge_graph_service.can_mutate_entity(
+                        entity_id, job_org_id, editable_document_ids
+                    ):
+                        raise GraphMutationPermissionError(
+                            "Graph merge participant is not editable"
+                        )
+                # Preflight every original edge before changing any edge in
+                # the group. An edge may belong to another document even when
+                # the duplicate node's own membership does not show it.
+                relationships_by_duplicate = {}
                 for duplicate_id in duplicate_ids:
                     # Scope every KG read/write to the job's org: get_relationships
                     # and delete_entity are otherwise unscoped and would
@@ -1668,6 +1763,25 @@ def kg_merge_entities_job(self, job_id: str):
                     relationships = knowledge_graph_service.get_relationships(
                         duplicate_id, organization_id=job_org_id, strict=True
                     )
+                    if editable_document_ids is not None:
+                        for rel in relationships:
+                            require_editable_graph_documents(
+                                [rel.source_document_id], editable_document_ids
+                            )
+                            for endpoint_id in (
+                                rel.source_entity_id,
+                                rel.target_entity_id,
+                            ):
+                                if not knowledge_graph_service.can_mutate_entity(
+                                    endpoint_id, job_org_id, editable_document_ids
+                                ):
+                                    raise GraphMutationPermissionError(
+                                        "Graph merge relationship is not editable"
+                                    )
+                    relationships_by_duplicate[duplicate_id] = relationships
+
+                merged_all_duplicates = True
+                for duplicate_id, relationships in relationships_by_duplicate.items():
                     for rel in relationships:
                         create_request = CreateRelationshipRequest(
                             source_entity_id=(
@@ -1699,7 +1813,10 @@ def kg_merge_entities_job(self, job_id: str):
                         # an error. Any raise is a genuine failure to re-point:
                         # let it fail the group (outer except) so the duplicate
                         # below is kept instead of DETACH DELETEd with that edge.
-                        knowledge_graph_service.create_relationship(create_request)
+                        knowledge_graph_service.create_relationship(
+                            create_request,
+                            editable_document_ids=editable_document_ids,
+                        )
 
                     # delete_entity returns False when the node is already gone
                     # and raises on a Neo4j error (caught by the outer except,
@@ -1709,7 +1826,9 @@ def kg_merge_entities_job(self, job_id: str):
                     # — NOT a merged group. Track it so the group is reported
                     # failed instead of a false success.
                     if not knowledge_graph_service.delete_entity(
-                        duplicate_id, organization_id=job_org_id
+                        duplicate_id,
+                        organization_id=job_org_id,
+                        editable_document_ids=editable_document_ids,
                     ):
                         merged_all_duplicates = False
                         logger.warning(

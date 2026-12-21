@@ -19,6 +19,10 @@ from src.services.agent._pool_utils import (
     get_shared_langgraph_pool,
     require_durable_or_fallback,
 )
+from src.services.agent.langgraph_schema import (
+    checkpointer_expected_versions,
+    setup_or_verify,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +83,14 @@ async def get_checkpointer():
             # in the global when setup() raises, and every later call would
             # short-circuit on ``is not None`` and hand it out.
             saver = AsyncPostgresSaver(pool, serde=serde)
-            await saver.setup()
+            # The non-owner app role (GOO-454) may not run setup()'s DDL;
+            # it then verifies the owner already migrated the tables.
+            await setup_or_verify(
+                "Postgres checkpointer",
+                saver.setup,
+                pool,
+                checkpointer_expected_versions(saver),
+            )
             _checkpointer = saver
             logger.info("LangGraph checkpointer initialised (PostgreSQL)")
         except Exception as e:

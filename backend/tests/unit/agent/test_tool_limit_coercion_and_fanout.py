@@ -7,20 +7,26 @@
   concurrency cap and no overall deadline, and the outer 30s retry re-ran the
   whole fan-out. It is now bounded, returns marked partial results on the
   deadline, and is tagged NO_OUTER_RETRY.
+
+Mutation checks for `_tools_external_db.py` (semaphore at line 106, shared
+deadline at 119, cancellation at 125). Disable each guard in turn and run
+`pytest -q backend/tests/unit/agent/test_tool_limit_coercion_and_fanout.py
+-k "fanout_never or deadline_returns or cancelling_the_call"`.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.services.agent import tools_impl
+from src.services.agent import _tools_external_db, tools_impl
+from src.services.agent._tool_limits import coerce_int
 from src.services.agent.tool_registry import ToolPolicyTag
-from src.services.agent.tools_impl import coerce_int
 from src.services.connectors.base import (
     ConnectorCapability,
     ConnectorDomain,
@@ -134,8 +140,10 @@ async def test_search_knowledge_graph_limit(raw: Any, expected: Optional[int]) -
         return []
 
     with patch.object(knowledge_graph_service, "search_entities", side_effect=_search):
-        result = await tools_impl._tool_search_knowledge_graph(
-            {"query": "attention", "limit": raw}, _user()
+        result = await tools_impl.execute_tool(
+            "search_knowledge_graph",
+            {"query": "attention", "limit": raw},
+            current_user=_user(),
         )
 
     assert "error" not in result
@@ -256,7 +264,7 @@ async def _search_unscoped(connectors: List[ExternalDBConnector]) -> Dict[str, A
 
 
 async def test_fanout_never_exceeds_concurrency_cap() -> None:
-    cap = tools_impl._EXTERNAL_SEARCH_CONCURRENCY
+    cap = _tools_external_db._EXTERNAL_SEARCH_CONCURRENCY
     tracker = {"now": 0, "peak": 0}
     connectors: List[ExternalDBConnector] = [
         _FakeConn(f"goo713_c{i}", delay=0.02, tracker=tracker) for i in range(cap * 3)
@@ -267,14 +275,13 @@ async def test_fanout_never_exceeds_concurrency_cap() -> None:
     assert "error" not in result
     assert result["total_results"] == cap * 3
     assert "partial" not in result
-    assert tracker["peak"] <= cap
     assert tracker["peak"] == cap  # the cap is used, not serialised to one
 
 
 async def test_deadline_returns_partial_results_marked_partial(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(tools_impl, "_EXTERNAL_SEARCH_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(_tools_external_db, "_EXTERNAL_SEARCH_TIMEOUT_SECONDS", 0.2)
     fast = _FakeConn("goo713_fast")
     slow = _FakeConn("goo713_slow", delay=5.0)
 
@@ -290,7 +297,7 @@ async def test_deadline_returns_partial_results_marked_partial(
 async def test_deadline_with_nothing_finished_is_an_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(tools_impl, "_EXTERNAL_SEARCH_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(_tools_external_db, "_EXTERNAL_SEARCH_TIMEOUT_SECONDS", 0.2)
 
     result = await _search_unscoped([_FakeConn("goo713_slow", delay=5.0)])
 
@@ -299,10 +306,68 @@ async def test_deadline_with_nothing_finished_is_an_error(
     assert "results" not in result
 
 
+@pytest.mark.parametrize("raw", ["abc", None, True, 1.5])
+async def test_bad_count_uses_the_tool_default_through_dispatch(raw: Any) -> None:
+    from src.services.agent._nodes_tools import _execute_single_tool
+
+    conn = _FakeConn("goo713_default")
+    with patch(
+        "src.services.connectors.connector_registry.list_available", return_value=[conn]
+    ):
+        response = await _execute_single_tool(
+            {
+                "name": "search_external_database",
+                "args": {"query": "q", "max_results": raw},
+                "id": "call",
+            },
+            {},
+            {},
+        )
+
+    assert response["message"].status == "success"
+    assert conn.seen_max_results == [10]  # public schema default
+
+
+@pytest.mark.parametrize("connector_times_out", [False, True])
+async def test_timeout_is_transient_through_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+    connector_times_out: bool,
+) -> None:
+    from src.services.agent._nodes_tools import _execute_single_tool
+
+    monkeypatch.setattr(_tools_external_db, "_EXTERNAL_SEARCH_TIMEOUT_SECONDS", 0.05)
+    slow = _FakeConn("goo713_slow", delay=5.0)
+    search = AsyncMock(wraps=slow.search)
+    if connector_times_out:
+        search.side_effect = TimeoutError()
+    monkeypatch.setattr(slow, "search", search)
+    with patch(
+        "src.services.connectors.connector_registry.list_available", return_value=[slow]
+    ):
+        response = await _execute_single_tool(
+            {"name": "search_external_database", "args": {"query": "q"}, "id": "call"},
+            {},
+            {},
+        )
+
+    assert response["message"].status == "error"
+    payload = json.loads(response["message"].content)
+    assert payload["unfinished_connectors"] == (
+        [] if connector_times_out else ["goo713_slow"]
+    )
+    assert response["error_info"]["category"] == "transient"
+    assert payload["error_type"] == "transient"
+    assert response["error_increment"] == 0
+    assert response["execution"]["retry_exhausted"] is True
+    search.assert_awaited_once()
+
+
 def test_deadline_is_under_the_tool_timeout() -> None:
     from src.services.agent._nodes_tools import TOOL_TIMEOUT_SECONDS
 
-    assert 0 < tools_impl._EXTERNAL_SEARCH_TIMEOUT_SECONDS < TOOL_TIMEOUT_SECONDS
+    assert (
+        0 < _tools_external_db._EXTERNAL_SEARCH_TIMEOUT_SECONDS < TOOL_TIMEOUT_SECONDS
+    )
 
 
 def test_search_external_database_has_no_outer_retry() -> None:
@@ -318,6 +383,7 @@ def test_search_external_database_has_no_outer_retry() -> None:
 class _HangingConn(_FakeConn):
     def __init__(self, name: str) -> None:
         super().__init__(name)
+        self.started = asyncio.Event()
         self.cancelled = False
 
     async def search(
@@ -326,6 +392,7 @@ class _HangingConn(_FakeConn):
         max_results: int = 10,
         filters: Optional[Dict[str, Any]] = None,
     ) -> List[ConnectorResult]:
+        self.started.set()
         try:
             await asyncio.sleep(5.0)
         except asyncio.CancelledError:
@@ -336,12 +403,11 @@ class _HangingConn(_FakeConn):
 
 async def test_cancelling_the_call_cancels_connector_searches() -> None:
     conn = _HangingConn("goo713_hang")
-    call = asyncio.ensure_future(_search_unscoped([conn]))
-    await asyncio.sleep(0.05)
+    call = asyncio.create_task(_search_unscoped([conn]))
+    await asyncio.wait_for(conn.started.wait(), timeout=1)
     call.cancel()
     with pytest.raises(asyncio.CancelledError):
         await call
-    await asyncio.sleep(0)
     assert conn.cancelled, "an orphaned connector search kept running"
 
 

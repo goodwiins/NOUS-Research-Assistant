@@ -1,8 +1,15 @@
 'use client';
 
 import * as React from 'react';
-import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
-import { motion, AnimatePresence, useAnimation } from 'framer-motion';
+import { useState, useMemo, useCallback, useEffect } from 'react';
+import {
+  m,
+  AnimatePresence,
+  LazyMotion,
+  useAnimation,
+  type Variants,
+} from 'framer-motion';
+import { loadMaxMotionFeatures, preloadFeatures } from '@/lib/motion-loader';
 import {
   Search,
   Sparkles,
@@ -34,6 +41,9 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Assistant, AssistantCategory } from '@/types/chat';
 
+// Start the domMax download with this module, not when the component mounts.
+preloadFeatures(loadMaxMotionFeatures);
+
 interface EnhancedNewChatDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -59,7 +69,7 @@ const categoryIcons: Record<
   health: Shield,
 };
 
-const glassVariants = {
+const glassVariants: Variants = {
   hidden: { opacity: 0, backdropFilter: 'blur(0px)' },
   visible: {
     opacity: 1,
@@ -97,7 +107,7 @@ const EnhancedAssistantCard = React.forwardRef<
     const [isHovered, setIsHovered] = useState(false);
 
     return (
-      <motion.div
+      <m.div
         ref={ref}
         whileHover={{ y: -4, scale: 1.02 }}
         whileTap={{ scale: 0.98 }}
@@ -128,7 +138,7 @@ const EnhancedAssistantCard = React.forwardRef<
           {/* Animated background gradient */}
           <AnimatePresence>
             {isSelected && (
-              <motion.div
+              <m.div
                 initial={{ opacity: 0, scale: 0.8 }}
                 animate={{ opacity: 1, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.8 }}
@@ -137,19 +147,19 @@ const EnhancedAssistantCard = React.forwardRef<
             )}
           </AnimatePresence>
 
-          <motion.div
+          <m.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             className="relative p-6"
           >
             <div className="flex items-start gap-4">
               {/* Avatar with animated ring */}
-              <motion.div
+              <m.div
                 className="relative"
                 whileHover={{ rotate: [0, -5, 5, 0] }}
                 transition={{ duration: 0.5, repeat: Infinity, repeatDelay: 2 }}
               >
-                <motion.div
+                <m.div
                   className={cn(
                     'absolute inset-0 rounded-full bg-linear-to-br opacity-0',
                     isSelected
@@ -169,15 +179,15 @@ const EnhancedAssistantCard = React.forwardRef<
                 </Avatar>
 
                 {/* Category badge */}
-                <motion.div
+                <m.div
                   className="absolute -bottom-1 -right-1 h-5 w-5 rounded-full bg-linear-to-br from-orange-400 to-amber-500 flex items-center justify-center"
                   initial={{ scale: 0, rotate: -180 }}
                   animate={{ scale: 1, rotate: 0 }}
                   transition={{ delay: 0.2, type: 'spring', stiffness: 500 }}
                 >
                   <CategoryIcon className="h-3 w-3 text-white" />
-                </motion.div>
-              </motion.div>
+                </m.div>
+              </m.div>
 
               {/* Content */}
               <div className="flex-1 min-w-0 space-y-2">
@@ -195,7 +205,7 @@ const EnhancedAssistantCard = React.forwardRef<
                     </Badge>
                   )}
                   {assistant.isActive && (
-                    <motion.div
+                    <m.div
                       initial={{ scale: 0 }}
                       animate={{ scale: [1, 1.2, 1] }}
                       transition={{ duration: 2, repeat: Infinity }}
@@ -230,7 +240,7 @@ const EnhancedAssistantCard = React.forwardRef<
 
                 {/* Metrics */}
                 {showMetrics && variant !== 'compact' && (
-                  <motion.div
+                  <m.div
                     initial={{ opacity: 0, y: 10 }}
                     animate={{ opacity: 1, y: 0 }}
                     transition={{ delay: 0.3 }}
@@ -254,14 +264,14 @@ const EnhancedAssistantCard = React.forwardRef<
                         {assistant.model}
                       </span>
                     )}
-                  </motion.div>
+                  </m.div>
                 )}
               </div>
 
               {/* Selection indicator */}
               <AnimatePresence>
                 {isSelected && (
-                  <motion.div
+                  <m.div
                     initial={{ scale: 0, opacity: 0, rotate: -180 }}
                     animate={{ scale: 1, opacity: 1, rotate: 0 }}
                     exit={{ scale: 0, opacity: 0, rotate: 180 }}
@@ -269,16 +279,16 @@ const EnhancedAssistantCard = React.forwardRef<
                     className="text-orange-400"
                   >
                     <ChevronRight className="h-6 w-6" />
-                  </motion.div>
+                  </m.div>
                 )}
               </AnimatePresence>
             </div>
-          </motion.div>
+          </m.div>
 
           {/* Hover effect overlay */}
           <AnimatePresence>
             {isHovered && !isSelected && (
-              <motion.div
+              <m.div
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
@@ -287,7 +297,7 @@ const EnhancedAssistantCard = React.forwardRef<
             )}
           </AnimatePresence>
         </button>
-      </motion.div>
+      </m.div>
     );
   }
 );
@@ -312,27 +322,29 @@ export function EnhancedNewChatDialog({
   );
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const controls = useAnimation();
-  const autoSelectedRef = useRef(false);
+  const [autoSelected, setAutoSelected] = useState(false);
+  const [wasOpen, setWasOpen] = useState(open);
 
-  // Reset state when dialog opens/closes
-  useEffect(() => {
-    if (open) {
-      controls.start('visible');
-      // Auto-select first recently used assistant only once per open cycle.
-      // Using a ref instead of selectedAssistant in the dep array avoids a
-      // re-render loop (selectedAssistant set inside the effect ↔ dep change).
-      if (recentlyUsed.length > 0 && !autoSelectedRef.current) {
-        autoSelectedRef.current = true;
-        setSelectedAssistant(recentlyUsed[0].id);
-      }
-    } else {
-      controls.start('exit');
-      autoSelectedRef.current = false;
+  // Reset state when the dialog closes, during render rather than in an
+  // effect, so a reopened dialog never shows the old selection.
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (!open) {
+      setAutoSelected(false);
       setSelectedAssistant(null);
       setSearchQuery('');
       setSelectedCategory(null);
     }
-  }, [open, controls, recentlyUsed]);
+  }
+  // Auto-select the first recently used assistant only once per open cycle.
+  if (open && !autoSelected && recentlyUsed.length > 0) {
+    setAutoSelected(true);
+    setSelectedAssistant(recentlyUsed[0].id);
+  }
+
+  useEffect(() => {
+    controls.start(open ? 'visible' : 'exit');
+  }, [open, controls]);
 
   const filteredAssistants = useMemo(() => {
     let filtered = assistants;
@@ -386,225 +398,229 @@ export function EnhancedNewChatDialog({
   }, [selectedAssistant, assistants, onSelectAssistant, onOpenChange]);
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <motion.div variants={glassVariants} animate={controls} initial="hidden">
-        <DialogContent className="max-w-3xl max-h-[90vh] overflow-hidden bg-linear-to-br from-background/95 via-background/90 to-background/95 backdrop-blur-2xl border-border/20">
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.3 }}
-            className="space-y-6"
-          >
-            {/* Header with gradient decoration */}
-            <DialogHeader className="text-center pb-4 border-b border-border/10">
-              <motion.div
-                initial={{ scale: 0.9, opacity: 0 }}
-                animate={{ scale: 1, opacity: 1 }}
-                transition={{ type: 'spring', stiffness: 500 }}
-                className="inline-flex items-center justify-center p-3 rounded-2xl bg-linear-to-br from-orange-400 to-amber-500 text-white mb-4 mx-auto shadow-lg shadow-orange-500/25"
-              >
-                <Sparkles className="h-8 w-8" />
-              </motion.div>
-              <DialogTitle className="text-3xl font-bold text-foreground">
-                Start a New Conversation
-              </DialogTitle>
-              <DialogDescription className="text-base mt-2">
-                Choose from our specialized AI assistants tailored to your needs
-              </DialogDescription>
-            </DialogHeader>
-
-            {/* Error state */}
-            <AnimatePresence>
-              {error && (
-                <motion.div
-                  initial={{ opacity: 0, y: -10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -10 }}
-                  className="flex items-center gap-2 p-3 rounded-lg bg-destructive/10 text-destructive border border-destructive/20"
+    // `layout` animations need domMax; the app-wide LazyMotion loads only
+    // domAnimation, so this subtree loads the larger feature set itself.
+    <LazyMotion features={loadMaxMotionFeatures} strict>
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <m.div variants={glassVariants} animate={controls} initial="hidden">
+          <DialogContent className="max-w-3xl max-h-[90vh] overflow-hidden bg-linear-to-br from-background/95 via-background/90 to-background/95 backdrop-blur-2xl border-border/20">
+            <m.div
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.3 }}
+              className="space-y-6"
+            >
+              {/* Header with gradient decoration */}
+              <DialogHeader className="text-center pb-4 border-b border-border/10">
+                <m.div
+                  initial={{ scale: 0.9, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={{ type: 'spring', stiffness: 500 }}
+                  className="inline-flex items-center justify-center p-3 rounded-2xl bg-linear-to-br from-orange-400 to-amber-500 text-white mb-4 mx-auto shadow-lg shadow-orange-500/25"
                 >
-                  <AlertCircle className="h-4 w-4" />
-                  <span className="text-sm">{error}</span>
-                </motion.div>
-              )}
-            </AnimatePresence>
+                  <Sparkles className="h-8 w-8" />
+                </m.div>
+                <DialogTitle className="text-3xl font-bold text-foreground">
+                  Start a New Conversation
+                </DialogTitle>
+                <DialogDescription className="text-base mt-2">
+                  Choose from our specialized AI assistants tailored to your needs
+                </DialogDescription>
+              </DialogHeader>
 
-            {/* Search and filters */}
-            <div className="space-y-4">
-              <motion.div
-                initial={{ opacity: 0, x: -20 }}
-                animate={{ opacity: 1, x: 0 }}
-                transition={{ delay: 0.1 }}
-                className="relative"
-              >
-                <Search
-                  className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <Input
-                  placeholder="Search by name, capability, or category..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  aria-label="Search assistants"
-                  className="h-12 pl-12 pr-12 text-base bg-background/50 backdrop-blur-xs border-border/50 focus:border-orange-400/50 focus:ring-2 focus:ring-orange-400/20 transition-all duration-300"
-                />
-                {searchQuery && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setSearchQuery('')}
-                    aria-label="Clear search"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 h-8 w-8 p-0 hover:bg-muted/50"
+              {/* Error state */}
+              <AnimatePresence>
+                {error && (
+                  <m.div
+                    initial={{ opacity: 0, y: -10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -10 }}
+                    className="flex items-center gap-2 p-3 rounded-lg bg-destructive/10 text-destructive border border-destructive/20"
                   >
-                    ×
-                  </Button>
+                    <AlertCircle className="h-4 w-4" />
+                    <span className="text-sm">{error}</span>
+                  </m.div>
                 )}
-              </motion.div>
+              </AnimatePresence>
 
-              {/* Category filters */}
-              {showCategories && categories.length > 0 && (
-                <motion.div
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ delay: 0.2 }}
-                  className="flex items-center gap-2 overflow-x-auto pb-2 scrollbar-hide"
+              {/* Search and filters */}
+              <div className="space-y-4">
+                <m.div
+                  initial={{ opacity: 0, x: -20 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  transition={{ delay: 0.1 }}
+                  className="relative"
                 >
-                  <Button
-                    variant={!selectedCategory ? 'default' : 'outline'}
-                    size="sm"
-                    onClick={() => setSelectedCategory(null)}
-                    className="whitespace-nowrap"
-                  >
-                    <Globe className="h-4 w-4 mr-1" />
-                    All
-                  </Button>
-                  {categories.map((category) => {
-                    const Icon = categoryIcons[category.id] || Sparkles;
-                    return (
-                      <Button
-                        key={category.id}
-                        variant={
-                          selectedCategory === category.id
-                            ? 'default'
-                            : 'outline'
-                        }
-                        size="sm"
-                        onClick={() => setSelectedCategory(category.id)}
-                        className="whitespace-nowrap"
-                      >
-                        <Icon className="h-4 w-4 mr-1" />
-                        {category.name}
-                      </Button>
-                    );
-                  })}
-                </motion.div>
-              )}
+                  <Search
+                    className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <Input
+                    placeholder="Search by name, capability, or category..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    aria-label="Search assistants"
+                    className="h-12 pl-12 pr-12 text-base bg-background/50 backdrop-blur-xs border-border/50 focus:border-orange-400/50 focus:ring-2 focus:ring-orange-400/20 transition-all duration-300"
+                  />
+                  {searchQuery && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setSearchQuery('')}
+                      aria-label="Clear search"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 h-8 w-8 p-0 hover:bg-muted/50"
+                    >
+                      ×
+                    </Button>
+                  )}
+                </m.div>
 
-              {/* Recently used indicator */}
-              {recentlyUsed.length > 0 &&
-                searchQuery === '' &&
-                !selectedCategory && (
-                  <motion.div
+                {/* Category filters */}
+                {showCategories && categories.length > 0 && (
+                  <m.div
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ delay: 0.2 }}
+                    className="flex items-center gap-2 overflow-x-auto pb-2 scrollbar-hide"
+                  >
+                    <Button
+                      variant={!selectedCategory ? 'default' : 'outline'}
+                      size="sm"
+                      onClick={() => setSelectedCategory(null)}
+                      className="whitespace-nowrap"
+                    >
+                      <Globe className="h-4 w-4 mr-1" />
+                      All
+                    </Button>
+                    {categories.map((category) => {
+                      const Icon = categoryIcons[category.id] || Sparkles;
+                      return (
+                        <Button
+                          key={category.id}
+                          variant={
+                            selectedCategory === category.id
+                              ? 'default'
+                              : 'outline'
+                          }
+                          size="sm"
+                          onClick={() => setSelectedCategory(category.id)}
+                          className="whitespace-nowrap"
+                        >
+                          <Icon className="h-4 w-4 mr-1" />
+                          {category.name}
+                        </Button>
+                      );
+                    })}
+                  </m.div>
+                )}
+
+                {/* Recently used indicator */}
+                {recentlyUsed.length > 0 &&
+                  searchQuery === '' &&
+                  !selectedCategory && (
+                    <m.div
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      transition={{ delay: 0.3 }}
+                      className="flex items-center gap-2 text-sm text-muted-foreground"
+                    >
+                      <Clock className="h-4 w-4" />
+                      Recently used assistants
+                    </m.div>
+                  )}
+              </div>
+
+              {/* Assistant grid */}
+              <div className="flex-1 overflow-y-auto pr-2 -mr-2 smooth-scrollbar max-h-[50vh]">
+                {isLoading ? (
+                  <m.div
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
-                    transition={{ delay: 0.3 }}
-                    className="flex items-center gap-2 text-sm text-muted-foreground"
+                    className="flex flex-col items-center justify-center py-16"
                   >
-                    <Clock className="h-4 w-4" />
-                    Recently used assistants
-                  </motion.div>
-                )}
-            </div>
-
-            {/* Assistant grid */}
-            <div className="flex-1 overflow-y-auto pr-2 -mr-2 smooth-scrollbar max-h-[50vh]">
-              {isLoading ? (
-                <motion.div
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  className="flex flex-col items-center justify-center py-16"
-                >
-                  <Loader2 className="h-12 w-12 animate-spin text-orange-400 mb-4" />
-                  <p className="text-muted-foreground">Loading assistants...</p>
-                </motion.div>
-              ) : filteredAssistants.length === 0 ? (
-                <motion.div
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  className="text-center py-16"
-                >
-                  <Bot className="h-16 w-16 text-muted-foreground mx-auto mb-4" />
-                  <p className="text-xl text-muted-foreground mb-2">
-                    No assistants found
-                  </p>
-                  <p className="text-sm text-muted-foreground">
-                    Try adjusting your search or filters
-                  </p>
-                </motion.div>
-              ) : (
-                <motion.div layout className="grid gap-4">
-                  <AnimatePresence mode="popLayout">
-                    {filteredAssistants.map((assistant, index) => (
-                      <motion.div
-                        key={assistant.id}
-                        layout
-                        initial={{ opacity: 0, y: 20 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, y: -20 }}
-                        transition={{
-                          delay: index * 0.05,
-                          type: 'spring',
-                          stiffness: 400,
-                          damping: 25,
-                        }}
-                      >
-                        <EnhancedAssistantCard
-                          assistant={assistant}
-                          isSelected={selectedAssistant === assistant.id}
-                          onSelect={() => handleSelectAssistant(assistant)}
-                          showMetrics={showTrending}
-                          variant="detailed"
-                        />
-                      </motion.div>
-                    ))}
-                  </AnimatePresence>
-                </motion.div>
-              )}
-            </div>
-
-            {/* Action button */}
-            <motion.div
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: 0.4 }}
-              className="pt-6 border-t border-border/10"
-            >
-              <Button
-                onClick={handleStartChat}
-                disabled={!selectedAssistant || isLoading}
-                size="lg"
-                className="w-full h-14 text-base font-semibold bg-linear-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white shadow-lg shadow-orange-500/25 transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed group"
-              >
-                {isLoading ? (
-                  <>
-                    <Loader2 className="h-5 w-5 animate-spin mr-2" />
-                    Loading...
-                  </>
+                    <Loader2 className="h-12 w-12 animate-spin text-orange-400 mb-4" />
+                    <p className="text-muted-foreground">Loading assistants...</p>
+                  </m.div>
+                ) : filteredAssistants.length === 0 ? (
+                  <m.div
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    className="text-center py-16"
+                  >
+                    <Bot className="h-16 w-16 text-muted-foreground mx-auto mb-4" />
+                    <p className="text-xl text-muted-foreground mb-2">
+                      No assistants found
+                    </p>
+                    <p className="text-sm text-muted-foreground">
+                      Try adjusting your search or filters
+                    </p>
+                  </m.div>
                 ) : (
-                  <>
-                    Start Conversation
-                    <motion.div
-                      animate={{ x: [0, 5, 0] }}
-                      transition={{ duration: 1.5, repeat: Infinity }}
-                    >
-                      <ChevronRight className="h-5 w-5 ml-2 group-hover:translate-x-1 transition-transform" />
-                    </motion.div>
-                  </>
+                  <m.div layout className="grid gap-4">
+                    <AnimatePresence mode="popLayout">
+                      {filteredAssistants.map((assistant, index) => (
+                        <m.div
+                          key={assistant.id}
+                          layout
+                          initial={{ opacity: 0, y: 20 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -20 }}
+                          transition={{
+                            delay: index * 0.05,
+                            type: 'spring',
+                            stiffness: 400,
+                            damping: 25,
+                          }}
+                        >
+                          <EnhancedAssistantCard
+                            assistant={assistant}
+                            isSelected={selectedAssistant === assistant.id}
+                            onSelect={() => handleSelectAssistant(assistant)}
+                            showMetrics={showTrending}
+                            variant="detailed"
+                          />
+                        </m.div>
+                      ))}
+                    </AnimatePresence>
+                  </m.div>
                 )}
-              </Button>
-            </motion.div>
-          </motion.div>
-        </DialogContent>
-      </motion.div>
-    </Dialog>
+              </div>
+
+              {/* Action button */}
+              <m.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: 0.4 }}
+                className="pt-6 border-t border-border/10"
+              >
+                <Button
+                  onClick={handleStartChat}
+                  disabled={!selectedAssistant || isLoading}
+                  size="lg"
+                  className="w-full h-14 text-base font-semibold bg-linear-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white shadow-lg shadow-orange-500/25 transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed group"
+                >
+                  {isLoading ? (
+                    <>
+                      <Loader2 className="h-5 w-5 animate-spin mr-2" />
+                      Loading...
+                    </>
+                  ) : (
+                    <>
+                      Start Conversation
+                      <m.div
+                        animate={{ x: [0, 5, 0] }}
+                        transition={{ duration: 1.5, repeat: Infinity }}
+                      >
+                        <ChevronRight className="h-5 w-5 ml-2 group-hover:translate-x-1 transition-transform" />
+                      </m.div>
+                    </>
+                  )}
+                </Button>
+              </m.div>
+            </m.div>
+          </DialogContent>
+        </m.div>
+      </Dialog>
+    </LazyMotion>
   );
 }

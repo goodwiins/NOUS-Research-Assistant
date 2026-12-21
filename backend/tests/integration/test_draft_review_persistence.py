@@ -133,7 +133,9 @@ async def test_blocked_revision_review_survives_and_current_draft_is_unchanged(
             pytest.raises(ValueError, match="blocked persistence"),
         ):
             await service.revise_draft(
-                project_id=ids["project"], instructions="Unsupported revision"
+                project_id=ids["project"],
+                actor_user_id=ids["user"],
+                instructions="Unsupported revision",
             )
 
     async with Session() as session:

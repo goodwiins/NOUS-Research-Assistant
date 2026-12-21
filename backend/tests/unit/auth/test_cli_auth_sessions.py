@@ -1,5 +1,12 @@
 from __future__ import annotations
 
+import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+
+import pytest
+
 
 def test_inmemory_store_round_trips_pending_and_approved_sessions() -> None:
     from src.services.auth.cli_auth_sessions import InMemoryCLIAuthSessionStore
@@ -112,6 +119,7 @@ class _FakeRedis:
 
     def __init__(self) -> None:
         self.data: dict[str, str] = {}
+        self._lock = threading.Lock()
 
     def get(self, key: str) -> str | None:
         return self.data.get(key)
@@ -129,6 +137,132 @@ class _FakeRedis:
 
     def delete(self, key: str) -> None:
         self.data.pop(key, None)
+
+    def eval(self, script: str, numkeys: int, key: str, poll_token: str) -> str | None:
+        # Model Redis's atomic script boundary in the unit fixture. The real
+        # Lua script is also exercised against local redis-server in validation.
+        assert numkeys == 1 and "PSETEX" in script and "PTTL" in script
+        with self._lock:
+            raw = self.data.get(key)
+            if raw is None:
+                return None
+            session = json.loads(raw)
+            if session["poll_token"] != poll_token:
+                return None
+            if session["status"] == "approved" and session["credential_payload"]:
+                session["credential_payload"] = {}
+                self.data[key] = json.dumps(session)
+            return raw
+
+
+@pytest.mark.parametrize("store_kind", ["memory", "redis"])
+def test_approved_credential_is_consumed_once_under_concurrent_polls(
+    store_kind: str,
+) -> None:
+    from src.services.auth.cli_auth_sessions import (
+        InMemoryCLIAuthSessionStore,
+        RedisCLIAuthSessionStore,
+    )
+
+    store = (
+        InMemoryCLIAuthSessionStore()
+        if store_kind == "memory"
+        else RedisCLIAuthSessionStore(_FakeRedis())  # type: ignore[arg-type]
+    )
+    session = store.create_session()
+    pending = store.consume_session(session.session_id, session.poll_token)
+    assert pending is not None and pending.status == "pending"
+    assert store.consume_session(session.session_id, "wrong") is None
+    store.approve_session(
+        session.session_id,
+        verification_code=session.verification_code,
+        user_id="user-1",
+        credential_payload={"token": "one-time-secret"},
+    )
+
+    def poll(_: int) -> str | None:
+        result = store.consume_session(session.session_id, session.poll_token)
+        assert result is not None
+        return result.credential_payload.get("token")
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        results = list(pool.map(poll, range(32)))
+
+    assert results.count("one-time-secret") == 1
+    assert results.count(None) == 31
+    assert (
+        store.get_session(session.session_id, session.poll_token).credential_payload
+        == {}
+    )
+    assert store.consume_session(session.session_id, "wrong") is None
+
+
+@pytest.mark.parametrize("store_kind", ["memory", "redis"])
+def test_expired_approved_credential_cannot_be_consumed(
+    store_kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.services.auth import cli_auth_sessions
+
+    store = (
+        cli_auth_sessions.InMemoryCLIAuthSessionStore()
+        if store_kind == "memory"
+        else cli_auth_sessions.RedisCLIAuthSessionStore(_FakeRedis())  # type: ignore[arg-type]
+    )
+    session = store.create_session()
+    store.approve_session(
+        session.session_id,
+        verification_code=session.verification_code,
+        user_id="user-1",
+        credential_payload={"token": "one-time-secret"},
+    )
+    monkeypatch.setattr(
+        cli_auth_sessions, "_utc_now", lambda: session.expires_at + timedelta(seconds=1)
+    )
+    expired = store.consume_session(session.session_id, session.poll_token)
+    assert expired is not None
+    assert expired.status == "expired"
+    assert expired.credential_payload == {}
+
+
+@pytest.mark.parametrize("store_kind", ["memory", "redis"])
+def test_approved_session_credential_expires_at_session_deadline(
+    store_kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.services.auth import cli_auth_sessions
+
+    store = (
+        cli_auth_sessions.InMemoryCLIAuthSessionStore()
+        if store_kind == "memory"
+        else cli_auth_sessions.RedisCLIAuthSessionStore(_FakeRedis())  # type: ignore[arg-type]
+    )
+    session = store.create_session()
+    approved = store.approve_session(
+        session.session_id,
+        verification_code=session.verification_code,
+        user_id="user-1",
+        credential_payload={"token": "sensitive-token"},
+    )
+    assert approved is not None
+    assert store.get_session(
+        session.session_id, session.poll_token
+    ).credential_payload == {"token": "sensitive-token"}
+
+    monkeypatch.setattr(
+        cli_auth_sessions, "_utc_now", lambda: session.expires_at + timedelta(seconds=1)
+    )
+    expired = store.get_session(session.session_id, session.poll_token)
+    assert expired is not None
+    assert expired.status == "expired"
+    assert expired.credential_payload == {}
+    assert (
+        store.get_session(session.session_id, session.poll_token).credential_payload
+        == {}
+    )
+    assert store.get_session_for_approver(session.session_id).credential_payload == {}
+    if store_kind == "redis":
+        assert (
+            store._r.get(store._key(session.session_id)).find("sensitive-token") == -1
+        )
 
 
 def test_verification_code_normalization_ignores_case_and_separators() -> None:

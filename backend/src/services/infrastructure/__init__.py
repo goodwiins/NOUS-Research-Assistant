@@ -3,7 +3,6 @@ Infrastructure services for scheduling, caching, and system management
 """
 
 from .analytics_scheduler import AnalyticsScheduler, ScheduledJob
-from .api_gateway import GatewayStatus, RouteRequest, ServiceHealth
 from .azure_openai_service import AzureOpenAIService
 from .feature_flags import FeatureFlag, FeatureFlagService, UserContext
 from .llm_response_cache import LLMCacheConfig, LLMCacheEntry, LLMResponseCache
@@ -19,10 +18,6 @@ __all__ = [
     # Scheduler
     "AnalyticsScheduler",
     "ScheduledJob",
-    # API Gateway
-    "ServiceHealth",
-    "GatewayStatus",
-    "RouteRequest",
     # Azure OpenAI
     "AzureOpenAIService",
     # Feature flags

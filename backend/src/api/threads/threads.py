@@ -171,7 +171,12 @@ async def create_thread(
     if data.project_id:
         from sqlalchemy import and_
 
-        from src.models import Collection, ProjectThreadLinkType, Workspace
+        from src.models import (
+            Collection,
+            Conversation,
+            ProjectThreadLinkType,
+            Workspace,
+        )
         from src.services.research.project_thread_service import (
             attach_thread_to_project,
         )
@@ -192,6 +197,18 @@ async def create_thread(
         project = project_result.scalar_one_or_none()
 
         if project:
+            conversation_workspace_id = (
+                await db.execute(
+                    select(Conversation.workspace_id).where(
+                        Conversation.id == thread.conversation_id
+                    )
+                )
+            ).scalar_one()
+            if project.workspace_id != conversation_workspace_id:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Thread and project must be in the same workspace",
+                )
             await attach_thread_to_project(
                 db,
                 thread,
@@ -258,15 +275,24 @@ async def list_threads(
 ):
     """
     List threads in a conversation.
+
+    Returns 404 when the conversation is missing or not accessible.
     """
     service = get_chat_service(db)
-    threads, total = await service.list_threads(
+    listed = await service.list_threads(
         conversation_id=conversation_id,
         user_id=current_user.id,
         status_filter=status_filter,
         limit=limit,
         offset=offset,
     )
+    if listed is None:
+        # Missing and forbidden answer alike (no existence oracle), as /context.
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Conversation not found or access denied",
+        )
+    threads, total = listed
 
     page = (offset // limit) + 1 if limit > 0 else 1
     has_more = (offset + len(threads)) < total
@@ -361,7 +387,13 @@ async def bulk_summarize_threads(
     _rate_limit: bool = Depends(check_bulk_summarize_rate_limit),
 ):
     """
-    Bulk trigger AI summarization for multiple threads.
+    Bulk queue AI summarization for multiple threads.
+
+    Summarization runs asynchronously, so nothing is summarized when this
+    returns: each enqueued thread is reported with ``queued: true`` and
+    ``success: false``, ``succeeded`` is always 0, and ``queued`` counts the
+    enqueued threads. A ``threads_bulk_updated`` event with action
+    ``"summarize_queued"`` is broadcast for the enqueued threads only.
 
     Rate limited to 5 operations per minute per user (heavy AI operations).
     """
@@ -370,10 +402,11 @@ async def bulk_summarize_threads(
 
     return await _build_bulk_response(
         results=results,
-        action="summarized",
+        action="summarize_queued",
         user_id=current_user.id,
         organization_id=str(current_user.organization_id),
         include_threads=False,  # Thread data would be stale since summarization is async
+        queued_only=True,
     )
 
 
@@ -415,15 +448,29 @@ async def get_thread(
 ):
     """
     Get thread details by ID, optionally including messages.
+
+    Included messages are the newest ``THREAD_DETAIL_MAX_MESSAGES`` (500) live
+    ones, oldest first. ``has_more_messages`` is ``True`` when older ones
+    exist; page them through ``GET /threads/{id}/messages`` with
+    ``order=desc&before_id=<oldest returned id>``. On a branched thread
+    (``message_branching``) also pass the returned ``selected_message_id``;
+    without it, or with a stale one, ``/messages`` answers 409.
     """
     service = get_chat_service(db)
+    has_more_messages = False
     try:
-        thread = await service.get_thread(
-            thread_id,
-            current_user.id,
-            include_messages=include_messages,
-            authorize_bound_document=True,
-        )
+        if include_messages:
+            detail = await service.get_thread_with_recent_messages(
+                thread_id, current_user.id
+            )
+            thread, has_more_messages = detail if detail else (None, False)
+        else:
+            thread = await service.get_thread(
+                thread_id,
+                current_user.id,
+                include_messages=False,
+                authorize_bound_document=True,
+            )
     except BranchAccessError as exc:
         raise HTTPException(exc.status_code, str(exc)) from exc
 
@@ -436,13 +483,18 @@ async def get_thread(
     messages = []
     if include_messages and thread.messages:
         trusted = workspace_access.thread_viewer_is_trusted(thread, current_user.id)
+        visible_document_ids = await workspace_access.visible_message_document_ids(
+            db, thread.messages, current_user.id
+        )
         messages = [
-            _format_message_response(m, trusted=trusted)
+            _format_message_response(
+                m, trusted=trusted, visible_document_ids=visible_document_ids
+            )
             for m in thread.messages
             # ``superseded_by_message_id`` is set: an edit-and-resend replaced
-            # this turn. The relationship load has no row filter, so both
-            # copies of this loop (see workspace_routes/presenters.py) filter
-            # in Python.
+            # this turn. The bounded page query already drops these rows; the
+            # workspace_routes copy of this loop (presenters.py) reads an
+            # unfiltered relationship load, so both keep the Python filter.
             if not m.is_deleted and m.superseded_by_message_id is None
         ]
 
@@ -463,6 +515,7 @@ async def get_thread(
         branch_document_id=thread.branch_document_id,
         selected_message_id=thread.selected_message_id,
         messages=messages,
+        has_more_messages=has_more_messages,
     )
 
 
@@ -709,12 +762,15 @@ async def get_thread_context(
     Returns messages in the format expected by LLM APIs, limited by count or tokens.
     """
     service = get_chat_service(db)
-    context = await service.get_thread_context(
-        thread_id=thread_id,
-        user_id=current_user.id,
-        max_messages=max_messages,
-        max_tokens=max_tokens,
-    )
+    try:
+        context = await service.get_thread_context(
+            thread_id=thread_id,
+            user_id=current_user.id,
+            max_messages=max_messages,
+            max_tokens=max_tokens,
+        )
+    except BranchAccessError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
 
     if context is None:
         # R5-M10: service distinguishes missing/no-access (None) from a real,
@@ -765,11 +821,13 @@ async def list_messages(
 ):
     """
     List messages in a thread.
+
+    Returns 404 when the thread is missing or not accessible.
     """
     service = get_chat_service(db)
     metadata = MessagePageMetadata()
     try:
-        messages, total = await service.list_messages(
+        listed = await service.list_messages(
             thread_id=thread_id,
             user_id=current_user.id,
             limit=limit,
@@ -782,15 +840,26 @@ async def list_messages(
         )
     except BranchAccessError as exc:
         raise HTTPException(exc.status_code, str(exc)) from exc
+    if listed is None:
+        # Missing and forbidden answer alike (no existence oracle), as /context.
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Thread not found or access denied",
+        )
+    messages, total = listed
 
     page = (offset // limit) + 1 if limit > 0 else 1
     has_more = (offset + len(messages)) < total
+    visible_document_ids = await workspace_access.visible_message_document_ids(
+        db, messages, current_user.id
+    )
 
     return ChatMessageListResponse(
         messages=[
             _format_message_response(
                 m,
                 trusted=workspace_access.message_viewer_is_trusted(m, current_user.id),
+                visible_document_ids=visible_document_ids,
             )
             for m in messages
         ],
@@ -831,6 +900,9 @@ async def get_message(
     return _format_message_response(
         message,
         trusted=workspace_access.message_viewer_is_trusted(message, current_user.id),
+        visible_document_ids=await workspace_access.visible_message_document_ids(
+            db, [message], current_user.id
+        ),
     )
 
 
@@ -869,6 +941,9 @@ async def update_message_feedback(
     return _format_message_response(
         message,
         trusted=workspace_access.message_viewer_is_trusted(message, current_user.id),
+        visible_document_ids=await workspace_access.visible_message_document_ids(
+            db, [message], current_user.id
+        ),
     )
 
 
@@ -916,20 +991,27 @@ async def _build_bulk_response(
     user_id: UUID,
     organization_id: str,
     include_threads: bool = True,
+    queued_only: bool = False,
 ) -> BulkThreadResponse:
     """
     Build bulk response and broadcast events.
 
     Args:
         results: List of tuples (thread_id, success, error, [thread])
-        action: Action name for event broadcasting ('resolved', 'archived', 'deleted')
+        action: Action name for event broadcasting ('resolved', 'archived',
+            'deleted', 'summarize_queued')
         user_id: ID of the user performing the action
         organization_id: Owning organization — required so the bulk broadcast is
             tenant-scoped (a missed value would reopen the cross-tenant leak).
         include_threads: Whether to include thread objects in the response results
+        queued_only: The tuple's second element means "queued", not "done"
+            (bulk summarize). A true value is reported as ``queued: true``,
+            ``success: false``; ``succeeded`` stays 0 and the broadcast covers
+            the queued threads only.
     """
     bulk_results = []
     succeeded_ids = []
+    queued_ids = []
 
     for result in results:
         thread_id = result[0]
@@ -938,10 +1020,12 @@ async def _build_bulk_response(
         # Thread object might not be present if include_threads is False (e.g. delete)
         thread = result[3] if len(result) > 3 else None
 
+        queued = bool(success) and queued_only
         bulk_results.append(
             BulkThreadResult(
                 thread_id=thread_id,
-                success=success,
+                success=bool(success) and not queued_only,
+                queued=queued,
                 error=error,
                 thread=(
                     ThreadResponse.model_validate(thread)
@@ -950,12 +1034,15 @@ async def _build_bulk_response(
                 ),
             )
         )
-        if success:
+        if queued:
+            queued_ids.append(str(thread_id))
+        elif success:
             succeeded_ids.append(str(thread_id))
 
-    if succeeded_ids:
+    broadcast_ids = queued_ids if queued_only else succeeded_ids
+    if broadcast_ids:
         await thread_event_service.broadcast_threads_bulk_updated(
-            thread_ids=succeeded_ids,
+            thread_ids=broadcast_ids,
             action=action,
             user_id=str(user_id),
             organization_id=str(organization_id),
@@ -964,12 +1051,18 @@ async def _build_bulk_response(
     return BulkThreadResponse(
         total=len(results),
         succeeded=len(succeeded_ids),
-        failed=len(results) - len(succeeded_ids),
+        queued=len(queued_ids),
+        failed=len(results) - len(succeeded_ids) - len(queued_ids),
         results=bulk_results,
     )
 
 
-def _format_message_response(message, *, trusted: bool = False) -> ChatMessageResponse:
+def _format_message_response(
+    message,
+    *,
+    trusted: bool = False,
+    visible_document_ids: frozenset[UUID] = frozenset(),
+) -> ChatMessageResponse:
     """Format a ChatMessage model to ChatMessageResponse schema.
 
     ``trusted`` (workspace owner/member, resolved by the route from
@@ -1007,6 +1100,7 @@ def _format_message_response(message, *, trusted: bool = False) -> ChatMessageRe
                 ),
             )
             for c in message.citations
+            if workspace_access.citation_visible_to_viewer(c, visible_document_ids)
         ]
 
     attachments = []
@@ -1034,6 +1128,7 @@ def _format_message_response(message, *, trusted: bool = False) -> ChatMessageRe
                 ),
             )
             for a in message.attachments
+            if a.document_id in visible_document_ids
         ]
 
     return ChatMessageResponse(

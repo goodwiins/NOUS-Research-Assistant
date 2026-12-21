@@ -21,6 +21,7 @@ from langchain_core.runnables import RunnableConfig
 from pydantic import Field
 from typing_extensions import Annotated
 
+from src.services.agent._tool_limits import ModelCount
 from src.services.agent.tool_registry import (
     AgentIntent,
     AgentSubgraph,
@@ -79,7 +80,7 @@ def _schema_only() -> NoReturn:
 @tool
 async def search_arxiv(
     query: str,
-    max_results: int = 5,
+    max_results: ModelCount = 5,
     categories: Optional[List[str]] = None,
     recency_days: int = 365,
     chronological: bool = False,
@@ -128,7 +129,7 @@ async def ingest_arxiv_papers(
 @tool
 async def search_documents(
     query: str,
-    max_results: int = 10,
+    max_results: ModelCount = 10,
     config: RunnableConfig = None,  # type: ignore[assignment]
 ) -> Dict[str, Any]:
     """Look up documents by title/filename substring match.
@@ -144,7 +145,7 @@ async def search_documents(
 @tool
 async def do_kb_retrieve(
     query: str,
-    top_k: int = 8,
+    top_k: ModelCount = 8,
     config: RunnableConfig = None,  # type: ignore[assignment]
     *,
     document_ids: Optional[List[str]] = None,
@@ -318,6 +319,8 @@ async def search_knowledge_graph(
     query: str,
     entity_types: Optional[List[str]] = None,
     config: RunnableConfig = None,  # type: ignore[assignment]
+    *,
+    limit: ModelCount = 20,
 ) -> Dict[str, Any]:
     """Search the knowledge graph for entities and their relationships.
 
@@ -330,8 +333,8 @@ async def search_knowledge_graph(
 @tool
 async def explore_entity_neighborhood(
     entity_id: str,
-    max_depth: int = 2,
-    limit: int = 30,
+    max_depth: ModelCount = 2,
+    limit: ModelCount = 30,
     config: RunnableConfig = None,  # type: ignore[assignment]
 ) -> Dict[str, Any]:
     """Explore an entity's neighborhood in the knowledge graph.
@@ -348,7 +351,7 @@ async def explore_entity_neighborhood(
 async def find_entity_paths(
     source_entity_id: str,
     target_entity_id: str,
-    max_depth: int = 3,
+    max_depth: ModelCount = 3,
     config: RunnableConfig = None,  # type: ignore[assignment]
 ) -> Dict[str, Any]:
     """Find relationship paths between two entities in the knowledge graph.
@@ -392,7 +395,7 @@ async def create_draft(
 
 @tool
 async def revise_draft(
-    instructions: str,
+    instructions: Annotated[str, Field(max_length=8_000)],
     project_id: Optional[str] = None,
     base_version: Optional[int] = None,
     mode: Literal["revise", "citations_only"] = "revise",
@@ -453,7 +456,7 @@ async def search_external_database(
     query: str,
     connector: Optional[str] = None,
     domain: Optional[str] = None,
-    max_results: int = 10,
+    max_results: ModelCount = 10,
     filters: Optional[Dict[str, Any]] = None,
     config: RunnableConfig = None,  # type: ignore[assignment]
 ) -> Dict[str, Any]:
@@ -855,11 +858,8 @@ TOOL_REGISTRY = ToolRegistry(
             intents=frozenset({AgentIntent.GENERAL}),
             subgraphs=frozenset({AgentSubgraph.WRITING}),
             subgraph_positions=((AgentSubgraph.WRITING, 11),),
-            # GOO-713: NO_OUTER_RETRY so an outer timeout does not re-run the
-            # whole connector fan-out; the handler has its own 25s deadline and
-            # returns marked partial results itself. The registry only allows
-            # NO_OUTER_RETRY on SLOW or DESTRUCTIVE tools, so SLOW too; the
-            # handler deadline, not the slow tier, bounds the call.
+            # The handler returns partial results after 25s. The registry
+            # requires SLOW to disable retries for a read-only tool.
             policy_tags=frozenset(
                 {
                     ToolPolicyTag.CONTEXT_FREE,

@@ -67,12 +67,33 @@ _SWEEP_FUTURE_TIMEOUT_SECONDS = 240
 
 
 @worker_process_shutdown.connect
-def _close_typesafe_router(**kwargs: Any) -> None:
-    """Close the worker's pooled client on the same persistent event loop."""
+def _on_worker_process_shutdown(**kwargs: Any) -> None:
+    """Drain memory writes, then close the pooled client, on the worker loop."""
     from src.services.agent.typesafe_classifier import close_typesafe_client
 
+    # Margin over the drain budget (wait + cancel grace) so the drain's own
+    # bounds fire first.
+    try:
+        from src.services.agent._nodes_memory import (
+            _SHUTDOWN_CANCEL_GRACE_SECONDS,
+            _SHUTDOWN_DRAIN_TIMEOUT_SECONDS,
+            drain_memory_persist_tasks,
+        )
+
+        run_async(
+            drain_memory_persist_tasks(),
+            timeout=_SHUTDOWN_DRAIN_TIMEOUT_SECONDS
+            + _SHUTDOWN_CANCEL_GRACE_SECONDS
+            + 1,
+        )
+    except Exception as exc:
+        logger.warning("Memory persist drain failed (%s)", type(exc).__name__)
+
     if get_settings().AGENT_INTENT_PROVIDER == "typesafe":
-        run_async(close_typesafe_client(), timeout=5)
+        try:
+            run_async(close_typesafe_client(), timeout=5)
+        except Exception as exc:
+            logger.warning("TypeSafe client shutdown failed (%s)", type(exc).__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -191,6 +212,7 @@ async def _mark_job_running(
             {
                 "status": JobStatus.RUNNING,
                 "tool_executions": [],
+                "thread_id": request_payload.get("thread_id"),
                 "user_id": str(user.id),
                 "organization_id": (
                     str(user.organization_id)
@@ -264,14 +286,18 @@ async def _execute_agent_job(
     # path, whose request-scoped user is detached by the time it runs.
     from src.core.database import AsyncSessionLocal
     from src.models.user import User
+    from src.services.agent.actor_access import is_live_agent_actor
 
+    actor_live = False
     try:
         async with AsyncSessionLocal() as db:
             user = await db.get(User, uuid.UUID(user_id))
+            if user is not None:
+                actor_live = await is_live_agent_actor(db, user.id)
     except Exception:
         logger.exception("run_agent_job: failed to load user for job %s", job_id)
         user = None
-    if user is None or not getattr(user, "is_active", True):
+    if user is None or not actor_live:
         await _fail_job_record(job_id, "Agent run owner unavailable.", user_id=user_id)
         return {"job_id": job_id, "outcome": "user-unavailable"}
 
@@ -290,17 +316,24 @@ async def _execute_agent_job(
         )
         return {"job_id": job_id, "outcome": "bad-payload"}
 
-    await _mark_job_running(job_id, request_payload, user)
+    from src.core.tenant_rls import db_tenant_scope, org_id_or_none
 
-    # The shared runner — the same coroutine the background dispatch runs.
-    # It updates the job record itself on every outcome (including its own
-    # timeout/cancel/exception paths), so nothing to do afterwards. The
-    # execution lease is intentionally NOT released: terminal status ends the
-    # run's lifecycle, and a NULL lease would re-open the one-shot claim.
-    from src.services.agent.typesafe_classifier import start_typesafe_client
+    # Tenant row-level security (GOO-455): the worker has no request, so the
+    # run acts for its owner's organization explicitly, as the API-process
+    # dispatch does through the tenancy middleware. An org-less owner gets no
+    # organization (fail closed on enforced tables).
+    with db_tenant_scope(org_id_or_none(getattr(user, "organization_id", None))):
+        await _mark_job_running(job_id, request_payload, user)
 
-    start_typesafe_client()
-    await _run_agent_graph(job_id, request, user)
+        # The shared runner — the same coroutine the background dispatch runs.
+        # It updates the job record itself on every outcome (including its own
+        # timeout/cancel/exception paths), so nothing to do afterwards. The
+        # execution lease is intentionally NOT released: terminal status ends the
+        # run's lifecycle, and a NULL lease would re-open the one-shot claim.
+        from src.services.agent.typesafe_classifier import start_typesafe_client
+
+        start_typesafe_client()
+        await _run_agent_graph(job_id, request, user)
     return {"job_id": job_id, "outcome": "ran"}
 
 
