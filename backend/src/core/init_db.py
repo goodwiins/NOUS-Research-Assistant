@@ -36,18 +36,17 @@ def _seed_admin_password() -> Optional[str]:
     if configured:
         return configured
     if not settings.is_throwaway_environment:
+        # The variable's name is written into the message text: passing the
+        # constant as a log argument reads to CodeQL as logging a password.
         logger.error(
-            "Refusing to seed the admin user: set %s (ENVIRONMENT=%r is not "
-            "a local/CI environment)",
-            SEED_ADMIN_PASSWORD_ENV,
+            "Refusing to seed the admin user: set SEED_ADMIN_PASSWORD "
+            "(ENVIRONMENT=%r is not a local/CI environment)",
             settings.ENVIRONMENT,
         )
         return None
     logger.warning(
-        "%s is not set; the seeded admin user gets a random password that is "
-        "not shown. Set %s to choose one.",
-        SEED_ADMIN_PASSWORD_ENV,
-        SEED_ADMIN_PASSWORD_ENV,
+        "SEED_ADMIN_PASSWORD is not set; the seeded admin user gets a random "
+        "password that is not shown. Set SEED_ADMIN_PASSWORD to choose one."
     )
     return secrets.token_urlsafe(24)
 
