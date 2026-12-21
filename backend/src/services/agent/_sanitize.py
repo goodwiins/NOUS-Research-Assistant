@@ -265,9 +265,20 @@ def _normalize_messages(
     # Attach results to the nearest preceding request with that ID. A late
     # result may cross a human message, but never a new use of the same ID.
     parents: dict[str, int] = {}
+    replays: set[int] = set()
     tool_messages: dict[tuple[int, str], ToolMessage] = {}
     for index, message in enumerate(raw):
-        if isinstance(message, AIMessage):
+        if isinstance(message, AIMessage) and message.tool_calls:
+            # An identical, consecutive request with no intervening result
+            # or user message is a checkpoint replay of the same batch.
+            previous = raw[index - 1] if index else None
+            if (
+                isinstance(previous, AIMessage)
+                and previous.tool_calls == message.tool_calls
+                and previous.content == message.content
+            ):
+                replays.add(index)
+                continue
             for call in message.tool_calls:
                 if call_id := _tool_call_id(call):
                     parents[call_id] = index
@@ -284,6 +295,9 @@ def _normalize_messages(
             rebuilt.append(message)
             continue
 
+        if index in replays:
+            rebuilt.append(message.model_copy(update={"tool_calls": []}))
+            continue
         placed_ids: set[str] = set()
         kept_calls: list[dict[str, Any]] = []
         answers: list[ToolMessage] = []
