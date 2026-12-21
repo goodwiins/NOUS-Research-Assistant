@@ -1094,6 +1094,10 @@ class Settings(BaseSettings):
 
     # Monitoring
     ENABLE_METRICS: bool = True
+    # GOO-451: bearer token a Prometheus scraper sends to GET /metrics. Unset,
+    # shorter than 32 characters, or ENABLE_METRICS=false: /metrics answers
+    # 404. See src/observability/metrics_endpoint.py.
+    METRICS_BEARER_TOKEN: Optional[SecretStr] = None
     LOG_LEVEL: str = "INFO"
 
     @field_validator("NEO4J_URI")
