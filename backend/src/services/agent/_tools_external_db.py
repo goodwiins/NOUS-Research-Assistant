@@ -130,7 +130,8 @@ async def _tool_search_external_database(args: Dict[str, Any]) -> Dict[str, Any]
         unfinished_connectors = []
         failures = 0
         for connector, task, result in zip(targets, tasks, all_results):
-            if task in pending:
+            # A connector's own timeout can expire before the shared deadline.
+            if task in pending or isinstance(result, TimeoutError):
                 unfinished_connectors.append(connector.info.name)
                 continue
             connectors_searched.append(connector.info.name)
@@ -156,16 +157,12 @@ async def _tool_search_external_database(args: Dict[str, Any]) -> Dict[str, Any]
                     }
                 )
 
+        if failures == len(targets):
+            return {
+                "error": f"All {len(targets)} connector(s) failed",
+                "connectors_searched": connectors_searched,
+            }
         if failures + len(unfinished_connectors) == len(targets):
-            # A total outage must never be cached as a successful empty search.
-            # A connector can hit its own timeout before the shared deadline.
-            if not unfinished_connectors and not all(
-                isinstance(result, TimeoutError) for result in all_results
-            ):
-                return {
-                    "error": f"All {len(targets)} connector(s) failed",
-                    "connectors_searched": connectors_searched,
-                }
             # The dispatcher recognizes "timed out" in the message. Reflection
             # separately reads error_type from the preserved tool result.
             return {
@@ -185,7 +182,10 @@ async def _tool_search_external_database(args: Dict[str, Any]) -> Dict[str, Any]
         if unfinished_connectors:
             payload["partial"] = True
             payload["unfinished_connectors"] = unfinished_connectors
-            payload["note"] = "Some connectors did not finish before the deadline."
+            payload["note"] = (
+                "Some connectors timed out. Report incomplete coverage and target "
+                "the unfinished connectors individually if needed."
+            )
         return payload
     except Exception as exc:
         logger.exception("external_db_search_failed")

@@ -374,3 +374,33 @@ def test_invalid_prior_results_cannot_supply_evidence(body: str) -> None:
     )
     assert "prior_arxiv_result" not in prompt
     assert "cannot verify" in prompt
+
+
+@pytest.mark.parametrize(
+    ("reference", "expected"),
+    [
+        ("2511.01234", ["2511.01234v10"]),
+        ("2511.01234v2", ["2511.01234v2"]),
+        ("2511.01234v3", []),
+        ("2511.01234v2 and 2511.01234v10", ["2511.01234v2", "2511.01234v10"]),
+        ("2511.01234 and Solar Flare Timing studies", ["2511.01234v10"]),
+        ("2511.01234 and Ocean Temperature", ["2511.01234v10", "2511.04321"]),
+        ("2511.01234 and ocean temperature trends", ["2511.01234v10", "2511.04321"]),
+        ("2511.01234 and ocean surface temperature", ["2511.01234v10"]),
+    ],
+)
+def test_clipped_paper_references_keep_requested_revisions_and_titles(
+    reference: str, expected: list[str]
+) -> None:
+    from src.services.agent.runtime_context import select_prior_papers
+
+    query = "Compare the previous abstracts for " + reference
+    history = _prior_search(query)
+    rows = json.loads(history[2].content)["papers"]
+    rows[0]["id"] = "2511.01234v10"
+    rows.append({**rows[0], "id": "2511.01234v2"})
+    history[2].content = json.dumps({"papers": rows})
+    recovered = select_prior_papers({}, history[:-1], query)
+    assert sorted(row["id"] for row in recovered) == sorted(expected)
+    # The checkpoint handoff goes through the selector a second time.
+    assert select_prior_papers({}, [], query, recovered) == recovered

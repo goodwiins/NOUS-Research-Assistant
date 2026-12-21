@@ -329,9 +329,11 @@ async def test_bad_count_uses_the_tool_default_through_dispatch(raw: Any) -> Non
 
 
 @pytest.mark.parametrize("connector_times_out", [False, True])
+@pytest.mark.parametrize("other_failure", [False, True])
 async def test_timeout_is_transient_through_dispatch(
     monkeypatch: pytest.MonkeyPatch,
     connector_times_out: bool,
+    other_failure: bool,
 ) -> None:
     from src.services.agent._nodes_tools import _execute_single_tool
 
@@ -341,8 +343,14 @@ async def test_timeout_is_transient_through_dispatch(
     if connector_times_out:
         search.side_effect = TimeoutError()
     monkeypatch.setattr(slow, "search", search)
+    connectors = [slow]
+    if other_failure:
+        failed = _FakeConn("goo713_failed")
+        monkeypatch.setattr(failed, "search", AsyncMock(side_effect=ValueError()))
+        connectors.append(failed)
     with patch(
-        "src.services.connectors.connector_registry.list_available", return_value=[slow]
+        "src.services.connectors.connector_registry.list_available",
+        return_value=connectors,
     ):
         response = await _execute_single_tool(
             {"name": "search_external_database", "args": {"query": "q"}, "id": "call"},
@@ -352,14 +360,30 @@ async def test_timeout_is_transient_through_dispatch(
 
     assert response["message"].status == "error"
     payload = json.loads(response["message"].content)
-    assert payload["unfinished_connectors"] == (
-        [] if connector_times_out else ["goo713_slow"]
-    )
+    assert payload["unfinished_connectors"] == ["goo713_slow"]
     assert response["error_info"]["category"] == "transient"
     assert payload["error_type"] == "transient"
     assert response["error_increment"] == 0
     assert response["execution"]["retry_exhausted"] is True
     search.assert_awaited_once()
+
+
+async def test_non_timeout_failure_keeps_generic_error() -> None:
+    failed = _FakeConn("goo713_failed")
+    with patch.object(failed, "search", side_effect=ValueError()):
+        result = await _search_unscoped([failed])
+    assert result["error"] == "All 1 connector(s) failed"
+    assert "error_type" not in result
+
+
+async def test_connector_timeout_preserves_successful_results_as_partial() -> None:
+    slow = _FakeConn("slow")
+    with patch.object(slow, "search", side_effect=TimeoutError()):
+        result = await _search_unscoped([slow, _FakeConn("fast")])
+    assert result["partial"] is True
+    assert result["unfinished_connectors"] == ["slow"]
+    assert result["connectors_searched"] == ["fast"]
+    assert result["total_results"] == 1
 
 
 def test_deadline_is_under_the_tool_timeout() -> None:
