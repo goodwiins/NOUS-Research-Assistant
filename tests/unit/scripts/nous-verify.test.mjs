@@ -432,7 +432,11 @@ test('a reason with a backslash before a pipe stays inside its table cell', () =
   // backslash, escaped pipe), not "\\|", which ends the cell early.
   const report = { ...REPORT, cases: [{ ...REPORT.cases[1], reason: 'C:\\dir\\| injected' }] };
   const row = renderEvidenceReadme(report).split('\n').find((line) => line.startsWith('| workflow.x |'));
-  assert.equal(row, '| workflow.x | BLOCKED (NOT RUN) | C:\\\\dir\\\\\\| injected |');
+  assert.equal(row, '| workflow.x | BLOCKED (NOT RUN) | C:\\dir\\\\\\| injected |');
+  // Backslashes that do not precede a pipe are left alone, so a code span
+  // in the reason still shows the path as written.
+  const spanned = { ...REPORT, cases: [{ ...REPORT.cases[1], reason: 'see `C:\\dir`' }] };
+  assert.match(renderEvidenceReadme(spanned), /\| see `C:\\dir` \|/);
 });
 
 test('overall is PASS only when every case passed and cleanup completed', () => {

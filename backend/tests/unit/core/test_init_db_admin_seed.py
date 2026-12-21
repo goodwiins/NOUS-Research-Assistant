@@ -132,3 +132,33 @@ def test_configured_password_is_used_in_any_environment(
     assert admin is not None
     assert admin.check_password(chosen)
     assert not admin.check_password(OLD_DEFAULT_PASSWORD)
+
+
+@pytest.mark.unit
+def test_reset_refuses_before_dropping_when_admin_cannot_be_seeded(
+    monkeypatch: pytest.MonkeyPatch, seed_engine: Engine
+) -> None:
+    _use_environment(monkeypatch, throwaway=False)
+    touched: list[str] = []
+    monkeypatch.setattr(
+        init_db, "create_engine", lambda *_a, **_k: touched.append("engine")
+    )
+
+    assert init_db.reset_database() is False
+    assert touched == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("throwaway", [True, False])
+def test_password_over_the_bcrypt_byte_limit_is_refused_up_front(
+    monkeypatch: pytest.MonkeyPatch, seed_engine: Engine, throwaway: bool
+) -> None:
+    _use_environment(monkeypatch, throwaway=throwaway)
+    seen = _spy_passwords(monkeypatch)
+    # 40 two-byte characters: 40 chars but 80 UTF-8 bytes.
+    monkeypatch.setenv(init_db.SEED_ADMIN_PASSWORD_ENV, "\u00e9" * 40)
+
+    assert init_db.create_admin_user(None) is None
+    assert seen == []
+    assert _admin(seed_engine) is None
+    assert init_db.reset_database() is False

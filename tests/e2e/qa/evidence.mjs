@@ -28,9 +28,11 @@ function featureResult(entry, cases) {
 }
 
 function cell(value) {
-  // Escape backslashes first: a value ending in "\" would otherwise turn the
-  // added "\|" into "\\|", an escaped backslash followed by a cell break.
-  return String(value ?? '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+  // A pipe is escaped as "\|". Backslashes directly before it are doubled
+  // first, so "\|" becomes "\\\|" (escaped backslash, escaped pipe) and not
+  // "\\|", which ends the cell. Other backslashes stay as written, so a path
+  // in a code span keeps its single backslashes.
+  return String(value ?? '').replace(/(\\*)\|/g, (_match, slashes) => `${slashes}${slashes}\\|`).replace(/\r?\n/g, ' ');
 }
 
 function code(value) {

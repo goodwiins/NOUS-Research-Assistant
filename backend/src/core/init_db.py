@@ -30,20 +30,40 @@ logger = logging.getLogger(__name__)
 SEED_ADMIN_PASSWORD_ENV = "SEED_ADMIN_PASSWORD"
 
 
+# bcrypt hashes at most 72 bytes and rejects longer input.
+MAX_SEED_PASSWORD_BYTES = 72
+
+
+def _seed_password_problem() -> Optional[str]:
+    """Why the admin cannot be seeded, or None when it can.
+
+    Reads only the environment, so callers can check before they write.
+    """
+    configured = os.getenv(SEED_ADMIN_PASSWORD_ENV, "")
+    if configured:
+        if len(configured.encode("utf-8")) > MAX_SEED_PASSWORD_BYTES:
+            return "SEED_ADMIN_PASSWORD is longer than 72 UTF-8 bytes"
+        return None
+    if not settings.is_throwaway_environment:
+        return (
+            "SEED_ADMIN_PASSWORD is not set in this process's environment "
+            "(inside a container, pass it with `docker-compose exec -e "
+            "SEED_ADMIN_PASSWORD`) and ENVIRONMENT is not a local/CI one"
+        )
+    return None
+
+
 def _seed_admin_password() -> Optional[str]:
     """Return the admin seed password, or None when seeding must not happen."""
+    # The variable's name is written into the message text: passing the
+    # constant as a log argument reads to CodeQL as logging a password.
+    problem = _seed_password_problem()
+    if problem is not None:
+        logger.error("Refusing to seed the admin user: %s", problem)
+        return None
     configured = os.getenv(SEED_ADMIN_PASSWORD_ENV, "")
     if configured:
         return configured
-    if not settings.is_throwaway_environment:
-        # The variable's name is written into the message text: passing the
-        # constant as a log argument reads to CodeQL as logging a password.
-        logger.error(
-            "Refusing to seed the admin user: set SEED_ADMIN_PASSWORD "
-            "(ENVIRONMENT=%r is not a local/CI environment)",
-            settings.ENVIRONMENT,
-        )
-        return None
     logger.warning(
         "SEED_ADMIN_PASSWORD is not set; the seeded admin user gets a random "
         "password that is not shown. Set SEED_ADMIN_PASSWORD to choose one."
@@ -167,6 +187,13 @@ def initialize_database():
 def reset_database():
     """Reset database by dropping and recreating all tables"""
     logger.warning("Resetting database - all data will be lost!")
+
+    # Checked before anything is dropped: a reset that cannot seed the admin
+    # would otherwise empty the database and then fail.
+    problem = _seed_password_problem()
+    if problem is not None:
+        logger.error("Refusing to reset the database: %s", problem)
+        return False
 
     try:
         engine = create_engine(settings.DATABASE_URL)
