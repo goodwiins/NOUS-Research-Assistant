@@ -3,8 +3,10 @@ Database initialization and setup utilities
 """
 
 import os
+import secrets
 import sys
 from pathlib import Path
+from typing import Optional
 
 # Add src directory to path
 sys.path.append(str(Path(__file__).parent.parent))
@@ -20,6 +22,34 @@ from src.models.organization import Organization, StorageTier
 from src.models.user import User, UserRole
 
 logger = logging.getLogger(__name__)
+
+# The seeded admin's password comes from this variable. Without it a local/CI
+# throwaway environment gets a random password (never logged), and any other
+# environment refuses to seed, so no deployment can carry an account with a
+# well-known password (GOO-591).
+SEED_ADMIN_PASSWORD_ENV = "SEED_ADMIN_PASSWORD"
+
+
+def _seed_admin_password() -> Optional[str]:
+    """Return the admin seed password, or None when seeding must not happen."""
+    configured = os.getenv(SEED_ADMIN_PASSWORD_ENV, "")
+    if configured:
+        return configured
+    if not settings.is_throwaway_environment:
+        logger.error(
+            "Refusing to seed the admin user: set %s (ENVIRONMENT=%r is not "
+            "a local/CI environment)",
+            SEED_ADMIN_PASSWORD_ENV,
+            settings.ENVIRONMENT,
+        )
+        return None
+    logger.warning(
+        "%s is not set; the seeded admin user gets a random password that is "
+        "not shown. Set %s to choose one.",
+        SEED_ADMIN_PASSWORD_ENV,
+        SEED_ADMIN_PASSWORD_ENV,
+    )
+    return secrets.token_urlsafe(24)
 
 
 def create_database():
@@ -85,6 +115,9 @@ def create_admin_user(organization_id):
         admin_user = db.query(User).filter(User.email == "admin@example.com").first()
 
         if not admin_user:
+            password = _seed_admin_password()
+            if password is None:
+                return None
             admin_user = User(
                 email="admin@example.com",
                 first_name="System",
@@ -93,7 +126,7 @@ def create_admin_user(organization_id):
                 organization_id=organization_id,
                 is_active=True,
             )
-            admin_user.set_password("admin123")  # Change this in production!
+            admin_user.set_password(password)
             db.add(admin_user)
             db.commit()
             db.refresh(admin_user)

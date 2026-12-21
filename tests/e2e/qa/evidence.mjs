@@ -28,7 +28,9 @@ function featureResult(entry, cases) {
 }
 
 function cell(value) {
-  return String(value ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+  // Escape backslashes first: a value ending in "\" would otherwise turn the
+  // added "\|" into "\\|", an escaped backslash followed by a cell break.
+  return String(value ?? '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 }
 
 function code(value) {
