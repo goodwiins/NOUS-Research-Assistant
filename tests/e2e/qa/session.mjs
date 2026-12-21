@@ -247,6 +247,7 @@ export class QASession {
     this.browser = null;
     this.context = null;
     this.page = null;
+    this.signedInPage = null;
     this.closed = false;
     this.quarantined = false;
     this.quarantinePromise = null;
@@ -431,10 +432,12 @@ export class QASession {
       throw new QASessionError('Authenticated scenario requires credentials or --storage-state');
     }
     const page = await this.openBrowser();
-    if (this.hasStorageState) {
-      await this.goto('/dashboard');
-      if (/\/login(?:$|[?#])/.test(new URL(page.url()).pathname)) {
-        throw new QASessionError('Storage state did not reach a protected route');
+    // A campaign shares a browser context. Check access again instead of
+    // submitting the password for every scenario and fixture creation.
+    if (this.hasStorageState || this.signedInPage === page) {
+      const response = await this.goto('/dashboard');
+      if (response?.status() !== 200 || !/^\/dashboard\/?$/.test(new URL(page.url()).pathname)) {
+        throw new QASessionError('Browser session did not reach a protected route');
       }
       await this.startTracing();
       return page;
@@ -461,6 +464,7 @@ export class QASession {
     if (/\/login(?:$|[?#])/.test(new URL(page.url()).pathname)) {
       throw new QASessionError('Login did not complete on the configured target');
     }
+    this.signedInPage = page;
     await this.startTracing();
     return page;
   }
