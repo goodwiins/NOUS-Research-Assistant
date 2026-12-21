@@ -121,3 +121,65 @@ def test_turn_input_never_seeds_cross_turn_state() -> None:
     assert "turn_index" not in turn_reset_fields()
     for module in (streaming, agent_execution_service):
         assert '"turn_index"' not in inspect.getsource(module), module.__name__
+
+
+@pytest.mark.parametrize("intent", ["general", "research"])
+async def test_first_search_survives_turn_21_only_for_current_answer(
+    monkeypatch: pytest.MonkeyPatch, intent: str
+) -> None:
+    """Capture the real driver input after preprocessing removes the oldest turn."""
+    import json
+
+    from langchain_core.messages import ToolMessage
+
+    from src.services.agent import _nodes_classify
+
+    seen: list[str] = []
+
+    async def capture(
+        self: _StaticModel, messages: list[Any], **kwargs: Any
+    ) -> AIMessage:
+        seen.append("\n".join(str(m.content) for m in messages))
+        return AIMessage(content="Answer.")
+
+    async def classify(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {"intent": intent, "intent_confidence": 1.0}
+
+    monkeypatch.setattr(_StaticModel, "ainvoke", capture)
+    app = _compile(monkeypatch)
+    monkeypatch.setattr(_nodes_classify, "_classify_core", classify)
+    config = {"configurable": {"thread_id": THREAD_ID}, "recursion_limit": 40}
+    question = "From prior results, how did solar flare lag change? Do not search."
+    state = _turn_input(question)
+    papers = [
+        {
+            "id": "2511.01234",
+            "title": "Solar Flare Timing",
+            "abstract": "Lag fell from 19 to 7 seconds.",
+        }
+    ]
+    history: list[Any] = [
+        HumanMessage(content="Find papers", id="old"),
+        AIMessage(
+            content="",
+            tool_calls=[{"name": "search_arxiv", "args": {}, "id": "old-read"}],
+        ),
+        ToolMessage(content=json.dumps({"papers": papers}), tool_call_id="old-read"),
+        AIMessage(content="Earlier results."),
+    ]
+    for i in range(19):
+        history.extend(
+            [
+                HumanMessage(content=f"Other question {i}"),
+                AIMessage(content="Other answer."),
+            ]
+        )
+    state["messages"] = history + state["messages"]
+    await app.ainvoke(state, config)
+    assert "Lag fell from 19 to 7 seconds." in seen[-1]
+    assert "2511.01234" in seen[-1]
+    snapshot = (await app.aget_state(config)).values
+    assert not any(m.id == "old" for m in snapshot["messages"])
+    assert "Lag fell from 19 to 7 seconds." not in str(snapshot)
+    await app.ainvoke(_turn_input("Explain the night sky."), config)
+    assert "Lag fell from 19 to 7 seconds." not in seen[-1]
