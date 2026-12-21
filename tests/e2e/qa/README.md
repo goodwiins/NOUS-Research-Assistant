@@ -119,6 +119,12 @@ A mismatch at the public endpoint stops this campaign before login. The runner
 rechecks the revision before allowing writes, and the wrapper checks it again
 after the suite passes.
 
+Consecutive full runs can exhaust the default quota of 600 requests per five
+minutes. If the capabilities response shows fewer than 500 requests left,
+the release campaign waits one window before testing navigation, then
+checks the backend revision again before writes. A direct API 429 stops
+later scenarios. No model or mutation request is replayed.
+
 Use a dedicated synthetic account with `NOUS_QA_EMAIL` and `NOUS_QA_PASSWORD`
 configured in GitHub Actions. Each campaign signs in once and checks access
 to the dashboard on subsequent visits. If that session expires, the runner

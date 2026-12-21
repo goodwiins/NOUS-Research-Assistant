@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { registry, stoppedTextMatches } from '../../e2e/qa/scenarios.mjs';
 import { QASession } from '../../e2e/qa/session.mjs';
+import { runCampaign } from '../../e2e/qa/runner.mjs';
 import { capabilityProbe } from '../../e2e/qa/release.mjs';
 import { featuresForChangedPaths, loadFeatureMap, scenariosForFeatures } from '../../e2e/qa/feature-map.mjs';
 
@@ -90,6 +91,48 @@ test('disabled capabilities are valid and missing flags fail discovery', async (
   assert.deepEqual(result.evidence[1], flags);
   delete flags.sharing_enabled;
   await assert.rejects(capabilityProbe(session), /Missing capability flags/);
+});
+
+test('a low quota delays the campaign and a different deployment then blocks writes', async () => {
+  const sha = 'a'.repeat(40);
+  const config = {
+    baseUrl: 'https://qa.example.test', apiUrl: 'https://api.example.test/api/v1',
+    suite: 'workflow', allowWrites: true, expectedBackendSha: sha,
+    credentials: { email: 'qa@example.test', password: 'sentinel' },
+  };
+  for (const budget of [599, 120, 'rate-limited', 'rate-limited-with-fixtures']) {
+    const calls = [];
+    const session = {
+      async login() {},
+      async request(path) {
+        if (path === '/health') {
+          calls.push('health');
+          return { data: { git_sha: calls.includes('wait') ? 'b'.repeat(40) : sha } };
+        }
+        if (typeof budget !== 'number') throw Object.assign(new Error('rate limit'), { status: 429 });
+        return {
+          status: 200, headers: new Headers({ 'x-ratelimit-remaining': String(budget) }),
+          data: { draftClaims: true, draftRelease: true, editing_enabled: true, preview_enabled: false, sharing_enabled: false },
+        };
+      },
+      ledger: { list: () => budget === 'rate-limited-with-fixtures' ? [{}] : [] },
+      async cleanup() { calls.push('cleanup'); return { status: 'complete' }; },
+    };
+    const report = await runCampaign(config, {
+      sessionFactory: () => session,
+      sleep: async (ms) => { assert.equal(ms, 301_000); calls.push('wait'); },
+      registry: [
+        registry.find((s) => s.id === 'workflow.capability-discovery'),
+        { id: 'workflow.owned', suite: 'workflow', createsFixtures: true, prerequisites: ['writes'],
+          async run() { calls.push('write'); } },
+      ],
+    });
+    assert.equal(report.cases[1].status, budget === 599 ? 'PASS' : 'BLOCKED');
+    if (budget === 599) assert.deepEqual(calls, ['health', 'write', 'cleanup']);
+    if (budget === 120) assert.deepEqual(calls, ['health', 'wait', 'health', 'cleanup']);
+    if (budget === 'rate-limited') assert.deepEqual(calls, ['health', 'cleanup']);
+    if (budget === 'rate-limited-with-fixtures') assert.deepEqual(calls, ['health', 'wait', 'cleanup']);
+  }
 });
 
 test('the recall prompt omits the answer and rejects an unrelated reply', async () => {

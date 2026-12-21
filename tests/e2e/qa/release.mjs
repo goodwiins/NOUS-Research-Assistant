@@ -6,14 +6,19 @@ export async function capabilityProbe(session) {
     ['/api/v1/artifacts/capabilities', ['editing_enabled', 'preview_enabled', 'sharing_enabled']],
   ];
   const evidence = [];
+  let lowBudget = false;
   for (const [path, fields] of checks) {
-    const { data, status } = await session.request(path, { target: 'backend' });
+    const { data, status, headers } = await session.request(path, { target: 'backend' });
+    // Repeated campaigns can exhaust the shared default API bucket (600
+    // calls in five minutes). Reserve room for browser reads and cleanup.
+    const remaining = headers?.get('x-ratelimit-remaining');
+    if (remaining != null && /^\d+$/.test(remaining) && Number(remaining) < 500) lowBudget = true;
     if (status !== 200 || fields.some((field) => typeof data?.[field] !== 'boolean')) {
       throw new Error(`Missing capability flags from ${path}`);
     }
     evidence.push(Object.fromEntries(fields.map((field) => [field, data[field]])));
   }
-  return { assertion: 'The app can distinguish available and disabled capabilities', evidence };
+  return { assertion: 'The app can distinguish available and disabled capabilities', evidence, lowBudget };
 }
 
 export async function responsiveNavigation(session) {
