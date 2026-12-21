@@ -34,32 +34,51 @@ SEED_ADMIN_PASSWORD_ENV = "SEED_ADMIN_PASSWORD"
 MAX_SEED_PASSWORD_BYTES = 72
 
 
-def _seed_password_problem() -> Optional[str]:
-    """Why the admin cannot be seeded, or None when it can.
+SEED_OK = "ok"
+SEED_TOO_LONG = "too_long"
+SEED_MISSING = "missing"
+
+
+def _admin_seed_state() -> str:
+    """Whether the admin can be seeded: SEED_OK, SEED_TOO_LONG or SEED_MISSING.
 
     Reads only the environment, so callers can check before they write.
     """
     configured = os.getenv(SEED_ADMIN_PASSWORD_ENV, "")
     if configured:
         if len(configured.encode("utf-8")) > MAX_SEED_PASSWORD_BYTES:
-            return "SEED_ADMIN_PASSWORD is longer than 72 UTF-8 bytes"
-        return None
-    if not settings.is_throwaway_environment:
-        return (
-            "SEED_ADMIN_PASSWORD is not set in this process's environment "
-            "(inside a container, pass it with `docker-compose exec -e "
-            "SEED_ADMIN_PASSWORD`) and ENVIRONMENT is not a local/CI one"
+            return SEED_TOO_LONG
+        return SEED_OK
+    return SEED_OK if settings.is_throwaway_environment else SEED_MISSING
+
+
+def _admin_seed_allowed() -> bool:
+    """Log why the admin cannot be seeded; True when it can.
+
+    Every message is a literal: a log argument derived from the variable or
+    its name reads to CodeQL as logging a password.
+    """
+    state = _admin_seed_state()
+    if state == SEED_TOO_LONG:
+        logger.error(
+            "Refusing to seed the admin user: SEED_ADMIN_PASSWORD is longer "
+            "than 72 UTF-8 bytes"
         )
-    return None
+        return False
+    if state == SEED_MISSING:
+        logger.error(
+            "Refusing to seed the admin user: SEED_ADMIN_PASSWORD is not set "
+            "in this process's environment (inside a container, pass it with "
+            "`docker-compose exec -e SEED_ADMIN_PASSWORD`) and ENVIRONMENT is "
+            "not a local/CI one"
+        )
+        return False
+    return True
 
 
 def _seed_admin_password() -> Optional[str]:
     """Return the admin seed password, or None when seeding must not happen."""
-    # The variable's name is written into the message text: passing the
-    # constant as a log argument reads to CodeQL as logging a password.
-    problem = _seed_password_problem()
-    if problem is not None:
-        logger.error("Refusing to seed the admin user: %s", problem)
+    if not _admin_seed_allowed():
         return None
     configured = os.getenv(SEED_ADMIN_PASSWORD_ENV, "")
     if configured:
@@ -166,6 +185,13 @@ def initialize_database():
     """Initialize the database with default data"""
     logger.info("Starting database initialization...")
 
+    # An over-long configured password can never be seeded, so stop before
+    # creating tables. A missing one is checked at the seed step instead: a
+    # re-run against a database that already has its admin needs none.
+    if _admin_seed_state() == SEED_TOO_LONG:
+        _admin_seed_allowed()
+        return False
+
     # Create tables
     if not create_database():
         return False
@@ -190,9 +216,8 @@ def reset_database():
 
     # Checked before anything is dropped: a reset that cannot seed the admin
     # would otherwise empty the database and then fail.
-    problem = _seed_password_problem()
-    if problem is not None:
-        logger.error("Refusing to reset the database: %s", problem)
+    if not _admin_seed_allowed():
+        logger.error("Database reset refused; nothing was dropped")
         return False
 
     try:

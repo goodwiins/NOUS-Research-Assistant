@@ -162,3 +162,19 @@ def test_password_over_the_bcrypt_byte_limit_is_refused_up_front(
     assert seen == []
     assert _admin(seed_engine) is None
     assert init_db.reset_database() is False
+
+
+@pytest.mark.unit
+def test_initialize_refuses_an_overlong_password_before_any_write(
+    monkeypatch: pytest.MonkeyPatch, seed_engine: Engine
+) -> None:
+    _use_environment(monkeypatch, throwaway=True)
+    monkeypatch.setenv(init_db.SEED_ADMIN_PASSWORD_ENV, "\u00e9" * 40)
+    called: list[str] = []
+    monkeypatch.setattr(init_db, "create_database", lambda: called.append("tables"))
+    monkeypatch.setattr(
+        init_db, "create_default_organization", lambda: called.append("org")
+    )
+
+    assert init_db.initialize_database() is False
+    assert called == []
