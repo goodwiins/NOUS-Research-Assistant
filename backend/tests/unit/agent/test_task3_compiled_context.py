@@ -198,6 +198,7 @@ async def test_single_read_goes_straight_to_tool_then_synthesis(
             {"page_context": {"type": "project", "project_id": "other"}},
         ),
         ("Search arXiv for recent graph papers", {}),
+        ("Search arXiv for transformers excluding surveys", {}),
         ("Search arXiv for graph neural networks sorted by date", {}),
         ("Search arXiv for transformers plus save a note", {}),
         ("Search arXiv for transformers then ingest them", {}),
@@ -240,6 +241,51 @@ async def test_constrained_reads_keep_model_planning(
     assert len(plans) == 1
     execute.assert_not_awaited()
     assert isinstance(model.calls[0]["messages"][-1], HumanMessage)
+
+
+@pytest.mark.parametrize("intent", ["general", "research"])
+async def test_repeated_read_with_explicit_defaults_uses_previous_result(
+    monkeypatch: pytest.MonkeyPatch, intent: str
+) -> None:
+    from src.services.agent import graph
+
+    project_id = str(uuid4())
+    model = _CapturingModel(
+        [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": call_id, "name": "list_project_documents", "args": args}
+                ],
+            )
+            for call_id, args in [
+                ("first", {}),
+                ("repeat", {"project_id": project_id, "limit": 100, "offset": 0}),
+            ]
+        ]
+        + [AIMessage(content="No documents.")]
+    )
+    compiled, _ = _wire_compiled_graph(
+        monkeypatch, intent, model, project_id=project_id
+    )
+    state = _compiled_driver_state()
+    state.update(
+        messages=[
+            HumanMessage(content="Can you check whether any documents are available?")
+        ],
+        page_context={"type": "project", "project_id": project_id},
+    )
+    execute = AsyncMock(return_value={"documents": [], "total": 0, "returned": 0})
+    monkeypatch.setattr(graph, "_get_execute_tool", lambda: execute)
+    result = await compiled.ainvoke(state, {"recursion_limit": 40})
+    execute.assert_awaited_once()
+    assert execute.await_args.kwargs["args"]["project_id"] == project_id
+    assert [entry["status"] for entry in result["tool_executions"]] == [
+        "completed",
+        "deduped",
+    ]
+    assert result["tool_executions"][-1]["deduped_from"] == "first"
+    assert _final_ai_text(result) == "No documents."
 
 
 async def test_multimodal_listing_keeps_original_request_for_model(

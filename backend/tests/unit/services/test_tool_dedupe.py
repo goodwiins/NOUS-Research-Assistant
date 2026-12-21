@@ -71,7 +71,9 @@ def test_find_cached_in_same_turn():
         HumanMessage(content="Find transformer papers"),
         AIMessage(
             content="",
-            tool_calls=[{"id": "call_1", "name": "search_arxiv", "args": {"query": "t"}}],
+            tool_calls=[
+                {"id": "call_1", "name": "search_arxiv", "args": {"query": "t"}}
+            ],
         ),
         ToolMessage(content="result1", tool_call_id="call_1"),
     ]
@@ -246,3 +248,62 @@ def test_lookup_bounded_when_executions_exceed_budget():
     assert "new_recent" in cached
     assert cached["new_recent"]["id"] == "call_99"
     assert "new_old" not in cached
+
+
+@pytest.mark.unit
+def test_validated_read_defaults_match_in_both_directions() -> None:
+    bare = {"query": "solar flares"}
+    explicit = {
+        **bare,
+        "max_results": 5,
+        "categories": None,
+        "recency_days": 365,
+        "chronological": False,
+    }
+    for first, second in ((bare, explicit), (explicit, bare)):
+        prior = _execution("a", "search_arxiv", first)
+        messages = [
+            HumanMessage(content="q"),
+            ToolMessage(content="result", tool_call_id="a"),
+        ]
+        call = {"id": "b", "name": "search_arxiv", "args": second}
+        assert find_cached_tool_results([call], messages, [prior]) == {"b": prior}
+    assert bare == {"query": "solar flares"}
+
+
+@pytest.mark.unit
+def test_read_key_respects_nondefaults_and_invalid_input() -> None:
+    query = {"query": "solar flares"}
+    for override in (
+        {"max_results": 3},
+        {"max_results": None},
+        {"recency_days": 0},
+        {"chronological": True},
+        {"categories": ["cs.LG"]},
+    ):
+        assert dedupe_key("search_arxiv", query) != dedupe_key(
+            "search_arxiv", {**query, **override}
+        )
+    page = {"project_id": "first"}
+    for override in ({"offset": 100}, {"limit": 10}, {"project_id": "second"}):
+        assert dedupe_key("list_project_documents", page) != dedupe_key(
+            "list_project_documents", {**page, **override}
+        )
+
+
+@pytest.mark.unit
+def test_changing_default_spelling_does_not_restart_failed_read_budget() -> None:
+    from src.services.agent.tool_dedupe import find_repeated_failures
+
+    args = {"query": "solar flares"}
+    attempts = [
+        _execution("a", "search_arxiv", args, "failed"),
+        _execution("b", "search_arxiv", {**args, "max_results": 5}, "failed"),
+    ]
+    messages = [
+        HumanMessage(content="q"),
+        ToolMessage(content="error", tool_call_id="a"),
+        ToolMessage(content="error", tool_call_id="b"),
+    ]
+    third = {"id": "c", "name": "search_arxiv", "args": {**args, "recency_days": 365}}
+    assert find_repeated_failures([third], messages, attempts) == {"c": attempts[-1]}

@@ -74,6 +74,17 @@ _DIRECT_ARXIV_BLOCKED_WORDS = frozenset(
         "without",
         "except",
         "exclude",
+        "excluded",
+        "excludes",
+        "excluding",
+        "excepting",
+        "omit",
+        "omitting",
+        "skip",
+        "skipping",
+        "avoid",
+        "avoiding",
+        "minus",
         "it",
         "them",
         "these",
@@ -170,6 +181,7 @@ _DIRECT_ARXIV_RESULT_WORDS = frozenset(
 )
 _DIRECT_ARXIV_BLOCKED_MODIFIER_RE = re.compile(
     r"\b(?:19|20)\d{2}\b"
+    r"|\b(?:(?:filter(?:ing)?|leav(?:e|ing))\s+out|other\s+than)\b"
     r"|\b(?:up\s+to|at\s+least|no\s+more\s+than|more\s+than|"
     r"fewer\s+than|less\s+than)\s+\d+\b",
     re.IGNORECASE,
@@ -243,7 +255,8 @@ def _direct_arxiv_search_query(content: str) -> str | None:
         return None
 
     words = topic.split()
-    if not 1 <= len(words) <= 20:
+    # A leading minus can negate a term. Internal hyphens in names are fine.
+    if not 1 <= len(words) <= 20 or any(word.startswith("-") for word in words):
         return None
     parts_by_word = [
         [_normalize_arxiv_topic_part(part) for part in word.split("-")]

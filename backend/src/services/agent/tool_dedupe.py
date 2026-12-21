@@ -49,9 +49,19 @@ def _canonicalize(args: Any) -> Any:
 
 
 def dedupe_key(tool_name: str, args: dict) -> str:
-    """Return a stable sha256 hex key for ``(tool_name, canonical(args))``."""
+    """Match read attempts by the arguments the dispatcher actually uses."""
+    from src.services.agent.tools_impl import _validated_tool_arguments
+
+    try:
+        effective = _validated_tool_arguments(tool_name, args)
+    except (TypeError, ValueError):
+        # Keep invalid attempts distinct from valid defaults (e.g. limit=None).
+        # Identical failures still count together toward the retry limit.
+        key = {"tool": tool_name, "invalid_args": args}
+    else:
+        key = {"tool": tool_name, "args": _canonicalize(effective)}
     payload = json.dumps(
-        {"tool": tool_name, "args": _canonicalize(args or {})},
+        key,
         sort_keys=True,
         separators=(",", ":"),
     )
