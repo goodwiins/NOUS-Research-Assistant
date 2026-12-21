@@ -355,10 +355,11 @@ ALL_CHAT = {
     "chat_messages": {"a", "b", "b-pub"},
     "agent_runs": set(RUN_KEYS),
 }
+# A public workspace shows org-a its threads and messages, never its runs.
 ORG_A_CHAT = {
     "threads": {"a", "b-pub"},
     "chat_messages": {"a", "b-pub"},
-    "agent_runs": {"run-a", "run-b-pub"},
+    "agent_runs": {"run-a"},
 }
 ORG_B_CHAT = {
     "threads": {"b", "b-pub"},
@@ -445,7 +446,8 @@ def test_cross_organization_member_and_legacy_owner_are_admitted(
             "chat_messages": {"a", "b", "b-pub"},
             # run-b (org-b) is seen through its thread: the single-writer and
             # branch guards read a shared thread's runs whoever started them.
-            "agent_runs": {"run-a", "run-b", "run-b-pub"},
+            # run-b-pub stays hidden: A is no member there, only a reader.
+            "agent_runs": {"run-a", "run-b"},
         }
     with pg_engines.sync.begin() as conn:
         _as(conn, rls_role, org=ORG_B)

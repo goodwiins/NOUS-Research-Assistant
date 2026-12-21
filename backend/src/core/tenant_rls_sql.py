@@ -172,20 +172,20 @@ def _session_org(schema: str) -> str:
     return f"(SELECT {schema}.{ORG_FUNCTION}())"
 
 
-def _workspace_admits(schema: str, workspace: str) -> str:
+def _workspace_admits(schema: str, workspace: str, public: bool = True) -> str:
     """The workspace aliased ``workspace`` is tied to the session's organization.
 
-    Public, or recording that organization (``workspaces.organization_id``,
-    nullable on legacy personal workspaces), or owned by a user of it, or with
-    an active (not soft-deleted) member who is a user of it. A public
-    workspace admits every organization, as the app shows it to every
-    authenticated user, but not a session with no organization: with none,
-    every arm is false or NULL (fail closed).
+    Public (when ``public``), or recording that organization
+    (``workspaces.organization_id``, nullable on legacy personal workspaces),
+    or owned by a user of it, or with an active (not soft-deleted) member who
+    is a user of it. A public workspace admits every organization, as the app
+    shows it to every authenticated user, but not a session with no
+    organization: with none, every arm is false or NULL (fail closed).
     """
     org = _session_org(schema)
+    public_arm = f"({org} IS NOT NULL AND {workspace}.is_public) OR " if public else ""
     return (
-        f"(({org} IS NOT NULL AND {workspace}.is_public)"
-        f" OR {workspace}.organization_id = {org}"
+        f"({public_arm}{workspace}.organization_id = {org}"
         f" OR EXISTS (SELECT 1 FROM {schema}.users tenant_owner"
         f" WHERE tenant_owner.id = {workspace}.owner_id"
         f" AND tenant_owner.organization_id = {org})"
@@ -198,11 +198,12 @@ def _workspace_admits(schema: str, workspace: str) -> str:
     )
 
 
-def _thread_admits(schema: str, thread_id: str) -> str:
+def _thread_admits(schema: str, thread_id: str, public: bool = True) -> str:
     """The thread whose id is the expression ``thread_id`` is tied (as above).
 
     Reads ``threads`` itself, so where that table is enforced too its own
-    policy applies to this lookup as well; it admits the same threads.
+    policy applies to this lookup as well; it admits the same threads (and,
+    without ``public``, only those tied by organization, owner or member).
     """
     return (
         f"EXISTS (SELECT 1 FROM {schema}.threads tenant_thread"
@@ -211,7 +212,7 @@ def _thread_admits(schema: str, thread_id: str) -> str:
         f" JOIN {schema}.workspaces tenant_workspace"
         f" ON tenant_workspace.id = tenant_conversation.workspace_id"
         f" WHERE tenant_thread.id = {thread_id}"
-        f" AND {_workspace_admits(schema, 'tenant_workspace')})"
+        f" AND {_workspace_admits(schema, 'tenant_workspace', public)})"
     )
 
 
@@ -237,9 +238,13 @@ def tenant_clause(table: str, schema: str = "public") -> str:
     if table == "chat_messages":
         return _thread_admits(schema, "chat_messages.thread_id")
     if table == "agent_runs":
+        # No public arm: a run's request, tool executions and result are its
+        # starter's working state, not the transcript a public workspace
+        # shows. Every run reader filters by user and organization, and the
+        # thread-wide guards run for editors, which the member arm admits.
         return (
             f"(agent_runs.organization_id = {org}"
-            f" OR {_thread_admits(schema, 'agent_runs.thread_id')})"
+            f" OR {_thread_admits(schema, 'agent_runs.thread_id', public=False)})"
         )
     raise ValueError(f"no tenant policy for {table!r}")
 

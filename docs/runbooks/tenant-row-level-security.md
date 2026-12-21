@@ -94,7 +94,7 @@ OR EXISTS (active member of tenant_workspace in users with organization_id = O)
 | --- | --- |
 | `threads` | its conversation's workspace is tied |
 | `chat_messages` | its thread's workspace is tied (`threads` -> `conversations` -> `workspaces`) |
-| `agent_runs` | `organization_id = O`, or its thread's workspace is tied |
+| `agent_runs` | `organization_id = O`, or its thread's workspace is tied by organization, owner or member (not by being public) |
 
 The exact SQL is `tenant_clause()` in `backend/src/core/tenant_rls_sql.py`,
 frozen in `tr02_tenant_rls_chat_runs`. Same shape as `documents`: restrictive,
@@ -118,6 +118,10 @@ middleware puts in `app.org_id`. So owner, member and public access all pass.
 - A soft-deleted member no longer ties the workspace. An agent turn of a member
   removed mid-run then fails its message writes; the run row itself passes by
   its own organization.
+- A public workspace shows every organization its threads and messages, not
+  its runs. A run holds its starter's request, tool executions and result;
+  every run reader filters by user and organization, and the thread-wide
+  guards run for editors, whom the member arm admits.
 - No organization admits nothing, a public workspace included.
 - Proof: `test_chat_tables_*` and
   `test_cross_organization_member_and_legacy_owner_are_admitted` in
@@ -298,8 +302,11 @@ owner URL, never `nous_app`'s. As the owner they bypass RLS.
 - Switching on or off redefines the switch function. PostgreSQL drops cached
   plans that inlined it; the next statements re-plan.
 - The migrations' `CREATE POLICY` takes a brief `ACCESS EXCLUSIVE` lock on
-  each table (`documents`; then `threads`, `chat_messages`, `agent_runs`),
-  bounded by `lock_timeout = 30s`.
+  each table (`documents`, bounded by `lock_timeout = 30s`; then `threads`,
+  `chat_messages`, `agent_runs` in one transaction, each wait bounded by
+  `lock_timeout = 5s`). tr02 holds `threads` while it waits for the next
+  table, so reads of `threads` can queue for up to about 15 s. A timeout or
+  deadlock fails the upgrade whole; rerun the deploy.
 
 ## Rollout
 

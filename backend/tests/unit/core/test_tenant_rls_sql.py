@@ -139,8 +139,11 @@ def test_chat_policy_is_restrictive_switch_first_and_ties_the_workspace(
     }[table]
     assert f"= {outer}" in clause
     org = "(SELECT public.app_tenant_org_id())"
-    # Public admits an organization, never none; a member must be active.
-    assert f"(({org} IS NOT NULL AND tenant_workspace.is_public)" in clause
+    # Public admits an organization, never none, and never to a run; a member
+    # must be active.
+    public = f"(({org} IS NOT NULL AND tenant_workspace.is_public) OR " in clause
+    assert public == (table != "agent_runs")
+    assert "is_public" not in clause or table != "agent_runs"
     assert f"tenant_workspace.organization_id = {org}" in clause
     assert f"tenant_owner.organization_id = {org}" in clause
     assert "AND NOT tenant_member.is_deleted" in clause
@@ -155,11 +158,15 @@ def test_agent_run_policy_admits_its_own_organization_or_its_thread() -> None:
 
 
 def test_chat_message_and_run_policies_tie_through_the_same_thread_lookup() -> None:
+    """The run's thread arm is the message policy less its public arm."""
+    org = "(SELECT public.app_tenant_org_id())"
     message = sql.tenant_clause("chat_messages")
     run = sql.tenant_clause("agent_runs")
-    assert message.replace("chat_messages.thread_id", "X") in run.replace(
-        "agent_runs.thread_id", "X"
-    )
+    public_arm = f"({org} IS NOT NULL AND tenant_workspace.is_public) OR "
+    assert public_arm in message
+    assert message.replace("chat_messages.thread_id", "X").replace(
+        public_arm, ""
+    ) in run.replace("agent_runs.thread_id", "X")
 
 
 def test_enforce_sql_accepts_the_chat_tables() -> None:
@@ -396,5 +403,5 @@ def test_tr02_offline_sql() -> None:
         assert f"CREATE POLICY tenant_org_isolation ON public.{table}" in out
     assert "ENABLE ROW LEVEL SECURITY" not in out
     assert "app_tenant_rls_enforced(tbl text)" not in out  # tr01 owns the switch
-    assert out.index("SET LOCAL lock_timeout = '30s'") < out.index("DROP POLICY")
+    assert out.index("SET LOCAL lock_timeout = '5s'") < out.index("DROP POLICY")
     assert out.rindex("CREATE POLICY") < out.index("RESET lock_timeout")

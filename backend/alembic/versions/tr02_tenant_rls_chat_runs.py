@@ -10,7 +10,8 @@ RESTRICTIVE ``TO PUBLIC`` with separate USING and WITH CHECK clauses, on:
 * ``chat_messages``: the row's thread is tied, through ``threads``,
   ``conversations`` and ``workspaces``;
 * ``agent_runs``: the row's ``organization_id`` is the session's, or its
-  thread is tied.
+  thread is tied by organization, owner or member. Unlike the transcript, a
+  public workspace does not expose its runs to every organization.
 
 A workspace is tied to an organization when it is public (and the session has
 an organization), records that organization, or its owner or an active member
@@ -51,10 +52,11 @@ depends_on = None
 
 _ORG = "(SELECT public.app_tenant_org_id())"
 
-# tenant_workspace is tied to the session's organization.
-_WORKSPACE_ADMITS = (
-    f"(({_ORG} IS NOT NULL AND tenant_workspace.is_public)"
-    f" OR tenant_workspace.organization_id = {_ORG}"
+# tenant_workspace is tied to the session's organization, by organization,
+# owner or active member. agent_runs stops there; threads and chat_messages
+# also admit any organization's session to a public workspace.
+_WORKSPACE_TIED = (
+    f"tenant_workspace.organization_id = {_ORG}"
     " OR EXISTS (SELECT 1 FROM public.users tenant_owner"
     " WHERE tenant_owner.id = tenant_workspace.owner_id"
     f" AND tenant_owner.organization_id = {_ORG})"
@@ -63,11 +65,14 @@ _WORKSPACE_ADMITS = (
     " ON tenant_member_user.id = tenant_member.user_id"
     " WHERE tenant_member.workspace_id = tenant_workspace.id"
     " AND NOT tenant_member.is_deleted"
-    f" AND tenant_member_user.organization_id = {_ORG}))"
+    f" AND tenant_member_user.organization_id = {_ORG})"
+)
+_WORKSPACE_ADMITS = (
+    f"(({_ORG} IS NOT NULL AND tenant_workspace.is_public) OR {_WORKSPACE_TIED})"
 )
 
 
-def _thread_admits(thread_id: str) -> str:
+def _thread_admits(thread_id: str, workspace_admits: str = _WORKSPACE_ADMITS) -> str:
     return (
         "EXISTS (SELECT 1 FROM public.threads tenant_thread"
         " JOIN public.conversations tenant_conversation"
@@ -75,7 +80,7 @@ def _thread_admits(thread_id: str) -> str:
         " JOIN public.workspaces tenant_workspace"
         " ON tenant_workspace.id = tenant_conversation.workspace_id"
         f" WHERE tenant_thread.id = {thread_id}"
-        f" AND {_WORKSPACE_ADMITS})"
+        f" AND {workspace_admits})"
     )
 
 
@@ -90,7 +95,7 @@ _CLAUSES = {
     "chat_messages": _thread_admits("chat_messages.thread_id"),
     "agent_runs": (
         f"(agent_runs.organization_id = {_ORG}"
-        f" OR {_thread_admits('agent_runs.thread_id')})"
+        f" OR {_thread_admits('agent_runs.thread_id', f'({_WORKSPACE_TIED})')})"
     ),
 }
 
@@ -127,10 +132,13 @@ DOWNGRADE_STATEMENTS = tuple(
 
 
 # DROP/CREATE POLICY takes ACCESS EXCLUSIVE on each table, and these are the
-# chat hot path. Behind a long transaction it would otherwise queue every
-# read of the table for as long as it waits; give up instead and let the
-# deploy retry. SET LOCAL ends with the transaction.
-_LOCK_TIMEOUT = "30s"
+# chat hot path. The upgrade runs in one transaction, so the lock on threads
+# is held while it waits for chat_messages, then for agent_runs: every read of
+# threads queues behind it for up to three waits. lock_timeout bounds each
+# wait, not their sum, so keep it short; on timeout (or a deadlock with a
+# transaction that locked chat_messages first) the upgrade fails, rolls back
+# whole and can be rerun. SET LOCAL ends with the transaction.
+_LOCK_TIMEOUT = "5s"
 
 
 def upgrade() -> None:
