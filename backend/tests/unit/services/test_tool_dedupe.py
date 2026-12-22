@@ -307,3 +307,53 @@ def test_changing_default_spelling_does_not_restart_failed_read_budget() -> None
     ]
     third = {"id": "c", "name": "search_arxiv", "args": {**args, "recency_days": 365}}
     assert find_repeated_failures([third], messages, attempts) == {"c": attempts[-1]}
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("specialist", [False, True])
+@pytest.mark.parametrize("failed", [False, True])
+async def test_batch_is_fully_cached_only_when_every_read_succeeded(
+    specialist: bool, failed: bool
+) -> None:
+    """Checking only for no fresh calls and some hits at _nodes_tools.py:1090
+    and :1390 wrongly ends both mixed batches. All four pass after restoration.
+
+        python -m pytest -q -o addopts="" -o log_cli=false --tb=short --disable-warnings \
+            backend/tests/unit/services/test_tool_dedupe.py -k batch_is_fully_cached
+    """
+    from src.services.agent._nodes_tools import make_filtered_tool_node, tool_node
+
+    node = make_filtered_tool_node({"search_arxiv"}) if specialist else tool_node
+    first = _execution("a", "search_arxiv", {"query": "solar flares"})
+    second = _execution("b", "search_arxiv", {"query": "lunar dust"})
+    if failed:
+        second.update(
+            status="failed", retry_exhausted=True, result={"error": "timeout"}
+        )
+    repeats = [
+        {
+            "id": "repeat-" + prior["id"],
+            "name": "search_arxiv",
+            "args": {**prior["args"], "max_results": 5},
+        }
+        for prior in (first, second)
+    ]
+    state = {
+        "messages": [
+            HumanMessage(content="Find papers on solar flares and lunar dust"),
+            ToolMessage(content="ok", tool_call_id="a"),
+            ToolMessage(content="timeout" if failed else "ok", tool_call_id="b"),
+            AIMessage(content="", tool_calls=repeats),
+        ],
+        "tool_executions": [first, second],
+    }
+    result = await node(state, {})
+
+    cached, other = result["tool_executions"][-2:]
+    assert cached["deduped_from"] == "a"
+    assert other["capped_from" if failed else "deduped_from"] == "b"
+    if failed:
+        assert result["tools_all_deduped"] is False, "A capped failure needs recovery"
+    else:
+        assert result["tools_all_deduped"] is True

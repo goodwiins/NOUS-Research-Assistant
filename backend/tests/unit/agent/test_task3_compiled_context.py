@@ -300,6 +300,15 @@ async def test_constrained_reads_keep_model_planning(
 async def test_repeated_read_with_explicit_defaults_uses_previous_result(
     monkeypatch: pytest.MonkeyPatch, intent: str
 ) -> None:
+    """Using raw args at tool_dedupe.py:56 makes both paths dispatch twice.
+
+    Mutation check from the repository root (four failures, then four passes):
+
+        python -m pytest -q -o addopts="" -o log_cli=false --tb=short --disable-warnings \
+            backend/tests/unit/agent/test_task3_compiled_context.py \
+            backend/tests/unit/services/test_tool_dedupe.py \
+            -k 'repeated_read_with_explicit_defaults or validated_read_defaults or changing_default_spelling'
+    """
     from src.services.agent import graph
 
     project_id = str(uuid4())
