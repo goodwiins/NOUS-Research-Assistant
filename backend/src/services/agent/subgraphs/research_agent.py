@@ -21,6 +21,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import StateGraph
 
+from src.services.agent.arxiv_citations import exact_title_answer, requested_title
 from src.services.agent.graph import _sanitize_messages
 from src.services.agent.observability import track_node_execution
 from src.services.agent.state import AgentState
@@ -57,6 +58,8 @@ _DIRECT_ARXIV_BLOCKED_WORDS = frozenset(
         "also",
         "save",
         "ingest",
+        "titled",
+        "called",
         "import",
         "summarize",
         "summarise",
@@ -271,7 +274,8 @@ def direct_arxiv_topic(messages: list, state: Mapping[str, object]) -> str | Non
     content = messages[-1].content
     if not isinstance(content, str):
         return None
-    query = _direct_arxiv_search_query(content)
+    title = requested_title(content)
+    query = f'ti:"{title}"' if title else _direct_arxiv_search_query(content)
     if query is None:
         return None
 
@@ -317,10 +321,13 @@ def _direct_arxiv_search_message(
             {
                 "id": f"direct_search_arxiv_{uuid4().hex}",
                 "name": "search_arxiv",
-                # No explicit recency_days: search_arxiv applies its default
-                # 12-month window and widens it when empty, so a title lookup
-                # of an older paper still resolves.
-                "args": {"query": query, "max_results": 5},
+                # Newer near-matches would prevent the empty-page retry for
+                # an older exact title. Ordinary topics keep the default.
+                "args": {
+                    "query": query,
+                    "max_results": 5,
+                    **({"recency_days": 0} if query.startswith('ti:"') else {}),
+                },
             }
         ],
     )
@@ -382,6 +389,9 @@ async def research_llm_node(state: AgentState, config: RunnableConfig) -> dict:
     direct_search = _direct_arxiv_search_message(state["messages"], state)
     if direct_search is not None:
         return {"messages": [direct_search]}
+    title_answer = exact_title_answer(state["messages"])
+    if title_answer is not None:
+        return {"messages": [title_answer]}
 
     sanitized = _sanitize_messages(state["messages"])
     static_prompt = _build_research_system_prompt()
@@ -457,9 +467,9 @@ async def research_llm_node(state: AgentState, config: RunnableConfig) -> dict:
     ]
     # See graph.llm_node for rationale on parallel_tool_calls=False.
     from src.services.agent._nodes_llm import (
-        normalize_ai_content as _normalize_ai_content,
+        invoke_agent_model,
+        tools_for_runtime_projection,
     )
-    from src.services.agent._nodes_llm import tools_for_runtime_projection
 
     llm_with_tools = llm.bind_tools(
         tools_for_runtime_projection(state, branch="research"),
@@ -473,10 +483,9 @@ async def research_llm_node(state: AgentState, config: RunnableConfig) -> dict:
     )
     try:
         response = await asyncio.wait_for(
-            llm_with_tools.ainvoke(messages, config=invoke_config),
+            invoke_agent_model(llm_with_tools, messages, invoke_config, state),
             timeout=AGENT_LLM_TIMEOUT_SECONDS,
         )
-        response = _normalize_ai_content(response)
         from src.services.agent._nodes_tools import freeze_destructive_tool_calls
 
         response = freeze_destructive_tool_calls(

@@ -2645,6 +2645,10 @@ def _sanitize_arxiv_query(q: str) -> str:
     # ('"A', 'on') together with the quote and left an unbalanced phrase.
     # Curly quotes are not arXiv phrase syntax; normalize them first.
     normalized = q.replace("\u201c", '"').replace("\u201d", '"')
+    # Splitting off the quoted span would insert a space after the field
+    # prefix, changing an exact title search into a different query.
+    if re.fullmatch(r'ti:"[^"]+"', normalized.strip()):
+        return normalized.strip()
     for part in _ARXIV_QUOTED_SPAN_RE.split(normalized):
         if _ARXIV_QUOTED_SPAN_RE.fullmatch(part):
             if part.strip('" '):
@@ -2711,6 +2715,10 @@ def _normalize_cache_query(q: str) -> str:
     lowercase, keep alnum/hyphen tokens, drop stopwords (incl 'arxiv'). Collapses
     'Search arXiv for recent papers on X.' and 'recent papers on X' to the same
     key so real + synthetic phrasings share one cache entry."""
+    if q.strip().lower().startswith("ti:"):
+        # Title phrases must retain stopwords, punctuation and word order.
+        # Keep the field prefix distinct from an ordinary keyword cache key.
+        return q.strip().lower()
     tokens = re.findall(r"[a-z0-9-]+", q.lower())
     kept = [t for t in tokens if t not in _ARXIV_CACHE_KEY_STOPWORDS]
     return " ".join(kept) or q.strip().lower()

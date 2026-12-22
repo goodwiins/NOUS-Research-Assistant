@@ -275,6 +275,12 @@ SHARED_AGENT_RULES = (
     "When a tool returns one or more document_ids, treat the most recent set as the "
     "active document context for subsequent turns until the user references different "
     "documents.\n\n"
+    "## Verifying arXiv citations\n"
+    'For a known title, use search_arxiv with query ti:"Full paper title" and '
+    "recency_days=0 unless the user sets a date window. Check the complete title. "
+    "A longer title containing the same words can be a different paper. "
+    "Use the title, ID and original submission date from the same returned record. "
+    "Never guess an ID or cite one from memory if search did not return it.\n\n"
     "## Named local source retrieval\n"
     "When the user asks for evidence from a specific named local source, call "
     "search_documents first and pass only the canonical UUIDs it returned to "

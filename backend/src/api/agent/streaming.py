@@ -67,6 +67,7 @@ from src.services.agent.agent_submission_service import (
     finalize_submission,
     mark_submission_dispatched,
 )
+from src.services.agent.arxiv_citations import VERIFY_TAG
 from src.services.agent.compactor import (
     MODEL_HISTORY_TOKEN_BUDGET,
     estimate_context_usage,
@@ -979,6 +980,18 @@ _USER_FACING_LLM_NODES = frozenset(
 )
 
 
+def _needs_final_token(streamed: bool, messages: Any) -> bool:
+    """Earlier progress text must not suppress a deferred, checked answer."""
+    if not streamed:
+        return True
+    last = messages[-1] if messages else None
+    return bool(
+        getattr(last, "type", None) == "ai"
+        and not getattr(last, "tool_calls", None)
+        and (getattr(last, "response_metadata", None) or {}).get("arxiv_checked")
+    )
+
+
 def _is_user_facing_token_event(event: Dict[str, Any]) -> bool:
     """Return True when this on_chat_model_stream event came from a node
     whose tokens we want to forward to the client.
@@ -991,7 +1004,9 @@ def _is_user_facing_token_event(event: Dict[str, Any]) -> bool:
     """
     metadata = event.get("metadata") or {}
     node = metadata.get("langgraph_node")
-    return node in _USER_FACING_LLM_NODES
+    return node in _USER_FACING_LLM_NODES and VERIFY_TAG not in (
+        event.get("tags") or ()
+    )
 
 
 def _context_usage_payload(event: Dict[str, Any]) -> Optional[Dict[str, int]]:
@@ -1003,7 +1018,9 @@ def _context_usage_payload(event: Dict[str, Any]) -> Optional[Dict[str, int]]:
     instead of ending the turn.
     """
     try:
-        if not _is_user_facing_token_event(event):
+        if (event.get("metadata") or {}).get(
+            "langgraph_node"
+        ) not in _USER_FACING_LLM_NODES:
             return None
         data = event.get("data")
         model_input = data.get("input") if isinstance(data, dict) else None
@@ -3327,7 +3344,9 @@ async def stream_event_generator(
             # set the AIMessage directly and emit no on_chat_model_stream chunks.
             # Without this the client receives zero `token` events and renders an
             # empty response ("stream completed without any tokens").
-            if not streamed_token and assistant_content:
+            if assistant_content and _needs_final_token(
+                streamed_token, final_values.get("messages")
+            ):
                 if acceptance is not None and await durable_stop_requested():
                     await cancel_current_stream(reason="user_requested")
                     return
@@ -4877,7 +4896,8 @@ async def stream_confirm_event_generator(
             if (turn_input_tokens or turn_output_tokens)
             else None
         )
-        if not tokens_emitted and assistant_content:
+        send_final = _needs_final_token(tokens_emitted, final_values.get("messages"))
+        if send_final and assistant_content:
             if await durable_stop_requested():
                 await cancel_confirm_stream(reason="user_requested")
                 return
@@ -4961,7 +4981,7 @@ async def stream_confirm_event_generator(
             if not client_disconnected:
                 yield frame
 
-        if not tokens_emitted and assistant_content:
+        if send_final and assistant_content:
             # Resume produced a final answer without streaming (templated /
             # degraded / non-streamed node) — surface it so the client isn't
             # left with an empty response.

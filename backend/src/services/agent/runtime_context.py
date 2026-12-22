@@ -385,7 +385,7 @@ def _topic_terms(text: str) -> set[str]:
     }
 
 
-def _prior_papers(clipped: Sequence[BaseMessage]) -> Iterator[dict[str, Any]]:
+def iter_arxiv_papers(clipped: Sequence[BaseMessage]) -> Iterator[dict[str, Any]]:
     # Bound both individual parses and total work on the request path. Only
     # complete, successful arXiv result rows paired to their own call qualify.
     remaining = 256_000
@@ -405,6 +405,7 @@ def _prior_papers(clipped: Sequence[BaseMessage]) -> Iterator[dict[str, Any]]:
         body = message.content
         if (
             message.status != "success"
+            or message.name not in (None, "search_arxiv")
             or message.additional_kwargs.get("compacted")
             or not isinstance(body, str)
             or len(body) > min(remaining, 32_768)
@@ -447,7 +448,7 @@ def select_prior_papers(
     requested_bases = {ref.partition("v")[0] for ref in ids}
     newest: dict[str, tuple[int, str]] = {}
     matches: dict[str, tuple[int, int, dict[str, str]]] = {}
-    for index, paper in enumerate(chain(earlier[:3], _prior_papers(clipped))):
+    for index, paper in enumerate(chain(earlier[:3], iter_arxiv_papers(clipped))):
         if not isinstance(paper, dict):
             continue
         paper_id = _valid_identifier("arxiv", paper.get("id"))

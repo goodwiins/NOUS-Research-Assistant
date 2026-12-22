@@ -289,6 +289,7 @@ def make_specialist_subgraph(
         )
 
         # No bind_tools — force a pure text response.
+        from src.services.agent._nodes_llm import invoke_agent_model
         from src.services.agent.graph import (
             AGENT_LLM_TIMEOUT_SECONDS,
             _build_llm,
@@ -343,12 +344,9 @@ def make_specialist_subgraph(
         )
         try:
             response = await asyncio.wait_for(
-                llm_client.ainvoke(full, config=invoke_config),
+                invoke_agent_model(llm_client, full, invoke_config, state),
                 timeout=AGENT_LLM_TIMEOUT_SECONDS,
             )
-            from src.services.agent._nodes_llm import normalize_ai_content
-
-            response = normalize_ai_content(response)
         except asyncio.TimeoutError:
             # Error, not warning: the turn still completes "successfully"
             # with the canned fallback below, so this log line is the only
