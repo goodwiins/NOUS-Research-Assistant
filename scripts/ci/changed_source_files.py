@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""List Python and frontend TS/JS files changed since a trusted base.
+"""List Python, frontend TS/JS and Markdown files changed since a trusted base.
 
 CI ratchets block new debt on *touched* files only, so the changed-file
 set must be computed against an explicit, trustworthy base:
@@ -19,10 +19,12 @@ Deletions are excluded; renames report the new path. Generated files
 are never reported.
 
 Usage:
-    changed_source_files.py [--base REF] [--kind {python,frontend,all}]
+    changed_source_files.py [--base REF]
+        [--kind {python,python-added,frontend,markdown,all}]
 
-``--kind python``/``--kind frontend`` print newline-separated paths;
-``--kind all`` (default) prints a JSON object with both lists.
+``--kind python``/``--kind python-added``/``--kind frontend``/``--kind markdown``
+print newline-separated paths; ``--kind all`` (default) prints a JSON object
+with every list.
 """
 
 from __future__ import annotations
@@ -125,6 +127,7 @@ def classify(entries: list[tuple[str, str]]) -> dict[str, list[str]]:
     python: list[str] = []
     python_added: list[str] = []
     frontend: list[str] = []
+    markdown: list[str] = []
     for status, path in entries:
         if any(path.startswith(prefix) for prefix in GENERATED_PREFIXES):
             continue
@@ -134,10 +137,13 @@ def classify(entries: list[tuple[str, str]]) -> dict[str, list[str]]:
                 python_added.append(path)
         elif path.startswith("frontend/") and path.endswith(FRONTEND_SUFFIXES):
             frontend.append(path)
+        elif path.endswith(".md"):
+            markdown.append(path)
     return {
         "python": sorted(python),
         "python_added": sorted(python_added),
         "frontend": sorted(frontend),
+        "markdown": sorted(markdown),
     }
 
 
@@ -146,7 +152,7 @@ def main() -> None:
     parser.add_argument("--base", help="base ref to diff against")
     parser.add_argument(
         "--kind",
-        choices=("python", "python-added", "frontend", "all"),
+        choices=("python", "python-added", "frontend", "markdown", "all"),
         default="all",
     )
     args = parser.parse_args()

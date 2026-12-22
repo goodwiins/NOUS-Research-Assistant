@@ -53,7 +53,9 @@ only says scenarios and checkpoint calls exist, never that they passed), `surfac
 `scenarios` (ids from `tests/e2e/qa/scenarios.mjs`), `owns` (path globs,
 `fnmatch` semantics: `*` also crosses `/`). `ignore.pages` and
 `ignore.routers` list unclaimed `frontend/app/**/page.tsx` and
-`backend/src/api/**/*.py` routers; the lists only shrink.
+`backend/src/api/**/*.py` routers; the lists only shrink. The nous-verify
+reader (`tests/e2e/qa/feature-map.mjs`) also rejects any other or missing
+`status` when it loads the map.
 
 `scripts/ci/check_feature_map.py` fails when a mapped scenario id does not
 exist, a `covered` feature's flow checkpoint has no `checkpoint('<name>')`
@@ -89,7 +91,11 @@ Against the deployed lane, replace the URLs with `https://goodwiinz.tech` and
 
 The committed README lists the source SHA and dirty state, the target URLs,
 the command, each scenario's result and reason, and every checkpoint name
-with its artifact file name. It links no binary. Add the bundle to the table
+with its artifact file name. With `--features` or `--changed-from` it also has
+a per-feature table (feature, map status, scenarios, result): a selected
+feature that is `planned` or maps no scenario shows `NOT RUN` with the reason
+`planned` or `no scenario`, and the overall result is then `BLOCKED` (or
+`FAILED` when a scenario failed). It links no binary. Add the bundle to the table
 in `docs/testing/evidence/README.md`.
 
 ## Stop gate
@@ -97,6 +103,10 @@ in `docs/testing/evidence/README.md`.
 [nous-loop.md](nous-loop.md) step 7b requires a local `PASS` for every mapped
 feature the diff touches before a tick can end as `merged`; `BLOCKED` or
 `NOT RUN` ends the tick as `ready-for-human`. A diff that touches no mapped
-feature records `NOT RUN (no mapped feature)` and proceeds. Step 8 reruns the
+feature records `NOT RUN (no mapped feature)` and proceeds. A selected
+feature whose map status is `planned` (even when it maps scenarios) or that
+maps no scenario is `NOT RUN`: `pnpm qa:nous` still runs the scenarios that
+exist and then exits 2, even when they all pass (a failed scenario still
+exits 1). Only a `covered` feature can pass. Step 8 reruns the
 same features against the deployed lane after deployment; a `FAILED` rerun
 files a regression instead of closing the tick as clean.

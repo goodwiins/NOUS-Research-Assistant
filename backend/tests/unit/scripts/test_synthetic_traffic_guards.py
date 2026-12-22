@@ -340,3 +340,39 @@ async def test_user_without_an_org_purges_nothing() -> None:
         == 0
     )
     assert db.statements == []
+
+
+# ---------------------------------------------------------------------------
+# LangSmith I/O: the online judges need to read synthetic runs.
+# ---------------------------------------------------------------------------
+
+
+class _StopAfterConfigure(Exception):
+    pass
+
+
+@pytest.mark.asyncio
+async def test_main_opts_synthetic_runs_into_visible_io(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Dev hides run I/O by default because real users share the deployment.
+    This process only drives the synthetic org, and the LLM judges score
+    nothing when inputs and outputs are hidden, so it must opt in explicitly
+    instead of inheriting the dev guard."""
+    import argparse
+
+    from scripts import synthetic_traffic
+    from src.services.agent import observability
+
+    calls: List[dict] = []
+
+    def _record(**kwargs: Any) -> None:
+        calls.append(kwargs)
+        raise _StopAfterConfigure
+
+    monkeypatch.setattr(observability, "configure_langsmith", _record)
+
+    with pytest.raises(_StopAfterConfigure):
+        await synthetic_traffic._main(argparse.Namespace())
+
+    assert calls == [{"hide_io": False}]

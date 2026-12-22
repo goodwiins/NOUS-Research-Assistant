@@ -48,6 +48,11 @@ from src.services.knowledge_graph.knowledge_graph_service import (
     RelationshipScopeError,
     knowledge_graph_service,
 )
+from src.services.knowledge_graph.mutation_access import (
+    GraphMutationPermissionError,
+    editable_graph_document_ids,
+    require_editable_graph_documents,
+)
 from src.services.processing.entity_extraction_service import EntityExtractionService
 from src.services.processing.entity_extraction_service import (
     EntityType as ProcessingEntityType,
@@ -75,9 +80,8 @@ def _require_org_source_documents(
 ) -> None:
     """403 unless every client-supplied source_document_id is one of the org's.
 
-    Project- and document-scoped reads filter by source_document_id alone, so an
-    unchecked id lets a caller attach entities or edges to another org's
-    document and surface them in that org's project tree.
+    An unchecked ID could attach graph data to another organization's document;
+    read predicates also verify organization provenance as defense in depth.
     """
     allowed = set(org_doc_ids)
     for doc_id in source_document_ids:
@@ -86,6 +90,25 @@ def _require_org_source_documents(
                 status_code=403,
                 detail="source_document_id does not belong to your organization",
             )
+
+
+def _editable_graph_documents(
+    db, current_user: User, org_id: str
+) -> Optional[List[str]]:
+    """Map the document-edit policy to the fixed public 403 response."""
+    try:
+        return editable_graph_document_ids(db, current_user, org_id)
+    except GraphMutationPermissionError:
+        raise HTTPException(status_code=403, detail="Graph mutation is not permitted")
+
+
+def _require_editable_documents(
+    document_ids: List[str], editable_document_ids: Optional[List[str]]
+) -> None:
+    try:
+        require_editable_graph_documents(document_ids, editable_document_ids)
+    except GraphMutationPermissionError:
+        raise HTTPException(status_code=403, detail="Graph mutation is not permitted")
 
 
 def _get_project_document_ids(
@@ -138,6 +161,8 @@ def _raise_kg_http_error(error: Exception, context: str) -> None:
     rather than a 404 "Entity not found" or a 200 with no results. Detail text
     is fixed; raw exception text never reaches the client.
     """
+    if isinstance(error, GraphMutationPermissionError):
+        raise HTTPException(status_code=403, detail="Graph mutation is not permitted")
     logger.error("Error %s", context, exc_info=True)
     if _is_neo4j_unavailable_error(error):
         raise HTTPException(
@@ -246,17 +271,20 @@ def create_entity(
     # surfaces in that tenant's org-scoped entity list / search / analytics
     # (cross-tenant graph poisoning). Mirrors create_relationship.
     request.organization_id = org_id
+    editable_document_ids = _editable_graph_documents(db, current_user, org_id)
+    _require_editable_documents([request.source_document_id], editable_document_ids)
     if request.source_document_id:
         _require_org_source_documents(
             _get_org_document_ids(db, org_id),
             [request.source_document_id],
         )
     try:
-        entity = knowledge_graph_service.create_entity(request)
+        entity = knowledge_graph_service.create_entity(
+            request, editable_document_ids=editable_document_ids
+        )
         return entity
     except Exception as e:
-        logger.error(f"Error creating entity: {e}")
-        raise HTTPException(status_code=500, detail="Internal server error")
+        _raise_kg_http_error(e, "creating entity")
 
 
 # Registered before /entities/{entity_id}: FastAPI matches in registration
@@ -278,12 +306,11 @@ def search_entities(
     # Before the try: 403 for an org-less caller, never a phantom "None" tenant.
     org_id = _require_org_id(current_user)
     try:
-        # Org-wide → indexed organization_id (no doc-id list). Project → doc-ids.
+        # Project reads require both org ownership and document membership.
+        org_scope = org_id
         if project_id is None:
-            org_scope = org_id
             scope_doc_ids = None
         else:
-            org_scope = None
             scope_doc_ids = _scope_doc_ids(db, current_user, project_id)
             if not scope_doc_ids:
                 return []
@@ -293,6 +320,7 @@ def search_entities(
             limit,
             source_document_ids=scope_doc_ids,
             organization_id=org_scope,
+            document_scope=project_id is not None,
         )
         return entities
     except Exception as e:
@@ -331,11 +359,13 @@ def update_entity(
 ):
     """Update an existing entity"""
     org_id = _require_org_id(current_user)
+    editable_document_ids = _editable_graph_documents(db, current_user, org_id)
     try:
         entity = knowledge_graph_service.update_entity(
             entity_id,
             request,
             organization_id=org_id,
+            editable_document_ids=editable_document_ids,
         )
     except Exception as e:
         _raise_kg_http_error(e, "updating entity")
@@ -352,10 +382,12 @@ def delete_entity(
 ):
     """Delete an entity and all its relationships"""
     org_id = _require_org_id(current_user)
+    editable_document_ids = _editable_graph_documents(db, current_user, org_id)
     try:
         success = knowledge_graph_service.delete_entity(
             entity_id,
             organization_id=org_id,
+            editable_document_ids=editable_document_ids,
         )
     except Exception as e:
         _raise_kg_http_error(e, "deleting entity")
@@ -387,14 +419,12 @@ def get_all_entities(
     # generic handler, and no DB/service work runs.
     org_id = _require_org_id(current_user)
     try:
-        # Org-wide scope → indexed organization_id, no doc-id list (and no
-        # Postgres lookup). Project scope → keep the project doc-id list, since
-        # entities carry no project_id (org_id would broaden to the whole org).
+        # Org-wide reads use the org index. Project reads require both org
+        # ownership and membership in one of the project's documents.
+        org_scope = org_id
         if project_id is None:
-            org_scope = org_id
             scope_doc_ids = None
         else:
-            org_scope = None
             scope_doc_ids = _scope_doc_ids(db, current_user, project_id)
             if not scope_doc_ids:
                 return PaginatedEntitiesResponse(
@@ -408,12 +438,14 @@ def get_all_entities(
             source_document_ids=scope_doc_ids,
             connected_only=connected_only,
             organization_id=org_scope,
+            document_scope=project_id is not None,
         )
         total = knowledge_graph_service.count_entities(
             entity_types,
             source_document_ids=scope_doc_ids,
             connected_only=connected_only,
             organization_id=org_scope,
+            document_scope=project_id is not None,
         )
         return PaginatedEntitiesResponse(
             entities=entities,
@@ -534,8 +566,8 @@ def get_all_relationships(
             offset,
             relationship_types,
             source_document_ids=scope_doc_ids,
-            # Tenant-scope by org when not narrowing to a project's documents.
-            organization_id=org_id if project_id is None else None,
+            organization_id=org_id,
+            document_scope=project_id is not None,
         )
         return relationships
     except Exception as e:
@@ -556,20 +588,23 @@ def create_relationship(
     # value — a tenantless caller must not be able to set one). Both
     # endpoints are then org-scoped; the org-doc-id list stays as a fallback.
     request.organization_id = org_id
+    editable_document_ids = _editable_graph_documents(db, current_user, org_id)
+    _require_editable_documents([request.source_document_id], editable_document_ids)
     org_doc_ids = _get_org_document_ids(db, org_id)
     # The edge's own source_document_id must be the caller's too: project
     # relationship reads filter on r.source_document_id alone.
     _require_org_source_documents(org_doc_ids, [request.source_document_id])
     try:
         relationship = knowledge_graph_service.create_relationship(
-            request, source_document_ids=org_doc_ids
+            request,
+            source_document_ids=org_doc_ids,
+            editable_document_ids=editable_document_ids,
         )
         return relationship
     except RelationshipScopeError:
         raise HTTPException(status_code=404, detail="Relationship not created")
     except Exception as e:
-        logger.error(f"Error creating relationship: {e}")
-        raise HTTPException(status_code=500, detail="Internal server error")
+        _raise_kg_http_error(e, "creating relationship")
 
 
 @router.get("/relationships/{relationship_id}", response_model=RelationshipResponse)
@@ -605,6 +640,7 @@ def delete_relationship(
 ):
     """Delete a relationship"""
     org_id = _require_org_id(current_user)
+    editable_document_ids = _editable_graph_documents(db, current_user, org_id)
     try:
         org_doc_ids = _get_org_document_ids(db, org_id)
         success = knowledge_graph_service.delete_relationship(
@@ -614,6 +650,7 @@ def delete_relationship(
             # no source_document_id, so the legacy doc-id list alone 404'd
             # forever on relationships the same org could list.
             organization_id=org_id,
+            editable_document_ids=editable_document_ids,
         )
         if not success:
             raise HTTPException(status_code=404, detail="Relationship not found")
@@ -745,6 +782,15 @@ def batch_create_entities(
         entity.organization_id = org_id
     for relationship in request.relationships:
         relationship.organization_id = org_id
+    editable_document_ids = _editable_graph_documents(db, current_user, org_id)
+    if request.entities or request.relationships:
+        _require_editable_documents(
+            [
+                item.source_document_id
+                for item in (*request.entities, *request.relationships)
+            ],
+            editable_document_ids,
+        )
     org_doc_ids = _get_org_document_ids(db, org_id)
     # Every item's source_document_id is stamped as-is by the service, so reject
     # the whole batch if any of them names another org's document.
@@ -755,12 +801,13 @@ def batch_create_entities(
     )
     try:
         result = knowledge_graph_service.create_entities_batch(
-            request, source_document_ids=org_doc_ids
+            request,
+            source_document_ids=org_doc_ids,
+            editable_document_ids=editable_document_ids,
         )
         return result
     except Exception as e:
-        logger.error(f"Error in batch processing: {e}")
-        raise HTTPException(status_code=500, detail="Internal server error")
+        _raise_kg_http_error(e, "creating entity batch")
 
 
 @router.post("/merge-jobs", status_code=status.HTTP_202_ACCEPTED)
@@ -781,7 +828,8 @@ def create_merge_job(
             status_code=400, detail="At least one merge group is required"
         )
 
-    # Validate that all entity IDs belong to documents in the caller's organization.
+    # Validate every participant, including the primary: merge re-points edges
+    # onto it and deletes the duplicates.
     entity_ids = set()
     for group in request.groups:
         if group.suggested_primary:
@@ -795,10 +843,11 @@ def create_merge_job(
             status_code=400, detail="At least one entity ID is required"
         )
 
-    # Scope by organization_id so org-owned entities with NULL source_document_id
-    # can still be merged, while a scoped miss never falls through to an
-    # unscoped cross-tenant lookup.
+    # Scope by the exact organization stamp. Admins can merge stamped nodes
+    # without source documents; members still need editable provenance below.
+    # NULL-org legacy nodes remain unavailable until their stamp is repaired.
     org_id = str(current_user.organization_id)
+    editable_document_ids = _editable_graph_documents(db, current_user, org_id)
     entity_source_docs: Dict[str, str] = {}
     for entity_id in entity_ids:
         try:
@@ -810,6 +859,16 @@ def create_merge_job(
         if not entity:
             raise HTTPException(
                 status_code=404, detail=f"Entity not found: {entity_id}"
+            )
+        try:
+            permitted = knowledge_graph_service.can_mutate_entity(
+                entity_id, org_id, editable_document_ids
+            )
+        except Exception as e:
+            _raise_kg_http_error(e, "validating merge job entity access")
+        if not permitted:
+            raise HTTPException(
+                status_code=403, detail="Graph mutation is not permitted"
             )
 
         source_document_id = getattr(entity, "source_document_id", None)
@@ -893,6 +952,10 @@ def create_extraction_job(
     ]
     if missing:
         raise HTTPException(status_code=404, detail=f"Documents not found: {missing}")
+    editable_document_ids = _editable_graph_documents(db, current_user, org_id)
+    _require_editable_documents(
+        [str(doc_id) for doc_id in request.document_ids], editable_document_ids
+    )
 
     job = ProcessingJob(
         job_type=JobType.ENTITY_EXTRACTION,
@@ -930,11 +993,14 @@ def extract_entities_from_document(
             .filter(
                 Document.id == document_id,
                 Document.organization_id == org_id,
+                Document.is_deleted == False,  # noqa: E712
             )
             .first()
         )
         if not document:
             raise HTTPException(status_code=404, detail="Document not found")
+        editable_document_ids = _editable_graph_documents(db, current_user, org_id)
+        _require_editable_documents([document_id], editable_document_ids)
 
         content = (
             getattr(document, "content_text", "")
@@ -998,7 +1064,9 @@ def extract_entities_from_document(
             entities=create_requests, upsert=True, document_id=document_id
         )
         entity_result = knowledge_graph_service.create_entities_batch(
-            entity_batch_request, extractor=GraphExtractor.SPACY
+            entity_batch_request,
+            extractor=GraphExtractor.SPACY,
+            editable_document_ids=editable_document_ids,
         )
 
         # Build lookup for relationship endpoint resolution.
@@ -1065,6 +1133,7 @@ def extract_entities_from_document(
                     document_id=document_id,
                 ),
                 extractor=GraphExtractor.SPACY,
+                editable_document_ids=editable_document_ids,
             )
             relationship_result_count = len(relationship_result.created_relationships)
             relationship_error_count = len(relationship_result.errors)
@@ -1105,8 +1174,7 @@ def extract_entities_from_document(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error extracting entities from document: {e}")
-        raise HTTPException(status_code=500, detail="Internal server error")
+        _raise_kg_http_error(e, "extracting entities from document")
 
 
 @router.get("/documents/{document_id}/entities", response_model=List[EntityResponse])
@@ -1129,6 +1197,8 @@ def get_document_entities(
             query="",  # Empty query to find all
             limit=1000,
             source_document_ids=[document_id],
+            organization_id=org_id,
+            document_scope=True,
         )
         return document_entities
     except HTTPException:

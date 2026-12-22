@@ -60,7 +60,7 @@ async def add_workspace_member(
         raise HTTPException(status_code=404, detail="Workspace not found")
 
     await db.commit()
-    return _member_to_response(member)
+    return _member_to_response(member, current_user)
 
 
 @router.patch(
@@ -88,7 +88,7 @@ async def update_member_role(
         raise HTTPException(status_code=404, detail="Member not found")
 
     await db.commit()
-    return _member_to_response(member)
+    return _member_to_response(member, current_user)
 
 
 @router.delete(

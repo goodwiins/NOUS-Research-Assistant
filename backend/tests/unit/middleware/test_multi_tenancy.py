@@ -226,6 +226,8 @@ async def test_agent_stream_path_sets_tenant_context():
         # endpoint-level API-key-auth routes (audit I7 Decision 1)
         "/api/v1/search/authenticated/hybrid",
         "/api/v1/search/authenticated/health",
+        # Prometheus scrape: the handler checks METRICS_BEARER_TOKEN (GOO-451)
+        "/metrics",
     ],
 )
 def test_should_skip_tenant_validation_matches_mounted_paths(path):
@@ -292,6 +294,11 @@ def test_should_skip_tenant_validation_matches_mounted_paths(path):
         "/api/v1/search/authenticated/hybridX",
         "/api/v1/search/authenticated/healthX",
         "/api/v1/search/authenticated/hybrid/extra",
+        # The /metrics exemption is exact too.
+        "/metricsX",
+        "/metrics/",
+        "/metrics/extra",
+        "/api/v1/metrics",
     ],
 )
 def test_should_skip_tenant_validation_does_not_overmatch(path):

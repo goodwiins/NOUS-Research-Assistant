@@ -17,6 +17,9 @@ export const systemHealthMonitor = schedules.task({
       const health = await backendClient.get(
         "/health",
         HealthCheckResponseSchema,
+        undefined,
+        // Public liveness route: it needs no service credential.
+        { omitServiceAuth: true },
       );
       results.backend = { status: "healthy", detail: health };
     } catch (err) {

@@ -1,4 +1,4 @@
-"""Every ORM table under ``src/models`` must reach Alembic (GOO-686, GOO-690).
+"""Every ORM table under ``src/models`` must reach Alembic (GOO-686, GOO-690, GOO-697).
 
 Alembic sees exactly what ``import src.models`` puts on ``Base.metadata``.
 ``r6h3_model_baseline`` creates those tables with ``create_all`` and the
@@ -14,14 +14,16 @@ then requires every table they map to be one of:
 
 * registered by ``import src.models``,
 * migration-owned (``MIGRATION_OWNED_TABLE_REVISIONS`` in ``alembic/env.py``), or
-* listed in ``KNOWN_UNREGISTERED``: pre-existing debt, each entry one of
-  the dead or duplicate model families found by GOO-690. The list may only
-  shrink. An entry that becomes registered (or is deleted) must be removed
-  here, so the list never lies.
+* listed in ``KNOWN_UNREGISTERED``: known debt. The list may only shrink.
+  An entry that becomes registered (or is deleted) must be removed here, so
+  the list never lies. It is empty: GOO-697 cleared the GOO-690 debt by
+  deleting the dead model modules that mapped those tables.
 
 Every module under ``src/models`` must import, except the ones in
 ``KNOWN_IMPORT_FAILURES`` (shrink-only, matched exactly). A module that raises
-at import would otherwise drop its tables from the inventory unnoticed.
+at import would otherwise drop its tables from the inventory unnoticed. It is
+empty too: the modules that failed at import were dead and GOO-697 deleted
+them.
 
 The retired analytics dashboard family must stay gone.
 
@@ -46,64 +48,16 @@ pytestmark = pytest.mark.unit
 
 BACKEND_ROOT = Path(__file__).resolve().parents[3]
 
-# GOO-690 inventory (2026-11-22): ORM-only tables whose module src.models never
-# imports and that no migration creates. None of them backs a mounted route
-# today. Retire them or register them plus add a create-if-missing revision,
-# then delete the entry.
-KNOWN_UNREGISTERED = frozenset(
-    {
-        # src/models/ab_testing_analytics.py
-        "ab_aggregated_metrics",
-        "ab_cohort_analysis",
-        "ab_experiment_dashboards",
-        "ab_funnel_analysis",
-        "ab_statistical_significance",
-        "ab_variant_comparisons",
-        # src/models/analytics/graph_analytics.py
-        "graph_analytics_results",
-        "graph_community_metrics",
-        "graph_edge_metrics",
-        "graph_node_metrics",
-        "graph_path_analytics",
-        # src/models/analytics/realtime_models.py (unmounted /realtime router)
-        "event_streams",
-        "live_metrics",
-        "realtime_subscriptions",
-        # src/models/rag_query.py
-        "rag_answer_versions",
-        "rag_feedback_events",
-        "rag_quality_metrics",
-        "rag_queries",
-        # Modules that cannot even be imported. Each redefines a table a
-        # registered model already owns (InvalidRequestError "already defined
-        # for this MetaData instance"), so nothing live can use them, and the
-        # tables listed here are the ones they define before failing:
-        # enhanced_document.py (document_quality_metrics),
-        # evaluation_metrics.py (metric_aggregations),
-        # knowledge_graph.py (entity_relationships).
-        "enhanced_documents",
-        "evaluation_runs",
-        "metric_measurements",
-        "knowledge_entities",
-    }
-)
+# ORM-only tables whose module src.models never imports and that no migration
+# creates. Shrink-only, and empty since GOO-697 deleted the dead modules that
+# held the GOO-690 inventory (2026-11-22). Register a new table plus add a
+# create-if-missing revision instead of listing it here.
+KNOWN_UNREGISTERED: frozenset[str] = frozenset()
 
-# Model modules that raise at import today (GOO-690 inventory, 2026-11-22).
-# Shrink-only: fix or delete a module, then remove it here.
-KNOWN_IMPORT_FAILURES = frozenset(
-    {
-        # Redefine a table a registered model already owns
-        # (InvalidRequestError "already defined for this MetaData instance").
-        "src.models.ab_testing_models",
-        "src.models.enhanced_document",
-        "src.models.evaluation_metrics",
-        "src.models.knowledge_graph",
-        # `from sqlalchemy import Array`: no such name.
-        "src.models.qa_system_models",
-        # `import bleach`, which no requirements file installs.
-        "src.models.validation_rules",
-    }
-)
+# Model modules that raise at import. Shrink-only, and empty since GOO-697
+# deleted the six dead modules in the GOO-690 inventory. Fix a new failure
+# instead of listing it here.
+KNOWN_IMPORT_FAILURES: frozenset[str] = frozenset()
 
 RETIRED_ANALYTICS_TABLES = frozenset(
     {

@@ -6,7 +6,6 @@ notes, and bibliography generation.
 User Story 4: Organize Documents into Research Projects
 """
 
-import asyncio
 import uuid
 from datetime import datetime
 from typing import List, Optional
@@ -18,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from structlog import get_logger
 
+from src.core.config import settings
 from src.core.database import get_db
 from src.core.dependencies import get_current_user
 from src.models import (
@@ -29,9 +29,14 @@ from src.models import (
     User,
 )
 from src.models.processing import JobPriority, JobStatus, JobType, ProcessingJob
+from src.services.research import matrix_extraction_admission as admission
 from src.services.research.bibliography_service import BibliographyService
 from src.services.research.project_service import ProjectService
-from src.services.research_engine.project_access import ResearchAction, resolve_project
+from src.services.research_engine.project_access import (
+    ResearchAction,
+    project_documents_query,
+    resolve_project,
+)
 from src.shared.research_schemas import (
     NoteCreate,
     NoteListResponse,
@@ -46,7 +51,6 @@ from src.shared.research_schemas import (
     ProjectResponse,
     ProjectUpdate,
 )
-from src.tasks.research_tasks import run_extraction_matrix
 
 logger = get_logger()
 router = APIRouter(prefix="/api/v1/projects", tags=["projects"])
@@ -445,6 +449,27 @@ async def add_document_to_project(
                 detail="Document already in project",
             )
 
+        extraction_skipped_reason: Optional[str] = None
+        if document.content_text:
+            if existing:
+                # Re-adding a soft-deleted link must not create another
+                # automatic task for a pair that may still be pending.
+                extraction_skipped_reason = "readded_document"
+            else:
+                # Use the same live, organization-scoped document set as
+                # matrix creation. A soft-deleted or foreign document can
+                # leave an active junction row behind without being eligible
+                # for automatic extraction.
+                eligible_count = (
+                    await db.execute(
+                        project_documents_query(project_id).with_only_columns(
+                            func.count(Document.id)
+                        )
+                    )
+                ).scalar_one()
+                if eligible_count >= settings.EXTRACTION_MATRIX_MAX_AUTO_DOCUMENTS:
+                    extraction_skipped_reason = "project_document_limit"
+
         # Reuse a soft-deleted junction row instead of inserting a duplicate
         # against uq_collection_documents. This makes remove-then-re-add
         # equivalent to a normal add while preserving the association history.
@@ -494,17 +519,26 @@ async def add_document_to_project(
                 ),
             },
             "extraction_task_ids": extraction_task_ids,
+            "extraction_skipped_reason": extraction_skipped_reason,
         }
 
-        # Auto-extract: fire background extraction for all matrices in this project
-        if document.content_text:
+        # Auto-extract at most the configured number of matrices. Existing
+        # over-limit projects may still add documents, but get an explicit
+        # skip reason instead of unbounded paid extraction fanout.
+        if document.content_text and extraction_skipped_reason is None:
             from src.models.extraction_matrix import ExtractionMatrix as EM
 
-            matrix_query = select(EM).where(
-                and_(EM.project_id == project_id, EM.is_deleted == False)
+            matrix_query = (
+                select(EM)
+                .where(and_(EM.project_id == project_id, EM.is_deleted == False))
+                .limit(settings.EXTRACTION_MATRIX_MAX_ACTIVE_PER_PROJECT + 1)
             )
             matrix_result = await db.execute(matrix_query)
             matrices = matrix_result.scalars().all()
+
+            if len(matrices) > settings.EXTRACTION_MATRIX_MAX_ACTIVE_PER_PROJECT:
+                response["extraction_skipped_reason"] = "project_matrix_limit"
+                matrices = []
 
             from src.services.research.extraction_forms_service import (
                 extraction_task_kwargs,
@@ -518,14 +552,27 @@ async def add_document_to_project(
                     )
                 except HTTPException:  # no form version: nothing to extract into
                     continue
-                # Blocking broker round-trip: worker thread (GOO-643 / API-5).
-                await asyncio.to_thread(
-                    run_extraction_matrix.apply_async,
-                    kwargs=kwargs,
-                    task_id=task_id,
-                    queue="low_priority",
-                )
-                extraction_task_ids.append(task_id)
+                try:
+                    reservation = await admission.reserve(
+                        db,
+                        matrix=m,
+                        organization_id=current_user.organization_id,
+                        user_id=current_user.id,
+                        task_kwargs=kwargs,
+                    )
+                except HTTPException as error:
+                    if error.status_code != status.HTTP_404_NOT_FOUND:
+                        raise
+                    response["extraction_skipped_reason"] = "document_unavailable"
+                    continue
+                if reservation.status == "budget_exceeded":
+                    response["extraction_skipped_reason"] = "paid_work_budget"
+                    break
+                if reservation.status == "already_pending":
+                    response["extraction_skipped_reason"] = "already_pending"
+                if reservation.task_id:
+                    await admission.dispatch(reservation.task_id)
+                    extraction_task_ids.append(reservation.task_id)
 
             if extraction_task_ids:
                 logger.info(

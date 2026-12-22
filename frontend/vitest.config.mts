@@ -13,7 +13,22 @@ export default defineConfig({
   // not just those matched by tsconfig.json's `include`. The base tsconfig.json
   // excludes test files (e.g. `**/*.test.ts`), so without `loose` the `@/*`
   // aliases would not resolve inside Vitest tests.
-  plugins: [react(), tsconfigPaths({ loose: true })],
+  plugins: [
+    {
+      // Vitest 3 asks Vite to transform uncovered routes using URL-encoded
+      // brackets. Without decoding, the AST parser receives raw TSX and
+      // drops dynamic routes such as app/(dashboard)/chat/[id].
+      name: 'coverage-dynamic-routes',
+      enforce: 'pre',
+      resolveId(id) {
+        if (id.startsWith(`${__dirname}/app/`) && id.includes('%5B')) {
+          return id.replaceAll('%5B', '[').replaceAll('%5D', ']');
+        }
+      },
+    },
+    react(),
+    tsconfigPaths({ loose: true }),
+  ],
   // Backstop alias: tsconfig has `@/*` mapping to multiple targets
   // (`./src/*` and `./app/*`), which vite-tsconfig-paths does not always
   // handle reliably. Pin `@` → `./src` here so test imports like
@@ -23,7 +38,10 @@ export default defineConfig({
   // entry says (`./app/components/nous`).
   resolve: {
     alias: [
-      { find: '@/nous', replacement: resolve(__dirname, './app/components/nous') },
+      {
+        find: '@/nous',
+        replacement: resolve(__dirname, './app/components/nous'),
+      },
       { find: /^@\//, replacement: resolve(__dirname, './src') + '/' },
     ],
   },
@@ -45,15 +63,8 @@ export default defineConfig({
       provider: 'v8',
       reporter: ['text', 'html', 'lcov', 'json-summary'],
       reportsDirectory: './coverage',
-      // Count every function and branch from the source AST (GOO-757).
-      // The default v8-to-istanbul remapping gives a file that no test
-      // loads one synthetic function and one branch, and marks both covered
-      // when the file's first line is not runtime code (a comment, say). So
-      // 62 untested files each counted as 1/1 functions and 1/1 branches,
-      // and a first test for such a file lowered the totals. It also drops
-      // the branches inside functions that never ran. With this flag an
-      // untested file counts at its real 0%. Recheck this option when
-      // upgrading Vitest past 3.x.
+      // Count real functions and branches even in unloaded files (GOO-757).
+      // Recheck the remapping flag and route workaround on Vitest upgrades.
       experimentalAstAwareRemapping: true,
       include: [
         'src/components/**/*.{ts,tsx}',
@@ -61,19 +72,33 @@ export default defineConfig({
         'src/services/**/*.{ts,tsx}',
         'src/store/**/*.{ts,tsx}',
         'src/utils/**/*.{ts,tsx}',
+        'app/**/*.{ts,tsx}',
+        'src/stores/**/*.{ts,tsx}',
+        'src/lib/**/*.{ts,tsx}',
+        'src/contexts/**/*.{ts,tsx}',
+        'src/page-components/**/*.{ts,tsx}',
       ],
       exclude: [
         'src/**/*.d.ts',
         'src/**/*.stories.{ts,tsx}',
         'src/**/index.{ts,tsx}',
         'src/components/ui/**',
+        'app/**/*.d.ts',
+        'app/**/*.stories.{ts,tsx}',
+        'app/**/index.{ts,tsx}',
+        '**/*.test.{ts,tsx}',
+        '**/__tests__/**',
       ],
       // No thresholds here: the single source of truth for coverage floors
       // is frontend/quality-baseline.json, enforced by
       // scripts/ci/check_frontend_coverage.mjs against json-summary output.
     },
     reporters: process.env.CI
-      ? ['default', ['junit', { outputFile: 'coverage/junit-vitest.xml' }]]
+      ? [
+          'default',
+          ['junit', { outputFile: 'coverage/junit-vitest.xml' }],
+          './src/test/reporters/retry-reporter.ts',
+        ]
       : ['default'],
     typecheck: {
       tsconfig: './tsconfig.vitest.json',

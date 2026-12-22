@@ -23,8 +23,9 @@ frontend change:
 ## Invalid patterns
 
 - Give each server entity one client-side cache owner. TanStack Query owns
-  request-backed entities; the chat Zustand store is the documented exception
-  for the chat transcript. External callers import only the stable
+  request-backed entities; the documented exceptions are the chat Zustand
+  store, for the chat transcript, and `authStore`, for the session and the
+  `/auth/me` profile. External callers import only the stable
   `@/store/chat-store` facade, never the internal `store/chat/*` slices.
 - The backend remains the sole persisted-chat writer. Do not add a second
   create-message write in a hook or component. `chat-store`'s `refreshMessages`

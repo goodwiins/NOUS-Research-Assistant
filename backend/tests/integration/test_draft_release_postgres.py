@@ -723,7 +723,11 @@ async def test_release_gate_invalidation_graph_and_races(
                 _returns("Unsupported revised statement [Doc 1]."),
             )
             patch.setattr(service, "_review_citations", _returns(review))
-            await service.revise_draft(project_id=w.p1, instructions="Unsupported")
+            await service.revise_draft(
+                project_id=w.p1,
+                actor_user_id=w.ids["O"],
+                instructions="Unsupported",
+            )
     async with factory() as db:
         current = (
             await db.execute(

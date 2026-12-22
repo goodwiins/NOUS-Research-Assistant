@@ -68,7 +68,7 @@ and the rendered templates:
 | Wave | Resources |
 | --- | --- |
 | 0 | Shared resources: Secrets, ExternalSecret and SecretStore, ServiceAccounts, config. |
-| 1 | One digest-pinned migration Job running `alembic upgrade heads`. Ten-minute deadline, no automatic retries, no TTL. |
+| 1 | One digest-pinned migration Job running `alembic upgrade heads`. Ten-minute deadline, no TTL. Only a failed `alembic current` connection probe (exit 75) is retried, up to twice; any other failure fails the Job. |
 | 2 | Backend Deployment, Celery worker, Celery beat, synthetic CronJob. |
 
 A failed Job blocks wave 2 and is kept for diagnosis; deleting or retrying it

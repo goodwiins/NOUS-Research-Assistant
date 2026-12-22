@@ -15,6 +15,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from fastapi import HTTPException
 
 from src.api.threads import threads as threads_mod
 from src.schemas.chat import ThreadCreate
@@ -40,6 +41,37 @@ def _thread() -> SimpleNamespace:
     )
 
 
+async def test_create_thread_rejects_cross_workspace_project(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    thread = _thread()
+    service = MagicMock(create_thread=AsyncMock(return_value=thread))
+    monkeypatch.setattr(threads_mod, "get_chat_service", lambda db: service)
+    attach = AsyncMock()
+    monkeypatch.setattr(
+        "src.services.research.project_thread_service.attach_thread_to_project", attach
+    )
+    db = MagicMock()
+    project = SimpleNamespace(id=uuid.uuid4(), workspace_id=uuid.uuid4())
+    project_result = MagicMock()
+    project_result.scalar_one_or_none.return_value = project
+    conversation_result = MagicMock()
+    conversation_result.scalar_one.return_value = uuid.uuid4()
+    db.execute = AsyncMock(side_effect=[project_result, conversation_result])
+    db.commit = AsyncMock()
+    user = SimpleNamespace(id=uuid.uuid4(), organization_id=uuid.uuid4())
+    data = ThreadCreate(
+        conversation_id=thread.conversation_id, title="t", project_id=project.id
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await threads_mod.create_thread(data=data, current_user=user, db=db)
+
+    assert exc.value.status_code == 400
+    attach.assert_not_awaited()
+    db.commit.assert_not_awaited()
+
+
 @pytest.mark.parametrize("project_found", [True, False], ids=["linked", "missing"])
 async def test_create_thread_with_project_id_commits(
     monkeypatch: pytest.MonkeyPatch, project_found: bool
@@ -59,9 +91,13 @@ async def test_create_thread_with_project_id_commits(
 
     db = MagicMock()
     result = MagicMock()
+    workspace_id = uuid.uuid4()
     result.scalar_one_or_none.return_value = (
-        SimpleNamespace(id=uuid.uuid4()) if project_found else None
+        SimpleNamespace(id=uuid.uuid4(), workspace_id=workspace_id)
+        if project_found
+        else None
     )
+    result.scalar_one.return_value = workspace_id
     db.execute = AsyncMock(return_value=result)
     db.commit = AsyncMock()
     db.refresh = AsyncMock()

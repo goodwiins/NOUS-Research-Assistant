@@ -224,3 +224,74 @@ def test_oversized_tool_turn_keeps_a_nonempty_user_prompt():
     assert out
     assert isinstance(out[0], HumanMessage)
     assert out[0].content == "summarize this result"
+
+
+@pytest.mark.parametrize("missing", [None, "old", "new"])
+def test_reused_call_id_keeps_each_result_with_its_request(missing: str | None) -> None:
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+    from src.services.agent._sanitize import (
+        normalize_terminal_messages,
+        sanitize_model_messages,
+        terminal_message_additions,
+    )
+
+    history = []
+    for label, tool in (("old", "search_arxiv"), ("new", "list_project_documents")):
+        history.extend(
+            [
+                HumanMessage(content=label),
+                AIMessage(
+                    content="", tool_calls=[{"id": "same", "name": tool, "args": {}}]
+                ),
+            ]
+        )
+        if label != missing:
+            history.append(ToolMessage(content=label, tool_call_id="same"))
+        history.append(AIMessage(content="done"))
+
+    normalized = normalize_terminal_messages(history, "failed")
+    additions = terminal_message_additions(history, normalized)
+    assert len(additions) == (1 if missing == "new" else 0)
+    visible = sanitize_model_messages(history + additions)
+    assert len(visible) == 8
+    assert visible[1].tool_calls[0]["id"] != visible[5].tool_calls[0]["id"]
+    for index, label in ((1, "old"), (5, "new")):
+        assert visible[index].tool_calls[0]["id"] == visible[index + 1].tool_call_id
+        if label == missing:
+            assert '"skipped"' in visible[index + 1].content
+        else:
+            assert visible[index + 1].content == label
+    assert all(
+        m.tool_calls[0]["id"] == "same"
+        for m in history
+        if isinstance(m, AIMessage) and m.tool_calls
+    )
+    assert all(m.tool_call_id == "same" for m in history if isinstance(m, ToolMessage))
+
+
+def test_reused_call_id_in_one_turn_avoids_existing_alias() -> None:
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+    from src.services.agent._sanitize import sanitize_model_messages
+
+    history = [
+        HumanMessage(content="Compare results"),
+        AIMessage(content="", tool_calls=_ids(["same", "call_nous_1"])),
+        ToolMessage(content="a", tool_call_id="same"),
+        ToolMessage(content="b", tool_call_id="call_nous_1"),
+        AIMessage(content="", tool_calls=_ids(["same"])),
+        ToolMessage(content="c", tool_call_id="same"),
+    ]
+    visible = sanitize_model_messages(history)
+    calls = [
+        call["id"]
+        for msg in visible
+        if isinstance(msg, AIMessage)
+        for call in msg.tool_calls
+    ]
+    replies = [msg for msg in visible if isinstance(msg, ToolMessage)]
+    assert len(set(calls)) == 3
+    assert calls == [msg.tool_call_id for msg in replies]
+    assert [msg.content for msg in replies] == ["a", "b", "c"]
+    assert sanitize_model_messages(visible) == visible

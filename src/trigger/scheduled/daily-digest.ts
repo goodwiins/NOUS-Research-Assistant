@@ -36,6 +36,9 @@ export const dailyDigest = schedules.task({
       const health = await backendClient.get(
         "/health",
         HealthCheckResponseSchema,
+        undefined,
+        // Public liveness route: it needs no service credential.
+        { omitServiceAuth: true },
       );
       backendStatus = health.status;
       backendVersion = health.version ?? "";

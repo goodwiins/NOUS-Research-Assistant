@@ -414,6 +414,7 @@ def make_specialist_subgraph(
                 "message": f"Confirm: {', '.join(tool_names)}?",
             }
             from src.services.agent._nodes_tools import (
+                has_unapproved_project_target,
                 hitl_log_raised,
                 record_hitl_decision,
             )
@@ -423,7 +424,10 @@ def make_specialist_subgraph(
 
             confirmed = bool(user_response and user_response.get("confirmed"))
             await record_hitl_decision(config, destructive_calls, confirmed)
-            if confirmed:
+            unapproved_target = confirmed and has_unapproved_project_target(
+                destructive_calls, state.get("page_context", {})
+            )
+            if confirmed and not unapproved_target:
                 return {"pending_confirmation": {}, "user_confirmed": True}
 
             # should_continue sends the WHOLE batch to interrupt when ANY
@@ -439,7 +443,10 @@ def make_specialist_subgraph(
                     ),
                     AIMessage(
                         content=(
-                            "Action cancelled by user. Let me know if you'd "
+                            "Action cancelled because the project was missing "
+                            "from the approval details. Please start a new request."
+                            if unapproved_target
+                            else "Action cancelled by user. Let me know if you'd "
                             "like to proceed differently."
                         ),
                     ),

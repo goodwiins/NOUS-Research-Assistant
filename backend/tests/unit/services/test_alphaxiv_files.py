@@ -17,13 +17,21 @@ Focused commands (backend cwd): python -m pytest -q
   tests/unit/services/test_alphaxiv_files.py::<test name above> --no-cov
 The guards returned automatically when each process ended. All focused tests
 passed again under the unchanged production modules.
+
+Mutation verification (2026-12-12, backend cwd): replacing the
+``alphaxiv_files.py:316`` shared admission context with ``nullcontext(None)``
+made ``python -m pytest -q tests/unit/services/test_alphaxiv_files.py::test_raw_upload_shares_native_transfer_slots``
+fail ``assert 200 == 429``: the saturated alias uploaded successfully.
+The source was restored and the focused test passed again.
 """
 
 import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
+from threading import BoundedSemaphore
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
 import pytest
@@ -47,6 +55,8 @@ from src.services.compat import alphaxiv
 from src.services.compat import alphaxiv_files as files
 from src.services.compat import alphaxiv_history
 from src.services.compat.alphaxiv import CompatibilityError
+from src.services.documents import file_service as file_service_module
+from src.services.documents.file_service import FileService, UploadTransferPermit
 from tests.unit.services.test_alphaxiv_history import (
     ACTOR,
     CHAT,
@@ -376,6 +386,62 @@ async def test_raw_upload_uses_native_storage_quota_and_ingestion_job(
     assert len(list(tmp_path.rglob("*.txt"))) == 1
 
 
+async def test_raw_upload_shares_native_transfer_slots(
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The root-mounted alias cannot bypass a saturated native upload pool."""
+    monkeypatch.setattr(settings, "UPLOAD_DIR", str(tmp_path))
+    monkeypatch.setattr(settings, "STORAGE_BACKEND", "local")
+    monkeypatch.setattr(settings, "SUPABASE_STORAGE_ENABLED", False)
+    slots = BoundedSemaphore(1)
+    monkeypatch.setattr(file_service_module, "_UPLOAD_SLOTS", slots)
+    upload = AsyncMock(
+        return_value=SimpleNamespace(
+            id=uuid4(), processing_status=ProcessingStatus.PENDING
+        )
+    )
+    monkeypatch.setattr(FileService, "upload_file", upload)
+    app = FastAPI()
+    app.include_router(route.router)
+
+    async def user() -> User:
+        actor = await db.get(User, ACTOR)
+        assert actor is not None
+        return actor
+
+    async def session() -> AsyncIterator[AsyncSession]:
+        yield db
+
+    app.dependency_overrides[route.get_current_user] = user
+    app.dependency_overrides[route.get_db] = session
+    payload = b"Real uploaded evidence used by canonical ingestion."
+    headers = {"X-Filename": "notes.txt", "Content-Type": "text/plain"}
+    assert slots.acquire(blocking=False)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        denied = await client.post(
+            "/v1/assistant/upload-file", content=payload, headers=headers
+        )
+        assert denied.status_code == 429
+        assert denied.json() == {"detail": "Too many concurrent uploads"}
+        assert denied.headers["Retry-After"] == "1"
+        upload.assert_not_awaited()
+
+        slots.release()
+        accepted = await client.post(
+            "/v1/assistant/upload-file", content=payload, headers=headers
+        )
+    assert accepted.status_code == 200, accepted.text
+    upload.assert_awaited_once()
+    assert upload.await_args is not None
+    assert isinstance(upload.await_args.kwargs["upload_permit"], UploadTransferPermit)
+    assert slots.acquire(blocking=False)
+    slots.release()
+
+
 @pytest.mark.parametrize(
     "payload,mime,filename",
     [
@@ -445,8 +511,63 @@ async def test_native_upload_http_errors_are_logged_and_mapped_safely(
     assert secret not in str(caught.value)
     records = [r for r in caplog.records if r.name == files.logger.name]
     assert [r.levelno for r in records] == [level]
-    assert records[0].exc_info is not None
+    assert records[0].exc_info is None
     assert str(native_status) in records[0].getMessage()
+    assert secret not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "failure,public_status,public_message,level",
+    [
+        (
+            files.FileValidationError("private-jordan-avery.txt: jordan@example.com"),
+            400,
+            "File validation failed",
+            logging.WARNING,
+        ),
+        (
+            files.FileStorageError("private-jordan-avery.txt: jordan@example.com"),
+            503,
+            "File upload failed",
+            logging.ERROR,
+        ),
+    ],
+)
+async def test_compat_upload_failures_do_not_log_private_metadata(
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    failure: Exception,
+    public_status: int,
+    public_message: str,
+    level: int,
+) -> None:
+    monkeypatch.setattr(settings, "UPLOAD_DIR", str(tmp_path))
+
+    async def failing_upload(*_args: Any, **_kwargs: Any) -> None:
+        raise failure
+
+    monkeypatch.setattr(files.FileService, "upload_file", failing_upload)
+    payload = b"Private upload evidence."
+    with caplog.at_level(logging.WARNING, logger=files.logger.name):
+        with pytest.raises(CompatibilityError) as caught:
+            await files.upload_file(
+                db,
+                actor_id=ACTOR,
+                encoded_filename="private-jordan-avery.txt",
+                content_type="text/plain",
+                content_length=len(payload),
+                chunks=_chunks(payload),
+            )
+
+    assert caught.value.status_code == public_status
+    assert str(caught.value) == public_message
+    records = [r for r in caplog.records if r.name == files.logger.name]
+    assert [r.levelno for r in records] == [level]
+    assert records[0].exc_info is None
+    assert "private-jordan-avery.txt" not in caplog.text
+    assert "jordan@example.com" not in caplog.text
 
 
 async def test_streamed_size_limit_applies_without_content_length(

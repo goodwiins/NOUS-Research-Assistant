@@ -76,8 +76,9 @@ from httpx import AsyncClient, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from src.models import Conversation, Document, Thread, Workspace, WorkspaceMember
+from src.models import Conversation, Document, Thread, User, Workspace, WorkspaceMember
 from src.models.search_schemas import SearchQuery, SearchType
+from src.models.user import UserRole
 from tests.integration.two_account.conftest import (
     Clients,
     PgEngines,
@@ -424,9 +425,10 @@ async def test_title_suggestions_positive_control(pg_clients: Clients) -> None:
     assert sid("b-doc-title").hex[:8] in c.text
 
 
-async def test_search_analytics_keep_queries_inside_org(pg_clients: Clients) -> None:
-    """The analytics query log is per organization: B's private query text
-    reaches B's colleague C, never A."""
+async def test_search_analytics_keep_queries_inside_org(
+    pg_clients: Clients, pg_db: AsyncSession
+) -> None:
+    """Members see counts; an analyst sees only queries from their own org."""
     b_query = canary("b-query")
     r = await _search(pg_clients("B"), "/api/v1/search/", "fulltext", b_query)
     assert r.status_code == 200, r.text
@@ -436,21 +438,46 @@ async def test_search_analytics_keep_queries_inside_org(pg_clients: Clients) -> 
     assert a.json()["total_searches"] == 0
     c = await pg_clients("C").get("/api/v1/search/analytics")
     assert c.status_code == 200, c.text
-    assert b_query in c.text
+    assert b_query not in c.text
     assert c.json()["total_searches"] == 1
+    assert c.json()["most_common_queries"] == []
+
+    analyst = await pg_db.get(User, sid("user-c"))
+    assert analyst is not None
+    analyst.role = UserRole.ANALYST
+    await pg_db.commit()
+    authorized = await pg_clients("C").get("/api/v1/search/analytics")
+    assert authorized.status_code == 200, authorized.text
+    assert b_query in authorized.text
+    assert authorized.json()["total_searches"] == 1
 
 
 def _reindex(document: str) -> str:
     return f"/api/v1/search/documents/{sid(document)}/reindex"
 
 
-async def test_reindex_document_is_org_scoped(pg_clients: Clients) -> None:
-    """The reindex route echoes the document title: A gets a bare 404 for
-    every org-b document; C (org-b) reindexes ``b-doc`` (positive control)."""
+async def test_reindex_document_requires_uploader_or_admin(
+    pg_clients: Clients, pg_db: AsyncSession
+) -> None:
+    """Foreign tenants and a same-org coworker cannot mutate B's document."""
     for doc in ORG_B_DOCS:
         r = await pg_clients("A").post(_reindex(doc))
         assert r.status_code == 404, (doc, r.text)
         assert_no_documents(r.content, *ORG_B_DOCS)
+    for doc in ("b-doc", "b-pub-doc"):
+        r = await pg_clients("C").post(_reindex(doc))
+        assert r.status_code == 404, (doc, r.text)
+        assert_no_documents(r.content, *ORG_B_DOCS)
+    r = await pg_clients("B").post(_reindex("b-doc"))
+    assert r.status_code == 200, r.text
+    assert r.json()["title"] == canary("b-doc-title")
+
+    # A fresh request sees C's DB role, rather than trusting the JWT role
+    # snapshot. An administrator may repair a coworker's index.
+    colleague = await pg_db.get(User, sid("user-c"))
+    assert colleague is not None
+    colleague.role = UserRole.ADMIN
+    await pg_db.commit()
     r = await pg_clients("C").post(_reindex("b-doc"))
     assert r.status_code == 200, r.text
     assert r.json()["title"] == canary("b-doc-title")
