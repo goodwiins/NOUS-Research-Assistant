@@ -16,7 +16,7 @@ import {
   useRestoreProjectSkill,
   useRollbackProjectSkill,
 } from '@/hooks/useProjectSkills';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import type { ProjectSkill } from '@/services/projectSkillService';
 import { SkillEditor } from './project-skills/SkillEditor';
 import { SkillHistory } from './project-skills/SkillHistory';

@@ -91,7 +91,7 @@ Expected: `CREATE DATABASE`.
 ```sh
 cd ~/development/RAG_system-wt-r8-live/backend
 RESEARCH_DECISION_DATABASE_URL=postgresql://$USER@127.0.0.1:5432/r8_proofs_20261004 \
-PYTHONPATH="$PWD" <repo-root>/backend/.venv/bin/python -m pytest -q \
+PYTHONPATH="$PWD" "$(git worktree list --porcelain | sed -n '1s/^worktree //p')/backend/.venv/bin/python" -m pytest -q \
   tests/integration/test_search_updates_postgres.py tests/integration/test_review_versions_postgres.py \
   -p no:cacheprovider --no-cov --junitxml=../docs/audits/2026-10-04-live-evidence-r8/junit-r8-proofs.xml
 ```

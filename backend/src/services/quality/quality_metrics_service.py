@@ -12,8 +12,10 @@ from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import and_, func, or_, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from src.core.analytics_privacy import caller_bound_session_id
 from src.core.config import settings
 from src.core.database import get_db_sync
 from src.models.quality import QualityMetric
@@ -28,6 +30,7 @@ from src.models.quality_metrics import (
     SystemMetric,
 )
 from src.models.search_schemas import SearchResponse, SearchResult
+from src.models.user import User
 
 logger = logging.getLogger(__name__)
 
@@ -135,7 +138,7 @@ class QualityMetricsService:
         calculations.append(
             MetricCalculation(
                 metric_type=MetricType.RESPONSE_TIME.value,
-                value=getattr(search_response, "query_time_ms", 0.0),
+                value=search_response.search_time_ms,
                 unit="ms",
                 metadata={
                     "search_type": search_type,
@@ -442,6 +445,7 @@ class QualityMetricsService:
         user_agent: str = None,
         ip_address: str = None,
         referrer: str = None,
+        caller_bound: bool = False,
     ) -> SearchSession:
         """
         Create or update a search session
@@ -449,19 +453,59 @@ class QualityMetricsService:
         try:
             db = next(get_db_sync())
 
+            # A caller of this service must not create an org-owned session
+            # attributed to a user outside that organization.
+            session_user_id = None if user_id in (None, "anonymous") else str(user_id)
+            if session_user_id is not None:
+                member = (
+                    db.query(User.id)
+                    .filter(
+                        User.id == session_user_id,
+                        User.organization_id == organization_id,
+                        User.is_active.is_(True),
+                        User.is_deleted.is_(False),
+                    )
+                    .first()
+                )
+                if member is None:
+                    raise ValueError("search session user is outside organization")
+
             # Look for an existing session OWNED BY THE CALLER'S ORG. session_id
             # is globally unique, so scoping the lookup prevents mutating another
             # tenant's session.
-            session = (
-                db.query(SearchSession)
-                .filter(
-                    SearchSession.session_id == session_id,
-                    SearchSession.organization_id == organization_id,
-                )
-                .first()
+            session_query = db.query(SearchSession).filter(
+                SearchSession.session_id == session_id,
+                SearchSession.organization_id == organization_id,
             )
+            if caller_bound:
+                if session_user_id is None:
+                    raise ValueError("caller-bound search session requires a user")
+                session_query = session_query.filter(
+                    SearchSession.user_id == session_user_id
+                )
+            session = session_query.first()
+
+            if session is None and caller_bound:
+                # A foreign, peer-owned, and unused raw token must all take
+                # the same path. Preserve a caller's existing returned ID,
+                # otherwise use the shared behavior-session namespace.
+                session_id = caller_bound_session_id(
+                    organization_id, session_user_id, session_id
+                )
+                session = (
+                    db.query(SearchSession)
+                    .filter(
+                        SearchSession.session_id == session_id,
+                        SearchSession.organization_id == organization_id,
+                        SearchSession.user_id == session_user_id,
+                    )
+                    .first()
+                )
 
             if session:
+                owner_id = str(session.user_id) if session.user_id is not None else None
+                if owner_id != session_user_id:
+                    raise ValueError("search session belongs to another user")
                 # Update existing session
                 session.updated_at = datetime.utcnow()
             else:
@@ -469,27 +513,50 @@ class QualityMetricsService:
                 # globally unique, if a row exists under a DIFFERENT org the
                 # caller must neither adopt it (cross-tenant) nor INSERT (unique
                 # violation) — reject instead.
-                conflict = (
-                    db.query(SearchSession.id)
-                    .filter(SearchSession.session_id == session_id)
-                    .first()
-                )
-                if conflict is not None:
-                    raise ValueError(
-                        f"session_id {session_id} belongs to another organization"
+                if not caller_bound:
+                    conflict = (
+                        db.query(SearchSession.id)
+                        .filter(SearchSession.session_id == session_id)
+                        .first()
                     )
+                    if conflict is not None:
+                        raise ValueError(
+                            f"session_id {session_id} belongs to another organization"
+                        )
 
                 # Create new session
                 session = SearchSession(
                     session_id=session_id,
-                    user_id=user_id if user_id != "anonymous" else None,
+                    user_id=session_user_id,
                     organization_id=organization_id,
                     user_agent=user_agent,
                     ip_address=ip_address,
                     referrer=referrer,
                     start_time=datetime.utcnow(),
                 )
-                db.add(session)
+                if caller_bound:
+                    try:
+                        # Concurrent first requests can insert the same
+                        # derived ID after both scoped lookups miss. Roll back
+                        # only the losing insert before rereading its winner.
+                        with db.begin_nested():
+                            db.add(session)
+                            db.flush()
+                    except IntegrityError:
+                        session = (
+                            db.query(SearchSession)
+                            .filter(
+                                SearchSession.session_id == session_id,
+                                SearchSession.organization_id == organization_id,
+                                SearchSession.user_id == session_user_id,
+                            )
+                            .first()
+                        )
+                        if session is None:
+                            raise
+                        session.updated_at = datetime.utcnow()
+                else:
+                    db.add(session)
 
             db.commit()
             db.refresh(session)
@@ -520,25 +587,6 @@ class QualityMetricsService:
         try:
             db = next(get_db_sync())
 
-            # Create search event
-            event = SearchEvent(
-                session_id=session_id,
-                search_query_id=search_query_id,
-                query=query,
-                search_type=search_type,
-                results_count=results_count,
-                response_time=response_time,
-                user_id=user_id if user_id != "anonymous" else None,
-                organization_id=organization_id,
-                page_number=page_number,
-                filters_applied=filters_applied,
-                sort_order=sort_order,
-            )
-
-            db.add(event)
-
-            # Update session statistics — scoped to the caller's org so a known
-            # foreign session_id cannot bump another tenant's counters.
             session = (
                 db.query(SearchSession)
                 .filter(
@@ -547,14 +595,36 @@ class QualityMetricsService:
                 )
                 .first()
             )
+            if session is None:
+                raise ValueError("search session not found")
+            event_user_id = None if user_id in (None, "anonymous") else str(user_id)
+            owner_id = str(session.user_id) if session.user_id is not None else None
+            if owner_id != event_user_id:
+                raise ValueError("search session belongs to another user")
 
-            if session:
-                session.search_count += 1
-                session.total_response_time += response_time
-                session.avg_response_time = (
-                    session.total_response_time / session.search_count
-                )
-                session.updated_at = datetime.utcnow()
+            # Create search event
+            event = SearchEvent(
+                session_id=session.id,
+                search_query_id=search_query_id,
+                query=query,
+                search_type=search_type,
+                results_count=results_count,
+                response_time=response_time,
+                user_id=event_user_id,
+                organization_id=organization_id,
+                page_number=page_number,
+                filters_applied=filters_applied,
+                sort_order=sort_order,
+            )
+
+            db.add(event)
+
+            session.search_count += 1
+            session.total_response_time += response_time
+            session.avg_response_time = (
+                session.total_response_time / session.search_count
+            )
+            session.updated_at = datetime.utcnow()
 
             db.commit()
             db.refresh(event)

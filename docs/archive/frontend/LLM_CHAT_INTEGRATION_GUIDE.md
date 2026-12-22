@@ -161,7 +161,7 @@ In the header actions toolbar, add:
 ## 🧪 Testing
 
 ```bash
-cd <repo-root>/frontend
+cd "$(git rev-parse --show-toplevel)/frontend"
 
 # Check types
 npm run type-check

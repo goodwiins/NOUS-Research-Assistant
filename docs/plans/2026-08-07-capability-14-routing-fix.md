@@ -28,7 +28,7 @@ Confirm the baseline is green so later failures are attributable to this change.
 Run:
 ```bash
 cd ~/development/rag-wt-capfix/backend
-<repo-root>/backend/.venv/bin/python -m pytest \
+"$(git worktree list --porcelain | sed -n '1s/^worktree //p')/backend/.venv/bin/python" -m pytest \
   tests/unit/services/test_agent_tool_registry.py \
   tests/services/agent/test_writing_subgraph_tools.py \
   tests/unit/services/test_subgraph_factory.py \
@@ -79,7 +79,7 @@ def test_project_crud_reachable_from_research() -> None:
 Run:
 ```bash
 cd ~/development/rag-wt-capfix/backend
-<repo-root>/backend/.venv/bin/python -m pytest \
+"$(git worktree list --porcelain | sed -n '1s/^worktree //p')/backend/.venv/bin/python" -m pytest \
   tests/services/agent/test_writing_subgraph_tools.py::test_project_crud_reachable_from_writing \
   tests/services/agent/test_writing_subgraph_tools.py::test_project_crud_reachable_from_research \
   -q -p no:cacheprovider
@@ -172,7 +172,7 @@ This test asserts **exact** subgraph membership (`==`, not `issubset`), so Task 
 Run:
 ```bash
 cd ~/development/rag-wt-capfix/backend
-<repo-root>/backend/.venv/bin/python -m pytest \
+"$(git worktree list --porcelain | sed -n '1s/^worktree //p')/backend/.venv/bin/python" -m pytest \
   tests/unit/services/test_agent_tool_registry.py -q -p no:cacheprovider
 ```
 Expected: FAIL — the `research`/`writing` sets no longer match.
@@ -227,7 +227,7 @@ def test_research_prompt_lists_note_creation() -> None:
 Run:
 ```bash
 cd ~/development/rag-wt-capfix/backend
-<repo-root>/backend/.venv/bin/python -m pytest \
+"$(git worktree list --porcelain | sed -n '1s/^worktree //p')/backend/.venv/bin/python" -m pytest \
   tests/services/agent/test_writing_subgraph_tools.py::test_writing_prompt_lists_project_creation \
   tests/services/agent/test_writing_subgraph_tools.py::test_research_prompt_lists_note_creation \
   -q -p no:cacheprovider
@@ -259,7 +259,7 @@ In `AGENTS_research.md`, under `## Your tools`, add:
 
 Run the Step-2 command, plus the prompt-content regression already in the file:
 ```bash
-<repo-root>/backend/.venv/bin/python -m pytest \
+"$(git worktree list --porcelain | sed -n '1s/^worktree //p')/backend/.venv/bin/python" -m pytest \
   tests/services/agent/test_writing_subgraph_tools.py -q -p no:cacheprovider
 ```
 Expected: PASS (all, including `test_writing_prompt_documents_title_resolution`).
@@ -342,7 +342,7 @@ Append to `backend/tests/unit/services/test_agent_classifier.py` (inside the fal
 Run:
 ```bash
 cd ~/development/rag-wt-capfix/backend
-<repo-root>/backend/.venv/bin/python -m pytest \
+"$(git worktree list --porcelain | sed -n '1s/^worktree //p')/backend/.venv/bin/python" -m pytest \
   tests/unit/services/test_agent_classifier.py -k multi_action -q -p no:cacheprovider
 ```
 Expected: FAIL (no such example yet).
@@ -382,7 +382,7 @@ git commit -m "feat(agent): teach classifier that multi-action project instructi
 Run:
 ```bash
 cd ~/development/rag-wt-capfix/backend
-<repo-root>/backend/.venv/bin/python -m pytest tests/unit tests/services -q -p no:cacheprovider
+"$(git worktree list --porcelain | sed -n '1s/^worktree //p')/backend/.venv/bin/python" -m pytest tests/unit tests/services -q -p no:cacheprovider
 ```
 Expected: all pass (baseline was 3962 passed / 77 skipped on develop; expect ≥ that plus the new tests, 0 failures).
 
@@ -390,7 +390,7 @@ Expected: all pass (baseline was 3962 passed / 77 skipped on develop; expect ≥
 
 Run:
 ```bash
-V=<repo-root>/backend/.venv/bin
+V="$(git worktree list --porcelain | sed -n '1s/^worktree //p')/backend/.venv/bin"
 $V/black --check backend/src/services/agent/tools.py backend/src/services/agent/classifier.py \
   backend/tests/services/agent/test_writing_subgraph_tools.py \
   backend/tests/unit/services/test_agent_tool_registry.py \

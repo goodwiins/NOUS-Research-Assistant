@@ -1,11 +1,13 @@
+from datetime import datetime
+from unittest.mock import AsyncMock, MagicMock, patch
+
 import pytest
-from unittest.mock import MagicMock, AsyncMock, patch
-from fastapi import Request, HTTPException, status
+from fastapi import HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.ext.asyncio import AsyncSession
-from datetime import datetime
 
-from src.core.api_key_auth import get_api_key_data, APIKey, generate_api_key
+from src.core.api_key_auth import APIKey, generate_api_key, get_api_key_data
+
 
 @pytest.mark.asyncio
 async def test_get_api_key_data_success():
@@ -32,7 +34,7 @@ async def test_get_api_key_data_success():
         is_active=True,
         rate_limit_per_hour=100,
         usage_count=0,
-        organization_id="org-1"
+        organization_id="5fead630-d21f-474b-a700-f6771daa2652",
     )
 
     # Mock db.execute result
@@ -47,7 +49,9 @@ async def test_get_api_key_data_success():
         mock_auth_service.get_current_usage = AsyncMock(return_value=0)
 
         # Execute
-        result, endpoint = await get_api_key_data(mock_request, mock_credentials, mock_db)
+        result, endpoint = await get_api_key_data(
+            mock_request, mock_credentials, mock_db
+        )
 
         # Verify
         assert result.id == "test-id"
@@ -55,14 +59,15 @@ async def test_get_api_key_data_success():
 
         # Verify DB calls
         assert mock_db.execute.called
-        assert mock_db.commit.called # It should be awaited now
+        assert mock_db.commit.called  # It should be awaited now
+
 
 @pytest.mark.asyncio
 async def test_get_api_key_data_invalid_key():
     # Setup
     raw_key, key_hash = generate_api_key()
     # Use a different key for request
-    wrong_key = "rag_" + "a"*32
+    wrong_key = "rag_" + "a" * 32
 
     mock_request = MagicMock(spec=Request)
     mock_request.client.host = "127.0.0.1"
@@ -82,6 +87,7 @@ async def test_get_api_key_data_invalid_key():
 
     assert excinfo.value.status_code == status.HTTP_401_UNAUTHORIZED
     assert excinfo.value.detail == "Invalid API key"
+
 
 @pytest.mark.asyncio
 async def test_get_api_key_data_hash_mismatch():
@@ -104,10 +110,10 @@ async def test_get_api_key_data_hash_mismatch():
     api_key_record = APIKey(
         id="test-id",
         name="Test Key",
-        key_hash=key_hash, # Valid hash for raw_key, NOT fake_key
+        key_hash=key_hash,  # Valid hash for raw_key, NOT fake_key
         key_prefix=key_prefix,
         is_active=True,
-        organization_id="org-1"
+        organization_id="5fead630-d21f-474b-a700-f6771daa2652",
     )
 
     mock_result = MagicMock()
@@ -119,6 +125,7 @@ async def test_get_api_key_data_hash_mismatch():
         await get_api_key_data(mock_request, mock_credentials, mock_db)
 
     assert excinfo.value.status_code == status.HTTP_401_UNAUTHORIZED
+
 
 @pytest.mark.asyncio
 async def test_get_api_key_data_rate_limited_sets_retry_after():
@@ -142,7 +149,7 @@ async def test_get_api_key_data_rate_limited_sets_retry_after():
         is_active=True,
         rate_limit_per_hour=100,
         usage_count=100,
-        organization_id="org-1"
+        organization_id="5fead630-d21f-474b-a700-f6771daa2652",
     )
 
     mock_result = MagicMock()

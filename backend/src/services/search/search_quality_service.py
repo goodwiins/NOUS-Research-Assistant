@@ -251,7 +251,7 @@ class SearchQualityService:
             return 0.0
 
         found_relevant = 0
-        result_ids = [result.document_id for result in search_response.results]
+        result_ids = {result.document_id for result in search_response.results}
 
         for doc_id in ground_truth_docs:
             if doc_id in result_ids:

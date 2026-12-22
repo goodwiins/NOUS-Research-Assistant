@@ -21,7 +21,7 @@ import asyncio
 import difflib
 import re
 import time
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
 
 import structlog
 from pydantic import BaseModel, Field
@@ -118,8 +118,13 @@ def _sanitize_excerpt(text: str, max_chars: int) -> str:
 
 
 class CitationVerificationService:
-    def __init__(self, db: AsyncSession) -> None:
+    def __init__(
+        self,
+        db: AsyncSession,
+        before_provider_call: Optional[Callable[[], Awaitable[None]]] = None,
+    ) -> None:
         self.db = db
+        self.before_provider_call = before_provider_call
 
     async def verify_draft_citations(
         self,
@@ -481,10 +486,16 @@ class CitationVerificationService:
         extraction = CitationExtractionService(self.db)
         resolved: Optional[CitationCreate]
         if doi:
+            if self.before_provider_call is not None:
+                await self.before_provider_call()
             resolved = await extraction.extract_from_crossref(doi=doi)
         elif arxiv_id:
+            if self.before_provider_call is not None:
+                await self.before_provider_call()
             resolved = await extraction.extract_from_semantic_scholar(arxiv_id=arxiv_id)
         elif title:
+            if self.before_provider_call is not None:
+                await self.before_provider_call()
             resolved = await extraction.extract_from_semantic_scholar(title=title)
         else:
             return "no_identifiers", None
@@ -574,6 +585,8 @@ class CitationVerificationService:
         structured_llm = llm.with_structured_output(
             _LLMVerdict, method="function_calling"
         )
+        if self.before_provider_call is not None:
+            await self.before_provider_call()
         try:
             return await asyncio.wait_for(
                 structured_llm.ainvoke(messages), timeout=_VERIFIER_TIMEOUT_SECONDS

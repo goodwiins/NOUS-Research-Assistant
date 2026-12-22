@@ -167,7 +167,7 @@ Results Storage & Indexing
 ## 5. Test Scripts Available
 
 ### 1. Python Test Script
-**File:** `<repo-root>/rag/backend/test_video_integration.py`
+**File:** `backend/tests/standalone/test_video_integration.py`
 
 Features:
 - Comprehensive API testing
@@ -182,7 +182,7 @@ python3 test_video_integration.py /path/to/video.mp4
 ```
 
 ### 2. Shell Script Test
-**File:** `<repo-root>/rag/test_video_api.sh`
+**File:** `scripts/test_video_api.sh`
 
 Features:
 - Curl-based API testing

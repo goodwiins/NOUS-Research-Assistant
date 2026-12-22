@@ -22,7 +22,7 @@
 Run:
 
 ```bash
-cd <repo-root>/frontend
+cd "$(git rev-parse --show-toplevel)/frontend"
 npm install @supabase/supabase-js
 ```
 

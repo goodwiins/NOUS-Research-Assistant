@@ -21,6 +21,7 @@ cross-tenant.
 from datetime import datetime, timezone
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Column,
     DateTime,
@@ -90,11 +91,24 @@ class AgentRun(Base):
         # cannot serve the purge's SET NULL check (GOO-655).
         index=True,
     )
+    # Poll authorization binding survives the thread FK's SET NULL on purge.
+    # Old NULL thread rows cannot be distinguished from threadless runs, so
+    # their binding remains unknown and the poll fallback fails closed.
+    poll_thread_id = Column(GUID(), nullable=True)
+    poll_binding_known = Column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
     conversation_id = Column(
-        GUID(), ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True
+        GUID(),
+        ForeignKey("conversations.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
     )
     project_id = Column(
-        GUID(), ForeignKey("collections.id", ondelete="SET NULL"), nullable=True
+        GUID(),
+        ForeignKey("collections.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
     )
 
     # Transcript linkage — the committed user turn that started the run and

@@ -1,3 +1,5 @@
+import json
+import os
 import re
 import subprocess
 import tomllib
@@ -10,6 +12,23 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 # in place of the name does not match. Valid as both a Python and a git grep -E
 # regex.
 HOME_PATH_PATTERN = r"/Users/[A-Za-z0-9_][A-Za-z0-9._-]*/"
+
+
+# Reviewed project files only. Each entry must have its own .gitignore
+# exception. Never allow an entire directory or user-specific settings.
+SHARED_CLAUDE_FILES = {
+    ".claude/commands/nous-loop.md",
+    ".claude/commands/nous-verify.md",
+    ".claude/settings.json",
+    ".claude/agents/tenant-scope-reviewer.md",
+    ".claude/agents/langgraph-invariant-reviewer.md",
+    ".claude/agents/frontend-state-reviewer.md",
+    ".claude/agents/mutation-verifier.md",
+    ".claude/skills/api-contract-sync/SKILL.md",
+    ".claude/skills/create-migration/SKILL.md",
+    ".claude/skills/pre-push-gates/SKILL.md",
+    ".claude/skills/agent-eval-run/SKILL.md",
+}
 
 
 def _read(path: str) -> str:
@@ -56,28 +75,36 @@ def test_sensitive_terraform_and_local_secret_artifacts_are_not_tracked() -> Non
         re.compile(r"(^|/)\.brv/"),
     ]
 
-    # Deliberately-tracked exceptions to the blanket rules above. Every entry
-    # must be an exact path, sanitized (no credentials, no user-specific
-    # paths), and carry its own narrow .gitignore negation. Anything else
-    # under these directories stays forbidden.
-    allowlisted_tracked = {
-        # /nous-loop self-improvement command — workflow doc only; restored
-        # after the #969 purge with a scoped !.claude/commands/nous-loop.md
-        # gitignore exception.
-        ".claude/commands/nous-loop.md",
-        # /nous-verify user-level verification command (nous-loop step 7b) —
-        # workflow doc only, with its own scoped
-        # !.claude/commands/nous-verify.md gitignore exception.
-        ".claude/commands/nous-verify.md",
-    }
-
     forbidden_tracked = [
         path
         for path in tracked_files
-        if path not in allowlisted_tracked
+        if path not in SHARED_CLAUDE_FILES
         and any(pattern.search(path) for pattern in forbidden_patterns)
     ]
     assert forbidden_tracked == []
+
+
+def test_shared_claude_files_have_narrow_exceptions() -> None:
+    rules = _read(".gitignore").splitlines()
+    for path in SHARED_CLAUDE_FILES:
+        assert f"!{path}" in rules
+
+    settings = json.loads(_read(".claude/settings.json"))
+    assert set(settings) == {"hooks"}
+    private = {
+        ".claude/settings.local.json",
+        ".claude/skills/local/SKILL.md",
+        "backend/.claude/settings.json",
+        "backend/.claude/agents/local.md",
+        *(str(Path(path).with_name("private.json")) for path in SHARED_CLAUDE_FILES),
+    }
+    ignored = subprocess.check_output(
+        ["git", "check-ignore", "--no-index", "--stdin"],
+        input="\n".join(sorted(private | SHARED_CLAUDE_FILES)) + "\n",
+        cwd=REPO_ROOT,
+        text=True,
+    ).splitlines()
+    assert set(ignored) == private
 
 
 def test_static_kubernetes_secret_manifests_are_not_tracked() -> None:
@@ -144,14 +171,23 @@ def test_home_path_pattern_matches_only_real_home_paths() -> None:
 
 def test_tracked_files_do_not_contain_home_directory_paths() -> None:
     result = subprocess.run(
-        ["git", "grep", "-nI", "-E", HOME_PATH_PATTERN],
+        ["git", "grep", "--no-color", "-nI", "-E", HOME_PATH_PATTERN, "--"],
+        # A caller such as a Git hook can point at a different checkout or index.
+        env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,
     )
     # git grep exits 1 when nothing matches; any other code is an error.
-    assert result.returncode in (0, 1), result.stderr
+    if result.returncode not in (0, 1):
+        raise RuntimeError(result.stderr)
 
     # Report path:line only, never the matched text: it would print the name.
     hits = [":".join(line.split(":", 2)[:2]) for line in result.stdout.splitlines()]
-    assert hits == []
+    if result.returncode == 0:
+        raise AssertionError(f"Tracked home paths at {hits}")
+
+
+if __name__ == "__main__":
+    # CI Plan runs for every profile, before pytest dependencies are installed.
+    test_tracked_files_do_not_contain_home_directory_paths()

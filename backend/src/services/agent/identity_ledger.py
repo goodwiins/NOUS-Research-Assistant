@@ -15,6 +15,8 @@ from itertools import islice
 from typing import Any, TypedDict
 from uuid import UUID
 
+from src.services.agent._uuid import UUID_SEARCH_RE, UUID_STRICT_RE
+
 LEDGER_VERSION = 1
 MAX_LEDGER_RECORDS = 128
 MAX_LEDGER_BYTES = 24_576
@@ -128,6 +130,10 @@ def _json_bytes(value: Any) -> int:
 
 def _string_bytes_if_bounded(value: str, remaining: int) -> int | None:
     """Measure one string without allocating a second encoded copy of it."""
+    if len(value) > remaining:
+        return None
+    if value.isascii():
+        return len(value)
     total = 0
     for char in value:
         codepoint = ord(char)
@@ -212,6 +218,8 @@ def _valid_identifier(kind: str, value: Any) -> str | None:
 def _clean_text(value: Any, limit: int) -> str:
     if not isinstance(value, str):
         return ""
+    if value.isprintable():
+        return value.strip()[:limit]
     cleaned = "".join(char if char.isprintable() else " " for char in value).strip()
     return cleaned[:limit]
 
@@ -356,6 +364,22 @@ def _bounds_extraction(
     }
 
 
+def _observation_fields(
+    tool_name: str, tool_call_id: str, turn_id: str
+) -> tuple[str, str, str]:
+    return (
+        _clean_text(tool_name, 64) or "unknown_tool",
+        _clean_text(tool_call_id, 128) or "unknown_call",
+        _clean_text(turn_id, 128) or "unknown_turn",
+    )
+
+
+def _observation_id(tool_name: str, tool_call_id: str, turn_id: str) -> str:
+    return hashlib.sha256(
+        f"{turn_id}\0{tool_call_id}\0{tool_name}".encode("utf-8")
+    ).hexdigest()[:32]
+
+
 def extract_tool_identities(
     tool_name: str,
     payload: Any,
@@ -367,12 +391,10 @@ def extract_tool_identities(
     The return object is a transport for `merge_identity_ledger`; it contains
     records, one stable observation ID, and scan-loss metadata.
     """
-    tool_name = _clean_text(tool_name, 64) or "unknown_tool"
-    tool_call_id = _clean_text(tool_call_id, 128) or "unknown_call"
-    turn_id = _clean_text(turn_id, 128) or "unknown_turn"
-    observation_id = hashlib.sha256(
-        f"{turn_id}\0{tool_call_id}\0{tool_name}".encode("utf-8")
-    ).hexdigest()[:32]
+    tool_name, tool_call_id, turn_id = _observation_fields(
+        tool_name, tool_call_id, turn_id
+    )
+    observation_id = _observation_id(tool_name, tool_call_id, turn_id)
     empty = {
         "version": 1,
         "observation_id": observation_id,
@@ -662,6 +684,10 @@ def _normalize_reference_set(references: Any) -> set[tuple[str, str, str]]:
     for reference in islice(iter(references), MAX_REFERENCE_IDS):
         if isinstance(reference, str):
             normalized.add(("", "", reference))
+            # Only UUID-backed records canonicalize IDs. Tasks and external
+            # sources may use case-sensitive strings that happen to look like UUIDs.
+            if UUID_STRICT_RE.fullmatch(reference) and reference != reference.lower():
+                normalized.update((kind, "", reference.lower()) for kind in _UUID_KINDS)
         elif isinstance(reference, Mapping):
             identifier = reference.get("id")
             if isinstance(identifier, str):
@@ -783,7 +809,6 @@ def merge_identity_ledger(
     records_in = existing.get("records", []) if valid_existing else []
     processed_in = existing.get("processed_observations", []) if valid_existing else []
     overflow_in = existing.get("overflow", {}) if valid_existing else {}
-    records: list[IdentityRecord] = []
     by_key: dict[tuple[str, str, str], IdentityRecord] = {}
     next_order = 0
     existing_record_count = len(records_in) if isinstance(records_in, list) else 0
@@ -805,7 +830,6 @@ def merge_identity_ledger(
             key = _record_key(record)
             if key is not None:
                 by_key[key] = record
-    records = list(by_key.values())
     processed_count = len(processed_in) if isinstance(processed_in, list) else 0
     processed_omitted = max(0, processed_count - MAX_PROCESSED_OBSERVATIONS)
     old_processed = (
@@ -897,26 +921,37 @@ def merge_identity_ledger(
         reverse=True,
     )
 
+    # Compact JSON arrays grow by the encoded record and one separator after
+    # the first entry. Size the envelope again only when its overflow changes.
+    def envelope_size() -> int:
+        return _ledger_size(
+            {
+                "version": LEDGER_VERSION,
+                "records": [],
+                "overflow": {
+                    "dropped_count": prior_dropped + newly_dropped,
+                    "incomplete": incomplete,
+                },
+                "processed_observations": processed,
+            }
+        )
+
     chosen: list[IdentityRecord] = []
+    overhead = envelope_size()
+    record_bytes = 0
     for record in candidates:
         if len(chosen) >= MAX_LEDGER_RECORDS:
             newly_dropped += 1
             incomplete = True
             continue
-        proposed = {
-            "version": LEDGER_VERSION,
-            "records": [*chosen, record],
-            "overflow": {
-                "dropped_count": prior_dropped + newly_dropped,
-                "incomplete": incomplete,
-            },
-            "processed_observations": processed,
-        }
-        if _ledger_size(proposed) <= MAX_LEDGER_BYTES:
+        proposed_bytes = record_bytes + int(bool(chosen)) + _ledger_size(record)
+        if overhead + proposed_bytes <= MAX_LEDGER_BYTES:
             chosen.append(record)
+            record_bytes = proposed_bytes
         else:
             newly_dropped += 1
             incomplete = True
+            overhead = envelope_size()
 
     result: dict[str, Any] = {
         "version": LEDGER_VERSION,
@@ -963,10 +998,10 @@ def identity_references_from_text(
     if isinstance(text, str):
         bounded_text = text[:MAX_REFERENCE_TEXT_CHARS]
         values.extend(
-            re.findall(
-                r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
-                bounded_text,
-            )[:MAX_REFERENCE_IDS]
+            match.group(1)
+            for match in islice(
+                UUID_SEARCH_RE.finditer(bounded_text), MAX_REFERENCE_IDS
+            )
         )
         values.extend(
             re.findall(r"\b\d{4}\.\d{4,5}(?:v\d+)?\b", bounded_text)[:MAX_REFERENCE_IDS]
@@ -1061,11 +1096,25 @@ def harvest_legacy_tool_messages(
             tool_name, turn_id = match
             if not turn_id:
                 turn_id = f"legacy:{getattr(message, 'tool_call_id', '')}"
+            # The tool node already recorded most results. Use the current
+            # bounded checkpoint, including any evictions during this pass.
+            # Legacy oversized receipts historically used the raw identifiers.
+            raw_fields = (tool_name, message.tool_call_id, turn_id)
+            fields = _observation_fields(*raw_fields)
+            # For ordinary IDs both keys coincide, even for a large or
+            # non-ASCII result. Avoid scanning its contents on replay.
+            observation_id = _observation_id(*fields)
+            if (
+                fields == raw_fields
+                and observation_id in ledger["processed_observations"]
+            ):
+                continue
             measured = _string_bytes_if_bounded(content, MAX_PAYLOAD_BYTES)
             if measured is None:
-                observation_id = hashlib.sha256(
-                    f"{turn_id}\0{message.tool_call_id}\0{tool_name}".encode("utf-8")
-                ).hexdigest()[:32]
+                observation_id = _observation_id(*raw_fields)
+            if observation_id in ledger["processed_observations"]:
+                continue
+            if measured is None:
                 incoming = {
                     "version": 1,
                     "observation_id": observation_id,
@@ -1171,6 +1220,7 @@ def render_identity_ledger(
         ),
         reverse=True,
     )
+    record_bytes = 0
     for _, value, key in bounded_records:
         if not isinstance(value, Mapping):
             continue
@@ -1215,17 +1265,19 @@ def render_identity_ledger(
             safe_related = {key: item for key, item in safe_related.items() if item}
             if safe_related:
                 record["related"] = dict(list(safe_related.items())[:MAX_RELATED_IDS])
-        proposed = {
+        proposed_bytes = record_bytes + int(bool(projected)) + _ledger_size(record)
+        envelope = {
             "version": LEDGER_VERSION,
-            "records": [*projected, record],
+            "records": [],
             "persisted_record_count": len(records),
             "projected_record_count": len(projected) + 1,
             "omitted_record_count": max(0, len(records) - len(projected) - 1),
             "ledger_loss_count": loss,
             "incomplete": overflow_incomplete or not overflow_valid or not valid,
         }
-        if _ledger_size(proposed) <= max_bytes:
+        if _ledger_size(envelope) + proposed_bytes <= max_bytes:
             projected.append(record)
+            record_bytes = proposed_bytes
 
     incomplete = (
         overflow_incomplete

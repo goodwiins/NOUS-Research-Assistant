@@ -107,3 +107,47 @@ also writes the committed text README described in
 binaries. `scripts/verify/boot_local.sh` starts a local target. The unit
 suites are `node --test tests/unit/scripts/nous-qa.test.mjs
 tests/unit/scripts/nous-verify.test.mjs` (no browser needed).
+
+## Post-deployment checks
+
+[NOUS post-deploy QA](../../../.github/workflows/nous-post-deploy.yml) listens
+for a successful `nous-home/deploy` commit status. A manual run on `develop`
+takes the full backend commit. The workflow checks ancestry, uses QA code from
+`develop`, and serializes campaigns so a second release cannot cancel cleanup.
+The local deployer can report success before the public endpoint catches up.
+A mismatch at the public endpoint stops this campaign before login. The runner
+rechecks the revision before allowing writes, and the wrapper checks it again
+after the suite passes.
+
+Consecutive full runs can exhaust the default quota of 600 requests per five
+minutes. If the capabilities response shows fewer than 500 requests left,
+the release campaign waits one window before testing navigation, then
+checks the backend revision again before writes. A direct API 429 stops
+later scenarios. No model or mutation request is replayed.
+
+Use a dedicated synthetic account with `NOUS_QA_EMAIL` and `NOUS_QA_PASSWORD`
+configured in GitHub Actions. Each campaign signs in once and checks access
+to the server-protected dashboard on subsequent visits without loading its
+analytics widgets again. If that session expires, the runner
+fails the check. Without that pair, three anonymous probes can
+run and the signed-in cases report BLOCKED. The job fails on blocked cases,
+assertion failures or incomplete cleanup. Only case names, statuses, durations
+and the cleanup result appear in the job summary. Reports and browser data
+stay on the runner. Follow up on a failure separately from the deployment.
+The job neither deploys nor rolls back.
+
+From the repository root, use a full commit from the deployment record.
+Listing is offline. Running can create temporary records and spend up to
+nine model turns, including the cancellation and single-page PDF checks.
+
+```sh
+bash tests/e2e/qa/post-deploy.sh "$EXPECTED_SHA" --list
+bash tests/e2e/qa/post-deploy.sh "$EXPECTED_SHA" --allow-writes
+```
+
+The allowlist covers access, capability discovery, six routes at two widths,
+chat, implicit follow-up recall, separate threads, draft switching, Stop,
+approval and denial, uploads, exports, a selected-page PDF and mobile entry.
+It excludes artifact publication and sharing. A successful automated run
+does not replace the [visual review](../../../docs/engineering/verification.md)
+needed for a feature verdict.

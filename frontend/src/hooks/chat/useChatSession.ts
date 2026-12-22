@@ -18,7 +18,7 @@ import { workspaceService } from '@/services/workspaceService';
 import { useChatSessionGuard } from './useChatSessionGuard';
 import { loadUnsentTurns, saveUnsentTurns } from './unsentChatStorage';
 import { useChatStore, onChatSessionReset } from '@/store/chat-store';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import { useShallow } from 'zustand/react/shallow';
 import { getLoginPathWithRedirect } from '@/utils/authRedirect';
 import {

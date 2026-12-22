@@ -43,7 +43,7 @@ npm run dev
 Start the supporting services if needed:
 
 ```bash
-cd <repo-root>/rag
+cd "$(git rev-parse --show-toplevel)"
 docker-compose up -d
 ```
 

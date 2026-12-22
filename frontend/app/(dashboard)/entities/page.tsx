@@ -14,7 +14,7 @@ import React, {
   Suspense,
 } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { motion, MotionConfig } from 'framer-motion';
+import { m, MotionConfig } from 'framer-motion';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   Plus,
@@ -754,7 +754,7 @@ function EntityManagementContent() {
       <div className="min-h-screen bg-background flex flex-col">
         <div className="p-6 space-y-4 flex-1 overflow-y-auto">
           {/* Header */}
-          <motion.div
+          <m.div
             initial={{ opacity: 0, y: -10 }}
             animate={{ opacity: 1, y: 0 }}
             className="rounded-xl border border-border bg-card p-6 shadow-xs"
@@ -813,7 +813,7 @@ function EntityManagementContent() {
                 </Button>
               </div>
             </div>
-          </motion.div>
+          </m.div>
 
           {/* Service Unavailable Banner */}
           {serviceUnavailable && (
@@ -1108,7 +1108,7 @@ function EntityManagementContent() {
                                 aria-valuemax={100}
                                 aria-label={`${type} share of entities`}
                               >
-                                <motion.div
+                                <m.div
                                   initial={{ width: 0 }}
                                   animate={{ width: `${percentage}%` }}
                                   transition={{ duration: 0.25 }}

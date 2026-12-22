@@ -43,13 +43,12 @@ from src.services.agent.observability import (
     tag_trace_intent,
     track_node_execution,
 )
+from src.services.agent.pdf_identifier import exact_pdf_answer
 from src.services.agent.state import AgentState
 
 logger = logging.getLogger(__name__)
 
 MAX_CHECKPOINT_USER_TURNS = 20
-# ponytail: recent-turn window only; add durable summaries if long-thread recall
-# quality regresses beyond the existing memory/insight path.
 
 
 def _prune_checkpoint_history(messages: List[Any]) -> List[RemoveMessage]:
@@ -356,8 +355,16 @@ async def preprocessing_node(state: AgentState, config: RunnableConfig) -> dict:
         merged["tool_operation_turn_id"] = operation_turn_id
     if checkpointed_messages:
         merged["messages"] = checkpointed_messages
-    removals = _prune_checkpoint_history(list(state.get("messages", [])))
+    removals = _prune_checkpoint_history(messages)
+    merged["pruned_papers"] = None
     if removals:
+        # The graph applies RemoveMessage before the driver builds its prompt.
+        # Select from the outgoing turns here, while the original results exist.
+        from src.services.agent.runtime_context import select_prior_papers
+
+        removed_ids = {item.id for item in removals[-MAX_HARVEST_MESSAGES:]}
+        outgoing = [m for m in messages if getattr(m, "id", None) in removed_ids]
+        merged["pruned_papers"] = select_prior_papers(state, outgoing, latest_user_text)
         merged["messages"] = [*merged.get("messages", []), *removals]
     for result, default in zip(results, defaults):
         if isinstance(result, asyncio.CancelledError):
@@ -381,6 +388,8 @@ async def preprocessing_node(state: AgentState, config: RunnableConfig) -> dict:
 
 def route_by_intent(state: AgentState) -> str:
     """Route to the appropriate sub-graph based on classified intent."""
+    if exact_pdf_answer(state) is not None:
+        return "llm_node"
     intent = state.get("intent", "general")
     if intent == "research":
         return "research_subgraph"

@@ -11,6 +11,11 @@ from src.core.prompts.tone_prompts import TONE_PROMPTS
 logger = structlog.get_logger()
 
 CITATION_RE = re.compile(r"\[\d+\]")
+MAX_REWRITE_OUTPUT_TOKENS = 8192
+
+
+class RewriteOutputLimitError(RuntimeError):
+    """The provider stopped a rewrite before the result was complete."""
 
 
 class ToneEngineService:
@@ -21,7 +26,11 @@ class ToneEngineService:
 
         self._openai = openai
         api_key = settings.OPENAI_API_KEY or None
-        self._client = openai.AsyncOpenAI(api_key=api_key) if api_key else None  # type: ignore[assignment]
+        self._client = (
+            openai.AsyncOpenAI(api_key=api_key, timeout=45.0, max_retries=0)
+            if api_key
+            else None
+        )  # type: ignore[assignment]
 
     def _extract_citations(self, text: str) -> List[str]:
         """Extract all citation markers from text."""
@@ -56,12 +65,18 @@ class ToneEngineService:
                     {"role": "user", "content": text},
                 ],
                 temperature=0.7,
+                max_completion_tokens=MAX_REWRITE_OUTPUT_TOKENS,
             )
+        except self._openai.APITimeoutError as e:
+            raise TimeoutError("Rewrite provider timed out") from e
         except self._openai.APIError as e:
             raise RuntimeError(f"OpenAI API error: {e}") from e
 
         if not response.choices:
             raise RuntimeError("OpenAI returned no completion choices")
+
+        if getattr(response.choices[0], "finish_reason", None) == "length":
+            raise RewriteOutputLimitError("Rewrite output reached its token limit")
 
         rewritten = response.choices[0].message.content or ""
 

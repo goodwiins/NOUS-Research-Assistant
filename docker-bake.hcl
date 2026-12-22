@@ -37,9 +37,10 @@ group "default" {
   targets = ["backend", "frontend"]
 }
 
-# All services including specialized workers
+# All services. The Celery worker and beat run the backend image
+# (backend/docker/Dockerfile.prod) with a different command.
 group "all" {
-  targets = ["backend", "frontend", "worker", "websocket"]
+  targets = ["backend", "frontend"]
 }
 
 # Core services only
@@ -78,61 +79,11 @@ target "frontend" {
   }
 }
 
-# Celery worker service
-target "worker" {
-  dockerfile = "backend/docker/Dockerfile.worker"
-  context    = "."
-  platforms  = ["linux/amd64", "linux/arm64"]
-  tags = [
-    "${REGISTRY}/worker:${TAG}",
-    "${REGISTRY}/worker:latest"
-  ]
-  args = {
-    PYTHON_VERSION = "${PYTHON_VERSION}"
-  }
-}
-
-# WebSocket service
-target "websocket" {
-  dockerfile = "backend/docker/Dockerfile.websocket.prod"
-  context    = "."
-  platforms  = ["linux/amd64", "linux/arm64"]
-  tags = [
-    "${REGISTRY}/websocket:${TAG}",
-    "${REGISTRY}/websocket:latest"
-  ]
-  args = {
-    PYTHON_VERSION = "${PYTHON_VERSION}"
-  }
-}
-
-# Knowledge Graph service
-target "knowledge-graph" {
-  dockerfile = "backend/docker/Dockerfile.knowledge-graph"
-  context    = "."
-  platforms  = ["linux/amd64"]
-  tags = [
-    "${REGISTRY}/knowledge-graph:${TAG}",
-    "${REGISTRY}/knowledge-graph:latest"
-  ]
-}
-
-# Graph Analytics service
-target "graph-analytics" {
-  dockerfile = "backend/docker/Dockerfile.graph-analytics"
-  context    = "."
-  platforms  = ["linux/amd64"]
-  tags = [
-    "${REGISTRY}/graph-analytics:${TAG}",
-    "${REGISTRY}/graph-analytics:latest"
-  ]
-}
-
-# Development build (single platform, no push)
+# Development build (single platform, no push). Inherits the backend target's
+# backend/docker/Dockerfile.prod.
 target "backend-dev" {
   inherits   = ["backend"]
   platforms  = ["linux/amd64"]
-  dockerfile = "backend/docker/Dockerfile"
   tags       = ["rag-backend:dev"]
   output     = ["type=docker"]
 }

@@ -142,7 +142,7 @@ RUN npm run build
 Test that everything works:
 
 ```bash
-cd <repo-root>/rag
+cd "$(git rev-parse --show-toplevel)"
 
 # Check workspace structure
 npm ls --workspaces

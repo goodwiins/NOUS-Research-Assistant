@@ -13,7 +13,10 @@ export default defineConfig({
   // not just those matched by tsconfig.json's `include`. The base tsconfig.json
   // excludes test files (e.g. `**/*.test.ts`), so without `loose` the `@/*`
   // aliases would not resolve inside Vitest tests.
-  plugins: [react(), tsconfigPaths({ loose: true })],
+  plugins: [
+    react(),
+    tsconfigPaths({ loose: true }),
+  ],
   // Backstop alias: tsconfig has `@/*` mapping to multiple targets
   // (`./src/*` and `./app/*`), which vite-tsconfig-paths does not always
   // handle reliably. Pin `@` → `./src` here so test imports like
@@ -23,11 +26,46 @@ export default defineConfig({
   // entry says (`./app/components/nous`).
   resolve: {
     alias: [
-      { find: '@/nous', replacement: resolve(__dirname, './app/components/nous') },
+      {
+        find: '@/nous',
+        replacement: resolve(__dirname, './app/components/nous'),
+      },
       { find: /^@\//, replacement: resolve(__dirname, './src') + '/' },
     ],
   },
   test: {
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'unit',
+          environment: 'jsdom',
+          include: [
+            'src/**/__tests__/**/*.test.{ts,tsx}',
+            'src/__tests__/sanity.test.ts',
+          ],
+          exclude: ['src/integration/**', 'node_modules/**', 'e2e/**'],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'integration',
+          environment: 'jsdom',
+          include: ['src/integration/**/__tests__/**/*.test.{ts,tsx}'],
+          exclude: ['node_modules/**', 'e2e/**'],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'cli',
+          environment: 'node',
+          include: ['cli/__tests__/**/*.test.{ts,tsx}'],
+          exclude: ['node_modules/**'],
+        },
+      },
+    ],
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.ts'],
     globals: false,
@@ -45,25 +83,39 @@ export default defineConfig({
       provider: 'v8',
       reporter: ['text', 'html', 'lcov', 'json-summary'],
       reportsDirectory: './coverage',
+      // Keep unloaded files in coverage. Vitest 4 uses AST remapping by default.
       include: [
         'src/components/**/*.{ts,tsx}',
         'src/hooks/**/*.{ts,tsx}',
         'src/services/**/*.{ts,tsx}',
         'src/store/**/*.{ts,tsx}',
         'src/utils/**/*.{ts,tsx}',
+        'app/**/*.{ts,tsx}',
+        'src/lib/**/*.{ts,tsx}',
+        'src/contexts/**/*.{ts,tsx}',
+        'src/page-components/**/*.{ts,tsx}',
       ],
       exclude: [
         'src/**/*.d.ts',
         'src/**/*.stories.{ts,tsx}',
         'src/**/index.{ts,tsx}',
         'src/components/ui/**',
+        'app/**/*.d.ts',
+        'app/**/*.stories.{ts,tsx}',
+        'app/**/index.{ts,tsx}',
+        '**/*.test.{ts,tsx}',
+        '**/__tests__/**',
       ],
       // No thresholds here: the single source of truth for coverage floors
       // is frontend/quality-baseline.json, enforced by
       // scripts/ci/check_frontend_coverage.mjs against json-summary output.
     },
     reporters: process.env.CI
-      ? ['default', ['junit', { outputFile: 'coverage/junit-vitest.xml' }]]
+      ? [
+          'default',
+          ['junit', { outputFile: 'coverage/junit-vitest.xml' }],
+          './src/test/reporters/retry-reporter.ts',
+        ]
       : ['default'],
     typecheck: {
       tsconfig: './tsconfig.vitest.json',

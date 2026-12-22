@@ -57,7 +57,7 @@ vi.mock('react-hot-toast', () => ({
 }));
 
 import { useChatSession } from '@/hooks/chat/useChatSession';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import { writeClientOwner } from '@/lib/client-owner';
 
 const USER = { id: 'user-1' };

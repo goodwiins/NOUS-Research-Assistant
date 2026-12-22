@@ -23,7 +23,6 @@ const EXCLUDE = [
   /__tests__\//, /\.(test|spec|stories)\.tsx$/, /\/demo\//, /-demo\.tsx$/,
   /src\/components\/layout\/(AppLayout|Header|Sidebar)\.tsx$/,
   /src\/components\/monitoring\/(PerformanceMetricsDashboard|SystemOverviewDashboard)\.tsx$/,
-  /src\/components\/ui\/enhanced-new-chat-dialog\.tsx$/,
   /src\/components\/ui\/shadcn-io\//,
   /src\/components\/analytics\/AnalyticsProvider\.tsx$/,
   /app\/components\/AppNavbar\.tsx$/,

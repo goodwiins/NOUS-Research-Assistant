@@ -19,7 +19,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import { workspaceService } from '@/services/workspaceService';
 import type { WorkspaceDetail, WorkspaceMember } from '@/types/workspace';
 
@@ -95,7 +95,8 @@ export const OrganizationSettingsPage = (): ReactElement => {
   const canManageMembers = Boolean(
     user &&
     workspace &&
-    (workspace.owner_id === user.id || user.role === 'admin')
+    ((workspace.owner_id != null && workspace.owner_id === user.id) ||
+      user.role === 'admin')
   );
 
   const handleAddMember = async (

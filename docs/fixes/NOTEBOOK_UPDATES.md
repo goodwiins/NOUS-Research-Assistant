@@ -247,7 +247,7 @@ All endpoints now use the `/api/v1/` prefix for versioning.
 ### 1. Start Services
 
 ```bash
-cd <repo-root>/rag
+cd "$(git rev-parse --show-toplevel)"
 docker-compose up -d
 ```
 

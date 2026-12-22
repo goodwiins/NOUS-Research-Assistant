@@ -23,7 +23,7 @@
 4. Empty-after-sanitize edge: `_sanitize_arxiv_query` can return original stopword query; fielding then ANDs stopwords (`all:recent AND all:papers`) — is result acceptable (over-restrictive beats junk) or regression?
 
 **Verify:**
-- Run: `<repo-root>/backend/.venv/bin/pytest tests/api/test_arxiv_search_sanitize.py -q` (cwd `backend/`) — expect 19 pass.
+- Run: `"$(git worktree list --porcelain | sed -n '1s/^worktree //p')/backend/.venv/bin/pytest" tests/api/test_arxiv_search_sanitize.py -q` (cwd `backend/`) — expect 19 pass.
 - Live probe: fielded query returns on-topic titles under `sortBy=submittedDate` (script in PR body).
 
 ### Task 2: Codex audit — #1407 Option B activation (highest risk)

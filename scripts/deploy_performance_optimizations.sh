@@ -33,15 +33,16 @@ log_error() {
 # RAG_DIR defaults to the repo root and is resolved to an absolute path,
 # because the script changes directory before it uses the paths below.
 # CDPATH is cleared for that cd, so only pwd writes to the substitution.
-RAG_DIR="$(CDPATH= cd "${RAG_DIR:-$(dirname "${BASH_SOURCE[0]}")/..}" && pwd)"
+RAG_DIR="$(CDPATH="" cd "${RAG_DIR:-$(dirname "${BASH_SOURCE[0]}")/..}" && pwd)"
 # The base Compose file is addressed at its real location, not through the
 # docker-compose.yml symlink at the root: its ../../ build contexts and bind
 # mounts are written relative to config/docker-compose, and resolve above the
 # checkout when the root is the project directory.
 COMPOSE_PROJECT_DIR="$RAG_DIR/config/docker-compose"
 DOCKER_COMPOSE_FILE="$COMPOSE_PROJECT_DIR/docker-compose.yml"
-# One base command for validation, startup and restart.
-COMPOSE=(docker-compose --project-directory "$COMPOSE_PROJECT_DIR" -f "$DOCKER_COMPOSE_FILE")
+# Preserve the original rag project when the config directory changes.
+# Use the same explicit project for validation, startup, restart and rollback.
+COMPOSE=(docker compose --project-name "${COMPOSE_PROJECT_NAME:-rag}" --project-directory "$COMPOSE_PROJECT_DIR" -f "$DOCKER_COMPOSE_FILE")
 # Compose reads .env from the project directory; the stack's .env is at the root.
 if [ -f "$RAG_DIR/.env" ]; then
     COMPOSE+=(--env-file "$RAG_DIR/.env")
@@ -386,42 +387,42 @@ verify_performance_targets() {
 # resolve inside $RAG_DIR, and every Dockerfile must exist.
 validate_compose_config() {
     local rendered
-    local problems
-
     log "Validating Compose configuration: $DOCKER_COMPOSE_FILE"
-
-    if ! rendered=$("${COMPOSE[@]}" config); then
+    if ! rendered=$("${COMPOSE[@]}" config --format json); then
         log_error "Compose configuration is not valid: $DOCKER_COMPOSE_FILE"
         return 1
     fi
 
-    problems=$(printf '%s\n' "$rendered" | awk -v root="$RAG_DIR" '
-        function inside(path) {
-            return path == root || index(path, root "/") == 1
-        }
-        function value(line) {
-            sub(/^[ -]*[a-z_]+: /, "", line)
-            gsub(/^"|"$/, "", line)
-            return line
-        }
-        /^ +context: / {
-            context = value($0)
-            if (!inside(context)) print "build context outside the checkout: " context
-        }
-        /^ +dockerfile: / {
-            dockerfile = value($0)
-            if (dockerfile !~ /^\//) dockerfile = context "/" dockerfile
-            if (system("test -f \"" dockerfile "\"") != 0) print "Dockerfile not found: " dockerfile
-        }
-        /^ +(- )?type: / { bind = ($0 ~ /type: bind$/) }
-        /^ +source: / {
-            if (bind && !inside(value($0))) print "bind mount outside the checkout: " value($0)
-        }
-    ' | sort -u)
+    # Parse structured paths directly. Never pass a rendered value to a shell.
+    if ! python3 -c '
+import json
+import sys
+from pathlib import Path
 
-    if [ -n "$problems" ]; then
-        log_error "Compose configuration does not resolve inside $RAG_DIR:"
-        printf '%s\n' "$problems"
+root = Path(sys.argv[1]).resolve()
+
+def checked(path, kind):
+    resolved = Path(path).resolve()
+    if resolved != root and root not in resolved.parents:
+        sys.exit(f"{service}: {kind} outside the checkout")
+    return resolved
+
+for service, spec in json.load(sys.stdin)["services"].items():
+    if "build" in spec:
+        build = spec["build"]
+        context = checked(build["context"], "build context")
+        # The frontend symlink can expose the Dockerfile without the workspace
+        # manifests its COPY instructions need. All app images build from root.
+        if service in {"frontend", "backend", "celery-worker", "celery-beat"} and context != root:
+            sys.exit(f"{service}: build context must be the repository root")
+        dockerfile = checked(context / build.get("dockerfile", "Dockerfile"), "Dockerfile")
+        if not dockerfile.is_file():
+            sys.exit(f"{service}: Dockerfile not found")
+    for volume in spec.get("volumes", []):
+        if volume["type"] == "bind":
+            checked(volume["source"], "bind mount")
+' "$RAG_DIR" <<< "$rendered"; then
+        log_error "Compose path validation failed"
         return 1
     fi
 
@@ -519,10 +520,10 @@ main() {
 
 If needed, rollback using:
 \`\`\`bash
-cd $RAG_DIR
-cp $BACKUP_DIR/docker-compose.yml.backup $DOCKER_COMPOSE_FILE
-${COMPOSE[*]} down
-${COMPOSE[*]} up -d
+cd $(printf '%q' "$RAG_DIR")
+$(printf 'cp %q %q' "$BACKUP_DIR/docker-compose.yml.backup" "$DOCKER_COMPOSE_FILE")
+$(printf '%q ' "${COMPOSE[@]}")down
+$(printf '%q ' "${COMPOSE[@]}")up -d
 \`\`\`
 EOF
 

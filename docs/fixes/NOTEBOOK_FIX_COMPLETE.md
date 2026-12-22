@@ -117,7 +117,7 @@ worker_response = tester.session.get(
 
 ### 1. Verify Everything Works
 ```bash
-cd <repo-root>/rag
+cd "$(git rev-parse --show-toplevel)"
 ./verify_all_fixes.sh
 ```
 
@@ -246,7 +246,7 @@ curl -X GET "http://localhost:8000/api/v1/processing/documents/{doc_id}/status" 
 
 ### Project Location
 ```
-<repo-root>/rag
+<repo-root>
 ```
 
 ### Key Files

@@ -8,13 +8,16 @@ import hashlib
 import json
 import logging
 import re
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from src.core.dependencies import get_current_user, require_admin
+from src.core.config import settings
+from src.core.dependencies import get_current_user, require_platform_operator
+from src.core.tenant_rls import run_in_current_context
 from src.models.search_schemas import (
     SearchQuery,  # Pydantic schema, not SQLAlchemy model
 )
@@ -22,11 +25,15 @@ from src.models.user import User, UserRole
 from src.services.infrastructure.azure_openai_service import azure_openai_service
 from src.services.infrastructure.llm_response_cache import llm_response_cache
 from src.services.search.hybrid_search_service import hybrid_search_service
+from src.shared.utils import RateLimiter, RateLimiterUnavailable
 from src.utils.logging import truncate_for_logging
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/chat", tags=["chat"])
+
+_CACHE_CLEAR_WINDOW_SECONDS = 60
+_cache_clear_limiter = RateLimiter(settings.REDIS_URL, fail_open=False)
 
 
 class ChatMessage(BaseModel):
@@ -154,7 +161,9 @@ async def retrieve_context(
         loop = asyncio.get_event_loop()
         search_response, trace = await loop.run_in_executor(
             None,
-            lambda: hybrid_search_service.search_with_diagnostics(
+            # Carry the tenant DB scope into the executor thread (GOO-455).
+            run_in_current_context(
+                hybrid_search_service.search_with_diagnostics,
                 search_request=search_request,
                 user_id=user_id,
                 organization_id=organization_id,
@@ -459,21 +468,17 @@ async def chat_completions(
             f"Chat completion request with {len(messages)} messages, RAG={'enabled' if request.use_rag else 'disabled'}"
         )
 
-        # Generate cache key based on the full conversation context
-        # Include conversation history to differentiate identical queries in different contexts
-        # Use last 3 messages (excluding current query) to capture conversation context
-        context_messages = []
-        if len(request.messages) > 1:
-            # Get previous messages for context (up to 3, excluding current query)
-            prev_messages = request.messages[:-1][-3:]
-            context_messages = [f"{m.role}:{m.content[:100]}" for m in prev_messages]
-
+        # All prior messages influence the model answer. The cacheable window
+        # has at most five messages, so hash their full, structured content;
+        # truncating to 100 characters or the last three can merge contexts.
         conversation_context_hash = ""
-        if context_messages:
-            context_str = "||".join(context_messages)
-            conversation_context_hash = hashlib.sha256(
-                context_str.encode()
-            ).hexdigest()[:16]
+        if len(request.messages) > 1:
+            context_str = json.dumps(
+                [(m.role, m.content) for m in request.messages[:-1]],
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            conversation_context_hash = hashlib.sha256(context_str.encode()).hexdigest()
 
         # Tenant-scope the cache: identical queries from different orgs/users
         # must never collide, and a client-supplied system_prompt changes the
@@ -482,7 +487,7 @@ async def chat_completions(
         if request.system_prompt:
             system_prompt_hash = hashlib.sha256(
                 request.system_prompt.encode()
-            ).hexdigest()[:16]
+            ).hexdigest()
         tenant_scope = f"org:{current_user.organization_id}|user:{current_user.id}"
         # Semantic matching has a separate tenant filter from the exact-key
         # hash. Preserve organization sharing where available, but give
@@ -492,7 +497,15 @@ async def chat_completions(
             if current_user.organization_id
             else f"user:{current_user.id}"
         )
-        cache_query = f"{tenant_scope}|{last_query}"
+        # The vector match is useful only for another query by this user under
+        # the same conversation and system prompt. Query text intentionally
+        # stays out of this scope so similar questions can still share a hit.
+        semantic_scope = (
+            f"{tenant_scope}|conv:{conversation_context_hash}|sys:{system_prompt_hash}"
+        )
+        # A zero-result RAG turn still uses a different system prompt from a
+        # plain chat turn. Keep both modes apart even without context IDs.
+        cache_query = f"{tenant_scope}|rag:{int(request.use_rag)}|{last_query}"
         if conversation_context_hash:
             cache_query = f"{cache_query}||conv:{conversation_context_hash}"
         if system_prompt_hash:
@@ -511,13 +524,17 @@ async def chat_completions(
             )
             cache_query = f"{cache_query}||ctx:{context_ids}"
 
-        # Check LLM response cache (only for single-turn or last message caching)
+        # The key uses the last user query and hashes messages[:-1]. A final
+        # assistant/system message changes the prompt but would be omitted from
+        # both exact and semantic cache identities, so only cache user turns.
         # Skip cache for high-temperature (more creative) requests.
         # Reads are gated on retrieval_error too (audit B10): entries cached
         # before the write-skip exist under the context-free key shape, and a
         # degraded turn must never be answered from the RAG-shaped cache.
         use_cache = (
-            request.temperature <= 1.0
+            bool(request.messages)
+            and request.messages[-1].role == "user"
+            and request.temperature <= 1.0
             and len(request.messages) <= 5
             and rag_contexts_cacheable
         )
@@ -530,6 +547,7 @@ async def chat_completions(
                 temperature=request.temperature,
                 use_semantic=not request.use_rag,  # Disable semantic for RAG (context-dependent)
                 organization_id=cache_tenant_scope,
+                semantic_scope=semantic_scope,
             )
 
         if cached_response:
@@ -619,6 +637,7 @@ async def chat_completions(
                 },
                 retrieved_contexts=contexts_for_cache,
                 organization_id=cache_tenant_scope,
+                semantic_scope=semantic_scope,
             )
 
         # Trigger background RAG evaluation if RAG was used
@@ -841,18 +860,18 @@ async def generate_suggestions(
 @router.get(
     "/cache/stats",
     summary="Get LLM cache statistics",
-    description="Returns cache hit/miss rates and entry counts. Requires authentication.",
+    description="Returns global cache hit/miss rates and entry counts. Requires platform operator access.",
     responses={
         200: {"description": "Cache statistics retrieved successfully"},
         401: {"description": "Not authenticated"},
+        403: {"description": "Platform operator access required"},
     },
 )
-async def get_cache_stats(current_user: User = Depends(get_current_user)):
+async def get_cache_stats(current_user: User = Depends(require_platform_operator)):
     """
-    Get LLM response cache statistics.
+    Get global LLM response cache statistics.
 
-    Requires authentication. Returns sanitized cache metrics.
-    Only admins see full configuration details.
+    Requires platform operator access. Only admins see full configuration details.
     """
     raw_stats = llm_response_cache.get_stats()
 
@@ -888,23 +907,49 @@ async def get_cache_stats(current_user: User = Depends(get_current_user)):
 @router.post(
     "/cache/clear",
     summary="Clear LLM cache",
-    description="Clears all cached LLM responses. **Requires ADMIN role.** This is a destructive operation.",
+    description="Clears all cached LLM responses. Requires platform operator access; limited to one global clear per 60-second window.",
     responses={
         200: {"description": "Cache cleared successfully"},
         401: {"description": "Not authenticated"},
-        403: {"description": "Insufficient permissions (requires ADMIN role)"},
+        403: {"description": "Platform operator access required"},
+        429: {"description": "Global cache clear rate limit exceeded"},
+        503: {"description": "Shared cache clear admission unavailable"},
     },
 )
-async def clear_cache(current_user: User = Depends(require_admin)):
+async def clear_cache(current_user: User = Depends(require_platform_operator)):
     """
-    Clear the LLM response cache.
+    Clear the global LLM response cache for a platform operator.
 
-    **Requires ADMIN role.** This is a destructive operation that affects
-    system performance by removing all cached LLM responses.
+    This destructive operation affects all organizations' cache entries.
+    At most one clear is admitted globally per 60-second fixed window.
     """
+    try:
+        async with asyncio.timeout(2.0):
+            allowed, reset_at = await _cache_clear_limiter.reserve_units_with_reset(
+                "chat_cache_clear",
+                1,
+                _CACHE_CLEAR_WINDOW_SECONDS,
+                1,
+                identifier="global",
+            )
+    except (RateLimiterUnavailable, TimeoutError):
+        logger.error("Shared cache clear admission unavailable")
+        raise HTTPException(
+            status_code=503,
+            detail="Cache clear temporarily unavailable",
+            headers={"Retry-After": "5"},
+        ) from None
+    if not allowed:
+        retry_after = max(1, reset_at - int(time.time()))
+        raise HTTPException(
+            status_code=429,
+            detail="Cache clear rate limit exceeded",
+            headers={"Retry-After": str(retry_after)},
+        )
+
     logger.warning(
         "Cache clear initiated",
-        extra={"user_id": str(current_user.id), "admin_action": True},
+        extra={"user_id": str(current_user.id), "platform_operator_action": True},
     )
 
     cleared_count = await llm_response_cache.clear()

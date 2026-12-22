@@ -7,6 +7,7 @@
  */
 
 import { captureAccountSession } from '@/lib/account-session';
+import { getAppQueryClient } from '@/lib/query-client';
 
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
@@ -52,7 +53,7 @@ import {
 } from '@/services/projectService';
 import { useProjectStore } from '@/store/projectStore';
 import { useAgentChatStore } from '@/store/agentChatStore';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import { normalizeProjectId } from '@/utils/projectId';
 import { useShallow } from 'zustand/react/shallow';
 import toast from 'react-hot-toast';
@@ -603,6 +604,14 @@ export default function ProjectDetailPage() {
         toast.error(
           `${failed} of ${documentIds.length} documents could not be added to this project`
         );
+      }
+      // Dual-cache reconciliation (docs/engineering/frontend.md, "Legacy
+      // server-state stores"): the context rail's Query copy goes stale
+      // unless a successful link invalidates it.
+      if (failed < results.length) {
+        void getAppQueryClient()?.invalidateQueries({
+          queryKey: ['project', projectId, 'documents'],
+        });
       }
       // Refresh regardless so the documents that did link are shown.
       await fetchProjectDocuments(projectId);

@@ -104,6 +104,8 @@ spec:
         - name: run-migrations
           image: {{ include "knowledge-graph-analytics.backendImage" . | quote }}
           imagePullPolicy: {{ .Values.backend.image.pullPolicy }}
+          securityContext:
+            {{- include "knowledge-graph-analytics.containerSecurityContext" . | nindent 12 }}
           workingDir: /app
           command:
             - sh
@@ -118,7 +120,10 @@ spec:
             {{- toYaml .Values.backend.envFrom | nindent 12 }}
             {{- end }}
           env:
-            {{- if .Values.backend.env }}
+            {{- $initMigrationEnv := include "knowledge-graph-analytics.appDatabaseMigrationEnv" . | fromYamlArray }}
+            {{- if $initMigrationEnv }}
+            {{- include "knowledge-graph-analytics.mergedEnv" (dict "base" .Values.backend.env "override" $initMigrationEnv) | nindent 12 }}
+            {{- else if .Values.backend.env }}
             {{- toYaml .Values.backend.env | nindent 12 }}
             {{- end }}
           resources:
@@ -203,8 +208,13 @@ spec:
             {{- $backendEnv = append $backendEnv . }}
             {{- end }}
             {{- end }}
+            {{- $appDbEnv := include "knowledge-graph-analytics.appDatabaseEnv" . | fromYamlArray }}
+            {{- if $appDbEnv }}
+            {{- include "knowledge-graph-analytics.mergedEnv" (dict "base" $backendEnv "override" $appDbEnv) | nindent 12 }}
+            {{- else }}
             {{- with $backendEnv }}
             {{- toYaml . | nindent 12 }}
+            {{- end }}
             {{- end }}
             - name: IMAGE_TAG
               value: {{ .Values.backend.image.tag | default .Chart.AppVersion | quote }}

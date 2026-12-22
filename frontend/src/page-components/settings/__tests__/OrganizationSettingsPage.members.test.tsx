@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import OrganizationSettingsPage from '../OrganizationSettingsPage';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import type { User } from '@/types/auth';
 import type { WorkspaceDetail, WorkspaceMember } from '@/types/workspace';
 

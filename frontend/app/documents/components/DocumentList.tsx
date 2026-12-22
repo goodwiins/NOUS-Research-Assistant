@@ -1,4 +1,4 @@
-import { motion } from 'framer-motion';
+import { m } from 'framer-motion';
 import {
   FileText, CheckSquare, Square, Search, Sparkles, CheckCircle,
   RefreshCw, AlertTriangle, Clock, RotateCcw, Eye, Trash2
@@ -59,7 +59,9 @@ export function DocumentList({
     });
   };
 
-  const getFileTypeIcon = (type: string) => {
+  const getFileTypeIcon = (
+    type: string
+  ): { icon: React.ReactNode; color: string } => {
     if (!type) return { icon: <FileText className="w-4 h-4" />, color: '#6b7280' };
     const t = type.toLowerCase();
     if (t.includes('pdf')) return { icon: <FileText className="w-4 h-4" />, color: '#ff4757' };
@@ -136,7 +138,7 @@ export function DocumentList({
             const isSelected = selectedDocuments.has(doc.id);
 
             return (
-              <motion.div
+              <m.div
                 key={doc.id}
                 initial={{ opacity: 0, x: -10 }}
                 animate={{ opacity: 1, x: 0 }}
@@ -237,7 +239,7 @@ export function DocumentList({
                     </Button>
                 </div>
               </div>
-            </motion.div>
+            </m.div>
           );
         })
       )}

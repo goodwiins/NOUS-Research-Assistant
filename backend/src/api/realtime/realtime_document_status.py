@@ -19,6 +19,7 @@ from sqlalchemy.orm import selectinload
 from src.core.config import settings
 from src.core.database import get_db
 from src.core.dependencies import get_current_organization, get_current_user
+from src.core.processing_error_policy import public_processing_error
 from src.models.document import Document
 from src.models.document import ProcessingStatus as DocumentProcessingStatus
 from src.models.organization import Organization
@@ -304,14 +305,10 @@ async def get_realtime_document_status(
 
         if include_stages and jobs:
             # Create stage information from jobs
-            stage_order = {
-                JobType.OCR_PROCESSING: 1,
-                JobType.TEXT_EXTRACTION: 2,
-                JobType.EMBEDDING_GENERATION: 3,
-                JobType.VECTOR_INDEXING: 4,
-                JobType.ENTITY_EXTRACTION: 5,
-                JobType.KNOWLEDGE_GRAPH: 6,
-            }
+            # Use the real job enum: the former OCR_PROCESSING,
+            # VECTOR_INDEXING, and KNOWLEDGE_GRAPH members do not exist and
+            # made this route 500 whenever a document had a job.
+            stage_order = {kind: index for index, kind in enumerate(JobType)}
 
             for job in sorted(jobs, key=lambda j: stage_order.get(j.job_type, 999)):
                 stage = ProcessingStageInfo(
@@ -325,7 +322,7 @@ async def get_realtime_document_status(
                         job.completed_at.isoformat() if job.completed_at else None
                     ),
                     duration_seconds=job.duration_seconds,
-                    error=job.error_message,
+                    error=public_processing_error(job.error_message),
                     metadata={
                         "job_type": job.job_type.value,
                         "priority": job.priority.value,
@@ -351,6 +348,12 @@ async def get_realtime_document_status(
                 overall_progress = 0.0
         elif document.processing_status == DocumentProcessingStatus.FAILED:
             overall_progress = 0.0
+        # Retry is a job operation; Document has no can_retry_processing()
+        # method. Reflect the actual retryable failed jobs instead.
+        can_retry = (
+            document.processing_status == DocumentProcessingStatus.FAILED
+            and any(job.can_retry for job in jobs)
+        )
 
         # Estimate completion time
         estimated_completion = None
@@ -391,9 +394,9 @@ async def get_realtime_document_status(
                 else None
             ),
             estimated_completion_time=estimated_completion,
-            processing_error=document.processing_error,
+            processing_error=public_processing_error(document.processing_error),
             retry_count=document.processing_retry_count,
-            can_retry=document.can_retry_processing(),
+            can_retry=can_retry,
             actions={
                 "pause": document.processing_status
                 == DocumentProcessingStatus.PROCESSING,
@@ -404,7 +407,7 @@ async def get_realtime_document_status(
                     DocumentProcessingStatus.PENDING,
                     DocumentProcessingStatus.PROCESSING,
                 ],
-                "retry": document.can_retry_processing(),
+                "retry": can_retry,
                 "download": document.processing_status
                 == DocumentProcessingStatus.COMPLETED,
             },
@@ -494,7 +497,7 @@ async def get_bulk_realtime_status(
                     if document.processing_completed_at
                     else None
                 ),
-                "processing_error": document.processing_error,
+                "processing_error": public_processing_error(document.processing_error),
                 "retry_count": document.processing_retry_count,
                 "updated_at": document.updated_at.isoformat(),
             }
@@ -550,17 +553,17 @@ async def get_realtime_system_metrics(
     session: AsyncSession = Depends(get_db),
 ):
     """
-    Get real-time system-wide processing metrics
+    Get real-time processing metrics for the current organization.
 
     Returns comprehensive system status including WebSocket connections,
     processing statistics, and performance metrics.
     """
     try:
         # Get system status from status update service
-        system_status = await status_update_service.get_system_status()
+        system_status = await status_update_service.get_system_status(organization.id)
 
         # Get WebSocket connection statistics
-        ws_stats = connection_manager.get_connection_stats()
+        ws_stats = connection_manager.get_connection_stats(str(organization.id))
 
         # Get document statistics for the organization
         current_time = datetime.utcnow()

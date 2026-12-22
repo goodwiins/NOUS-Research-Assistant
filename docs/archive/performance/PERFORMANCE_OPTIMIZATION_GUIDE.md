@@ -969,7 +969,7 @@ groups:
 set -e
 
 # Configuration
-RAG_DIR="<repo-root>/rag"
+RAG_DIR="${RAG_DIR:-$(git rev-parse --show-toplevel)}"
 BACKUP_DIR="$RAG_DIR/backups/$(date +%Y%m%d_%H%M%S)"
 
 # Create backup

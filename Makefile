@@ -55,13 +55,13 @@ clean:
 # Database Commands
 init-db:
 	@echo "Initializing database..."
-	docker-compose exec backend python src/core/init_db.py init
+	docker-compose exec -e SEED_ADMIN_PASSWORD backend python src/core/init_db.py init
 
 reset-db:
 	@echo "Resetting database..."
 	@read -p "This will delete all data. Are you sure? [y/N] " confirm; \
 	if [ "$$confirm" = "y" ] || [ "$$confirm" = "Y" ]; then \
-		docker-compose exec backend python src/core/init_db.py reset; \
+		docker-compose exec -e SEED_ADMIN_PASSWORD backend python src/core/init_db.py reset; \
 	else \
 		echo "Database reset cancelled."; \
 	fi

@@ -115,7 +115,7 @@ All core functionality now working:
 ### Test Command
 
 ```bash
-cd <repo-root>/rag/notebooks
+cd "$(git rev-parse --show-toplevel)/notebooks"
 # Run the complete test in quick_rag_test.ipynb
 ```
 
@@ -126,7 +126,7 @@ cd <repo-root>/rag/notebooks
 If you need to rebuild the backend:
 
 ```bash
-cd <repo-root>/rag
+cd "$(git rev-parse --show-toplevel)"
 docker-compose build --no-cache backend
 docker-compose up -d backend
 ```

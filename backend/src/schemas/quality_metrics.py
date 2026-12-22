@@ -90,7 +90,9 @@ class UserBehaviorAnalytics(BaseModel):
     session_count: int
     total_searches: int
     avg_session_duration: float
-    avg_response_time: float
+    avg_response_time: Optional[float] = Field(
+        ..., description="Average search response time; null when no search was timed"
+    )
     preferred_search_types: List[str]
     top_queries: List[str]
     last_active: datetime

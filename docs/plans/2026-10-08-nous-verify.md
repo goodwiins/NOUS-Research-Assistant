@@ -1667,8 +1667,9 @@ BACKEND_PORT="${NOUS_VERIFY_BACKEND_PORT:-8000}"
 FRONTEND_PORT="${NOUS_VERIFY_FRONTEND_PORT:-3000}"
 TIMEOUT="${NOUS_VERIFY_BOOT_TIMEOUT:-180}"
 BACKEND_PY="${PYTHON:-$ROOT/backend/.venv/bin/python}"
-if [ ! -x "$BACKEND_PY" ] && [ -x "<repo-root>/backend/.venv/bin/python" ]; then
-  BACKEND_PY="<repo-root>/backend/.venv/bin/python"
+MAIN_ROOT="$(git -C "$ROOT" worktree list --porcelain | sed -n '1s/^worktree //p')"
+if [ ! -x "$BACKEND_PY" ] && [ -x "$MAIN_ROOT/backend/.venv/bin/python" ]; then
+  BACKEND_PY="$MAIN_ROOT/backend/.venv/bin/python"
 fi
 
 usage() { echo "usage: $0 start|stop|status" >&2; exit 2; }

@@ -14,7 +14,7 @@ const PROFILE = {
 };
 
 interface Harness {
-  useAuthStore: typeof import('@/stores/authStore').useAuthStore;
+  useAuthStore: typeof import('@/store/authStore').useAuthStore;
   apiGet: ReturnType<typeof vi.fn>;
   getUser: ReturnType<typeof vi.fn>;
   emit: (event: string, session: unknown) => void;
@@ -66,8 +66,8 @@ async function loadStore(
   }));
 
   const { useAuthStore } =
-    await vi.importActual<typeof import('@/stores/authStore')>(
-      '@/stores/authStore'
+    await vi.importActual<typeof import('@/store/authStore')>(
+      '@/store/authStore'
     );
 
   return {

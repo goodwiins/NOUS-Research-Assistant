@@ -44,7 +44,7 @@ git clone <repository-url>
 cd rag
 
 # Set working directory
-cd <repo-root>/rag
+cd "$(git rev-parse --show-toplevel)"
 ```
 
 ### 2. Start All Services

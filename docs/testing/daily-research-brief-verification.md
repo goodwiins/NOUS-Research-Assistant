@@ -432,6 +432,37 @@ unnecessary merge scans for provably unique identifiers, and a private prompt
 view deep copy. The fixes keep exact behavior, public envelope isolation,
 validation, thresholds, and the final baseline-equivalent method intact.
 
+### 2026-12-14 GOO-337 performance amendment
+
+On `develop` at `031691ee6`, four of the six performance tests stopped at
+scope validation. The fixture supplied no confirmed provider list or limit.
+With the scope corrected, the six-stage report measured 23,198 bytes against
+the frozen 18,353-byte limit. The full stage envelopes appeared in both
+`stages[].output` and `stage_results`.
+
+Revision `8669b0cb8` proposes artifact version 2 for new Daily Brief exports.
+It removes the duplicate map only when the stage list reproduces it exactly.
+Readers that use the v1 map can derive it by keying each `stages[].output`
+by the string form of its `step_index`. This changes the JSON shape and hash
+for newly generated artifacts. Existing persisted exports retain their
+original version, signed content and hash. The stage contract stays at v1.
+
+Local macOS results with Python 3.11 and PostgreSQL 14.25 follow. The first
+run missed the six-stage latency limit at 45.365 ms. Three consecutive
+standalone reruns of the full suite then passed all six tests each with
+unchanged limits and sample counts.
+
+| Measurement | Run 1 | Run 2 | Run 3 | Frozen limit |
+| --- | ---: | ---: | ---: | ---: |
+| Export bytes | 15,824 | 15,824 | 15,824 | 18,353 |
+| Six-stage p95 (ms) | 6.518 | 6.147 | 7.548 | 35.345 |
+| Export p95 (ms) | 0.337 | 0.272 | 0.394 | 0.826 |
+| Ten-run lifecycle p95 (ms) | 549.786 | 587.571 | 586.858 | 2,068.731 |
+
+Each soak completed ten lifecycles with 30 unique review rows and zero
+duplicate stage rows. These runs used controlled providers. The live model,
+authenticated Safety, live acceptance and rollback gates remain open.
+
 ## Frontend, contracts, and migration
 
 Prior focused frontend result: 5 files and 61 tests passed. Node `24.20.0`
@@ -547,3 +578,61 @@ preserved. Production scope, second-account owner-only checks, Safety,
 configured-model evaluation, controlled live create/start/export, live rollback
 and the remaining R8 methods/journey gates remain open. No live configuration,
 deployment or feature flag was changed by the refresh.
+
+## 2026-11-30 GOO-806 browser lifecycle amendment
+
+The `Browser → Next → FastAPI → PostgreSQL` row above (`NOT RUN`, "No CI job
+runs" the spec) is kept as written. Since then `/research-engine` redirects to
+`/projects`, and a run needs a protocol version approved by an independent
+supervisor (GOO-803), so the spec could not reach a run. GOO-806 rewrites
+`frontend/e2e/research-engine/daily-research-brief.spec.ts` for the current
+path: `/projects` → project → `?tab=workflow` → Daily Research Brief setup →
+save → `supervisor@example.test` approves the protocol draft in a second browser
+context → `Start run` → screening, extraction (with a page reload) and final
+review → Markdown, JSON and CSV downloads. `create_e2e_app` now also serves the
+real `/api/v1/projects` and research-engine `protocols` routers and seeds one
+project per scenario through the test-only `POST /api/v1/e2e/projects`.
+
+`frontend/playwright.daily-brief.config.ts` runs the spec with the Next
+environment from [Exact-source browser evidence](#exact-source-browser-evidence)
+on its own port with `reuseExistingServer: false`, and
+`.github/workflows/daily-brief-e2e.yml` runs it on pull requests that touch
+research-engine code. That workflow is not a required check.
+
+Local run on PostgreSQL 14.23, from `frontend/`:
+
+```bash
+ORCHESTRATION_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:54442/dbe2e \
+DAILY_RESEARCH_BRIEF_ENABLED=true CI=true \
+DAILY_BRIEF_NEXT_PORT=4442 DAILY_BRIEF_E2E_PORT=18442 \
+pnpm exec playwright test --config=playwright.daily-brief.config.ts --retries=0
+```
+
+| Check | Status | Evidence |
+| --- | --- | --- |
+| Browser lifecycle, all 10 scenarios | PASS | 10 passed, 0 failed, 0 skipped, with `--retries=0`, after merging `develop` at `4811048f4`. The 10 cover the full lifecycle with downloads and a reload at extraction review, a partial provider failure, a no-evidence brief, a verification failure, an override bound to the failed hash, a manual pause and reconnect, the 200-candidate review page, a stale review, a duplicate review, and cross-user denial. |
+| 200-candidate review page | PASS | The first run of this amendment, before the merge, failed in the screening stage with "fixed prompt instructions exceed the UTF-8 byte limit": the whole search `coverage` went into the screening prompt context. #2429 (GOO-838) summarizes that coverage, and the scenario now passes unchanged. |
+| `test_daily_research_brief_postgres.py` | PASS | 8 passed on the same database. |
+
+## 2026-12-14 GOO-337 local evidence for GOO-806
+
+Tested `aeb937e73` against `develop` at `031691ee6`. The browser fixture now
+pins the cookie name expected by the manual resume scenario. This evidence
+covers the browser PR in isolation. It excludes the separate GOO-805 and
+GOO-830 changes.
+
+- Chromium on macOS with local PostgreSQL 14.25 passed all 10 scenarios
+  using the [browser lifecycle command](../engineering/testing.md#daily-research-brief-browser-lifecycle)
+  with zero retries. The 200-candidate review page measured 161.4 ms p95
+  across 11 samples against the unchanged 999.24 ms limit.
+- All eight tests in `backend/tests/integration/test_daily_research_brief_postgres.py`
+  passed, including the disabled-flag test for historical reads and exports.
+- With `DAILY_BRIEF_EVAL_MODE=candidate` and `DAILY_BRIEF_CITATION_THRESHOLD=0.8`,
+  `backend/tests/eval/test_daily_research_brief_eval.py` passed 25 tests.
+  The live model test skipped because the provider key was unavailable.
+
+The [November 24 release update](https://linear.app/goodwiinz/issue/GOO-337#comment-5e49f475-6c5b-44ac-8321-d7dccd29447f)
+identifies dev as the live target. Authenticated Safety, the configured-model
+evaluation, a signed-in live run through export, an independent second-account
+access check and the live GitOps rollback drill remain outstanding. The local
+fixture tests do not certify a deployed candidate.
