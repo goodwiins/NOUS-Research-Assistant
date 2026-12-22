@@ -1412,12 +1412,25 @@ test("dismissed slash reads cannot reopen menus or lock subsequent commands", as
   ui.stdin.write("/projects");
   await delay(40);
   ui.stdin.write("\r");
-  await until(() => !!release, "Read started");
+  await until(
+    () => !!release && !!ui.lastFrame()?.includes("Working on command"),
+    "Read started",
+  );
   ui.stdin.write("\x1b");
-  // Let Escape parsing and the input remount finish before typing.
+  await until(
+    () =>
+      !!signal?.aborted &&
+      !ui.lastFrame()?.includes("Working on command") &&
+      !!ui.lastFrame()?.includes("Ask NOUS"),
+    "Cancelled read releases the composer",
+  );
+  // Ink defers focus registration until after the remounted input renders.
   await delay(150);
   ui.stdin.write("/documents");
-  await delay(40);
+  await until(
+    () => !!ui.lastFrame()?.includes("/documents"),
+    "Composer received the next command",
+  );
   ui.stdin.write("\r");
   await until(() => !!releaseNext, "Next command usable after cancellation");
   release();
