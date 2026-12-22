@@ -2946,11 +2946,12 @@ async def _tool_search_arxiv(
 # product reviews or a participant questionnaire is not evidence of a review.
 _ARTICLE_DECLARATION = re.compile(
     r"\b(?:this (?:paper|work|article) (?:presents|provides|offers|is)|"
+    r"(?:the )?(?:aim|goal|purpose) of this (?:paper|work|article) is to (?:provide|present|offer)|"
     r"we (?:present|provide|offer|conduct)|this is) (?:an? )?"
-    r"(?:(?:systematic|comprehensive|critical|literature|scoping|in-depth) ){0,3}"
+    r"(?:(?:systematic|comprehensive|complete|critical|literature|scoping|narrative|in-depth) ){0,3}"
     r"(?P<kind>survey|review|tutorial)(?=[.,:;]|$| (?:of|on|covering|that|to|for|about|in|which)\b)"
-    r"|\b(?:in )?this (?P<self>survey|review|tutorial)\b"
-    r"(?=,| (?:organizes|presents|covers|summarizes|examines|provides|reviews|synthesizes)\b)",
+    r"|\b(?:in )?this (?P<self>survey|review|tutorial|book)\b"
+    r"(?=,| (?:we|organizes|presents|covers|summarizes|examines|provides|reviews|synthesizes)\b)",
     re.IGNORECASE,
 )
 _LITERATURE_SYNTHESIS = re.compile(
@@ -2964,6 +2965,10 @@ _LITERATURE_SYNTHESIS = re.compile(
 def _arxiv_article_type(abstract: str) -> str | None:
     """Return a high-confidence type hint, leaving ambiguous papers unlabelled."""
     text = " ".join(abstract.split())
+    if re.search(
+        r"\bthe tutorial (?:offers|provides|gives) an overview of\b", text, re.I
+    ):
+        return "tutorial"
     for match in _ARTICLE_DECLARATION.finditer(text):
         kind = (match["kind"] or match["self"]).lower()
         if kind == "survey" and re.match(
