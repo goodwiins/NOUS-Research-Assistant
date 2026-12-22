@@ -474,7 +474,8 @@ jobs:
   # ==========================================================================
   unit-tests:
     name: Unit Tests
-    runs-on: ubuntu-latest
+    # Stable Ubuntu apt sources for redis-server, like the integration shards (GOO-1032).
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     needs: [ci-plan, lint-backend]
     if: needs.ci-plan.outputs.backend == 'true'
@@ -512,6 +513,17 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-pip-test-
             ${{ runner.os }}-pip-
+      - name: Install redis-server
+        # The isolated-Redis tests in
+        # backend/tests/unit/services/test_batch_trigger_admission.py start
+        # their own redis-server and skip when the binary is missing. Disable
+        # the packaged service so port 6379 (the default REDIS_URL) stays
+        # closed for every other unit test.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends redis-server
+          sudo systemctl disable --now redis-server
+          redis-server --version
       - name: Install dependencies
         run: |
           pip install pytest pytest-asyncio pytest-cov pytest-xdist 'respx>=0.22.0,<0.23' hypothesis==6.112.2
