@@ -29,7 +29,9 @@ How it fits together:
   Redefining the function invalidates cached plans that inlined it.
 * With enforcement on, a transaction with no organization and no exemption
   sees no row and can write no row of the table: ``app.org_id`` empty gives
-  ``organization_id = NULL``, which is never true (fail closed).
+  ``organization_id = NULL``, which is never true (fail closed). That holds
+  for a public workspace's threads too: public admits any organization, not
+  none.
 
 What it does not protect against: the application role can itself call
 ``set_config``. A SQL injection that controls a whole statement can set
@@ -58,13 +60,39 @@ SWITCH_FUNCTION = "app_tenant_rls_enforced"
 ORG_FUNCTION = "app_tenant_org_id"
 EXEMPT_FUNCTION = "app_tenant_exempt"
 
-# Tables that carry a tenant policy, and the column that holds the row's
-# organization. Considered and deliberately left without one (see the
-# runbook): ``threads`` and ``chat_messages`` are membership-scoped and
-# readable across organizations by design (workspace members from other
-# organizations, public workspaces); ``agent_runs`` is read thread-wide by
-# the single-writer and branch guards and in cross-tenant beat batches.
-TENANT_POLICY_TABLES: Mapping[str, str] = {"documents": "organization_id"}
+# Tables that carry a tenant policy, and how a row's organization is found.
+#
+# * ``documents``: its own ``organization_id`` column (``tr01_tenant_org_rls``).
+# * ``threads``, ``chat_messages``: they have no organization column, and
+#   their access is membership-scoped, across organizations by design
+#   (``services/threads/workspace_access.py``: owner, active member or public
+#   workspace). Their policy admits a row when its workspace, reached through
+#   ``conversations`` (and ``threads`` for a message), is *tied* to the
+#   transaction's organization: the workspace is public, or records that
+#   organization, or its owner or one of its active members belongs to it
+#   (:func:`_workspace_admits`). That is the organization-level image of the
+#   app's rule, so every legitimate reader is admitted: an owner or member
+#   acts for their own ``users.organization_id``, which is what the tenancy
+#   middleware puts in ``app.org_id``. It is coarser than the app's rule (a
+#   same-organization non-member passes); the backstop narrows a missing
+#   filter from every organization's threads to the ones tied to the
+#   caller's organization.
+# * ``agent_runs``: its own ``organization_id``, or the tie of its thread.
+#   The thread arm keeps thread-wide reads (the single-writer guard in
+#   ``agent_submission_service._ensure_thread_idle``, the branch guards in
+#   ``message_branches``, a public or cross-organization member's view of
+#   the run history) seeing every run of a thread the caller can reach, so
+#   ``uq_agent_runs_active_thread`` still surfaces as the 409, not as an
+#   integrity error behind a run the guard could not see.
+#
+# The values document the anchor; :func:`tenant_clause` builds the SQL
+# (``tr02_tenant_rls_chat_runs`` froze it for the three later tables).
+TENANT_POLICY_TABLES: Mapping[str, str] = {
+    "agent_runs": "organization_id, or thread_id -> threads",
+    "chat_messages": "thread_id -> threads -> conversations -> workspaces",
+    "documents": "organization_id",
+    "threads": "conversation_id -> conversations -> workspaces",
+}
 
 _IDENT_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 
@@ -140,13 +168,99 @@ $tenant_switch$""",
     ]
 
 
-def policy_predicate(table: str, org_column: str, schema: str = "public") -> str:
-    """Row predicate: not enforced, or exempt, or the row's org is the session's."""
-    schema, table, org_column = _ident(schema), _ident(table), _ident(org_column)
+def _session_org(schema: str) -> str:
+    return f"(SELECT {schema}.{ORG_FUNCTION}())"
+
+
+def _workspace_admits(schema: str, workspace: str, public: bool = True) -> str:
+    """The workspace aliased ``workspace`` is tied to the session's organization.
+
+    Public (when ``public``), or recording that organization
+    (``workspaces.organization_id``, nullable on legacy personal workspaces),
+    or owned by a user of it, or with an active (not soft-deleted) member who
+    is a user of it. A public workspace admits every organization, as the app
+    shows it to every authenticated user, but not a session with no
+    organization: with none, every arm is false or NULL (fail closed).
+    """
+    org = _session_org(schema)
+    public_arm = f"({org} IS NOT NULL AND {workspace}.is_public) OR " if public else ""
+    return (
+        f"({public_arm}{workspace}.organization_id = {org}"
+        f" OR EXISTS (SELECT 1 FROM {schema}.users tenant_owner"
+        f" WHERE tenant_owner.id = {workspace}.owner_id"
+        f" AND tenant_owner.organization_id = {org})"
+        f" OR EXISTS (SELECT 1 FROM {schema}.workspace_members tenant_member"
+        f" JOIN {schema}.users tenant_member_user"
+        f" ON tenant_member_user.id = tenant_member.user_id"
+        f" WHERE tenant_member.workspace_id = {workspace}.id"
+        f" AND NOT tenant_member.is_deleted"
+        f" AND tenant_member_user.organization_id = {org}))"
+    )
+
+
+def _thread_admits(schema: str, thread_id: str, public: bool = True) -> str:
+    """The thread whose id is the expression ``thread_id`` is tied (as above).
+
+    Reads ``threads`` itself, so where that table is enforced too its own
+    policy applies to this lookup as well; it admits the same threads (and,
+    without ``public``, only those tied by organization, owner or member).
+    """
+    return (
+        f"EXISTS (SELECT 1 FROM {schema}.threads tenant_thread"
+        f" JOIN {schema}.conversations tenant_conversation"
+        f" ON tenant_conversation.id = tenant_thread.conversation_id"
+        f" JOIN {schema}.workspaces tenant_workspace"
+        f" ON tenant_workspace.id = tenant_conversation.workspace_id"
+        f" WHERE tenant_thread.id = {thread_id}"
+        f" AND {_workspace_admits(schema, 'tenant_workspace', public)})"
+    )
+
+
+def tenant_clause(table: str, schema: str = "public") -> str:
+    """The row-is-the-session-organization's part of ``table``'s predicate.
+
+    Columns of the policy's own table are qualified with its name, so no
+    subquery alias can capture them.
+    """
+    schema, table = _ident(schema), _ident(table)
+    org = _session_org(schema)
+    if table == "documents":
+        # Unqualified, as frozen in tr01_tenant_org_rls.
+        return f"organization_id = {org}"
+    if table == "threads":
+        return (
+            f"EXISTS (SELECT 1 FROM {schema}.conversations tenant_conversation"
+            f" JOIN {schema}.workspaces tenant_workspace"
+            f" ON tenant_workspace.id = tenant_conversation.workspace_id"
+            f" WHERE tenant_conversation.id = threads.conversation_id"
+            f" AND {_workspace_admits(schema, 'tenant_workspace')})"
+        )
+    if table == "chat_messages":
+        return _thread_admits(schema, "chat_messages.thread_id")
+    if table == "agent_runs":
+        # No public arm: a run's request, tool executions and result are its
+        # starter's working state, not the transcript a public workspace
+        # shows. Every run reader filters by user and organization, and the
+        # thread-wide guards run for editors, which the member arm admits.
+        return (
+            f"(agent_runs.organization_id = {org}"
+            f" OR {_thread_admits(schema, 'agent_runs.thread_id', public=False)})"
+        )
+    raise ValueError(f"no tenant policy for {table!r}")
+
+
+def policy_predicate(table: str, schema: str = "public") -> str:
+    """Row predicate: not enforced, or exempt, or the row is the session org's.
+
+    The switch test comes first: while ``table`` is not enforced it is the
+    constant ``true`` and the planner drops the whole predicate, subqueries
+    included.
+    """
+    schema, table = _ident(schema), _ident(table)
     return (
         f"(NOT {schema}.{SWITCH_FUNCTION}('{table}')"
         f" OR (SELECT {schema}.{EXEMPT_FUNCTION}())"
-        f" OR {org_column} = (SELECT {schema}.{ORG_FUNCTION}()))"
+        f" OR {tenant_clause(table, schema)})"
     )
 
 
@@ -155,7 +269,7 @@ def policy_sql(table: str, schema: str = "public") -> list[str]:
     if table not in TENANT_POLICY_TABLES:
         raise ValueError(f"no tenant policy for {table!r}")
     schema, table = _ident(schema), _ident(table)
-    predicate = policy_predicate(table, TENANT_POLICY_TABLES[table], schema)
+    predicate = policy_predicate(table, schema)
     return [
         f"DROP POLICY IF EXISTS {POLICY_NAME} ON {schema}.{table}",
         f"CREATE POLICY {POLICY_NAME} ON {schema}.{table} "

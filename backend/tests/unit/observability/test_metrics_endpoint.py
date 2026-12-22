@@ -10,6 +10,9 @@ Mutation checks (docs/engineering/testing.md):
 - backend/src/observability/metrics.py:configure_metrics — drop the previous
   provider shutdown: ``test_no_metric_family_is_repeated`` fails (two
   ``target_info`` families).
+- backend/src/observability/instrumentation.py:instrument_app — call
+  ``configure_metrics()`` again instead of ``get_meter()``:
+  ``test_instrument_app_keeps_the_configured_meter_provider`` fails.
 """
 
 from __future__ import annotations
@@ -76,6 +79,23 @@ def test_scrape_returns_exposition_with_app_metrics(client: TestClient) -> None:
     ]
     assert health_samples and health_samples[0].value >= 1
     assert health_samples[0].labels["status_class"] == "2xx"
+
+
+def test_instrument_app_keeps_the_configured_meter_provider() -> None:
+    # OpenTelemetry keeps the first global MeterProvider, so instrument_app()
+    # must reuse the one main.py configured: rebuilding it would shut down the
+    # provider that stays global, and the global meter would stop exporting.
+    from src.observability.instrumentation import instrument_app
+
+    metrics_mod.configure_metrics()
+    provider, meter = metrics_mod._meter_provider, metrics_mod._meter
+    assert provider is not None
+
+    instrument_app(FastAPI())
+
+    assert metrics_mod._meter_provider is provider
+    assert metrics_mod._meter is meter
+    assert not provider._shutdown_once._done  # still live
 
 
 def test_no_metric_family_is_repeated(client: TestClient) -> None:

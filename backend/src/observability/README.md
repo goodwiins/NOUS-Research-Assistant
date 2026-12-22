@@ -33,7 +33,7 @@ Telemetry package for the NOUS backend. Three pillars — metrics, tracing, stru
 
 ## Prometheus metrics
 
-`configure_metrics()` in `metrics.py` attaches an OpenTelemetry `PrometheusMetricReader`, which exposes the OTel instruments through the `prometheus_client` default `REGISTRY`. The agent metrics in `src/services/agent/observability.py` and the `celery_queue_depth` collector from `celery_queue_metrics.py` (registered by `main.py`) live on the same registry. A second `configure_metrics()` call shuts the previous provider down, so only one reader is registered.
+`configure_metrics()` in `metrics.py` attaches an OpenTelemetry `PrometheusMetricReader`, which exposes the OTel instruments through the `prometheus_client` default `REGISTRY`. The agent metrics in `src/services/agent/observability.py` and the `celery_queue_depth` collector from `celery_queue_metrics.py` (registered by `main.py`) live on the same registry. `instrument_app()` reuses the meter `main.py` configured (`get_meter()`), because OpenTelemetry keeps the first global `MeterProvider` it is given. An explicit second `configure_metrics()` call (tests) shuts the previous provider down, so only one reader is registered.
 
 `metrics_endpoint.py` serves that registry at `GET /metrics` (GOO-451), outside the OpenAPI schema:
 

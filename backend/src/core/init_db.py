@@ -3,8 +3,10 @@ Database initialization and setup utilities
 """
 
 import os
+import secrets
 import sys
 from pathlib import Path
+from typing import Optional
 
 # Add src directory to path
 sys.path.append(str(Path(__file__).parent.parent))
@@ -20,6 +22,72 @@ from src.models.organization import Organization, StorageTier
 from src.models.user import User, UserRole
 
 logger = logging.getLogger(__name__)
+
+# The seeded admin's password comes from this variable. Without it a local/CI
+# throwaway environment gets a random password (never logged), and any other
+# environment refuses to seed, so no deployment can carry an account with a
+# well-known password (GOO-591).
+SEED_ADMIN_PASSWORD_ENV = "SEED_ADMIN_PASSWORD"
+
+
+# bcrypt hashes at most 72 bytes and rejects longer input.
+MAX_SEED_PASSWORD_BYTES = 72
+
+
+SEED_OK = "ok"
+SEED_TOO_LONG = "too_long"
+SEED_MISSING = "missing"
+
+
+def _admin_seed_state() -> str:
+    """Whether the admin can be seeded: SEED_OK, SEED_TOO_LONG or SEED_MISSING.
+
+    Reads only the environment, so callers can check before they write.
+    """
+    configured = os.getenv(SEED_ADMIN_PASSWORD_ENV, "")
+    if configured:
+        if len(configured.encode("utf-8")) > MAX_SEED_PASSWORD_BYTES:
+            return SEED_TOO_LONG
+        return SEED_OK
+    return SEED_OK if settings.is_throwaway_environment else SEED_MISSING
+
+
+def _admin_seed_allowed() -> bool:
+    """Log why the admin cannot be seeded; True when it can.
+
+    Every message is a literal: a log argument derived from the variable or
+    its name reads to CodeQL as logging a password.
+    """
+    state = _admin_seed_state()
+    if state == SEED_TOO_LONG:
+        logger.error(
+            "Refusing to seed the admin user: SEED_ADMIN_PASSWORD is longer "
+            "than 72 UTF-8 bytes"
+        )
+        return False
+    if state == SEED_MISSING:
+        logger.error(
+            "Refusing to seed the admin user: SEED_ADMIN_PASSWORD is not set "
+            "in this process's environment (inside a container, pass it with "
+            "`docker-compose exec -e SEED_ADMIN_PASSWORD`) and ENVIRONMENT is "
+            "not a local/CI one"
+        )
+        return False
+    return True
+
+
+def _seed_admin_password() -> Optional[str]:
+    """Return the admin seed password, or None when seeding must not happen."""
+    if not _admin_seed_allowed():
+        return None
+    configured = os.getenv(SEED_ADMIN_PASSWORD_ENV, "")
+    if configured:
+        return configured
+    logger.warning(
+        "SEED_ADMIN_PASSWORD is not set; the seeded admin user gets a random "
+        "password that is not shown. Set SEED_ADMIN_PASSWORD to choose one."
+    )
+    return secrets.token_urlsafe(24)
 
 
 def create_database():
@@ -85,6 +153,9 @@ def create_admin_user(organization_id):
         admin_user = db.query(User).filter(User.email == "admin@example.com").first()
 
         if not admin_user:
+            password = _seed_admin_password()
+            if password is None:
+                return None
             admin_user = User(
                 email="admin@example.com",
                 first_name="System",
@@ -93,7 +164,7 @@ def create_admin_user(organization_id):
                 organization_id=organization_id,
                 is_active=True,
             )
-            admin_user.set_password("admin123")  # Change this in production!
+            admin_user.set_password(password)
             db.add(admin_user)
             db.commit()
             db.refresh(admin_user)
@@ -113,6 +184,13 @@ def create_admin_user(organization_id):
 def initialize_database():
     """Initialize the database with default data"""
     logger.info("Starting database initialization...")
+
+    # An over-long configured password can never be seeded, so stop before
+    # creating tables. A missing one is checked at the seed step instead: a
+    # re-run against a database that already has its admin needs none.
+    if _admin_seed_state() == SEED_TOO_LONG:
+        _admin_seed_allowed()
+        return False
 
     # Create tables
     if not create_database():
@@ -135,6 +213,12 @@ def initialize_database():
 def reset_database():
     """Reset database by dropping and recreating all tables"""
     logger.warning("Resetting database - all data will be lost!")
+
+    # Checked before anything is dropped: a reset that cannot seed the admin
+    # would otherwise empty the database and then fail.
+    if not _admin_seed_allowed():
+        logger.error("Database reset refused; nothing was dropped")
+        return False
 
     try:
         engine = create_engine(settings.DATABASE_URL)

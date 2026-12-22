@@ -420,10 +420,13 @@ def instrument_app(app: FastAPI) -> FastAPI:
 
     configure_logging()
 
-    # Configure metrics
-    from .metrics import configure_metrics
+    # Metrics: reuse what main.py configured; configure only if nothing has.
+    # OpenTelemetry keeps the first global MeterProvider it is given, so a
+    # second configure_metrics() here would shut down the provider that
+    # stays global, and meters taken from the global API would stop exporting.
+    from .metrics import get_meter
 
-    configure_metrics()
+    get_meter()
 
     # Configure tracing
     from .tracer import configure_tracing
