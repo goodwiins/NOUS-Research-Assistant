@@ -2508,7 +2508,9 @@ _ARXIV_SEARCH_CACHE: Dict[tuple, tuple[float, Dict[str, Any]]] = {}
 _ARXIV_CACHE_FRESH_TTL = 600.0  # 10 min: served as a fresh cache hit
 _ARXIV_CACHE_STALE_TTL = 1800  # 30 min: kept in Redis for the 429 stale fallback
 _ARXIV_SEARCH_CACHE_MAX = 64
-_ARXIV_CACHE_REDIS_PREFIX = "arxiv:search:"  # own namespace; NOT tenant-scoped search:
+_ARXIV_CACHE_REDIS_PREFIX = (
+    "arxiv:search:v2:"  # own namespace; NOT tenant-scoped search:
+)
 # ~100 years. arXiv's first submission was 1991, so anything beyond this is a
 # nonsense window; the cap exists because ``timedelta(days=...)`` past ~2700
 # years raises OverflowError when subtracted from now().
@@ -2940,6 +2942,40 @@ async def _tool_search_arxiv(
     }
 
 
+# Label the paper before truncation. A mere mention of another survey,
+# product reviews or a participant questionnaire is not evidence of a review.
+_ARTICLE_DECLARATION = re.compile(
+    r"\b(?:this (?:paper|work|article) (?:presents|provides|offers|is)|"
+    r"we (?:present|provide|offer|conduct)|this is) (?:an? )?"
+    r"(?:(?:systematic|comprehensive|critical|literature|scoping|in-depth) ){0,3}"
+    r"(?P<kind>survey|review|tutorial)(?=[.,:;]|$| (?:of|on|covering|that|to|for|about|in|which)\b)"
+    r"|\b(?:in )?this (?P<self>survey|review|tutorial)\b"
+    r"(?=,| (?:organizes|presents|covers|summarizes|examines|provides|reviews|synthesizes)\b)",
+    re.IGNORECASE,
+)
+_LITERATURE_SYNTHESIS = re.compile(
+    r"\b(?:this (?:paper|work|article) (?:organizes|reviews|surveys|synthesizes)"
+    r"|we (?:organize|review|survey|synthesize)) (?:the )?"
+    r"(?:(?:existing|prior|recent|relevant) )?(?:literature|research|studies|works)\b",
+    re.IGNORECASE,
+)
+
+
+def _arxiv_article_type(abstract: str) -> str | None:
+    """Return a high-confidence type hint, leaving ambiguous papers unlabelled."""
+    text = " ".join(abstract.split())
+    for match in _ARTICLE_DECLARATION.finditer(text):
+        kind = (match["kind"] or match["self"]).lower()
+        if kind == "survey" and re.match(
+            r" (?:of|with|among|involving) (?:\d|participants|respondents|users|students|patients|developers)",
+            text[match.end() :],
+            re.IGNORECASE,
+        ):
+            continue
+        return kind
+    return "review" if _LITERATURE_SYNTHESIS.search(text) else None
+
+
 async def _search_arxiv_once(
     args: Dict[str, Any],
     *,
@@ -3093,12 +3129,15 @@ async def _search_arxiv_once(
             )
             results = []
             for p in papers[:max_results]:
+                abstract = p.get("abstract") or ""
+                article_type = _arxiv_article_type(abstract)
                 results.append(
                     {
                         "id": p.get("id", ""),
                         "title": p.get("title", ""),
                         "authors": p.get("authors", [])[:3],
-                        "abstract": (p.get("abstract", "") or "")[:250],
+                        "abstract": abstract[:250],
+                        **({"article_type": article_type} if article_type else {}),
                         "published": str(p.get("published", "")),
                         "categories": p.get("categories", []),
                         "pdf_url": p.get("pdf_url", ""),

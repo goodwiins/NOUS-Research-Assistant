@@ -260,3 +260,40 @@ async def test_results_of_different_depths_are_cached_apart() -> None:
     await ti._tool_search_arxiv({"query": "rag", "max_results": 30})  # the public 5
 
     assert [call["max_results"] for call in _FakeArxiv.sent] == [30, 5]
+
+
+@pytest.mark.parametrize(
+    ("ending", "kind"),
+    [
+        ("This survey organizes related work into two paradigms.", "survey"),
+        ("This paper organizes the literature into three paradigms.", "review"),
+        ("We present a systematic review of prior approaches.", "review"),
+        ("In this tutorial, we demonstrate training.", "tutorial"),
+        ("We conducted a survey of 200 participants.", None),
+        ("We survey 50 physicians and compare their responses.", None),
+        ("Unlike prior surveys, we present a new dataset.", None),
+        ("We train a model on product reviews and tutorial videos.", None),
+        ("We review the training pipeline before each run.", None),
+        ("We review prior work and propose a new method.", None),
+        ("We present a review dataset for sentiment analysis.", None),
+        ("We conduct a survey of 300 clinicians.", None),
+        ("This survey of 100 developers measures tool usage.", None),
+    ],
+)
+async def test_full_abstract_type_survives_bounded_excerpt_and_cache(
+    monkeypatch: pytest.MonkeyPatch, ending: str, kind: str | None
+) -> None:
+    from unittest.mock import AsyncMock
+
+    abstract = "A long introduction. " * 30 + ending
+    search = AsyncMock(
+        return_value=[
+            {"id": "2401.12345v1", "title": "Neutral title", "abstract": abstract}
+        ]
+    )
+    monkeypatch.setattr(_FakeArxiv, "search_papers", search)
+    for _ in range(2):
+        paper = (await ti._tool_search_arxiv({"query": "networks"}))["papers"][0]
+        assert paper["abstract"] == abstract[:250]
+        assert paper.get("article_type") == kind
+    search.assert_awaited_once()
