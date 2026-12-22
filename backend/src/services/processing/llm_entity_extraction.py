@@ -425,7 +425,7 @@ def parse_llm_response(
                 )
             )
         except Exception as e:  # noqa: BLE001 - malformed response fails closed
-            logger.warning("Malformed LLM entity response for %r: %s", name, e)
+            logger.warning("Malformed LLM entity response (%s)", type(e).__name__)
             return [], []
 
     return entities, parsed_relationships
@@ -562,7 +562,9 @@ class LLMEntityExtractionService:
                 reraise_if_cancelled(result)
                 if isinstance(result, Exception):
                     chunks_failed += 1
-                    logger.warning("Chunk extraction failed: %s", result)
+                    logger.warning(
+                        "Chunk extraction failed (%s)", type(result).__name__
+                    )
                 else:
                     chunk_entities, chunk_relationships = result
                     all_entities.extend(chunk_entities)

@@ -10,20 +10,24 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { renderWithChatRuntime } from './renderWithChatRuntime';
 
 // Mock framer-motion to avoid animation issues in tests
-vi.mock('framer-motion', () => ({
-  motion: {
+vi.mock('framer-motion', () => {
+  const motionStub = {
     div: ({ children, ...props }: any) => <div {...props}>{children}</div>,
     span: ({ children, ...props }: any) => <span {...props}>{children}</span>,
     button: ({ children, ...props }: any) => (
       <button {...props}>{children}</button>
     ),
-  },
-  AnimatePresence: ({ children }: any) => <>{children}</>,
-  useMotionValue: () => ({ set: vi.fn(), get: () => 0 }),
-  useSpring: (v: any) => v,
-  useTransform: () => ({ set: vi.fn(), get: () => 0 }),
-  useReducedMotion: () => false,
-}));
+  };
+  return {
+    motion: motionStub,
+    m: motionStub,
+    AnimatePresence: ({ children }: any) => <>{children}</>,
+    useMotionValue: () => ({ set: vi.fn(), get: () => 0 }),
+    useSpring: (v: any) => v,
+    useTransform: () => ({ set: vi.fn(), get: () => 0 }),
+    useReducedMotion: () => false,
+  };
+});
 
 vi.mock('@assistant-ui/react', async () => {
   const React = await import('react');

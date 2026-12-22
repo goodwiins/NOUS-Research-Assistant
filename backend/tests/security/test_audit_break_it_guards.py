@@ -222,11 +222,9 @@ def test_collection_attach_scopes_to_caller_org() -> None:
 # WebSocketConnectionManager.authenticate_websocket were dangerous.
 _JWT_DECODE_ALLOWLIST = {
     "src/core/security.py",  # verify_token: Supabase + CLI tokens
-    # Unimported today and pinned only by tests/scripts; candidates for removal
-    # in a follow-up. Do not wire these up without a DB-backed rewrite.
+    # Unimported today and pinned only by tests/scripts; a candidate for
+    # removal in a follow-up. Do not wire it up without a DB-backed rewrite.
     "src/security/enhanced_auth.py",
-    "src/services/infrastructure/api_gateway.py",
-    "src/services/security/user_management.py",
 }
 
 

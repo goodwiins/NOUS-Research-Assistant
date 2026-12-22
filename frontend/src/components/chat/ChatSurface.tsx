@@ -7,7 +7,7 @@ import {
   useState,
   type ReactElement,
 } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, m } from 'framer-motion';
 import toast from 'react-hot-toast';
 
 // ChatInput resolves through the barrel (not its own module path) — the
@@ -20,6 +20,7 @@ import { HarnessSelector } from '@/components/chat/HarnessSelector';
 import { ChatSidebar } from '@/components/chat/ChatSidebar';
 import { ChatTranscriptState } from '@/components/chat/ChatTranscriptState';
 import { ChatCompletionAnnouncer } from '@/components/chat/ChatCompletionAnnouncer';
+import { ContextUsageMeter } from '@/components/chat/ContextUsageMeter';
 import { ChatRuntimeProvider } from '@/components/chat/aui/ChatRuntimeProvider';
 import type { UseChatSessionReturn } from '@/hooks/chat/useChatSession';
 import {
@@ -323,7 +324,7 @@ export function ChatSurface({
       <AnimatePresence>
         {mobileSidebarOpen && (
           <div className="fixed inset-0 z-50 xl:hidden">
-            <motion.div
+            <m.div
               className="absolute inset-0 bg-(--nous-erebus)/50"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
@@ -331,7 +332,7 @@ export function ChatSurface({
               transition={{ duration: 0.2 }}
               onClick={closeDrawer}
             />
-            <motion.div
+            <m.div
               ref={drawerRef}
               tabIndex={-1}
               role="dialog"
@@ -363,7 +364,7 @@ export function ChatSurface({
                 hasMoreThreads={hasMoreThreads}
                 onLoadMoreThreads={loadMoreThreads}
               />
-            </motion.div>
+            </m.div>
           </div>
         )}
       </AnimatePresence>
@@ -524,6 +525,7 @@ export function ChatSurface({
             </div>
           )}
 
+          <ContextUsageMeter />
           <ChatInput
             value={input}
             onChange={setInput}

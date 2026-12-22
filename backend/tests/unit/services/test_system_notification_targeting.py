@@ -108,84 +108,53 @@ def _capture() -> tuple[List[Dict[str, Any]], AsyncMock]:
     return calls, AsyncMock(side_effect=_record)
 
 
-_OWNER_CTX: Dict[str, Any] = {"user_id": "owner-1", "organization_id": "org-1"}
-_ORG_ONLY_CTX: Dict[str, Any] = {"user_id": None, "organization_id": "org-1"}
-_NO_TARGET_CTX: Dict[str, Any] = {"user_id": None, "organization_id": None}
-
-
-def _invokers(ctx: Dict[str, Any] | None) -> List[Any]:
-    """One call per document notification, each given ``ctx``."""
-    start_ctx = {
-        **(ctx or {}),
-        "processing_steps": [pi.ProcessingStep("s", "d", 1.0, 1.0)],
-    }
-    return [
-        lambda svc: svc._broadcast_processing_start("doc-1", start_ctx),
-        lambda svc: svc._broadcast_step_completion(
-            "doc-1", {"completed_step": "s", "step_description": "d"}, ctx
-        ),
-        lambda svc: svc._broadcast_processing_warning("doc-1", "w", {}, ctx),
-        lambda svc: svc._broadcast_processing_error("doc-1", "boom", ctx),
-        lambda svc: svc._broadcast_processing_completion("doc-1", {}, ctx),
-    ]
-
-
-_IDS = ["start", "step_completion", "warning", "error", "completion"]
-
-
-async def _notifications(invoke: Any) -> List[Dict[str, Any]]:
-    calls, record = _capture()
-    svc = pi.ProcessingIntegrationService()
-    with patch.object(pi, "status_update_service") as sus_mock:
-        sus_mock.broadcast_system_notification = record
-        sus_mock.broadcast_document_update = AsyncMock()
-        await invoke(svc)
-    assert len(calls) == 1
-    return calls
-
-
-@pytest.mark.parametrize("index", range(5), ids=_IDS)
-async def test_document_notifications_target_the_uploader_only(index: int) -> None:
-    calls = await _notifications(_invokers(_OWNER_CTX)[index])
-
-    assert calls[0].get("target_users") == ["owner-1"]
-    # The organization is a fallback, not an extra audience.
-    assert not calls[0].get("target_organizations")
-    assert not calls[0].get("broadcast_to_all")
-
-
-@pytest.mark.parametrize("index", range(5), ids=_IDS)
-async def test_document_without_uploader_notifies_its_organization(
-    index: int,
+@pytest.mark.parametrize(
+    ("uploader", "organization", "expected_calls"),
+    [("owner-1", "org-1", 5), (None, "org-1", 5), (None, None, 0)],
+)
+async def test_processing_notifications_use_the_current_document(
+    uploader: str | None, organization: str | None, expected_calls: int
 ) -> None:
-    """Uploader deleted or system ingest: the document's org is told."""
-    calls = await _notifications(_invokers(_ORG_ONLY_CTX)[index])
-
-    assert calls[0].get("target_organizations") == ["org-1"]
-    assert not calls[0].get("target_users")
-    assert not calls[0].get("broadcast_to_all")
-
-
-@pytest.mark.parametrize("index", range(5), ids=_IDS)
-async def test_document_without_uploader_or_org_stays_untargeted(
-    index: int,
-) -> None:
-    calls = await _notifications(_invokers(_NO_TARGET_CTX)[index])
-
-    assert not calls[0].get("target_users")
-    assert not calls[0].get("target_organizations")
-    assert not calls[0].get("broadcast_to_all")
-
-
-async def test_error_without_context_stays_untargeted() -> None:
-    """Document not found: no context, so nobody can be addressed."""
-    calls = await _notifications(
-        lambda svc: svc._broadcast_processing_error("doc-1", "boom", None)
+    document = SimpleNamespace(
+        uploaded_by_user_id=uploader, organization_id=organization
+    )
+    session = MagicMock()
+    session.execute = AsyncMock(
+        return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=document))
     )
 
-    assert not calls[0].get("target_users")
-    assert not calls[0].get("target_organizations")
-    assert not calls[0].get("broadcast_to_all")
+    @asynccontextmanager
+    async def _session() -> AsyncIterator[Any]:
+        yield session
+
+    calls, record = _capture()
+    svc = pi.ProcessingIntegrationService()
+    stale = {
+        "user_id": "old-owner",
+        "organization_id": "old-org",
+        "processing_steps": [pi.ProcessingStep("s", "d", 1.0, 1.0)],
+    }
+    with (
+        patch.object(pi, "status_update_service") as sus_mock,
+        patch.object(pi, "get_async_session", _session),
+    ):
+        sus_mock.broadcast_system_notification = record
+        sus_mock.broadcast_document_update = AsyncMock()
+        await svc._broadcast_processing_start("doc-1", stale)
+        await svc._broadcast_step_completion(
+            "doc-1", {"completed_step": "s", "step_description": "d"}
+        )
+        await svc._broadcast_processing_warning("doc-1", "w", {})
+        await svc._broadcast_processing_error("doc-1", "boom", stale)
+        await svc._broadcast_processing_completion("doc-1", {})
+
+    assert len(calls) == expected_calls
+    for call in calls:
+        assert call.get("target_users") == ([uploader] if uploader else None)
+        assert call.get("target_organizations") == (
+            None if uploader else [organization]
+        )
+        assert not call.get("broadcast_to_all")
 
 
 async def test_org_fallback_reaches_only_that_organization() -> None:
@@ -199,7 +168,7 @@ async def test_org_fallback_reaches_only_that_organization() -> None:
             title="Processing Failed",
             message="m",
             notification_type="error",
-            **pi._notification_targets(_ORG_ONLY_CTX),
+            target_organizations=["org-1"],
         )
 
     cm.broadcast_to_organization.assert_awaited_once()
@@ -221,13 +190,19 @@ async def test_org_fallback_reaches_only_that_organization() -> None:
 async def test_public_entry_points_pass_the_document_targets(
     uploader: str | None, expected: Dict[str, Any]
 ) -> None:
-    """complete_step, add_processing_warning and complete_processing route too."""
-    document = SimpleNamespace(uploaded_by_user_id=uploader, organization_id="org-1")
+    """Upload and processing notifications use the stored document's targets."""
+    document = SimpleNamespace(
+        uploaded_by_user_id=uploader,
+        organization_id="org-1",
+        document_type=pi.DocumentType.PDF,
+        title="Uploaded document",
+    )
     session = MagicMock()
     session.execute = AsyncMock(
         return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=document))
     )
     session.commit = AsyncMock()
+    session.refresh = AsyncMock()
 
     @asynccontextmanager
     async def _session() -> AsyncIterator[Any]:
@@ -253,14 +228,17 @@ async def test_public_entry_points_pass_the_document_targets(
     with (
         patch.object(pi, "status_update_service") as sus_mock,
         patch.object(pi, "get_async_session", _session),
+        patch.object(svc, "_queue_job_for_processing", new_callable=AsyncMock) as queue,
     ):
         sus_mock.broadcast_system_notification = record
         sus_mock.broadcast_document_update = AsyncMock()
+        await svc.handle_document_upload("doc-1", "caller", "caller-org")
+        queue.assert_awaited_once()
         await svc.complete_step("job-1", "s")
         await svc.add_processing_warning("job-1", "w")
         await svc.complete_processing("doc-1")
 
-    assert len(calls) == 3
+    assert len(calls) == 4
     for call in calls:
         assert {
             "target_users": call.get("target_users"),

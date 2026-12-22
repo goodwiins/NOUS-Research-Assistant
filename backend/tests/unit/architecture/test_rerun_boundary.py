@@ -27,8 +27,9 @@ MODELS = {"ExperimentRerun", "ExperimentRerunAttempt"}
 THREAD_CACHE = {"get_or_create_sandbox", "install_packages", "cleanup", "cleanup_all"}
 # sha256 of ast.dump(_tool_execute_code) on Python 3.11 (CI's version). A
 # deliberate change to the conversation tool updates this in its own PR.
+# GOO-928 deliberately scopes the E2B cache by actor and checks live access.
 EXECUTE_CODE_AST_SHA256 = (
-    "993598cbd7392392b3ec221786ac8e44d6d8946bf49d226d225aa630500af133"
+    "cdf183d378dd98e78e4a2f5681ee1d637bbd580dfbe5f135c898bd9c0ef9af32"
 )
 
 

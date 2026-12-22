@@ -1,4 +1,0 @@
-{{- if .Values.ingestionService.enabled }}
-{{- include "rag-system.labels" . | set "app" "rag-ingestion-service" | set "version" "v1.0.0" | nindent 0 }}
-{{- include "rag-system.deployment" . | set "Values" (dict "ingestionService" .Values.ingestionService "container" (dict "repository" .Values.ingestionService.image.repository "tag" .Values.ingestionService.image.tag "port" .Values.ingestionService.service.targetPort)) | nindent 0 }}
-{{- end }}

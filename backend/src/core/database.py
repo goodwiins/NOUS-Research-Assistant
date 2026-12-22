@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from src.core import tenant_rls
 from src.core.thread_offload import session_is_abandoned
 
 # Import base model from models
@@ -236,6 +237,12 @@ else:
 # Session factory
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
+# Tenant row-level security context (GOO-455). Off unless
+# DB_TENANT_CONTEXT_ENABLED is true: then every transaction of every Session
+# (sync, and the one inside each AsyncSession) starts with transaction-local
+# app.org_id / app.tenant_exempt settings from the current tenant scope.
+tenant_rls.install()
+
 # Async session factory
 AsyncSessionLocal = async_sessionmaker(
     async_engine, class_=AsyncSession, expire_on_commit=False
@@ -260,6 +267,8 @@ async def get_db() -> AsyncSession:
     """Get a request-scoped database session (asynchronous).
 
     FastAPI closes it after the response (including a streamed body) is sent.
+    With the tenant DB context on, each of its transactions sets
+    ``app.org_id`` from the request's organization (``src/core/tenant_rls.py``).
     """
     async with AsyncSessionLocal() as session:
         yield session

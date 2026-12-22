@@ -18,12 +18,15 @@ from typing import Any, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket
+from sqlalchemy import select
 from starlette.datastructures import Headers
 from starlette.websockets import WebSocketDisconnect
 
 from src.api.agent import execute, streaming
+from src.core import tenant_rls
 from src.core.database import AsyncSessionLocal
 from src.core.dependencies import get_current_user
+from src.core.tenant_rls import db_tenant_scope
 from src.core.websocket_auth import WebSocketAuthenticator, WebSocketAuthError
 from src.models.user import User
 from src.schemas.alphaxiv import (
@@ -320,11 +323,34 @@ async def live_socket(websocket: WebSocket) -> None:
     _LIVE_SOCKETS[actor_id] += 1
     try:
         await websocket.accept(subprotocol="alphaxiv-live")
-        await _serve_live_socket(websocket, auth, auth_socket, actor_id)
+        # WebSockets bypass the tenancy middleware: tell the database which
+        # organization this socket reads for (GOO-455).
+        with db_tenant_scope(await _live_socket_organization(actor_id)):
+            await _serve_live_socket(websocket, auth, auth_socket, actor_id)
     finally:
         _LIVE_SOCKETS[actor_id] -= 1
         if _LIVE_SOCKETS[actor_id] <= 0:
             del _LIVE_SOCKETS[actor_id]
+
+
+async def _live_socket_organization(actor_id: UUID) -> str | None:
+    """The actor's organization for the tenant DB scope, or ``None``.
+
+    Only looked up while the tenant DB context is on, so the socket runs the
+    same statements as before otherwise. A failed lookup gives no
+    organization, which hides enforced rows rather than widening access.
+    """
+    if not tenant_rls.is_installed():
+        return None
+    try:
+        async with AsyncSessionLocal() as db:
+            org_id = await db.scalar(
+                select(User.organization_id).where(User.id == actor_id)
+            )
+    except Exception:
+        logger.warning("PDF live socket: organization lookup failed", exc_info=True)
+        return None
+    return tenant_rls.org_id_or_none(org_id)
 
 
 async def _serve_live_socket(

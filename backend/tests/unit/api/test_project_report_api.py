@@ -6,7 +6,9 @@ Workspace, not Collection) and returns a single 404 for both missing and
 inaccessible projects (no existence disclosure). Mocked DB, no real Postgres.
 """
 
+import json
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Sequence
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -103,6 +105,80 @@ async def test_report_404_when_not_owned_or_missing(
     assert "not found or access denied" in exc_info.value.detail
     # Lookup must short-circuit: no docs/notes queries after a denied project.
     assert mock_db.execute.await_count == 1
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_report_omits_private_ledger_thread_activity(
+    mock_user: MagicMock,
+    mock_project: MagicMock,
+    mock_db: AsyncMock,
+    tmp_path: Path,
+) -> None:
+    """A shared project ID does not grant access to a private thread prompt."""
+    from src.api.research import project_report
+
+    private_id, shared_id = uuid4(), uuid4()
+    for thread_id, query, updated_at in (
+        (private_id, "SECRET_PRIVATE_PROMPT", "2026-12-10T12:00:00Z"),
+        (shared_id, "VISIBLE_SHARED_PROMPT", "2026-12-10T11:00:00Z"),
+    ):
+        thread_dir = tmp_path / str(thread_id)
+        thread_dir.mkdir()
+        (thread_dir / "final.json").write_text(
+            json.dumps(
+                {
+                    "thread_id": str(thread_id),
+                    "current_project_id": str(mock_project.id),
+                    "updated_at": updated_at,
+                    "summary": {"user_query": query},
+                }
+            ),
+            encoding="utf-8",
+        )
+    forged_dir = tmp_path / str(uuid4())
+    forged_dir.mkdir()
+    (forged_dir / "final.json").write_text(
+        json.dumps(
+            {
+                "thread_id": str(shared_id),
+                "current_project_id": str(mock_project.id),
+                "updated_at": "2026-12-10T13:00:00Z",
+                "summary": {"user_query": "FORGED_PRIVATE_PROMPT"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    mock_db.execute.side_effect = [
+        _scalar_one_or_none(mock_project),
+        _scalars_all([]),
+        _scalars_all([]),
+    ]
+    authorize = AsyncMock(
+        side_effect=lambda _db, thread_id, _user_id, **_kw: (
+            object() if thread_id == shared_id else None
+        )
+    )
+
+    with (
+        patch.object(project_report, "_ledger_root", return_value=tmp_path),
+        patch.object(project_report, "get_thread", authorize, create=True),
+    ):
+        response = await project_report.render_project_report(
+            mock_project.id, current_user=mock_user, db=mock_db
+        )
+
+    body = response.body.decode()
+    assert "VISIBLE_SHARED_PROMPT" in body
+    assert "SECRET_PRIVATE_PROMPT" not in body
+    assert "FORGED_PRIVATE_PROMPT" not in body
+    assert authorize.await_count == 2
+    for use in authorize.await_args_list:
+        assert use.args[2] == mock_user.id
+        assert use.kwargs == {
+            "include_messages": False,
+            "authorize_bound_document": True,
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -226,3 +302,39 @@ async def test_report_excludes_deleted_and_unlinked_documents(
     assert "SOFT-DELETED-DOC" not in body
     assert "UNLINKED-DOC" not in body
     assert "FOREIGN-ORG-DOC" not in body
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_report_404_when_parent_workspace_is_deleted(
+    mock_user: MagicMock, sqlite_session_factory: Any
+) -> None:
+    from src.api.research.project_report import render_project_report
+    from src.models import Organization, Workspace
+
+    org_id = uuid4()
+    mock_user.organization_id = org_id
+    async with sqlite_session_factory() as db:
+        workspace = Workspace(
+            id=uuid4(), name="Deleted workspace", owner_id=mock_user.id, is_deleted=True
+        )
+        project = Collection(
+            id=uuid4(), workspace_id=workspace.id, name="Orphaned project"
+        )
+        db.add_all(
+            [
+                Organization(id=org_id, name="Org", storage_limit_bytes=1),
+                workspace,
+                project,
+            ]
+        )
+        await db.commit()
+
+        with patch(
+            "src.api.research.project_report._scan_recent_threads", return_value=[]
+        ) as scan:
+            with pytest.raises(HTTPException) as raised:
+                await render_project_report(project.id, current_user=mock_user, db=db)
+
+    assert raised.value.status_code == 404
+    scan.assert_not_called()

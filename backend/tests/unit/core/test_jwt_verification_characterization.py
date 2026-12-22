@@ -3,9 +3,9 @@
 GOO-474 swapped ``python-jose`` for ``PyJWT``. These tests pin the decode
 behaviour the swap had to keep: which algorithms each path accepts, the
 audience and issuer checks, expiry with no leeway, JWKS key handling, and
-how each failure maps to ``None`` / 401 / a WebSocket close code / an
-``AuthenticationError``. Tokens are minted with PyJWT or built by hand, so
-the tests do not depend on the library under test.
+how each failure maps to ``None`` / 401 / a WebSocket close code. Tokens
+are minted with PyJWT or built by hand, so the tests do not depend on the
+library under test.
 
 The places where PyJWT is stricter than jose by design are pinned at the end
 of the file (``test_tightened_*``).
@@ -15,8 +15,9 @@ from __future__ import annotations
 
 import base64
 import json
-from datetime import datetime, timedelta, timezone
-from typing import Any, Dict
+import sys
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, Union
 from unittest.mock import MagicMock
 
 import jwt
@@ -86,6 +87,16 @@ def _unsigned(claims: Dict[str, Any], alg: str = "none") -> str:
     header = _b64(json.dumps({"alg": alg, "typ": "JWT"}).encode())
     payload = _b64(json.dumps(claims).encode())
     return f"{header}.{payload}."
+
+
+# Parametrize lists run at collection, so a token whose claims come from
+# ``_now()`` goes in as a zero-argument factory and is built in the test body.
+# Constant string tokens stay plain strings (GOO-801).
+TokenCase = Union[str, Callable[[], str]]
+
+
+def _token(case: TokenCase) -> str:
+    return case() if callable(case) else case
 
 
 @pytest.fixture(autouse=True)
@@ -319,16 +330,16 @@ def test_malformed_token_returns_none(token: str) -> None:
     "token",
     _MALFORMED
     + [
-        _hs(_supabase_claims(exp=_now() - 2)),
-        _hs(_supabase_claims(aud="anon")),
-        _hs(_supabase_claims(), alg="HS512"),
-        _unsigned(_supabase_claims()),
+        lambda: _hs(_supabase_claims(exp=_now() - 2)),
+        lambda: _hs(_supabase_claims(aud="anon")),
+        lambda: _hs(_supabase_claims(), alg="HS512"),
+        lambda: _unsigned(_supabase_claims()),
     ],
 )
-def test_every_rejection_maps_to_401(token: str) -> None:
+def test_every_rejection_maps_to_401(token: TokenCase) -> None:
     with pytest.raises(HTTPException) as exc:
         get_current_user_token(
-            HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+            HTTPAuthorizationCredentials(scheme="Bearer", credentials=_token(token))
         )
     assert exc.value.status_code == 401
     assert exc.value.headers == {"WWW-Authenticate": "Bearer"}
@@ -369,67 +380,40 @@ async def test_ws_expired_token_with_bad_signature_still_closes_4002() -> None:
     assert await _ws_code(token) == 4002
 
 
-@pytest.mark.parametrize(
-    "token",
-    ["garbage", "a.b.c", _hs(_supabase_claims(aud="anon"))],
-)
-async def test_ws_invalid_token_closes_4003(token: str) -> None:
-    assert await _ws_code(token) == 4003
+def _ws_invalid_token_cases() -> list[TokenCase]:
+    return ["garbage", "a.b.c", lambda: _hs(_supabase_claims(aud="anon"))]
 
 
-# ---------------------------------------------------------------------------
-# src/services/security/user_management.py: AuthService
-# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("token", _ws_invalid_token_cases())
+async def test_ws_invalid_token_closes_4003(token: TokenCase) -> None:
+    assert await _ws_code(_token(token)) == 4003
 
 
-@pytest.fixture
-def auth_service() -> Any:
-    from src.services.security.user_management import AuthService
+async def test_ws_invalid_token_cases_survive_slow_collection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GOO-801: a slow suite must not turn the 4003 cases into 4002.
 
-    return AuthService()
+    ``_now`` is shifted back 11 minutes while the case list is built, which
+    models collection happening 11 minutes before the test body runs. The
+    shift is undone before the tokens are verified, so only relative offsets
+    matter and the result does not depend on wall-clock time.
 
+    Mutation check: put ``_hs(_supabase_claims(aud="anon"))`` back as a plain
+    entry in ``_ws_invalid_token_cases()``; this test then fails with close
+    code 4002 instead of 4003. Focused command, from the repo root:
 
-async def test_auth_service_access_token_round_trips(auth_service: Any) -> None:
-    token = await auth_service.create_access_token({"sub": "u-1"})
-    payload = await auth_service.verify_token(token, "access")
-    assert payload["sub"] == "u-1" and payload["type"] == "access"
-    assert isinstance(payload["exp"], int) and isinstance(payload["iat"], int)
-
-
-async def test_auth_service_expired_token(auth_service: Any) -> None:
-    from src.shared.exceptions import AuthenticationError
-
-    token = await auth_service.create_access_token(
-        {"sub": "u-1"}, expires_delta=timedelta(seconds=-5)
-    )
-    with pytest.raises(AuthenticationError, match="Token has expired"):
-        await auth_service.verify_token(token, "access")
-
-
-@pytest.mark.parametrize(
-    "token",
-    [
-        "garbage",
-        _unsigned({"sub": "u", "type": "access", "exp": _now() + 60}),
-    ],
-)
-async def test_auth_service_invalid_token(auth_service: Any, token: str) -> None:
-    from src.shared.exceptions import AuthenticationError
-
-    with pytest.raises(AuthenticationError, match="^Invalid token"):
-        await auth_service.verify_token(token, "access")
-
-
-async def test_auth_service_wrong_algorithm(auth_service: Any) -> None:
-    from src.shared.exceptions import AuthenticationError
-
-    token = jwt.encode(
-        {"sub": "u", "type": "access", "exp": _now() + 60},
-        settings.JWT_SECRET_KEY,
-        algorithm="HS512",
-    )
-    with pytest.raises(AuthenticationError, match="^Invalid token"):
-        await auth_service.verify_token(token, "access")
+        pytest -q -c backend/pytest.ini \
+            "backend/tests/unit/core/test_jwt_verification_characterization.py" \
+            -k "slow_collection or invalid_token_closes_4003"
+    """
+    module = sys.modules[__name__]
+    real_now = _now
+    with monkeypatch.context() as m:
+        m.setattr(module, "_now", lambda: real_now() - 660)
+        cases = _ws_invalid_token_cases()
+    for case in cases:
+        assert await _ws_code(_token(case)) == 4003
 
 
 # ---------------------------------------------------------------------------

@@ -13,9 +13,10 @@ from typing import Any, Callable, Dict, List, Optional, TypedDict
 
 from sqlalchemy import and_, delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only, selectinload
 
 from src.core.database import get_async_session
+from src.core.processing_error_policy import public_processing_error
 from src.models.document import Document, DocumentType, ProcessingStatus
 from src.models.processing import JobPriority, JobStatus, JobType, ProcessingJob
 from src.models.websocket_status import UpdateType
@@ -39,24 +40,19 @@ class _NotificationTargets(TypedDict):
     target_organizations: Optional[List[str]]
 
 
-def _notification_targets(
-    context: Optional[Dict[str, Any]],
-) -> _NotificationTargets:
-    """Address a document notification (GOO-740).
-
-    Returns the ``target_users`` / ``target_organizations`` keyword arguments
-    for ``broadcast_system_notification``. The uploader gets it when known;
-    otherwise (uploader deleted, system or bulk ingest) the document's
-    organization does. With neither, both are None and the status service
-    drops the notification rather than broadcasting to every organization.
-    """
-    user_id = (context or {}).get("user_id")
-    organization_id = (context or {}).get("organization_id")
-    if user_id:
-        return {"target_users": [user_id], "target_organizations": None}
-    if organization_id:
-        return {"target_users": None, "target_organizations": [organization_id]}
-    return {"target_users": None, "target_organizations": None}
+def _notification_targets(document: Document) -> _NotificationTargets:
+    """Notify the uploader, falling back to the owning organization (GOO-740)."""
+    if document.uploaded_by_user_id:
+        return {
+            "target_users": [str(document.uploaded_by_user_id)],
+            "target_organizations": None,
+        }
+    return {
+        "target_users": None,
+        "target_organizations": (
+            [str(document.organization_id)] if document.organization_id else None
+        ),
+    }
 
 
 @dataclass
@@ -224,13 +220,6 @@ class ProcessingIntegrationService(BaseService):
                 "job_id": job_id,
                 "document_type": document.document_type,
                 "organization_id": str(document.organization_id),
-                # Notifications go to the uploader, else the organization
-                # (GOO-740).
-                "user_id": (
-                    str(document.uploaded_by_user_id)
-                    if document.uploaded_by_user_id
-                    else None
-                ),
                 "processing_steps": processing_steps,
                 "total_weight": total_weight,
                 "completed_weight": 0.0,
@@ -371,7 +360,7 @@ class ProcessingIntegrationService(BaseService):
             "result": result or {},
         }
 
-        await self._broadcast_step_completion(document_id, completion_data, context)
+        await self._broadcast_step_completion(document_id, completion_data)
 
         # Update job if available
         if context["job_id"]:
@@ -397,10 +386,7 @@ class ProcessingIntegrationService(BaseService):
 
         # Broadcast warning
         await self._broadcast_processing_warning(
-            context["document_id"],
-            warning,
-            details,
-            context,
+            context["document_id"], warning, details
         )
 
     async def complete_processing(
@@ -432,22 +418,7 @@ class ProcessingIntegrationService(BaseService):
                 await session.commit()
 
             # Broadcast completion
-            await self._broadcast_processing_completion(
-                document_id,
-                result or {},
-                {
-                    "user_id": (
-                        str(document.uploaded_by_user_id)
-                        if document.uploaded_by_user_id
-                        else None
-                    ),
-                    "organization_id": (
-                        str(document.organization_id)
-                        if document.organization_id
-                        else None
-                    ),
-                },
-            )
+            await self._broadcast_processing_completion(document_id, result or {})
 
             logger.info(f"Document processing completed: {document_id}")
 
@@ -464,7 +435,7 @@ class ProcessingIntegrationService(BaseService):
                 result = await session.execute(
                     select(Document)
                     .options(selectinload(Document.uploaded_by_user))
-                    .where(Document.id == document_id)
+                    .where(Document.id == document_id, Document.is_deleted.is_(False))
                 )
                 document = result.scalar_one_or_none()
 
@@ -495,7 +466,7 @@ class ProcessingIntegrationService(BaseService):
                 title=f"Document Uploaded: {document.title}",
                 message=f"Your document '{document.title}' has been uploaded and is ready for processing.",
                 notification_type="info",
-                target_users=[str(document.uploaded_by_user_id)],
+                **_notification_targets(document),
             )
 
             # Queue job for processing
@@ -570,6 +541,49 @@ class ProcessingIntegrationService(BaseService):
         except Exception as e:
             logger.error(f"Error queuing job for processing: {e}")
 
+    async def _notify_document_recipient(
+        self,
+        document_id: str,
+        *,
+        title: str,
+        message: str,
+        notification_type: str,
+        action_url: str = None,
+    ) -> None:
+        """Recheck the current owner and skip missing or deleted documents."""
+        try:
+            async with get_async_session() as session:
+                result = await session.execute(
+                    select(Document)
+                    .options(
+                        load_only(
+                            Document.organization_id, Document.uploaded_by_user_id
+                        )
+                    )
+                    .where(
+                        Document.id == document_id,
+                        Document.is_deleted.is_(False),
+                    )
+                )
+                document = result.scalar_one_or_none()
+                if document is None or not document.organization_id:
+                    return
+                targets = _notification_targets(document)
+        except Exception:
+            logger.exception(
+                "Could not resolve notification organization for document %s",
+                document_id,
+            )
+            return
+
+        await status_update_service.broadcast_system_notification(
+            title=title,
+            message=message,
+            notification_type=notification_type,
+            **targets,
+            action_url=action_url,
+        )
+
     async def _broadcast_processing_start(
         self, document_id: str, context: Dict[str, Any]
     ):
@@ -604,11 +618,11 @@ class ProcessingIntegrationService(BaseService):
         )
 
         # Broadcast system notification
-        await status_update_service.broadcast_system_notification(
+        await self._notify_document_recipient(
+            document_id,
             title="Processing Started",
             message=f"Document processing has started for document ID: {document_id}",
             notification_type="info",
-            **_notification_targets(context),
         )
 
     async def _broadcast_processing_progress(
@@ -635,66 +649,58 @@ class ProcessingIntegrationService(BaseService):
         )
 
     async def _broadcast_step_completion(
-        self,
-        document_id: str,
-        completion_data: Dict[str, Any],
-        context: Optional[Dict[str, Any]] = None,
+        self, document_id: str, completion_data: Dict[str, Any]
     ):
         """Broadcast step completion notification"""
-        await status_update_service.broadcast_system_notification(
+        await self._notify_document_recipient(
+            document_id,
             title=f"Step Completed: {completion_data['completed_step']}",
             message=f"Processing step '{completion_data['step_description']}' has been completed.",
             notification_type="success",
-            **_notification_targets(context),
         )
 
     async def _broadcast_processing_warning(
-        self,
-        document_id: str,
-        warning: str,
-        details: Dict[str, Any],
-        context: Optional[Dict[str, Any]] = None,
+        self, document_id: str, warning: str, details: Dict[str, Any]
     ):
         """Broadcast processing warning"""
-        await status_update_service.broadcast_system_notification(
+        await self._notify_document_recipient(
+            document_id,
             title="Processing Warning",
-            message=f"Warning during document processing: {warning}",
+            message="Document processing encountered a warning.",
             notification_type="warning",
-            **_notification_targets(context),
         )
 
     async def _broadcast_processing_error(
-        self, document_id: str, error: str, context: Optional[Dict[str, Any]]
+        self, document_id: str, error: str, context: Dict[str, Any]
     ):
         """Broadcast processing error"""
         await status_update_service.broadcast_document_update(
-            document_id=document_id, status=ProcessingStatus.FAILED, error=error
+            document_id=document_id,
+            status=ProcessingStatus.FAILED,
+            error=public_processing_error(error),
         )
 
-        await status_update_service.broadcast_system_notification(
+        await self._notify_document_recipient(
+            document_id,
             title="Processing Failed",
-            message=f"Document processing failed: {error}",
+            message=public_processing_error(error) or "Document processing failed.",
             notification_type="error",
-            **_notification_targets(context),
         )
 
     async def _broadcast_processing_completion(
-        self,
-        document_id: str,
-        result: Dict[str, Any],
-        context: Optional[Dict[str, Any]] = None,
+        self, document_id: str, result: Dict[str, Any]
     ):
         """Broadcast processing completion"""
         await status_update_service.broadcast_document_update(
             document_id=document_id, status=ProcessingStatus.COMPLETED
         )
 
-        await status_update_service.broadcast_system_notification(
+        await self._notify_document_recipient(
+            document_id,
             title="Processing Completed",
             message=f"Document processing has completed successfully for document ID: {document_id}",
             notification_type="success",
             action_url=f"/documents/{document_id}",
-            **_notification_targets(context),
         )
 
     def _calculate_remaining_time(

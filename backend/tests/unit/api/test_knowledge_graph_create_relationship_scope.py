@@ -6,6 +6,7 @@ import pytest
 
 from src.core.database import get_db_sync
 from src.core.dependencies import get_current_user
+from src.models.user import UserRole
 from src.services.knowledge_graph.knowledge_graph_service import RelationshipScopeError
 
 
@@ -16,6 +17,10 @@ def mock_sync_db():
 
 @pytest.fixture(autouse=True)
 def _override_dependencies(test_app, mock_user, mock_sync_db):
+    # These existing tests exercise endpoint scoping and error mapping; use an
+    # admin so the new document edit check does not mask either behavior.
+    mock_user.role = UserRole.ADMIN
+
     def override_get_current_user():
         return mock_user
 

@@ -116,6 +116,18 @@ nous-platform.dev/source-sha: {{ $sourceSha | quote }}
 {{- end }}
 
 {{/*
+Container securityContext shared by every backend-image container (API, Celery
+worker, beat, migration Job, synthetic CronJob). Pod-level runAsNonRoot/UID 1001
+comes from .Values.securityContext.
+*/}}
+{{- define "knowledge-graph-analytics.containerSecurityContext" -}}
+allowPrivilegeEscalation: false
+capabilities:
+  drop:
+    - ALL
+{{- end }}
+
+{{/*
 Create the database URL
 */}}
 {{- define "knowledge-graph-analytics.databaseUrl" -}}
@@ -356,7 +368,93 @@ spec:
 {{- end }}
 {{- end }}
 
-{{/* Hash the exact immutable Job pod definition, including template defaults. */}}
+{{/*
+GOO-454 opt-in application database role (backend.appDatabase).
+
+appDatabaseEnv: env entries for the API, worker, beat and synthetic-traffic
+containers. Empty when the option is off, so callers render exactly what they
+rendered before. Explicit env wins over envFrom, so DATABASE_URL comes from
+the application secret and the owner's SUPABASE_DB_URL / POSTGRES_USER /
+POSTGRES_PASSWORD (from envFrom) are blanked.
+
+appDatabaseMigrationEnv: APP_DB_ROLE for the migration writers, which keep
+the owner login. Empty when the option is off.
+*/}}
+{{- define "knowledge-graph-analytics.appDatabaseEnabled" -}}
+{{- $cfg := .Values.backend.appDatabase | default dict -}}
+{{- if $cfg.enabled -}}
+{{- $role := toString ($cfg.roleName | default "") -}}
+{{- if not (regexMatch "^[a-z_][a-z0-9_]{0,47}$" $role) -}}
+{{- fail "backend.appDatabase.roleName must match ^[a-z_][a-z0-9_]{0,47}$" -}}
+{{- end -}}
+{{- /* Keep in step with RESERVED_ROLE_NAMES in backend/src/core/app_db_role.py. */ -}}
+{{- $reserved := list "public" "postgres" "anon" "authenticated" "service_role" "authenticator" "supabase_admin" "supabase_auth_admin" "dashboard_user" "pgbouncer" "rdsadmin" "rds_superuser" -}}
+{{- if or (has $role $reserved) (hasPrefix "pg_" $role) -}}
+{{- fail "backend.appDatabase.roleName is a reserved role name" -}}
+{{- end -}}
+{{- $_ := required "backend.appDatabase.secretName is required when backend.appDatabase.enabled is true" $cfg.secretName -}}
+true
+{{- end -}}
+{{- end }}
+
+{{- define "knowledge-graph-analytics.appDatabaseEnv" -}}
+{{- if include "knowledge-graph-analytics.appDatabaseEnabled" . -}}
+{{- $cfg := .Values.backend.appDatabase -}}
+- name: DATABASE_URL
+  valueFrom:
+    secretKeyRef:
+      name: {{ $cfg.secretName | quote }}
+      key: {{ $cfg.secretKey | default "DATABASE_URL" | quote }}
+- name: SUPABASE_DB_URL
+  value: ""
+- name: POSTGRES_USER
+  value: ""
+- name: POSTGRES_PASSWORD
+  value: ""
+{{- end -}}
+{{- end }}
+
+{{/*
+appMergedEnv: mergedEnv of .base and .override (component env winning), then
+appDatabaseEnv (from .root) merged over that result. Two steps, so a component
+env that names DATABASE_URL, SUPABASE_DB_URL, POSTGRES_USER or
+POSTGRES_PASSWORD is replaced by the application entry instead of rendering
+twice. With the option off it renders exactly mergedEnv of .base and .override.
+
+Usage:
+  {{- include "knowledge-graph-analytics.appMergedEnv"
+        (dict "root" . "base" .Values.backend.env "override" .Values.celeryBeat.env)
+        | nindent 12 }}
+*/}}
+{{- define "knowledge-graph-analytics.appMergedEnv" -}}
+{{- $merged := include "knowledge-graph-analytics.mergedEnv" (dict "base" .base "override" .override) -}}
+{{- $appDbEnv := include "knowledge-graph-analytics.appDatabaseEnv" .root | fromYamlArray -}}
+{{- if $appDbEnv -}}
+{{- $merged = include "knowledge-graph-analytics.mergedEnv" (dict "base" ($merged | fromYamlArray) "override" $appDbEnv) -}}
+{{- end -}}
+{{- $merged -}}
+{{- end }}
+
+{{- define "knowledge-graph-analytics.appDatabaseMigrationEnv" -}}
+{{- if include "knowledge-graph-analytics.appDatabaseEnabled" . -}}
+- name: APP_DB_ROLE
+  value: {{ .Values.backend.appDatabase.roleName | quote }}
+{{- end -}}
+{{- end }}
+
+{{/*
+Migration Job pod. The Job name hashes this exact definition (template
+defaults included) plus migrationFailurePolicy, so the identity is the image,
+the DB settings and the static pod settings.
+
+The pod gets only the backend.env entries Alembic reads: DATABASE_URL and
+SUPABASE_DB_URL (backend/alembic/env.py get_url), and ENVIRONMENT, which the
+src.core.config fallback in get_url validates against. Feature flags are left
+out on purpose, so flipping one neither reruns Alembic nor changes the Job.
+
+The command probes the database with the read-only `alembic current` first and
+exits 75 when that fails; migrationFailurePolicy retries only that exit code.
+*/}}
 {{- define "knowledge-graph-analytics.migrationPod" -}}
 metadata:
   {{- if .Values.backend.image.sourceSha }}
@@ -379,12 +477,26 @@ spec:
     - name: run-migrations
       image: {{ include "knowledge-graph-analytics.backendImage" . | quote }}
       imagePullPolicy: {{ .Values.backend.image.pullPolicy }}
+      securityContext:
+        {{- include "knowledge-graph-analytics.containerSecurityContext" . | nindent 8 }}
       workingDir: /app
-      command: ["alembic", "upgrade", "heads"]
+      command:
+        - sh
+        - -c
+        - alembic current || exit 75; exec alembic upgrade heads
       envFrom:
         {{- toYaml .Values.backend.envFrom | nindent 8 }}
+      {{- $migrationEnv := include "knowledge-graph-analytics.appDatabaseMigrationEnv" . | fromYamlArray }}
+      {{- $dbEnv := list }}
+      {{- range .Values.backend.env }}
+      {{- if has .name (list "DATABASE_URL" "SUPABASE_DB_URL" "ENVIRONMENT") }}
+      {{- $dbEnv = append $dbEnv . }}
+      {{- end }}
+      {{- end }}
+      {{- with include "knowledge-graph-analytics.mergedEnv" (dict "base" $dbEnv "override" $migrationEnv) }}
       env:
-        {{- include "knowledge-graph-analytics.mergedEnv" (dict "base" .Values.backend.env) | nindent 8 }}
+        {{- . | nindent 8 }}
+      {{- end }}
       resources:
         requests:
           cpu: 100m
@@ -392,4 +504,30 @@ spec:
         limits:
           cpu: 500m
           memory: 512Mi
+{{- end }}
+
+{{/*
+Retry only a failed connection probe. Exit 75 comes from `alembic current`
+before any DDL runs, so it counts against backoffLimit and the pod is
+retried. Any other failure fails the Job at once: an interrupted
+CREATE INDEX CONCURRENTLY leaves an INVALID index that a retry's IF NOT EXISTS
+would skip before Alembic stamps the revision. A pod disrupted without an exit
+code (node lost) fails the Job too; there is deliberately no Ignore rule.
+*/}}
+{{- define "knowledge-graph-analytics.migrationFailurePolicy" -}}
+rules:
+  - action: Count
+    onExitCodes:
+      containerName: run-migrations
+      operator: In
+      values: [75]
+  - action: FailJob
+    onExitCodes:
+      containerName: run-migrations
+      operator: NotIn
+      values: [0]
+  - action: FailJob
+    onPodConditions:
+      - type: DisruptionTarget
+        status: "True"
 {{- end }}
