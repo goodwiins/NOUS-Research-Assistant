@@ -30,13 +30,16 @@ async def search_rag_store(
     if not organization_id:
         return {"results": []}
 
+    from src.core.tenant_rls import run_in_current_context
     from src.models.search_schemas import SearchQuery, SearchSortOrder, SearchType
     from src.services.search.hybrid_search_service import hybrid_search_service
 
     loop = asyncio.get_running_loop()
     response = await loop.run_in_executor(
         None,
-        lambda: hybrid_search_service.search(
+        # Carry the tenant DB scope into the executor thread (GOO-455).
+        run_in_current_context(
+            hybrid_search_service.search,
             SearchQuery(
                 query=query,
                 limit=max_results,

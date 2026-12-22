@@ -48,12 +48,31 @@ _DIRECT_ARXIV_SEARCH_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Only a single trailing publication type can be left to answer synthesis.
+_DIRECT_ARXIV_EXCLUSION_RE = re.compile(
+    r" (?:(?:exclude|excluding|without|omitting|avoiding|skipping)[ ]+|-)"
+    r"(?:surveys|reviews|tutorials)\Z",
+    re.IGNORECASE | re.ASCII,
+)
+
 _DIRECT_ARXIV_BLOCKED_WORDS = frozenset(
     {
         "and",
         "or",
+        "plus",
         "then",
         "also",
+        "save",
+        "ingest",
+        "import",
+        "summarize",
+        "summarise",
+        "sort",
+        "sorted",
+        "ordered",
+        "ranked",
+        "chronological",
+        "chronologically",
         "before",
         "after",
         "not",
@@ -62,6 +81,17 @@ _DIRECT_ARXIV_BLOCKED_WORDS = frozenset(
         "without",
         "except",
         "exclude",
+        "excluded",
+        "excludes",
+        "excluding",
+        "excepting",
+        "omit",
+        "omitting",
+        "skip",
+        "skipping",
+        "avoid",
+        "avoiding",
+        "minus",
         "it",
         "them",
         "these",
@@ -158,6 +188,7 @@ _DIRECT_ARXIV_RESULT_WORDS = frozenset(
 )
 _DIRECT_ARXIV_BLOCKED_MODIFIER_RE = re.compile(
     r"\b(?:19|20)\d{2}\b"
+    r"|\b(?:(?:filter(?:ing)?|leav(?:e|ing))\s+out|other\s+than)\b"
     r"|\b(?:up\s+to|at\s+least|no\s+more\s+than|more\s+than|"
     r"fewer\s+than|less\s+than)\s+\d+\b",
     re.IGNORECASE,
@@ -196,11 +227,11 @@ def _has_arxiv_count_modifier(parts_by_word: list[list[str]]) -> bool:
 def _direct_arxiv_search_query(content: str) -> str | None:
     """Match only a short standalone affirmative arXiv search command.
 
-    This is an optimization for one read-only operation. Any punctuation,
-    modifier, compound request, reference to prior context, or non-default
-    time/count constraint falls through to normal planning.
+    The tool gets only the positive topic. The original human message retains
+    any publication exclusion for the model that reviews the results. Other
+    constraints and compound requests fall through to normal planning.
     """
-    if not isinstance(content, str) or not content.strip():
+    if not isinstance(content, str) or len(content) > 512 or not content.strip():
         return None
     # Do not let strip() turn a multi-line request into a standalone command.
     # The shortcut accepts plain spaces only; controls always go through normal
@@ -214,6 +245,9 @@ def _direct_arxiv_search_query(content: str) -> str | None:
     topic = match.group("topic").strip()
     if topic.endswith("."):
         topic = topic[:-1].rstrip()
+    exclusion = _DIRECT_ARXIV_EXCLUSION_RE.search(topic)
+    if exclusion:
+        topic = topic[: exclusion.start()].rstrip(" ")
     if not topic:
         return None
 
@@ -231,13 +265,19 @@ def _direct_arxiv_search_query(content: str) -> str | None:
         return None
 
     words = topic.split()
-    if not 1 <= len(words) <= 20:
+    # A leading minus can negate a term. Internal hyphens in names are fine.
+    if not 1 <= len(words) <= 20 or any(word.startswith("-") for word in words):
         return None
     parts_by_word = [
         [_normalize_arxiv_topic_part(part) for part in word.split("-")]
         for word in words
     ]
     normalized_words = {part for parts in parts_by_word for part in parts if part}
+    # "The papers excluding surveys" needs context to resolve the topic.
+    if exclusion and not normalized_words.difference(
+        _DIRECT_ARXIV_RESULT_WORDS, {"a", "an", "the"}
+    ):
+        return None
     if normalized_words & _DIRECT_ARXIV_BLOCKED_WORDS:
         return None
     if _has_arxiv_count_modifier(parts_by_word):
@@ -247,38 +287,27 @@ def _direct_arxiv_search_query(content: str) -> str | None:
     return topic
 
 
-def _direct_arxiv_search_message(
-    messages: list, state: Mapping[str, object] | None = None
-) -> AIMessage | None:
-    """Build a direct search only for fresh, ordinary, projected search turns."""
+def direct_arxiv_topic(messages: list, state: Mapping[str, object]) -> str | None:
+    """Shared eligibility check for the planner and the research driver."""
+    from src.services.agent.planner import is_fresh_read_turn
+
     if not messages or not isinstance(messages[-1], HumanMessage):
         return None
-
-    raw_content = messages[-1].content
-    if not isinstance(raw_content, str):
+    if not is_fresh_read_turn(state):
         return None
-    content = raw_content
+
+    content = messages[-1].content
+    if not isinstance(content, str):
+        return None
     query = _direct_arxiv_search_query(content)
     if query is None:
-        return None
-
-    runtime_state = state or {}
-    if (
-        runtime_state.get("plan")
-        or runtime_state.get("capability_limitation")
-        or runtime_state.get("pending_confirmation")
-        or runtime_state.get("pending_skill_prerequisite")
-        or runtime_state.get("tool_loop_count", 0) != 0
-        or runtime_state.get("tool_executions")
-        or runtime_state.get("loaded_skill_versions")
-    ):
         return None
 
     # Catalog entries can require a normal skill-loading prerequisite. This
     # only disables the optimization; it never grants a tool or authorizes a
     # catalog instruction.
     lowered_content = content.casefold()
-    catalog = runtime_state.get("project_skill_catalog")
+    catalog = state.get("project_skill_catalog")
     if isinstance(catalog, (list, tuple)):
         for item in catalog:
             name = item.get("name") if isinstance(item, Mapping) else None
@@ -291,9 +320,18 @@ def _direct_arxiv_search_message(
                 ):
                     return None
 
+    return query
+
+
+def _direct_arxiv_search_message(
+    messages: list, state: Mapping[str, object] | None = None
+) -> AIMessage | None:
+    """Build a direct search only for fresh, ordinary, projected search turns."""
     from src.services.agent.tool_registry import runtime_tool_descriptors
 
-    if not any(
+    runtime_state = state or {}
+    query = direct_arxiv_topic(messages, runtime_state)
+    if query is None or not any(
         descriptor.name == "search_arxiv"
         for descriptor in runtime_tool_descriptors(
             "research", runtime_state, TOOL_REGISTRY
@@ -364,12 +402,16 @@ async def research_llm_node(state: AgentState, config: RunnableConfig) -> dict:
     from langchain_core.messages import ToolMessage
 
     from src.core.config import get_settings
+    from src.services.agent._nodes_llm import direct_listing_message
 
-    sanitized = _sanitize_messages(state["messages"])
-    direct_search = _direct_arxiv_search_message(sanitized, state)
-    if direct_search is not None and state.get("reasoning_effort") is None:
+    listing = direct_listing_message(state["messages"], state, branch="research")
+    if listing is not None:
+        return {"messages": [listing]}
+    direct_search = _direct_arxiv_search_message(state["messages"], state)
+    if direct_search is not None:
         return {"messages": [direct_search]}
 
+    sanitized = _sanitize_messages(state["messages"])
     static_prompt = _build_research_system_prompt()
 
     settings = get_settings()

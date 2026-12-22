@@ -413,3 +413,413 @@ async def test_committed_message_delete_repairs_populated_checkpoint(
     assert graph.state["tool_executions"] == [
         {"id": "completed-tool", "result": "kept"}
     ]
+
+
+# --------------------------------------------------------------------------- #
+# BD-4: a deleted thread's turn that would take the legacy (client-resent
+# history) path is built from the reconciled checkpoint instead of failing.
+# --------------------------------------------------------------------------- #
+
+
+async def _deleted_thread_with_new_turn(
+    history: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    newest_cmid: Any,
+    persist_newest: bool = True,
+) -> tuple[_Graph, str]:
+    """Soft-delete the fixture message, persist a newest turn, reconcile."""
+    from datetime import datetime, timedelta, timezone
+
+    db = history.db
+    thread_id = str(history.thread.id)
+    base = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    history.message.created_at = base
+    surviving = ChatMessage(
+        id=uuid4(),
+        thread_id=history.thread.id,
+        user_id=history.user.id,
+        role=MessageRole.USER,
+        content="surviving turn",
+        client_message_id=uuid4(),
+        created_at=base + timedelta(seconds=1),
+    )
+    rows = [surviving]
+    if persist_newest:
+        rows.append(
+            ChatMessage(
+                id=uuid4(),
+                thread_id=history.thread.id,
+                user_id=history.user.id,
+                role=MessageRole.USER,
+                content="new turn",
+                client_message_id=newest_cmid,
+                created_at=base + timedelta(seconds=2),
+            )
+        )
+    db.add_all(rows)
+    history.message.is_deleted = True
+    await db.commit()
+
+    class _Session:
+        async def __aenter__(self) -> Any:
+            return db
+
+        async def __aexit__(self, *_args: Any) -> bool:
+            return False
+
+    monkeypatch.setattr(aes, "AsyncSessionLocal", lambda: _Session())
+    graph = _Graph(
+        [
+            HumanMessage(content=str(history.message.content), id="old-client-id"),
+            AIMessage(content="model generated reply", id="model-generated-id"),
+        ]
+    )
+    assert await aes.reconcile_deleted_thread_messages(
+        db, graph, thread_id=thread_id, user=history.user
+    )
+    return graph, thread_id
+
+
+def _client_window(deleted_text: str, newest_cmid: Any) -> list[Any]:
+    """A resent client window that still carries the deleted turn."""
+    from src.services.agent.schemas import AgentMessage
+
+    return [
+        AgentMessage(role="user", content=deleted_text),
+        AgentMessage(role="assistant", content="model generated reply"),
+        AgentMessage(role="user", content="new turn", client_message_id=newest_cmid),
+    ]
+
+
+async def test_deleted_history_turn_with_client_id_uses_reconciled_checkpoint(
+    history: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    newest_cmid = uuid4()
+    deleted_text = str(history.message.content)
+    graph, thread_id = await _deleted_thread_with_new_turn(
+        history, monkeypatch, newest_cmid=newest_cmid
+    )
+
+    model_input = await aes.build_deleted_history_input_messages(
+        history.db,
+        graph,
+        thread_id,
+        _client_window(deleted_text, newest_cmid),
+        current_user=history.user,
+    )
+
+    assert model_input is not None
+    assert deleted_text not in [message.content for message in model_input]
+    merged = add_messages(graph.state["messages"], model_input)
+    assert [message.content for message in merged] == ["surviving turn", "new turn"]
+
+
+async def test_deleted_history_turn_without_client_id_uses_reconciled_checkpoint(
+    history: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deleted_text = str(history.message.content)
+    graph, thread_id = await _deleted_thread_with_new_turn(
+        history, monkeypatch, newest_cmid=None
+    )
+
+    model_input = await aes.build_deleted_history_input_messages(
+        history.db,
+        graph,
+        thread_id,
+        _client_window(deleted_text, None),
+        current_user=history.user,
+    )
+
+    # Only the current turn comes from the request. Its id is the persisted
+    # row's seed id, so it converges with the reseeded copy (no duplicate).
+    assert model_input is not None
+    assert [message.content for message in model_input] == ["new turn"]
+    merged = add_messages(graph.state["messages"], model_input)
+    assert [message.content for message in merged] == ["surviving turn", "new turn"]
+    assert deleted_text not in [message.content for message in merged]
+
+
+async def test_deleted_history_turn_without_client_id_or_row_appends_only_new_turn(
+    history: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The user-row persist failed: no DB row to anchor the id. The turn still
+    # runs on live history plus its own new message, never the resent window.
+    deleted_text = str(history.message.content)
+    graph, thread_id = await _deleted_thread_with_new_turn(
+        history, monkeypatch, newest_cmid=None, persist_newest=False
+    )
+
+    model_input = await aes.build_deleted_history_input_messages(
+        history.db,
+        graph,
+        thread_id,
+        _client_window(deleted_text, None),
+        current_user=history.user,
+    )
+
+    assert model_input is not None
+    merged = add_messages(graph.state["messages"], model_input)
+    assert [message.content for message in merged] == ["surviving turn", "new turn"]
+    assert model_input[0].id not in {"old-client-id", "model-generated-id"}
+
+
+async def test_deleted_history_repeat_turn_whose_persist_failed_is_appended(
+    history: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An earlier answered turn has the same text and no client id. This turn's
+    # persist failed, so the newest live user row is that EARLIER turn. Its id
+    # must not be reused: that would overwrite the earlier turn in place and
+    # leave the model input ending on the earlier answer.
+    from datetime import datetime, timedelta, timezone
+
+    db = history.db
+    thread_id = str(history.thread.id)
+    deleted_text = str(history.message.content)
+    base = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    history.message.created_at = base
+    db.add_all(
+        [
+            ChatMessage(
+                id=uuid4(),
+                thread_id=history.thread.id,
+                user_id=history.user.id,
+                role=MessageRole.USER,
+                content="continue",
+                created_at=base + timedelta(seconds=1),
+            ),
+            ChatMessage(
+                id=uuid4(),
+                thread_id=history.thread.id,
+                user_id=history.user.id,
+                role=MessageRole.ASSISTANT,
+                content="earlier answer",
+                created_at=base + timedelta(seconds=2),
+            ),
+        ]
+    )
+    history.message.is_deleted = True
+    await db.commit()
+
+    class _Session:
+        async def __aenter__(self) -> Any:
+            return db
+
+        async def __aexit__(self, *_args: Any) -> bool:
+            return False
+
+    monkeypatch.setattr(aes, "AsyncSessionLocal", lambda: _Session())
+    graph = _Graph([HumanMessage(content=deleted_text, id="old-client-id")])
+    assert await aes.reconcile_deleted_thread_messages(
+        db, graph, thread_id=thread_id, user=history.user
+    )
+    from src.services.agent.schemas import AgentMessage
+
+    model_input = await aes.build_deleted_history_input_messages(
+        db,
+        graph,
+        thread_id,
+        [
+            AgentMessage(role="user", content=deleted_text),
+            AgentMessage(role="user", content="continue"),
+            AgentMessage(role="assistant", content="earlier answer"),
+            AgentMessage(role="user", content="continue"),
+        ],
+        current_user=history.user,
+    )
+
+    assert model_input is not None
+    merged = add_messages(graph.state["messages"], model_input)
+    assert [(type(m).__name__, m.content) for m in merged] == [
+        ("HumanMessage", "continue"),
+        ("AIMessage", "earlier answer"),
+        ("HumanMessage", "continue"),
+    ]
+
+
+@pytest.mark.parametrize("with_client_id", [True, False], ids=["cmid", "no-cmid"])
+async def test_deleted_history_steady_state_turn_is_appended_once(
+    history: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, with_client_id: bool
+) -> None:
+    # A later turn on a thread whose marker already matches: reconcile does
+    # not reseed, so the new turn must be appended exactly once.
+    from datetime import datetime, timedelta, timezone
+
+    from src.services.agent.schemas import AgentMessage
+
+    deleted_text = str(history.message.content)
+    graph, thread_id = await _deleted_thread_with_new_turn(
+        history, monkeypatch, newest_cmid=uuid4() if with_client_id else None
+    )
+    # The first post-deletion turn completed with a checkpoint-only answer.
+    graph.state["messages"].append(AIMessage(content="first answer", id="answer-1"))
+    next_cmid = uuid4() if with_client_id else None
+    history.db.add(
+        ChatMessage(
+            id=uuid4(),
+            thread_id=history.thread.id,
+            user_id=history.user.id,
+            role=MessageRole.USER,
+            content="next question",
+            client_message_id=next_cmid,
+            created_at=datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=3),
+        )
+    )
+    await history.db.commit()
+    assert await aes.reconcile_deleted_thread_messages(
+        history.db, graph, thread_id=thread_id, user=history.user
+    )
+    assert graph.updates == 1  # marker matched: no reseed on this turn
+
+    model_input = await aes.build_deleted_history_input_messages(
+        history.db,
+        graph,
+        thread_id,
+        [
+            AgentMessage(role="user", content=deleted_text),
+            AgentMessage(role="user", content="new turn"),
+            AgentMessage(role="assistant", content="first answer"),
+            AgentMessage(
+                role="user", content="next question", client_message_id=next_cmid
+            ),
+        ],
+        current_user=history.user,
+    )
+
+    assert model_input is not None
+    merged = add_messages(graph.state["messages"], model_input)
+    assert [message.content for message in merged] == [
+        "surviving turn",
+        "new turn",
+        "first answer",
+        "next question",
+    ]
+    assert deleted_text not in [message.content for message in merged]
+
+
+async def test_deleted_history_turn_without_client_id_reads_checkpoint_once(
+    history: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # One snapshot decides both the turn's id and whether to seed. Two reads
+    # could disagree (one failing, or a write landing between them).
+    # Guard: backend/src/services/agent/agent_execution_service.py:1033, the
+    # only ``graph.aget_state`` call on the no-client_message_id path of
+    # ``build_deleted_history_input_messages``. A second read fails this.
+    #   pytest -q backend/tests/unit/api/test_agent_checkpoint_deletion.py \
+    #     -k reads_checkpoint_once
+    graph, thread_id = await _deleted_thread_with_new_turn(
+        history, monkeypatch, newest_cmid=None
+    )
+    reads = 0
+    real_read = graph.aget_state
+
+    async def _counting_read(config: Any) -> Any:
+        nonlocal reads
+        reads += 1
+        return await real_read(config)
+
+    monkeypatch.setattr(graph, "aget_state", _counting_read)
+
+    model_input = await aes.build_deleted_history_input_messages(
+        history.db,
+        graph,
+        thread_id,
+        _client_window(str(history.message.content), None),
+        current_user=history.user,
+    )
+
+    assert model_input is not None
+    assert reads == 1
+
+
+async def test_deleted_history_turn_without_client_id_is_refused_when_checkpoint_is_unreadable(
+    history: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The reconciled checkpoint already holds this turn's row as its last
+    # message. With the checkpoint unreadable, a fresh id would append the
+    # turn a second time, and the row's id could overwrite an earlier turn.
+    # Guard: backend/src/services/agent/agent_execution_service.py:1034-1041,
+    # the ``return None`` in the ``graph.aget_state`` except branch of
+    # ``build_deleted_history_input_messages``.
+    # Mutation check: continue with an empty snapshot instead of returning;
+    # the turn then comes back seeded and this fails.
+    #   pytest -q backend/tests/unit/api/test_agent_checkpoint_deletion.py \
+    #     -k refused_when_checkpoint_is_unreadable
+    graph, thread_id = await _deleted_thread_with_new_turn(
+        history, monkeypatch, newest_cmid=None
+    )
+
+    async def _unreadable(_config: Any) -> Any:
+        raise RuntimeError("checkpointer unavailable")
+
+    monkeypatch.setattr(graph, "aget_state", _unreadable)
+
+    assert (
+        await aes.build_deleted_history_input_messages(
+            history.db,
+            graph,
+            thread_id,
+            _client_window(str(history.message.content), None),
+            current_user=history.user,
+        )
+        is None
+    )
+
+
+async def test_newest_turn_row_is_deleted_only_for_this_threads_deleted_row(
+    history: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Guard: backend/src/services/agent/agent_execution_service.py:954, the
+    # ``is_deleted`` filter in ``newest_turn_row_is_deleted``. Without it a
+    # live retry of an existing turn is refused.
+    #   pytest -q backend/tests/unit/api/test_agent_checkpoint_deletion.py \
+    #     -k newest_turn_row_is_deleted
+    from src.services.agent.schemas import AgentMessage
+
+    live_cmid, deleted_cmid = uuid4(), uuid4()
+    _graph, thread_id = await _deleted_thread_with_new_turn(
+        history, monkeypatch, newest_cmid=live_cmid
+    )
+    history.db.add(
+        ChatMessage(
+            id=uuid4(),
+            thread_id=history.thread.id,
+            user_id=history.user.id,
+            role=MessageRole.USER,
+            content="deleted after it was sent",
+            client_message_id=deleted_cmid,
+            is_deleted=True,
+        )
+    )
+    await history.db.commit()
+
+    def _turn(cmid: Any) -> list[Any]:
+        return [
+            AgentMessage(role="user", content="older", client_message_id=deleted_cmid),
+            AgentMessage(role="assistant", content="reply"),
+            AgentMessage(role="user", content="resent", client_message_id=cmid),
+        ]
+
+    check = aes.newest_turn_row_is_deleted
+    assert await check(history.db, thread_id, _turn(deleted_cmid)) is True
+    # Only the newest user turn counts; an older resent entry is ignored.
+    assert await check(history.db, thread_id, _turn(live_cmid)) is False
+    assert await check(history.db, thread_id, _turn(uuid4())) is False
+    assert await check(history.db, thread_id, _turn(None)) is False
+    assert await check(history.db, thread_id, []) is False
+    # The row belongs to another thread: not this thread's deleted turn.
+    assert await check(history.db, str(uuid4()), _turn(deleted_cmid)) is False
+
+
+async def test_deleted_history_turn_with_no_user_message_stays_refused(
+    history: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    graph, thread_id = await _deleted_thread_with_new_turn(
+        history, monkeypatch, newest_cmid=None
+    )
+    assert (
+        await aes.build_deleted_history_input_messages(
+            history.db, graph, thread_id, [], current_user=history.user
+        )
+        is None
+    )

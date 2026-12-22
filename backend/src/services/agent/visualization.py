@@ -58,11 +58,10 @@ def get_graph_mermaid() -> str:
         graph = build_agent_graph()
         compiled = graph.compile()
         return compiled.get_graph().draw_mermaid()
-    except Exception as e:
-        logger.error("Failed to generate graph mermaid: %s", e)
-        return (
-            f'graph TD\n  error["Failed to generate graph: {_escape_mermaid_label(e)}"]'
-        )
+    except Exception:
+        # The diagram is returned to the caller; keep exception text server-side.
+        logger.exception("Failed to generate graph mermaid")
+        return 'graph TD\n  error["Failed to generate graph"]'
 
 
 async def get_execution_trace_mermaid(

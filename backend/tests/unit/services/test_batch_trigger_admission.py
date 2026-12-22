@@ -17,6 +17,7 @@ from fastapi import HTTPException
 from src.api.documents import processing as processing_mod
 from src.core.config import settings
 from src.models.processing import JobType
+from src.services.processing import job_retry_service as retry_mod
 from src.services.processing.batch_trigger_admission import (
     CAPABILITY_TTL_SECONDS,
     BatchAdmissionError,
@@ -32,26 +33,38 @@ def redis_url() -> Iterator[str]:
     if executable is None:
         pytest.skip("redis-server is unavailable")
     assert executable is not None
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    process = subprocess.Popen(
-        [
-            executable,
-            "--bind",
-            "127.0.0.1",
-            "--port",
-            str(port),
-            "--save",
-            "",
-            "--appendonly",
-            "no",
-            "--loglevel",
-            "warning",
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    try:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            probe.listen(1)
+            port = probe.getsockname()[1]
+            with socket.create_connection(("127.0.0.1", port), timeout=1):
+                pass
+    except OSError as exc:
+        pytest.skip(
+            "isolated Redis needs loopback TCP on 127.0.0.1, "
+            f"unavailable here: {exc}"
+        )
+    try:
+        process = subprocess.Popen(
+            [
+                executable,
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                str(port),
+                "--save",
+                "",
+                "--appendonly",
+                "no",
+                "--loglevel",
+                "warning",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError as exc:
+        pytest.skip(f"redis-server could not be started: {exc}")
     try:
         for _ in range(100):
             if process.poll() is not None:
@@ -524,7 +537,7 @@ async def test_retry_route_fails_closed_when_five_shared_runs_are_spent(
     )
     queue = AsyncMock(return_value=True)
     monkeypatch.setattr(
-        processing_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
+        retry_mod, "lock_live_processing_actor", AsyncMock(return_value=actor)
     )
     monkeypatch.setattr(
         processing_mod.batch_trigger_admission,

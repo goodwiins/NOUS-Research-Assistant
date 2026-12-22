@@ -10,6 +10,7 @@ Pydantic models.
 import asyncio
 import logging
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Union
 
@@ -18,6 +19,7 @@ from langchain_core.runnables import RunnableConfig
 from pydantic import BaseModel, Field, StrictInt
 
 from src.services.agent._sanitize import _sanitize_prompt_field, sanitize_page_context
+from src.services.agent._uuid import UUID_STRICT_RE
 from src.services.agent.llm_factory import build_lightweight_llm
 from src.services.agent.trace_metadata import internal_llm_config
 
@@ -177,6 +179,55 @@ def _is_grounded_summary_flow(query: str) -> bool:
     return _is_simple_writing_flow(query) and bool(
         re.search(r"\bsummari[sz]e\b", query, re.IGNORECASE)
     )
+
+
+def is_fresh_read_turn(state: Mapping[str, Any]) -> bool:
+    """Direct reads can only replace the first tool decision of an ordinary turn."""
+    return (
+        state.get("reasoning_effort") is None
+        and state.get("tool_loop_count", 0) == 0
+        and not state.get("plan")
+        and not state.get("capability_limitation")
+        and not state.get("pending_confirmation")
+        and not state.get("pending_skill_prerequisite")
+        and not state.get("tool_executions")
+        and not state.get("loaded_skill_versions")
+        and not state.get("document_only")
+        and not state.get("attachment_ids")
+        and not state.get("attachment_status")
+    )
+
+
+def direct_project_listing(
+    messages: list, state: Mapping[str, Any], branch: str
+) -> str | None:
+    """Recognize only complete, unfiltered listing commands on the active scope."""
+    if branch not in {"main", "research"} or not messages:
+        return None
+    last = messages[-1]
+    if not isinstance(last, HumanMessage) or not isinstance(last.content, str):
+        return None
+    if (
+        len(last.content) > 128
+        or not last.content.isprintable()
+        or not is_fresh_read_turn(state)
+        or state.get("project_skill_catalog")
+    ):
+        return None
+    query = last.content.strip().lower().removeprefix("please ").rstrip(".?")
+    if query in {"list my projects", "show my projects", "what projects do i have"}:
+        return "list_projects"
+    if re.fullmatch(r"(?:list|show) (?:the )?documents in this project", query):
+        page = state.get("page_context") or {}
+        project_id = state.get("current_project_id")
+        if (
+            isinstance(project_id, str)
+            and UUID_STRICT_RE.fullmatch(project_id)
+            and page.get("type") == "project"
+            and page.get("project_id") == project_id
+        ):
+            return "list_project_documents"
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -565,14 +616,27 @@ def make_planner_node(
         query = ""
         for msg in reversed(messages):
             content = getattr(msg, "content", None)
-            if content and (
-                isinstance(msg, HumanMessage) or getattr(msg, "type", None) == "human"
-            ):
-                query = content
+            if isinstance(msg, HumanMessage) or getattr(msg, "type", None) == "human":
+                # Only the planner gets flattened text. A multimodal request
+                # must reach the driver intact and cannot be a direct read.
+                from src.services.agent._nodes_rag import _coerce_text
+
+                query = _coerce_text(content)
                 break
 
         if not query:
             return {}
+
+        # The driver repeats the check against its live tool projection. The
+        # planner never executes a tool or grants a missing capability.
+        listing = direct_project_listing(messages, state, branch_name)
+        if listing and listing in allowed_tool_names:
+            return {}
+        if branch_name == "research" and "search_arxiv" in allowed_tool_names:
+            from src.services.agent.subgraphs.research_agent import direct_arxiv_topic
+
+            if direct_arxiv_topic(messages, state) is not None:
+                return {}
 
         # Fast heuristic: skip the planner LLM call for obviously simple queries.
         # Bumped from 8 → 12 tokens after trace 019e1554 showed a 52s planner

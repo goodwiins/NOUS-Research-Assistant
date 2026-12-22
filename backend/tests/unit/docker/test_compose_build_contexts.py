@@ -150,11 +150,24 @@ def _allowlist(dockerfile: str) -> str:
     return f"{dockerfile}.dockerignore"
 
 
+def test_default_compose_entrypoint_uses_the_canonical_directory() -> None:
+    # Default Compose discovery prefers compose.yaml over docker-compose.yml.
+    # A symlink alone resolves relative paths from the wrong directory.
+    alias = REPO_ROOT / "docker-compose.yml"
+    assert alias.is_symlink() and alias.resolve() == COMPOSE_FILE
+    entry = REPO_ROOT / "compose.yaml"
+    assert yaml.safe_load(entry.read_text(encoding="utf-8")) == {
+        "include": [COMPOSE_FILE.relative_to(REPO_ROOT).as_posix()]
+    }
+
+
 @pytest.mark.parametrize("service", BUILD_SERVICES)
 def test_build_dockerfile_exists_with_target_stage(service: str) -> None:
     build = _build(service)
-    dockerfile = os.path.join(_context_dir(build), build["dockerfile"])
+    context = _context_dir(build)
+    dockerfile = os.path.join(context, build["dockerfile"])
 
+    assert Path(context) == REPO_ROOT, f"{service}: build context must be the repo root"
     assert os.path.isfile(dockerfile), f"{service}: {dockerfile} is not a file"
 
     target = build.get("target")

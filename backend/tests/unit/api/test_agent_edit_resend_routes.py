@@ -22,6 +22,7 @@ of them is a resync that silently stops happening for most real traffic.
 
 from __future__ import annotations
 
+import logging
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Callable, Optional
 from unittest.mock import AsyncMock, patch
@@ -402,11 +403,13 @@ async def test_luna_route_degraded_path_plain_turn_does_not_resync(
 class _GraphRoute:
     def __init__(self) -> None:
         self.astream_called = False
+        self.inputs: list[Any] = []
         self._snapshot = SimpleNamespace(values={"messages": []}, tasks=())
         self.aupdate_state = AsyncMock(return_value=None)
 
     async def astream_events(self, *_a: Any, **_k: Any) -> AsyncIterator[Any]:
         self.astream_called = True
+        self.inputs.append(_a[0] if _a else _k.get("input"))
         if False:  # pragma: no cover
             yield
 
@@ -423,6 +426,9 @@ async def _run_graph_route(
     deleted_history: bool = False,
     late_deletion: bool = False,
     missing_cmid: bool = False,
+    server_side_history: Optional[bool] = None,
+    verified_input: Optional[list] = None,
+    deleted_turn: bool = False,
 ) -> SimpleNamespace:
     from src.api.agent import streaming as streaming_mod
     from src.api.agent.execute import AgentExecuteRequest, AgentMessage
@@ -454,10 +460,27 @@ async def _run_graph_route(
     )
     request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
     monkeypatch.setattr(get_settings(), "AGENT_FAST_PATH_ENABLED", True)
-    if deleted_history or late_deletion:
-        monkeypatch.setattr(get_settings(), "AGENT_SERVER_SIDE_HISTORY", True)
+    if server_side_history is None:
+        server_side_history = True if (deleted_history or late_deletion) else None
+    if server_side_history is not None:
+        monkeypatch.setattr(
+            get_settings(), "AGENT_SERVER_SIDE_HISTORY", server_side_history
+        )
 
     graph = _GraphRoute()
+    # BD-4: the server-side builder used when a deleted thread's turn would
+    # otherwise replay the client window. Its own behavior is covered in
+    # test_agent_checkpoint_deletion.py; here only the route wiring matters.
+    reconcile_count_at_verified_build: list[int] = []
+
+    async def _verified_after_reconcile(*_args: Any, **_kwargs: Any) -> Any:
+        reconcile_count_at_verified_build.append(reconcile.await_count)
+        return verified_input
+
+    verified_build = AsyncMock(side_effect=_verified_after_reconcile)
+    monkeypatch.setattr(
+        jobs_mod, "build_deleted_history_input_messages", verified_build, raising=False
+    )
     resync = AsyncMock(return_value=True)
     reconcile = AsyncMock(
         side_effect=(
@@ -465,6 +488,11 @@ async def _run_graph_route(
         ),
         return_value=deleted_history or late_deletion,
     )
+    deleted_turn_check = AsyncMock(return_value=deleted_turn)
+    # monkeypatch, not one more ``with`` item: the block below is already at
+    # Python's limit of 20 statically nested blocks.
+    monkeypatch.setattr(jobs_mod, "newest_turn_row_is_deleted", deleted_turn_check)
+    finalize = AsyncMock(return_value=None)
     reconcile_count_at_assembly: list[int] = []
 
     async def _build_after_reconcile(*_args: Any, **_kwargs: Any) -> Any:
@@ -510,9 +538,7 @@ async def _run_graph_route(
             "mark_submission_dispatched",
             new=AsyncMock(return_value=None),
         ),
-        patch.object(
-            streaming_mod, "finalize_submission", new=AsyncMock(return_value=None)
-        ),
+        patch.object(streaming_mod, "finalize_submission", new=finalize),
         patch.object(streaming_mod, "_persist_user_message_guarded", new=persist),
         patch.object(streaming_mod, "resync_thread_checkpoint", new=resync),
         patch.object(
@@ -574,6 +600,10 @@ async def _run_graph_route(
         reconcile_count_at_assembly=reconcile_count_at_assembly,
         reconcile=reconcile,
         events=events,
+        verified_build=verified_build,
+        reconcile_count_at_verified_build=reconcile_count_at_verified_build,
+        deleted_turn_check=deleted_turn_check,
+        finalize=finalize,
     )
 
 
@@ -644,12 +674,17 @@ async def _run_execute_route(
     tombstoned: bool,
     reconcile_error: bool = False,
     deleted_history: bool = False,
+    server_side_history: bool = True,
+    verified_input: Optional[list] = None,
+    deleted_turn: bool = False,
 ) -> SimpleNamespace:
     from src.core.config import get_settings
     from src.services.agent import agent_execution_service as aes
 
     if deleted_history:
-        monkeypatch.setattr(get_settings(), "AGENT_SERVER_SIDE_HISTORY", True)
+        monkeypatch.setattr(
+            get_settings(), "AGENT_SERVER_SIDE_HISTORY", server_side_history
+        )
 
     user = _user()
     thread = SimpleNamespace(id=uuid4(), conversation_id=uuid4())
@@ -666,9 +701,11 @@ async def _run_execute_route(
     class _Graph:
         def __init__(self) -> None:
             self.entered = False
+            self.inputs: list[Any] = []
 
         async def ainvoke(self, *_a: Any, **_k: Any) -> Any:
             self.entered = True
+            self.inputs.append(_a[0] if _a else _k.get("input"))
             raise RuntimeError("stop here — wiring is what this test asserts")
 
         async def aget_state(self, _c: Any) -> Any:
@@ -677,6 +714,31 @@ async def _run_execute_route(
     graph = _Graph()
     resync = AsyncMock(return_value=True)
     persist = _persist_reporting(tombstoned)
+    reconcile = AsyncMock(
+        side_effect=(
+            RuntimeError("checkpoint unavailable") if reconcile_error else None
+        ),
+        return_value=deleted_history,
+    )
+    reconcile_count_at_verified_build: list[int] = []
+
+    async def _verified_after_reconcile(*_args: Any, **_kwargs: Any) -> Any:
+        reconcile_count_at_verified_build.append(reconcile.await_count)
+        return verified_input
+
+    verified_build = AsyncMock(side_effect=_verified_after_reconcile)
+    monkeypatch.setattr(
+        aes, "build_deleted_history_input_messages", verified_build, raising=False
+    )
+    deleted_turn_check = AsyncMock(return_value=deleted_turn)
+    publish = AsyncMock(wraps=aes._publish_producer_status)
+    monkeypatch.setattr(aes, "_publish_producer_status", publish)
+    legacy_calls: list[Any] = []
+    real_legacy = aes.build_user_history_messages
+
+    def _recording_legacy(*a: Any, **k: Any) -> Any:
+        legacy_calls.append(a)
+        return real_legacy(*a, **k)
 
     class _Session:
         async def __aenter__(self) -> Any:
@@ -692,16 +754,8 @@ async def _run_execute_route(
         ),
         patch.object(aes, "_persist_user_message_guarded", new=persist),
         patch.object(aes, "resync_thread_checkpoint", new=resync),
-        patch.object(
-            aes,
-            "reconcile_deleted_thread_messages",
-            new=AsyncMock(
-                side_effect=(
-                    RuntimeError("checkpoint unavailable") if reconcile_error else None
-                ),
-                return_value=deleted_history,
-            ),
-        ),
+        patch.object(aes, "reconcile_deleted_thread_messages", new=reconcile),
+        patch.object(aes, "newest_turn_row_is_deleted", new=deleted_turn_check),
         patch.object(
             aes,
             "build_graph_input_messages",
@@ -711,6 +765,7 @@ async def _run_execute_route(
                 else aes.build_graph_input_messages
             ),
         ),
+        patch.object(aes, "build_user_history_messages", new=_recording_legacy),
         patch.object(
             aes,
             "_resolve_and_bind_project",
@@ -729,7 +784,17 @@ async def _run_execute_route(
     ):
         await aes._run_agent_graph("job-1", request, user)
 
-    return SimpleNamespace(resync=resync, thread=thread, user=user, graph=graph)
+    return SimpleNamespace(
+        resync=resync,
+        thread=thread,
+        user=user,
+        graph=graph,
+        verified_build=verified_build,
+        legacy_calls=legacy_calls,
+        reconcile_count_at_verified_build=reconcile_count_at_verified_build,
+        deleted_turn_check=deleted_turn_check,
+        publish=publish,
+    )
 
 
 async def test_graph_stream_stops_before_model_when_delete_repair_fails(
@@ -748,14 +813,155 @@ async def test_deleted_thread_bypasses_client_window_fast_path(
     assert run.reconcile_count_at_assembly == [1]
 
 
+@pytest.mark.parametrize(
+    ("server_side_history", "missing_cmid"),
+    [(True, True), (False, False), (False, True)],
+    ids=["option-b-declined", "flag-off", "flag-off-no-client-id"],
+)
 async def test_deleted_thread_never_falls_back_to_resent_client_window(
+    monkeypatch: pytest.MonkeyPatch, server_side_history: bool, missing_cmid: bool
+) -> None:
+    # BD-4: the turn runs on verified server-side input instead of failing,
+    # and the resent client window never reaches the model.
+    from langchain_core.messages import HumanMessage
+
+    verified = [HumanMessage(content="Search my documents", id="verified-turn")]
+    run = await _run_graph_route(
+        monkeypatch,
+        tombstoned=False,
+        deleted_history=True,
+        missing_cmid=missing_cmid,
+        server_side_history=server_side_history,
+        verified_input=verified,
+    )
+    assert run.graph.astream_called is True
+    assert not any("event: error" in event for event in run.events)
+    run.verified_build.assert_awaited_once()
+    assert run.verified_build.await_args.args[2] == str(run.thread.id)
+    assert run.verified_build.await_args.kwargs["current_user"] is run.user
+    # Built from the checkpoint only after deletion reconciliation ran.
+    assert run.reconcile_count_at_verified_build == [1]
+    assert run.resync_count_at_assembly == []  # legacy builder never ran
+    assert run.graph.inputs[0]["messages"] is verified
+
+
+async def test_deleted_thread_refuses_turn_without_verified_input(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     run = await _run_graph_route(
-        monkeypatch, tombstoned=False, deleted_history=True, missing_cmid=True
+        monkeypatch,
+        tombstoned=False,
+        deleted_history=True,
+        missing_cmid=True,
+        server_side_history=False,
+        verified_input=None,
     )
     assert run.graph.astream_called is False
     assert any("event: error" in event for event in run.events)
+    assert run.resync_count_at_assembly == []
+
+
+@pytest.mark.parametrize("server_side_history", [True, False], ids=["on", "off"])
+async def test_deleted_thread_refuses_turn_that_names_a_deleted_message(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    server_side_history: bool,
+) -> None:
+    # A resent request can carry the client_message_id of a message deleted
+    # since. Option B would accept it (flag on), so the refusal must come
+    # before any model input is assembled, flag on or off.
+    # Guard: backend/src/api/agent/streaming.py:2596-2599, the
+    # ``newest_turn_row_is_deleted`` check in ``stream_event_generator``.
+    # Mutation check: make that ``if`` never true; both cases fail.
+    #   pytest -q backend/tests/unit/api/test_agent_edit_resend_routes.py \
+    #     -k refuses_turn_that_names_a_deleted_message
+    #
+    # The run row and the replayed RUN_FAILED event carry the refusal's own
+    # text, and a client fault logs nothing at ERROR.
+    # Guard: the ``refused_turn`` branches in the ``except Exception`` handler
+    # of ``stream_event_generator`` (find ``refused_turn`` in streaming.py).
+    # Mutation check: drop ``refused_turn`` from either branch; both cases
+    # fail, on the stored text or on the ERROR record.
+    from langchain_core.messages import HumanMessage
+
+    from src.services.agent.agent_execution_service import DeletedTurnRefused
+
+    with caplog.at_level(logging.INFO):
+        run = await _run_graph_route(
+            monkeypatch,
+            tombstoned=False,
+            deleted_history=True,
+            server_side_history=server_side_history,
+            verified_input=[HumanMessage(content="Search my documents", id="turn")],
+            deleted_turn=True,
+        )
+    run.deleted_turn_check.assert_awaited_once()
+    assert run.deleted_turn_check.await_args.args[1] == str(run.thread.id)
+    assert run.graph.astream_called is False
+    assert any("event: error" in event for event in run.events)
+    assert run.reconcile_count_at_assembly == []
+    run.verified_build.assert_not_awaited()
+
+    run.finalize.assert_awaited_once()
+    stored = run.finalize.await_args.kwargs
+    assert stored["error"] == DeletedTurnRefused.client_message
+    assert stored["payload"]["message"] == DeletedTurnRefused.client_message
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR] == []
+
+
+async def test_live_thread_does_not_pay_for_the_deleted_turn_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = await _run_graph_route(monkeypatch, tombstoned=False)
+
+    run.deleted_turn_check.assert_not_awaited()
+
+
+@pytest.mark.parametrize("server_side_history", [True, False], ids=["on", "off"])
+async def test_job_refuses_turn_that_names_a_deleted_message(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    server_side_history: bool,
+) -> None:
+    # Guard: backend/src/services/agent/agent_execution_service.py:3038-3041,
+    # the ``newest_turn_row_is_deleted`` check in ``_run_agent_graph``.
+    # Mutation check: make that ``if`` never true; both cases fail.
+    #   pytest -q backend/tests/unit/api/test_agent_edit_resend_routes.py \
+    #     -k refuses_turn_that_names_a_deleted_message
+    #
+    # The job's stored error is the refusal's own text, and a client fault
+    # logs nothing at ERROR.
+    # Guard: the ``except DeletedTurnRefused`` clause of ``_run_agent_graph``
+    # (find it by name in agent_execution_service.py).
+    # Mutation check: delete that clause; both cases fail, on the generic
+    # retry text and on the ERROR record.
+    from langchain_core.messages import HumanMessage
+
+    from src.services.agent.agent_execution_service import DeletedTurnRefused
+    from src.shared.enums import JobStatus
+
+    with caplog.at_level(logging.INFO):
+        run = await _run_execute_route(
+            monkeypatch,
+            tombstoned=False,
+            deleted_history=True,
+            server_side_history=server_side_history,
+            verified_input=[HumanMessage(content="hi", id="turn")],
+            deleted_turn=True,
+        )
+    run.deleted_turn_check.assert_awaited_once()
+    assert run.deleted_turn_check.await_args.args[1] == str(run.thread.id)
+    assert run.graph.entered is False
+    run.verified_build.assert_not_awaited()
+    assert run.legacy_calls == []
+
+    failed = [
+        call.args[1]
+        for call in run.publish.await_args_list
+        if call.args[1].get("status") == JobStatus.FAILED
+    ]
+    assert [status["error"] for status in failed] == [DeletedTurnRefused.client_message]
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR] == []
 
 
 async def test_job_stops_before_model_when_delete_repair_fails(
@@ -765,11 +971,41 @@ async def test_job_stops_before_model_when_delete_repair_fails(
     assert run.graph.entered is False
 
 
+@pytest.mark.parametrize("server_side_history", [True, False], ids=["on", "off"])
 async def test_job_never_falls_back_to_resent_client_window_after_delete(
+    monkeypatch: pytest.MonkeyPatch, server_side_history: bool
+) -> None:
+    from langchain_core.messages import HumanMessage
+
+    verified = [HumanMessage(content="hi", id="verified-turn")]
+    run = await _run_execute_route(
+        monkeypatch,
+        tombstoned=False,
+        deleted_history=True,
+        server_side_history=server_side_history,
+        verified_input=verified,
+    )
+    assert run.graph.entered is True
+    run.verified_build.assert_awaited_once()
+    assert run.verified_build.await_args.args[2] == str(run.thread.id)
+    assert run.verified_build.await_args.kwargs["current_user"] is run.user
+    assert run.reconcile_count_at_verified_build == [1]
+    assert run.legacy_calls == []
+    assert run.graph.inputs[0]["messages"] is verified
+
+
+async def test_job_refuses_deleted_history_turn_without_verified_input(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    run = await _run_execute_route(monkeypatch, tombstoned=False, deleted_history=True)
+    run = await _run_execute_route(
+        monkeypatch,
+        tombstoned=False,
+        deleted_history=True,
+        server_side_history=False,
+        verified_input=None,
+    )
     assert run.graph.entered is False
+    assert run.legacy_calls == []
 
 
 async def test_execute_route_resyncs_when_tombstones_were_written(

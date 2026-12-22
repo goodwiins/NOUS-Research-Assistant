@@ -210,7 +210,8 @@ async def test_concurrent_admin_retry_claims_one_failed_job_once(
     backend/src/api/documents/processing.py:836 and run
     ``PYTHONPATH=backend pytest -q backend/tests/integration/test_trigger_batch_start_postgres.py::test_concurrent_admin_retry_claims_one_failed_job_once -k TEXT_EXTRACTION``.
     The selected case fails with ``second retry passed the job row lock``;
-    byte-identical source restoration passes.
+    byte-identical source restoration passes. GOO-1087 (2026-12-17): that
+    lock now sits at backend/src/services/processing/job_retry_service.py:239.
     """
     dsn = os.getenv("ORCHESTRATION_TEST_DATABASE_URL")
     if not dsn:

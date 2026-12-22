@@ -32,12 +32,13 @@ skip_reason() {  # candidate deployed -> why not to deploy candidate, or nothing
 }
 
 rotate_log() {
-  # One old generation, deployer.log.1. Never while a deploy writes the log.
+  # One old generation, deployer.log.1. Never while a deploy or a backup
+  # writes the log.
   local size
   [[ -f "$NOUS_LOG_FILE" ]] || return 0
   size="$(wc -c <"$NOUS_LOG_FILE")"
   ((size > NOUS_LOG_MAX_BYTES)) || return 0
-  if deploy_lock_pid >/dev/null; then return 0; fi
+  if deploy_lock_pid >/dev/null || backup_pid >/dev/null; then return 0; fi
   mv -f "$NOUS_LOG_FILE" "$NOUS_LOG_FILE.1"
   log "rotated the log ($size bytes) to ${NOUS_LOG_FILE##*/}.1"
 }
@@ -45,6 +46,14 @@ rotate_log() {
 main() {
   local candidate deployed failures rc pid reason
   rotate_log
+  # A backup was killed, or the power went, while Neo4j was down for its dump.
+  # A pause must not keep Neo4j down, so do this first. backup.sh does it under
+  # its own marker, so it cannot cross a backup that starts at this moment, and
+  # it does not wait for Neo4j to turn healthy.
+  if [[ -f "$NOUS_NEO4J_STOPPED_FILE" ]] && ! backup_pid >/dev/null && ! deploy_lock_pid >/dev/null; then
+    "$SCRIPT_DIR/backup.sh" --start-neo4j ||
+      log "Neo4j may still be down after an interrupted backup; will retry next poll"
+  fi
   if [[ -f "$NOUS_STATE_DIR/paused" ]]; then return 0; fi
   if install_in_progress; then
     log "install.sh is reloading the agent; skipping this poll"
@@ -59,6 +68,12 @@ main() {
   # Leave the release clone alone until it finishes.
   if pid="$(deploy_lock_pid)"; then
     log "a deploy (pid $pid) is running; skipping this poll"
+    return 0
+  fi
+  # A deploy now would change the compose file and the database under the
+  # backup. deploy.sh checks again under its lock.
+  if pid="$(backup_pid)"; then
+    log "a backup (pid $pid) is running; skipping this poll"
     return 0
   fi
 
@@ -116,7 +131,7 @@ main() {
         rm -f "$NOUS_STATE_DIR/failures/$candidate"
       fi
       ;;
-    75) log "another deploy is running; will try ${candidate:0:12} again next poll" ;;
+    75) log "a deploy or a backup is running; will try ${candidate:0:12} again next poll" ;;
     *)
       failures=$((failures + 1))
       mark_failures "$candidate" "$failures"

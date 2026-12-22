@@ -55,6 +55,14 @@ Enforced by `backend/tests/unit/architecture/test_workspace_boundaries.py`:
    `backend/tests/unit/architecture/test_document_file_boundaries.py` bans the
    same six in the `src/api/documents/files.py` handlers listed in its
    `SERVICE_OWNED_HANDLERS`.
+   `backend/tests/unit/architecture/test_processing_retry_boundaries.py`
+   bans the same six, plus `.with_for_update()` calls, in the
+   `retry_failed_jobs` handler of `src/api/documents/processing.py`
+   (`POST /processing/retry`), whose transaction lives in
+   `services/processing/job_retry_service.py`. It does not see a lock taken
+   through a helper such as `lock_live_processing_actor`. It also pins that
+   service's actor → `Document` → `ProcessingJob` lock order, in the order the
+   locking queries are awaited.
 2. No resource module imports a sibling resource module directly — cross-
    handler helpers go through `dependencies.py` or `presenters.py` only.
 3. `workspace_routes/__init__.py` and the `workspaces.py` shim resolve
@@ -211,8 +219,12 @@ python scripts/ci/generate_openapi.py --check
   the lock from the repo root without `--upgrade`, so existing pins are kept:
 
   ```sh
-  uv pip compile --python-version 3.11 --python-platform x86_64-manylinux_2_28 --no-annotate backend/requirements-cpu.in -o backend/requirements-cpu-lock.txt
+  uv pip compile --python-version 3.11.5 --python-platform x86_64-manylinux_2_28 --no-annotate backend/requirements-cpu.in -o backend/requirements-cpu-lock.txt
   ```
+
+  The target is 3.11.5, not 3.11, because the patched `soupsieve` releases
+  (3.0.2 and later) require Python >=3.11.5. CI's `setup-python` 3.11 and the
+  pinned `python:3.11-slim` release image (3.11.18) are both newer.
 
 - `backend/requirements-ci.txt` holds the test tools CI installs next to the
   lock (pytest and its plugins, testcontainers).

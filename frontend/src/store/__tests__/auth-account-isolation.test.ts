@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { QueryClient } from '@tanstack/react-query';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import { useChatStore } from '@/store/chat-store';
 import { useAgentChatStore } from '@/store/agentChatStore';
 import { useProjectStore } from '@/store/projectStore';
@@ -8,8 +8,9 @@ import { useProjectChatStore } from '@/store/projectChatStore';
 import { usePipelineStore } from '@/store/pipelineStore';
 import { useCitationStore } from '@/store/citationStore';
 import { useArtifactPanelStore } from '@/store/artifactPanelStore';
-import { useAgentActivityStore } from '@/stores/agentActivityStore';
+import { useAgentActivityStore } from '@/store/agentActivityStore';
 import { useResearchEngineStore } from '@/store/research-engine-store';
+import { researchEngineKeys } from '@/hooks/useResearchEngine';
 import { useNotificationStore } from '@/store/notificationStore';
 import { setAppQueryClient } from '@/lib/query-client';
 import {
@@ -389,7 +390,7 @@ describe('private account lifetime', () => {
     });
 
     // GOO-354 mutation proof: delete the discardForeignChatAuthRecovery call in
-    // observeIdentity (frontend/src/stores/authStore.ts) and the 'signIn' and
+    // observeIdentity (frontend/src/store/authStore.ts) and the 'signIn' and
     // 'SIGNED_IN' cases fail; restore it and they pass. Focused command:
     // pnpm --dir frontend exec vitest run src/store/__tests__/auth-account-isolation.test.ts -t "chat draft"
     it.each(['signIn', 'SIGNED_IN'])(
@@ -617,22 +618,26 @@ describe('private account lifetime', () => {
 
   it('clears the research-engine project and run cache', async () => {
     useResearchEngineStore.setState({
-      projects: [{ id: 'A-only-project' } as never],
       activeProject: { id: 'A-only-project' } as never,
       activeRunId: 'A-only-run',
-      activeRun: { id: 'A-only-run' } as never,
-      runSteps: [{ output: { text: 'A-only-output' } } as never],
-      pendingReview: { title: 'A-only-review' } as never,
+    });
+    queryClient.setQueryData(researchEngineKeys.projects(), [
+      { id: 'A-only-project' },
+    ]);
+    queryClient.setQueryData(researchEngineKeys.run('A-only-run'), {
+      id: 'A-only-run',
     });
     await switchToB();
     expect(useResearchEngineStore.getState()).toMatchObject({
-      projects: [],
       activeProject: null,
       activeRunId: null,
-      activeRun: null,
-      runSteps: [],
-      pendingReview: null,
     });
+    expect(
+      queryClient.getQueryData(researchEngineKeys.projects())
+    ).toBeUndefined();
+    expect(
+      queryClient.getQueryData(researchEngineKeys.run('A-only-run'))
+    ).toBeUndefined();
   });
 
   it('keeps B project deduplication when A finishes with the same project ID', async () => {

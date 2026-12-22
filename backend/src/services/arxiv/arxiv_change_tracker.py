@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple, cast
 
 from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -56,6 +56,18 @@ class ChangeRecord:
     # against the *new* (already-written) metadata and finds no diff — the
     # failed change is silently dropped instead of re-emitted.
     old_paper_metadata: Optional[Dict[str, Any]] = None
+
+
+class BudgetedChanges(List[ChangeRecord]):
+    """Changes kept by a scan budget, with the number it deferred.
+
+    The count travels with the result, never on the tracker: concurrent
+    requests share one tracker instance.
+    """
+
+    def __init__(self, changes: List[ChangeRecord], deferred: int) -> None:
+        super().__init__(changes)
+        self.deferred = deferred
 
 
 # Per-category page size for the change scan. A page this full means arXiv
@@ -298,7 +310,11 @@ class ArXivChangeTracker:
         window_start: Optional[datetime] = None,
         max_changes: Optional[int] = None,
     ) -> List[ChangeRecord]:
-        """Detect changes under the shared tracker state lock."""
+        """Detect changes under the shared tracker state lock.
+
+        The result is a ``BudgetedChanges`` list whose ``deferred`` attribute
+        counts the changes ``max_changes`` held back for a later scan.
+        """
         if not commit:
             changes = self._detect_changes_unlocked(
                 papers,
@@ -310,7 +326,11 @@ class ArXivChangeTracker:
             )
             # Dry runs still confirm deletion candidates against arXiv. Limit
             # those outbound lookups even though no state will be persisted.
-            return changes[:max_changes] if max_changes is not None else changes
+            if max_changes is None:
+                return BudgetedChanges(changes, deferred=0)
+            return BudgetedChanges(
+                changes[:max_changes], deferred=max(len(changes) - max_changes, 0)
+            )
 
         with self._state_update_lock():
             # Redis is the cross-pod source of truth. Reload it while holding
@@ -326,6 +346,7 @@ class ArXivChangeTracker:
                 scan_truncated=scan_truncated,
                 window_start=window_start,
             )
+            deferred = 0
             if max_changes is not None and len(changes) > max_changes:
                 # Rotate the candidate window across scans. A persistently
                 # failing new-paper ingest must not keep later updates and
@@ -343,9 +364,10 @@ class ArXivChangeTracker:
                 # successfully ingested ones.
                 for change in ordered[max_changes:]:
                     self._revert_change_state(organization_id, change)
+                deferred = len(changes) - max_changes
                 logger.info(
                     "Deferred %s arXiv changes beyond per-scan budget of %s",
-                    len(changes) - max_changes,
+                    deferred,
                     max_changes,
                 )
                 cursors[str(organization_id)] = (start + max_changes) % len(changes)
@@ -353,7 +375,7 @@ class ArXivChangeTracker:
             # Persist the read/modify/write as one locked operation. apply_changes
             # may later revert failed records and save the corrected state.
             self._save_state_unlocked()
-            return changes
+            return BudgetedChanges(changes, deferred=deferred)
 
     def _detect_changes_unlocked(
         self,
@@ -1034,7 +1056,7 @@ class ArXivChangeTracker:
 
         # Detect changes — restrict deletion candidates to the scanned
         # categories, and never mutate persisted state on a dry run.
-        changes = self.detect_changes(
+        budgeted = self.detect_changes(
             unique_papers,
             organization_id=organization_id,
             tracked_categories=set(categories),
@@ -1043,9 +1065,11 @@ class ArXivChangeTracker:
             window_start=window_start,
             max_changes=MAX_APPLIED_CHANGES_PER_SCAN,
         )
-        budget_exhausted = len(changes) == MAX_APPLIED_CHANGES_PER_SCAN
+        # Only report the budget as exhausted when it deferred work; decide
+        # before deletion confirmation can drop candidates.
+        budget_exhausted = cast(BudgetedChanges, budgeted).deferred > 0
         changes = await self._confirm_deletions(
-            changes, organization_id, commit=update_db
+            budgeted, organization_id, commit=update_db
         )
 
         # Group changes by type
