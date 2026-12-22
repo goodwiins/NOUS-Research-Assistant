@@ -651,3 +651,32 @@ async def _invoke_runner_with_fake_graph(
 @asynccontextmanager
 async def _no_heartbeat(_job_id: str) -> AsyncIterator[None]:
     yield
+
+
+@pytest.mark.parametrize("call_id", ["lookup", ""])
+def test_preamble_is_not_a_final_answer(call_id: str) -> None:
+    from src.services.agent._sanitize import (
+        current_turn_final_text,
+        normalize_terminal_messages,
+        terminal_message_additions,
+    )
+
+    messages = [
+        HumanMessage(content="Which projects were found?"),
+        AIMessage(
+            content="I'll check.",
+            tool_calls=[{"name": "list_projects", "id": call_id, "args": {}}],
+        ),
+        ToolMessage(content='{"projects":[]}', tool_call_id=call_id),
+        AIMessage(content=" "),
+    ]
+    assert current_turn_final_text(messages) is None
+    normalized = normalize_terminal_messages(messages, "No answer available.")
+    assert current_turn_final_text(normalized) == "No answer available."
+    assert [m.content for m in terminal_message_additions(messages, normalized)] == [
+        "No answer available."
+    ]
+    assert (
+        current_turn_final_text([*messages, AIMessage(content="No projects.")])
+        == "No projects."
+    )

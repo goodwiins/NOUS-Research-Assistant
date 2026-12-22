@@ -20,6 +20,8 @@ Create Date: 2026-08-02
 
 from alembic import op  # type: ignore[attr-defined]
 
+from src.core.migration_indexes import require_valid_index
+
 revision = "e6f7a8b9c0d1"
 down_revision = "c7d8e9f0a1b2"
 branch_labels = None
@@ -54,6 +56,7 @@ def upgrade() -> None:
             "ON chat_messages (thread_id) "
             "WHERE superseded_by_message_id IS NOT NULL"
         )
+    require_valid_index("chat_messages", "ix_chat_messages_superseded")
 
 
 def downgrade() -> None:

@@ -2,7 +2,7 @@
 import React from 'react';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import { useAgentChatStore } from '@/store/agentChatStore';
 import { useChatStore } from '@/store/chat-store';
 import { GlobalAgentChat } from '@/components/agent-chat/GlobalAgentChat';

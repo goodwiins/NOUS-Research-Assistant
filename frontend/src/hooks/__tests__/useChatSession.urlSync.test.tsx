@@ -54,7 +54,7 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => navigationMocks.searchParams,
 }));
 
-vi.mock('@/stores/authStore', () => ({
+vi.mock('@/store/authStore', () => ({
   useAuthStore: () => ({ isAuthenticated: true }),
 }));
 

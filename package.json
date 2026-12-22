@@ -23,11 +23,11 @@
     "validate": "pnpm --filter multimodal-rag-frontend validate",
     "clean": "pnpm -r --if-present clean && rm -rf node_modules",
     "install:all": "pnpm install",
-    "trigger:dev": "pnpm dlx trigger.dev@4.8.10 dev",
-    "trigger:deploy": "pnpm dlx trigger.dev@4.8.10 deploy"
+    "trigger:dev": "pnpm dlx trigger.dev@4.9.10 dev",
+    "trigger:deploy": "pnpm dlx trigger.dev@4.9.10 deploy"
   },
   "dependencies": {
-    "@trigger.dev/sdk": "4.8.10"
+    "@trigger.dev/sdk": "4.9.10"
   },
   "engines": {
     "node": "24.x"
@@ -44,5 +44,5 @@
     "nextjs"
   ],
   "author": "",
-  "license": "MIT"
+  "license": "SEE LICENSE IN LICENSE"
 }

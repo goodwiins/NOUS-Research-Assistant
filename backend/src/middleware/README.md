@@ -12,10 +12,12 @@ executes first on the inbound path and last on the outbound path.
 2. **Request timing / logging** (`@app.middleware("http")`) — adds
    `X-Process-Time` header; logs method, path, client IP, status, and duration.
 3. **TrustedHostMiddleware** (production only) — validates `Host` header against
-   an explicit allowlist; k8s probe paths (`/health`, `/metrics`, …) are exempt.
+   an explicit allowlist; only the probe paths `/health` and `/health/readiness`
+   (`src/core/probes.py`) are exempt.
 4. **MultiTenancyMiddleware** — verifies Bearer JWT, resolves or JIT-provisions
    the user and organisation, sets `tenant_context`/`user_context`/`role_context`
-   thread-locals, and tags the Sentry scope. Skips auth and docs paths.
+   thread-locals, and tags the Sentry scope. Skips auth and docs paths, and
+   `/metrics`, whose handler checks its own `METRICS_BEARER_TOKEN` (GOO-451).
 5. **AnalyticsRateLimitMiddleware** — sliding-window rate limiting scoped to
    `/api/*analytics*` paths. Uses Redis sorted-sets when available; falls back to
    an in-process deque. Roles carry different budgets (USER 100/hr, ANALYST

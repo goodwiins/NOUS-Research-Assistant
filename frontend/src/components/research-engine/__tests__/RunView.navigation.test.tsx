@@ -1,3 +1,4 @@
+import { QueryClientProvider, type QueryClient } from '@tanstack/react-query';
 import {
   act,
   fireEvent,
@@ -5,6 +6,7 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react';
+import type { ReactElement, ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RunView } from '../RunView';
 import {
@@ -12,7 +14,20 @@ import {
   getRunManifest,
   listSteps,
 } from '@/services/researchEngineService';
+import { researchEngineKeys } from '@/hooks/useResearchEngine';
+import type { RunResponse } from '@/services/researchEngineService';
 import { useResearchEngineStore } from '@/store/research-engine-store';
+import { createTestQueryClient } from '@/test/test-utils';
+
+let queryClient: QueryClient;
+
+function renderView(ui: ReactElement): ReturnType<typeof render> {
+  return render(ui, {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    ),
+  });
+}
 
 const push = vi.fn();
 const back = vi.fn();
@@ -37,12 +52,8 @@ describe('RunView canonical navigation', () => {
     vi.clearAllMocks();
     vi.mocked(listSteps).mockResolvedValue([]);
     vi.mocked(getRunManifest).mockResolvedValue({});
-    useResearchEngineStore.setState({
-      activeRun: null,
-      runEvents: [],
-      isLoading: false,
-      error: null,
-    });
+    queryClient = createTestQueryClient();
+    useResearchEngineStore.setState(useResearchEngineStore.getInitialState());
   });
 
   it('returns a stable run URL to the canonical collection workflow', async () => {
@@ -59,7 +70,7 @@ describe('RunView canonical navigation', () => {
       total_tokens: 10,
     });
 
-    render(<RunView runId="run-1" />);
+    renderView(<RunView runId="run-1" />);
     await screen.findByText('Completed');
     expect(screen.getByText('Conformance: Plan verified')).toBeInTheDocument();
     expect(screen.getByText('Protocol protocol')).toBeInTheDocument();
@@ -85,7 +96,7 @@ describe('RunView canonical navigation', () => {
         })
       );
 
-    const { rerender } = render(<RunView runId="old-run" />);
+    const { rerender } = renderView(<RunView runId="old-run" />);
     await waitFor(() => expect(getRun).toHaveBeenCalledWith('old-run'));
     rerender(<RunView runId="new-run" />);
     const newRun = {
@@ -105,7 +116,14 @@ describe('RunView canonical navigation', () => {
       resolveOld({ ...newRun, id: 'old-run', project_id: 'old-collection' });
     });
 
-    expect(useResearchEngineStore.getState().activeRun?.id).toBe('new-run');
+    expect(
+      queryClient.getQueryData<RunResponse>(researchEngineKeys.run('new-run'))
+        ?.id
+    ).toBe('new-run');
+    expect(
+      queryClient.getQueryData(researchEngineKeys.run('old-run'))
+    ).toBeUndefined();
+    expect(useResearchEngineStore.getState().activeRunId).toBe('new-run');
     fireEvent.click(screen.getByRole('button', { name: 'Go back' }));
     expect(push).toHaveBeenCalledWith('/projects/new-collection?tab=workflow');
   });

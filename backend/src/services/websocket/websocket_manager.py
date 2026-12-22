@@ -233,7 +233,9 @@ def _is_resource_channel(channel: str) -> bool:
     return bool(sep) and kind in _RESOURCE_CHANNEL_KINDS
 
 
-async def _may_subscribe_to_resource_channel(user_id: str, channel: str) -> bool:
+async def _may_subscribe_to_resource_channel(
+    user_id: str, channel: str, organization_id: Optional[str] = None
+) -> bool:
     """Whether ``user_id`` may read the resource behind ``channel``.
 
     Reuses the thread read endpoints' rule (``workspace_access``: a live
@@ -242,6 +244,11 @@ async def _may_subscribe_to_resource_channel(user_id: str, channel: str) -> bool
     malformed name, missing row or error is a refusal (fail closed); the
     caller sends one generic denial for all of them, so the answer never
     says whether the resource exists.
+
+    A WebSocket frame has no request, so the tenancy middleware never scoped
+    it: the lookup acts for the connection's ``organization_id`` itself
+    (tenant row-level security, GOO-455). Without one it fails closed once
+    ``threads`` is enforced.
     """
     kind, _, rest = channel.partition(":")
     try:
@@ -253,18 +260,22 @@ async def _may_subscribe_to_resource_channel(user_id: str, channel: str) -> bool
     except (ValueError, TypeError):
         return False
 
+    from src.core.tenant_rls import db_tenant_scope, org_id_or_none
     from src.services.threads import workspace_access
 
     try:
-        async with get_async_session() as db:
-            if kind == "thread":
-                thread = await workspace_access.get_thread_lean(db, resource, caller)
-                return thread is not None
-            if kind == "conversation":
-                conversation = await workspace_access.get_conversation(
-                    db, resource, caller, load_threads=False
-                )
-                return conversation is not None
+        with db_tenant_scope(org_id_or_none(organization_id)):
+            async with get_async_session() as db:
+                if kind == "thread":
+                    thread = await workspace_access.get_thread_lean(
+                        db, resource, caller
+                    )
+                    return thread is not None
+                if kind == "conversation":
+                    conversation = await workspace_access.get_conversation(
+                        db, resource, caller, load_threads=False
+                    )
+                    return conversation is not None
     except Exception as e:
         logger.error(
             "WebSocket %s channel access check failed: %s", kind, type(e).__name__
@@ -1070,7 +1081,7 @@ class EnhancedConnectionManager(BaseService):
                         if (
                             conn is not None
                             and await _may_subscribe_to_resource_channel(
-                                conn.user_id, channel
+                                conn.user_id, channel, conn.organization_id
                             )
                         ):
                             await self.subscribe_to_channel(connection_id, channel)

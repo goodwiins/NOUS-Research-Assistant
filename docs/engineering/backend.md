@@ -219,8 +219,12 @@ python scripts/ci/generate_openapi.py --check
   the lock from the repo root without `--upgrade`, so existing pins are kept:
 
   ```sh
-  uv pip compile --python-version 3.11 --python-platform x86_64-manylinux_2_28 --no-annotate backend/requirements-cpu.in -o backend/requirements-cpu-lock.txt
+  uv pip compile --python-version 3.11.5 --python-platform x86_64-manylinux_2_28 --no-annotate backend/requirements-cpu.in -o backend/requirements-cpu-lock.txt
   ```
+
+  The target is 3.11.5, not 3.11, because the patched `soupsieve` releases
+  (3.0.2 and later) require Python >=3.11.5. CI's `setup-python` 3.11 and the
+  pinned `python:3.11-slim` release image (3.11.18) are both newer.
 
 - `backend/requirements-ci.txt` holds the test tools CI installs next to the
   lock (pytest and its plugins, testcontainers).

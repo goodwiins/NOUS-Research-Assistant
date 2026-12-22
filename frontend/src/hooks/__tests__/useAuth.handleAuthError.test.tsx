@@ -9,7 +9,7 @@ import { API_CONFIG, APIErrorClass } from '@/types/api';
 
 const signOut = vi.fn(async () => undefined);
 
-vi.mock('@/stores/authStore', () => {
+vi.mock('@/store/authStore', () => {
   const state = {
     clearPendingEmailConfirmation: vi.fn(),
     error: null,

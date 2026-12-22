@@ -67,6 +67,8 @@ Thumbs.db
 # Generated secrets and local backups (scripts/setup-secrets.sh, scripts/deploy.sh)
 /scripts/seed-secrets.env
 /backups/
+# Prometheus scrape token for the backend /metrics route (GOO-451)
+/monitoring/secrets/
 
 # Terraform and IaC secret material
 *.tfstate
@@ -214,9 +216,8 @@ actions-runner/
 .auto-claude/
 .claude/
 **/.claude/
-# Exception: the /nous-loop and /nous-verify commands are sanitized, repo-shared tooling
-# (restored after the #969 purge; everything else in .claude/ stays out).
-!.claude/
+# Reopen the repository root only. Nested .claude directories stay private.
+!/.claude/
 .claude/*
 !.claude/commands/
 .claude/commands/*

@@ -170,6 +170,8 @@ export {
   onChatSessionReset,
   getChatSessionSignal,
 } from './chat/requestCoordinator';
+export { reconcileThreadCopies } from './chat/slices/threadSlice';
+export type { ThreadCopyChange } from './chat/slices/threadSlice';
 
 // ============================================================================
 // Selectors (compatibility re-exports)

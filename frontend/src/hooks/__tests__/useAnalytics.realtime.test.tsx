@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 
 import analyticsService from '@/services/analyticsService';
-import { useAnalyticsStore } from '@/stores/analyticsStore';
+import { useAnalyticsStore } from '@/store/analyticsStore';
 import type { RAGTriadMetrics } from '@/types';
 import { useRealTimeMetrics } from '../useAnalytics';
 
