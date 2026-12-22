@@ -89,6 +89,21 @@ async def test_agent_dispatch_preserves_the_requested_month() -> None:
     )
 
 
+async def test_title_field_and_explicit_month_survive_agent_dispatch() -> None:
+    title = 'ti:"Retrieval-Augmented Generation"'
+    await ti.execute_tool(
+        "search_arxiv",
+        {
+            "query": title,
+            "published_after": "2020-05-01",
+            "published_before": "2020-05-31",
+        },
+    )
+    assert _sent_query() == (
+        f"({title}) AND submittedDate:[202005010000 TO 202005312359]"
+    )
+
+
 @pytest.mark.parametrize(
     "bounds",
     [

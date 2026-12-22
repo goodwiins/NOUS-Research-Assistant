@@ -247,6 +247,8 @@ async def test_single_exclusion_reaches_synthesis_but_not_search(
         ("Search arXiv for recent graph papers", {}),
         ("Search arXiv for transformers excluding case studies", {}),
         ("Search arXiv for recent transformers excluding surveys", {}),
+        ("Search arXiv for transformers in March excluding surveys", {}),
+        ("Search arXiv for transformers to compare -reviews", {}),
         ("Search arXiv for transformers excluding surveys then save them", {}),
         (
             "Search arXiv for transformers excluding surveys",
