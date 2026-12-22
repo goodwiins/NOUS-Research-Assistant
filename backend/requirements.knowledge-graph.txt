@@ -1,7 +1,7 @@
 # Requirements for Knowledge Graph Service (Port 8003)
 
 # Core FastAPI and web framework
-fastapi==0.168.3
+fastapi==0.143.3
 starlette>=1.11.1
 uvicorn[standard]==0.58.0
 python-multipart==0.0.37
@@ -9,7 +9,7 @@ python-multipart==0.0.37
 # Database and graph databases
 neo4j==6.4.1
 asyncpg==0.32.0
-sqlalchemy[asyncio]==2.1.10
+sqlalchemy[asyncio]==2.1.5
 alembic==1.20.1
 
 # Caching and session management
@@ -18,7 +18,7 @@ aioredis==2.0.1
 
 # Authentication and security
 PyJWT>=2.13.0  # JWT verification; replaced python-jose (GOO-474, GHSA-3qf3-8w2g-rqmx)
-cryptography>=50.0.2
+cryptography>=51.0.1
 
 # Data validation and serialization
 pydantic==2.14.4
@@ -26,7 +26,7 @@ pydantic-settings==2.16.4
 
 # Async HTTP client
 httpx==0.28.1
-aiofiles==23.2.1
+aiofiles==25.1.0
 
 # Natural Language Processing for entity extraction
 spacy==3.8.16
@@ -38,11 +38,11 @@ en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_
 nltk==3.10.4
 
 # Text processing and regex
-regex==2023.10.3
+regex==2026.12.19
 textdistance==4.6.3
 
 # Logging and monitoring
-structlog==23.2.0
+structlog==26.1.0
 python-json-logger==4.2.0
 
 # Development and testing
@@ -52,9 +52,9 @@ pytest-cov==7.1.0
 pytest-mock==3.17.0
 
 # WebSocket support
-websockets==15.0.1
+websockets==17.4
 
 # Utility libraries
 python-dateutil==2.9.0.post0
-pytz==2023.3
+pytz==2026.6
 typing-extensions==4.16.0

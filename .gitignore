@@ -216,14 +216,36 @@ actions-runner/
 .auto-claude/
 .claude/
 **/.claude/
-# Exception: the /nous-loop and /nous-verify commands are sanitized, repo-shared tooling
-# (restored after the #969 purge; everything else in .claude/ stays out).
-!.claude/
+# Reopen the repository root only. Nested .claude directories stay private.
+!/.claude/
 .claude/*
 !.claude/commands/
 .claude/commands/*
 !.claude/commands/nous-loop.md
 !.claude/commands/nous-verify.md
+# Shared Claude Code project settings (hooks only), skills and review subagents.
+# Each file is listed by name, so local session data in .claude/ stays out.
+!.claude/settings.json
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/api-contract-sync/
+.claude/skills/api-contract-sync/*
+!.claude/skills/api-contract-sync/SKILL.md
+!.claude/skills/create-migration/
+.claude/skills/create-migration/*
+!.claude/skills/create-migration/SKILL.md
+!.claude/skills/pre-push-gates/
+.claude/skills/pre-push-gates/*
+!.claude/skills/pre-push-gates/SKILL.md
+!.claude/skills/agent-eval-run/
+.claude/skills/agent-eval-run/*
+!.claude/skills/agent-eval-run/SKILL.md
+!.claude/agents/
+.claude/agents/*
+!.claude/agents/tenant-scope-reviewer.md
+!.claude/agents/langgraph-invariant-reviewer.md
+!.claude/agents/frontend-state-reviewer.md
+!.claude/agents/mutation-verifier.md
 serena_repo/
 .serena/
 .opencode/

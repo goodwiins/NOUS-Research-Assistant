@@ -13153,10 +13153,7 @@ export interface components {
         Body_import_search_results_route_api_v1_research_engine_projects__project_id__imports_post: {
             /** Declaration */
             declaration: string;
-            /**
-             * File
-             * Format: binary
-             */
+            /** File */
             file: string;
             /** Format */
             format: string;
@@ -13172,10 +13169,7 @@ export interface components {
              * @default true
              */
             enable_quality_check: boolean;
-            /**
-             * File
-             * Format: binary
-             */
+            /** File */
             file: string;
             /**
              * Is Public

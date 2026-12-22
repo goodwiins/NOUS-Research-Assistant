@@ -95,7 +95,7 @@ type MockRecognition = {
 
 function installSpeechRecognition(): { instances: MockRecognition[] } {
   const instances: MockRecognition[] = [];
-  const Ctor = vi.fn(() => {
+  function SpeechRecognition(): MockRecognition {
     const recognition: MockRecognition = {
       continuous: false,
       interimResults: false,
@@ -108,9 +108,9 @@ function installSpeechRecognition(): { instances: MockRecognition[] } {
     };
     instances.push(recognition);
     return recognition;
-  });
+  }
   (window as unknown as Record<string, unknown>).SpeechRecognition =
-    Ctor as unknown as object;
+    SpeechRecognition;
   return { instances };
 }
 

@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Template: install.sh replaces __NOUS_ROOT__ and writes the result to
+     ~/Library/LaunchAgents/com.nous-home.backup.plist. It loads the agent
+     only with the with-backup option. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.nous-home.backup</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>__NOUS_ROOT__/deployer/backup.sh</string>
+  </array>
+  <!-- Local time. A run missed while the Mac sleeps starts at wake-up; one
+       missed while it is off is skipped. -->
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>4</integer>
+    <key>Minute</key>
+    <integer>30</integer>
+  </dict>
+  <key>RunAtLoad</key>
+  <false/>
+  <!-- Seconds from SIGTERM to SIGKILL: time for backup.sh to start Neo4j
+       again. A Neo4j container left stopped stays stopped after a reboot. -->
+  <key>ExitTimeOut</key>
+  <integer>180</integer>
+  <!-- Adaptive, not Background: Background throttles the dump writes and the
+       off-box upload. -->
+  <key>ProcessType</key>
+  <string>Adaptive</string>
+  <key>LimitLoadToSessionType</key>
+  <array>
+    <string>Aqua</string>
+    <string>Background</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>NOUS_ROOT</key>
+    <string>__NOUS_ROOT__</string>
+    <key>SSH_AUTH_SOCK</key>
+    <string></string>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>__NOUS_ROOT__/logs/backup.launchd.log</string>
+  <key>StandardErrorPath</key>
+  <string>__NOUS_ROOT__/logs/backup.launchd.log</string>
+</dict>
+</plist>
