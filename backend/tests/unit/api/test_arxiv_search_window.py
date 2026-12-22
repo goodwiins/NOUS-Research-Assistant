@@ -23,6 +23,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from src.services.agent import tools_impl as ti
 
@@ -71,6 +72,51 @@ def _sent_query() -> str:
     return str(_FakeArxiv.sent[-1]["query"])
 
 
+async def test_agent_dispatch_preserves_the_requested_month() -> None:
+    # Calling the implementation directly misses the model-facing schema,
+    # which used to discard both bounds and search the last 365 days.
+    result = await ti.execute_tool(
+        "search_arxiv",
+        {
+            "query": "retrieval augmented",
+            "published_after": "2020-05-01",
+            "published_before": "2020-05-31",
+        },
+    )
+    assert result["total"] == 1
+    assert _sent_query() == (
+        "(all:retrieval AND all:augmented) AND submittedDate:[202005010000 TO 202005312359]"
+    )
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        {"published_after": "2025-02-29"},
+        {"published_before": "20250201"},
+        {"published_before": "2025-03-31", "published_after": "2025-04-01"},
+    ],
+)
+def test_agent_rejects_invalid_bounds_instead_of_silently_widening(
+    bounds: dict[str, str],
+) -> None:
+    with pytest.raises(ValidationError):
+        ti._validated_tool_arguments("search_arxiv", {"query": "rag", **bounds})
+
+
+def test_calendar_bounds_are_available_in_both_tool_schemas() -> None:
+    function = next(
+        tool["function"]
+        for tool in ti.AGENT_TOOLS
+        if tool["function"]["name"] == "search_arxiv"
+    )
+    day = "2024-02-29"
+    bounds = {"published_after": day, "published_before": day}
+    assert bounds.keys() <= function["parameters"]["properties"].keys()
+    validated = ti._validated_tool_arguments("search_arxiv", {"query": "rag", **bounds})
+    assert validated["published_after"] == validated["published_before"] == day
+
+
 async def test_both_bounds_become_an_inclusive_submitted_date_filter() -> None:
     result = await ti._tool_search_arxiv(
         {
@@ -88,9 +134,13 @@ async def test_both_bounds_become_an_inclusive_submitted_date_filter() -> None:
 
 
 async def test_one_open_bound_uses_the_arxiv_floor_or_ceiling() -> None:
-    await ti._tool_search_arxiv({"query": "rag", "published_after": "2021-06-15"})
+    await ti.execute_tool(
+        "search_arxiv", {"query": "rag", "published_after": "2021-06-15"}
+    )
     assert _sent_query().endswith("submittedDate:[202106150000 TO 999912312359]")
-    await ti._tool_search_arxiv({"query": "rag", "published_before": "2019-03-01"})
+    await ti.execute_tool(
+        "search_arxiv", {"query": "rag", "published_before": "2019-03-01"}
+    )
     assert _sent_query().endswith("submittedDate:[199001010000 TO 201903012359]")
 
 
