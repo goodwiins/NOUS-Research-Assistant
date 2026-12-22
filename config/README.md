@@ -8,6 +8,13 @@ Application and deployment configuration that is not Helm or Terraform.
   config and entrypoint script they use. The root `docker-compose.yml`,
   `docker-compose.development.yml`, `docker-compose.ci.yml` and
   `docker-compose.prod.yml` are symlinks into this directory.
+  For the base stack, run `docker compose build` from the repository root
+  with Compose v2.20 or later. The root `compose.yaml` includes the canonical
+  file so Docker resolves build and bind paths from `config/docker-compose/`.
+  When passing an explicit file, use
+  `docker compose -f config/docker-compose/docker-compose.yml build`.
+  The root symlink needs `--project-directory config/docker-compose` with
+  `-f docker-compose.yml` to resolve those paths from the same directory.
 - `environments/` holds the environment templates `.env.example`,
   `.env.azure` and `.env.prod` (hidden files; look with `ls -A`). They
   are templates; never commit real credentials.
