@@ -218,6 +218,9 @@ async def get_thread(
         thread,
         include_messages,
         trusted=workspace_access.thread_viewer_is_trusted(thread, current_user.id),
+        visible_document_ids=await workspace_access.visible_message_document_ids(
+            db, thread.messages if include_messages else (), current_user.id
+        ),
     )
 
 
@@ -331,6 +334,9 @@ async def get_thread_standalone(
         thread,
         include_messages,
         trusted=workspace_access.thread_viewer_is_trusted(thread, current_user.id),
+        visible_document_ids=await workspace_access.visible_message_document_ids(
+            db, thread.messages if include_messages else (), current_user.id
+        ),
     )
 
 

@@ -2,6 +2,7 @@
 
 from typing import Annotated, Any, Literal
 
+from langgraph.channels import UntrackedValue
 from langgraph.graph import add_messages
 from typing_extensions import NotRequired, TypedDict
 
@@ -21,6 +22,11 @@ class AgentState(TypedDict):
     """
 
     messages: Annotated[list, add_messages]
+    # Monotonic count of committed soft-deleted chat rows whose absence was
+    # reconciled into this checkpoint. HITL resume checks this before using a
+    # saved interrupt; fresh turns repair again if a stale checkpoint replaces
+    # the reconciled revision.
+    deleted_history_reconciled_count: NotRequired[int]
     page_context: dict
     retrieved_contexts: list
     # Why ``retrieved_contexts`` holds what it does, set by rag_node each turn:
@@ -109,3 +115,8 @@ class AgentState(TypedDict):
     # bounded, checkpoint-safe observed identity evidence, never authorization.
     identity_ledger: NotRequired[dict[str, Any]]
     identity_current_references: NotRequired[list[str]]
+    # Relevant excerpts from turns leaving the checkpoint on this request.
+    # Never retain an additional copy in the thread's checkpoint channels.
+    pruned_papers: NotRequired[
+        Annotated[list[dict[str, str]] | None, UntrackedValue(list)]
+    ]

@@ -10,6 +10,7 @@ import logging
 import secrets
 from datetime import datetime, timedelta
 from typing import Any, Dict, Optional
+from uuid import UUID
 
 import redis.asyncio as redis
 from fastapi import Depends, HTTPException, Request, status
@@ -21,8 +22,10 @@ from sqlalchemy.orm import Session
 
 from src.core.config import settings
 from src.core.database import Base, get_db
+from src.core.redis_url_policy import verified_rediss_url
 from src.core.security import RateLimiter
 from src.models.api_key import APIKey, APIKeyUsageLog  # noqa: F401 — re-export (R6-L12)
+from src.models.organization import Organization
 
 logger = logging.getLogger(__name__)
 
@@ -177,8 +180,20 @@ api_key_rate_limiter = RateLimiter(max_attempts=1000, window_minutes=60)
 class RedisRateLimiter:
     """Redis-based rate limiter for distributed environments"""
 
+    _RESERVE_SLOT_SCRIPT = """
+    local count = tonumber(redis.call('GET', KEYS[1]) or '0')
+    if count >= tonumber(ARGV[1]) then
+        return 0
+    end
+    count = redis.call('INCR', KEYS[1])
+    if count == 1 then
+        redis.call('EXPIRE', KEYS[1], ARGV[2])
+    end
+    return count
+    """
+
     def __init__(self, redis_url: str = None):
-        self.redis_url = redis_url or settings.REDIS_URL
+        self.redis_url = verified_rediss_url(redis_url or settings.REDIS_URL)
         self._redis: Optional[redis.Redis] = None
 
     async def _get_redis(self) -> redis.Redis:
@@ -188,31 +203,11 @@ class RedisRateLimiter:
         return self._redis
 
     async def track_usage(self, key_id: str, endpoint: str):
-        """Track API key usage for rate limiting"""
-        now = datetime.utcnow()
-        hour_key = now.replace(minute=0, second=0, microsecond=0)
-
-        redis_client = await self._get_redis()
-        redis_key = f"rate_limit:{key_id}:{hour_key.isoformat()}"
-
-        try:
-            # Use atomic INCR operation for thread-safe counting
-            current_count = await redis_client.incr(redis_key)
-
-            # Set TTL of 1 hour only on first increment
-            if current_count == 1:
-                await redis_client.expire(redis_key, 3600)  # 1 hour TTL
-
-            logger.info(
-                f"API key usage tracked: key={key_id}, endpoint={endpoint}, hour={hour_key}, count={current_count}"
-            )
-
-        except Exception as e:
-            logger.error(f"Failed to track usage in Redis for key {key_id}: {e}")
-            # Fail gracefully - don't block API calls if Redis is down
+        """Log an accepted request; check_rate_limit already reserved its slot."""
+        logger.info(f"API key usage tracked: key={key_id}, endpoint={endpoint}")
 
     async def check_rate_limit(self, key_id: str, rate_limit: int) -> bool:
-        """Check if API key is within rate limit"""
+        """Atomically reserve one request in this key's current hour."""
         now = datetime.utcnow()
         hour_key = now.replace(minute=0, second=0, microsecond=0)
 
@@ -220,10 +215,10 @@ class RedisRateLimiter:
         redis_key = f"rate_limit:{key_id}:{hour_key.isoformat()}"
 
         try:
-            current_usage = await redis_client.get(redis_key)
-            current_usage = int(current_usage) if current_usage else 0
-
-            return current_usage < rate_limit
+            admitted_count = await redis_client.eval(
+                self._RESERVE_SLOT_SCRIPT, 1, redis_key, rate_limit, 3600
+            )
+            return int(admitted_count) > 0
 
         except Exception as e:
             logger.error(f"Failed to check rate limit in Redis for key {key_id}: {e}")
@@ -265,7 +260,7 @@ class APIKeyAuth:
         self.rate_limiter = redis_rate_limiter
 
     async def track_usage(self, key_id: str, endpoint: str):
-        """Track API key usage for rate limiting"""
+        """Log an accepted API-key request after its quota slot is reserved."""
         await self.rate_limiter.track_usage(key_id, endpoint)
 
     async def check_rate_limit(self, key_id: str, rate_limit: int) -> bool:
@@ -354,6 +349,33 @@ async def get_api_key_data(
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="API key not permitted for this endpoint",
+            )
+
+        # API-key routes bypass the JWT tenant middleware. Check the current
+        # organization state here so suspension or deletion revokes existing
+        # keys before rate-limit and usage side effects or protected work.
+        try:
+            organization_id = UUID(str(api_key_record.organization_id))
+        except (TypeError, ValueError):
+            organization_id = None
+
+        active_organization_id = None
+        if organization_id is not None:
+            active_organization_id = await db.scalar(
+                select(Organization.id).where(
+                    Organization.id == organization_id,
+                    Organization.is_active.is_(True),
+                    Organization.is_deleted.is_(False),
+                )
+            )
+        if active_organization_id is None:
+            logger.warning(
+                "API key %s*** belongs to an unavailable organization",
+                api_key_record.key_prefix,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="API key organization is unavailable",
             )
 
         # Check rate limit

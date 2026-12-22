@@ -4656,19 +4656,6 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "backend/src/services/infrastructure/api_gateway.py": {
-      "CONFIDENCE.HIGH": 0,
-      "CONFIDENCE.LOW": 0,
-      "CONFIDENCE.MEDIUM": 1,
-      "CONFIDENCE.UNDEFINED": 0,
-      "SEVERITY.HIGH": 0,
-      "SEVERITY.LOW": 0,
-      "SEVERITY.MEDIUM": 1,
-      "SEVERITY.UNDEFINED": 0,
-      "loc": 529,
-      "nosec": 0,
-      "skipped_tests": 0
-    },
     "backend/src/services/infrastructure/azure_openai_service.py": {
       "CONFIDENCE.HIGH": 0,
       "CONFIDENCE.LOW": 0,
@@ -5839,19 +5826,6 @@
       "nosec": 0,
       "skipped_tests": 0
     },
-    "backend/src/services/security/user_management.py": {
-      "CONFIDENCE.HIGH": 1,
-      "CONFIDENCE.LOW": 0,
-      "CONFIDENCE.MEDIUM": 6,
-      "CONFIDENCE.UNDEFINED": 0,
-      "SEVERITY.HIGH": 0,
-      "SEVERITY.LOW": 6,
-      "SEVERITY.MEDIUM": 1,
-      "SEVERITY.UNDEFINED": 0,
-      "loc": 692,
-      "nosec": 0,
-      "skipped_tests": 0
-    },
     "backend/src/services/threads/__init__.py": {
       "CONFIDENCE.HIGH": 0,
       "CONFIDENCE.LOW": 0,
@@ -6397,97 +6371,6 @@
       "loc": 72,
       "nosec": 0,
       "skipped_tests": 0
-    },
-    "backend/src/websocket/auth.py": {
-      "CONFIDENCE.HIGH": 0,
-      "CONFIDENCE.LOW": 0,
-      "CONFIDENCE.MEDIUM": 0,
-      "CONFIDENCE.UNDEFINED": 0,
-      "SEVERITY.HIGH": 0,
-      "SEVERITY.LOW": 0,
-      "SEVERITY.MEDIUM": 0,
-      "SEVERITY.UNDEFINED": 0,
-      "loc": 419,
-      "nosec": 0,
-      "skipped_tests": 0
-    },
-    "backend/src/websocket/connection_manager.py": {
-      "CONFIDENCE.HIGH": 3,
-      "CONFIDENCE.LOW": 0,
-      "CONFIDENCE.MEDIUM": 0,
-      "CONFIDENCE.UNDEFINED": 0,
-      "SEVERITY.HIGH": 0,
-      "SEVERITY.LOW": 3,
-      "SEVERITY.MEDIUM": 0,
-      "SEVERITY.UNDEFINED": 0,
-      "loc": 571,
-      "nosec": 0,
-      "skipped_tests": 0
-    },
-    "backend/src/websocket/error_handling.py": {
-      "CONFIDENCE.HIGH": 0,
-      "CONFIDENCE.LOW": 0,
-      "CONFIDENCE.MEDIUM": 0,
-      "CONFIDENCE.UNDEFINED": 0,
-      "SEVERITY.HIGH": 0,
-      "SEVERITY.LOW": 0,
-      "SEVERITY.MEDIUM": 0,
-      "SEVERITY.UNDEFINED": 0,
-      "loc": 479,
-      "nosec": 0,
-      "skipped_tests": 0
-    },
-    "backend/src/websocket/message_schemas.py": {
-      "CONFIDENCE.HIGH": 0,
-      "CONFIDENCE.LOW": 0,
-      "CONFIDENCE.MEDIUM": 0,
-      "CONFIDENCE.UNDEFINED": 0,
-      "SEVERITY.HIGH": 0,
-      "SEVERITY.LOW": 0,
-      "SEVERITY.MEDIUM": 0,
-      "SEVERITY.UNDEFINED": 0,
-      "loc": 386,
-      "nosec": 0,
-      "skipped_tests": 0
-    },
-    "backend/src/websocket/redis_integration.py": {
-      "CONFIDENCE.HIGH": 0,
-      "CONFIDENCE.LOW": 0,
-      "CONFIDENCE.MEDIUM": 0,
-      "CONFIDENCE.UNDEFINED": 0,
-      "SEVERITY.HIGH": 0,
-      "SEVERITY.LOW": 0,
-      "SEVERITY.MEDIUM": 0,
-      "SEVERITY.UNDEFINED": 0,
-      "loc": 543,
-      "nosec": 0,
-      "skipped_tests": 0
-    },
-    "backend/src/websocket/server.py": {
-      "CONFIDENCE.HIGH": 1,
-      "CONFIDENCE.LOW": 0,
-      "CONFIDENCE.MEDIUM": 0,
-      "CONFIDENCE.UNDEFINED": 0,
-      "SEVERITY.HIGH": 0,
-      "SEVERITY.LOW": 1,
-      "SEVERITY.MEDIUM": 0,
-      "SEVERITY.UNDEFINED": 0,
-      "loc": 422,
-      "nosec": 0,
-      "skipped_tests": 0
-    },
-    "backend/src/websocket/websocket_api.py": {
-      "CONFIDENCE.HIGH": 0,
-      "CONFIDENCE.LOW": 0,
-      "CONFIDENCE.MEDIUM": 0,
-      "CONFIDENCE.UNDEFINED": 0,
-      "SEVERITY.HIGH": 0,
-      "SEVERITY.LOW": 0,
-      "SEVERITY.MEDIUM": 0,
-      "SEVERITY.UNDEFINED": 0,
-      "loc": 490,
-      "nosec": 0,
-      "skipped_tests": 0
     }
   },
   "results": [
@@ -6665,31 +6548,6 @@
       "test_name": "huggingface_unsafe_download"
     },
     {
-      "code": "61     \"port\": 8080,\n62     \"host\": \"0.0.0.0\",\n63 }\n64 \n65 # Service registry\n66 SERVICE_REGISTRY = {\n67     \"document-management\": {\"url\": \"http://localhost:8001\", \"health_check\": \"/health\"},\n68     \"search\": {\"url\": \"http://localhost:8002\", \"health_check\": \"/health\"},\n",
-      "col_offset": 12,
-      "end_col_offset": 21,
-      "filename": "backend/src/services/infrastructure/api_gateway.py",
-      "issue_confidence": "MEDIUM",
-      "issue_cwe": {
-        "id": 605,
-        "link": "https://cwe.mitre.org/data/definitions/605.html"
-      },
-      "issue_severity": "MEDIUM",
-      "issue_text": "Possible binding to all interfaces.",
-      "line_number": 62,
-      "line_range": [
-        58,
-        59,
-        60,
-        61,
-        62,
-        63
-      ],
-      "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b104_hardcoded_bind_all_interfaces.html",
-      "test_id": "B104",
-      "test_name": "hardcoded_bind_all_interfaces"
-    },
-    {
       "code": "57     \"port\": 8008,\n58     \"host\": \"0.0.0.0\",\n59     \"max_connections_per_user\": 10,\n60     \"connection_timeout_seconds\": 300,\n61     \"heartbeat_interval_seconds\": 30,\n62     \"message_queue_size\": 1000,\n63     \"notification_retention_hours\": 24,\n64 }\n65 \n66 # Initialize FastAPI app\n67 app = FastAPI(\n68     title=\"Real-time Communications Service\",\n69     version=REALTIME_SERVICE_CONFIG[\"version\"],\n",
       "col_offset": 12,
       "end_col_offset": 21,
@@ -6738,36 +6596,6 @@
       "more_info": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_calls.html#b313-b320-xml-bad-elementtree",
       "test_id": "B314",
       "test_name": "blacklist"
-    },
-    {
-      "code": "66     \"port\": 8007,\n67     \"host\": \"0.0.0.0\",\n68     \"password_min_length\": 8,\n69     \"max_login_attempts\": 5,\n70     \"account_lockout_minutes\": 15,\n71     \"session_timeout_hours\": 24,\n72     \"refresh_token_days\": 30,\n73 }\n74 \n75 # Initialize FastAPI app\n76 app = FastAPI(\n77     title=\"User Management Service\",\n78     version=USER_SERVICE_CONFIG[\"version\"],\n",
-      "col_offset": 12,
-      "end_col_offset": 21,
-      "filename": "backend/src/services/security/user_management.py",
-      "issue_confidence": "MEDIUM",
-      "issue_cwe": {
-        "id": 605,
-        "link": "https://cwe.mitre.org/data/definitions/605.html"
-      },
-      "issue_severity": "MEDIUM",
-      "issue_text": "Possible binding to all interfaces.",
-      "line_number": 67,
-      "line_range": [
-        63,
-        64,
-        65,
-        66,
-        67,
-        68,
-        69,
-        70,
-        71,
-        72,
-        73
-      ],
-      "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b104_hardcoded_bind_all_interfaces.html",
-      "test_id": "B104",
-      "test_name": "hardcoded_bind_all_interfaces"
     }
   ]
 }

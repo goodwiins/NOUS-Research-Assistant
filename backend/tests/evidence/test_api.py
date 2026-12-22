@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 
 from src.api.evidence.router import (
@@ -22,8 +22,10 @@ from src.api.evidence.router import (
 from src.core.database import get_db_sync
 from src.core.dependencies import get_current_user
 from src.main import app
+from src.middleware.rate_limiting import ApiRateLimiter
 from src.models.document import Document, DocumentType, ProcessingStatus
 from src.models.evidence import StanceClassificationModel
+from src.services.evidence.source_loader import MAX_EVIDENCE_SOURCE_CHARS
 from tests.conftest import _patch_multi_tenancy_middleware, _test_auth_headers
 
 # Test database setup
@@ -96,6 +98,19 @@ def test_client():
     StanceClassificationModel.__table__.create(bind=engine, checkfirst=True)
     with pytest.MonkeyPatch.context() as monkeypatch:
         _patch_multi_tenancy_middleware(monkeypatch)
+
+        # These route-contract tests are not rate-limit tests. The shared app's
+        # middleware instance outlives individual tests, so its new 3/minute
+        # paid bucket would make later cases fail before reaching the route.
+        async def allow_route_contract(*_args, **_kwargs):
+            return True, {
+                "limit": 3,
+                "window": 60,
+                "current_requests": 1,
+                "reset_time": 0,
+            }
+
+        monkeypatch.setattr(ApiRateLimiter, "is_allowed", allow_route_contract)
         with TestClient(app, headers=_test_auth_headers()) as client:
             yield client
     StanceClassificationModel.__table__.drop(bind=engine, checkfirst=True)
@@ -106,6 +121,15 @@ def test_client():
 def mock_auth():
     """Mock authentication dependency (already set at app level)"""
     yield
+
+
+@pytest.fixture(autouse=True)
+def _admit_mocked_provider_work(monkeypatch: pytest.MonkeyPatch):
+    """Keep route-contract tests independent of a live Redis admission store."""
+    monkeypatch.setattr(
+        "src.api.evidence.router.admit_expensive_work_units",
+        AsyncMock(return_value=True),
+    )
 
 
 @pytest.fixture
@@ -167,6 +191,137 @@ def response_message(response):
     return data.get("detail") or data.get("error", {}).get("message", "")
 
 
+@pytest.mark.parametrize("endpoint", ["meter", "classify"])
+@pytest.mark.parametrize("is_deleted", [False, True])
+@pytest.mark.parametrize("embedded_nul", [False, True])
+def test_oversized_source_is_rejected_before_full_document_fetch(
+    test_client,
+    monkeypatch: pytest.MonkeyPatch,
+    endpoint: str,
+    is_deleted: bool,
+    embedded_nul: bool,
+) -> None:
+    db = TestingSessionLocal()
+    document = seed_document(
+        db,
+        title="Oversized source",
+        content_text=(
+            "x\x00" + endpoint + str(is_deleted) + "y" * MAX_EVIDENCE_SOURCE_CHARS
+            if embedded_nul
+            else "x" * MAX_EVIDENCE_SOURCE_CHARS + endpoint + str(is_deleted)
+        ),
+        is_deleted=is_deleted,
+    )
+    db.close()
+    provider = AsyncMock(side_effect=AssertionError("provider must not run"))
+    monkeypatch.setattr(stance_classifier, "classify_sources_batch", provider)
+    document_selects: list[str] = []
+
+    def capture_document_sql(
+        _conn, _cursor, statement, _parameters, _context, _executemany
+    ):
+        if "FROM documents" in statement:
+            document_selects.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture_document_sql)
+    try:
+        if endpoint == "meter":
+            response = test_client.get(
+                "/api/v1/evidence/meter",
+                params={
+                    "claim": "A grounded classification claim",
+                    "source_ids": str(document.id),
+                },
+            )
+        else:
+            response = test_client.post(
+                "/api/v1/evidence/classify",
+                params={"claim": "A grounded classification claim"},
+                json=[str(document.id)],
+            )
+    finally:
+        event.remove(engine, "before_cursor_execute", capture_document_sql)
+
+    assert response.status_code == (400 if is_deleted else 413)
+    assert response_message(response) == (
+        "No active sources available for evidence analysis"
+        if is_deleted
+        else "Evidence source text exceeds analysis limit"
+    )
+    assert len(document_selects) == 1
+    assert "documents.title" not in document_selects[0].split("FROM", 1)[0]
+    assert "substr" in document_selects[0]
+    provider.assert_not_awaited()
+
+
+def test_source_loading_projects_only_classification_columns(
+    test_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = TestingSessionLocal()
+    document = seed_document(
+        db,
+        title="Small source with large unrelated fields",
+        content_text="Small source supports a grounded classification claim.",
+    )
+    document.content_summary = "s" * MAX_EVIDENCE_SOURCE_CHARS
+    document.document_metadata = {"large": "m" * MAX_EVIDENCE_SOURCE_CHARS}
+    document.processing_error = "e" * MAX_EVIDENCE_SOURCE_CHARS
+    db.commit()
+    document_id = document.id
+    db.close()
+    monkeypatch.setattr(
+        "src.api.evidence.router.cache_service.get_evidence_meter",
+        AsyncMock(
+            return_value={
+                "claim": "A grounded classification claim",
+                "claim_hash": "cached_claim_hash",
+                "total_sources": 1,
+                "supporting": 1,
+                "opposing": 0,
+                "neutral": 0,
+                "not_addressed": 0,
+                "consensus_level": "insufficient_data",
+                "average_confidence": 0.9,
+                "retracted_sources": 0,
+                "cached": True,
+                "reproducibility_hash": "cached_revisions",
+            }
+        ),
+    )
+    document_selects: list[str] = []
+
+    def capture_document_sql(
+        _conn, _cursor, statement, _parameters, _context, _executemany
+    ):
+        if "FROM documents" in statement:
+            document_selects.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture_document_sql)
+    try:
+        response = test_client.get(
+            "/api/v1/evidence/meter",
+            params={
+                "claim": "A grounded classification claim",
+                "source_ids": str(document_id),
+            },
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", capture_document_sql)
+
+    assert response.status_code == 200
+    assert response.json()["cached"] is True
+    assert len(document_selects) == 2
+    for statement in document_selects:
+        projection = statement.split("FROM", 1)[0]
+        for unrelated in (
+            "content_summary",
+            "document_metadata",
+            "processing_error",
+            "search_vector",
+        ):
+            assert unrelated not in projection
+
+
 class TestEvidenceMeterEndpoint:
     """Test /api/v1/evidence/meter endpoint"""
 
@@ -175,8 +330,8 @@ class TestEvidenceMeterEndpoint:
         self, mock_load, test_client, mock_auth
     ):
         """Oversized meter requests fail before touching the source loader."""
-        source_ids = [str(uuid4()) for _ in range(101)]
-        assert len(set(source_ids)) == 101
+        source_ids = [str(uuid4()) for _ in range(26)]
+        assert len(set(source_ids)) == 26
 
         response = test_client.get(
             "/api/v1/evidence/meter",
@@ -189,7 +344,7 @@ class TestEvidenceMeterEndpoint:
         assert response.status_code == 400
         assert (
             response_message(response)
-            == "Maximum 100 sources allowed per batch classification request"
+            == "Maximum 25 sources allowed for classification"
         )
         mock_load.assert_not_called()
 
@@ -766,7 +921,8 @@ class TestEvidenceMeterEndpoint:
         withdrawn = seed_document(
             db,
             title="Withdrawn source",
-            content_text="Withdrawn source contained old evidence.",
+            content_text="Withdrawn source contained old evidence."
+            + "x" * MAX_EVIDENCE_SOURCE_CHARS,
             is_deleted=True,
         )
         mock_cache.get_evidence_meter = AsyncMock(return_value=None)
@@ -1700,8 +1856,8 @@ class TestClassifyEndpoint:
         self, mock_load, test_client, mock_auth
     ):
         """Oversized classify requests fail before touching the source loader."""
-        source_ids = [str(uuid4()) for _ in range(101)]
-        assert len(set(source_ids)) == 101
+        source_ids = [str(uuid4()) for _ in range(26)]
+        assert len(set(source_ids)) == 26
 
         response = test_client.post(
             "/api/v1/evidence/classify",
@@ -1712,7 +1868,7 @@ class TestClassifyEndpoint:
         assert response.status_code == 400
         assert (
             response_message(response)
-            == "Maximum 100 sources allowed per batch classification request"
+            == "Maximum 25 sources allowed for classification"
         )
         mock_load.assert_not_called()
 

@@ -23,6 +23,8 @@ file it as a proposal instead.
   exports, row by row, with the test (or open issue) behind each row.
 - **[api-contracts.md](api-contracts.md)** — the OpenAPI → generated
   TypeScript pipeline and the adopt-on-touch migration rule.
+- **[trigger-credentials.md](trigger-credentials.md)** — Trigger.dev agent
+  tickets, service identity, backend scopes, and environment configuration.
 - **[agent-approvals.md](agent-approvals.md)** — native approval receipts,
   exact-action claims, client migration, and checkpoint conformance tests.
 - **[gotchas.md](gotchas.md)** — operational invariants preserved from the
@@ -57,10 +59,21 @@ back to the public registry.
 
 Static regression tests that fail loudly if a boundary above erodes:
 
-- `backend/tests/unit/architecture/test_workspace_boundaries.py` — workspace
-  route modules own no transaction/SQL, don't reach sideways into a sibling
-  resource module, and the compatibility shim resolves to the composed
-  routers.
+- `backend/tests/unit/architecture/test_workspace_boundaries.py` — each
+  workspace route handler owns at most one commit (and each resource module at
+  least one), never rolls back/flushes/refreshes, and doesn't reach sideways
+  into a sibling resource module; leaf thread services are flush-only; the
+  compatibility shim resolves to the composed routers. Route modules may still
+  issue read-only `select()`s; that is deliberately not banned.
+- `backend/tests/unit/architecture/test_agent_api_boundaries.py` — modules
+  under `src/api/agent` never commit/roll back/flush/refresh, open their own
+  sessions, or reference thread/workspace columns (scope goes through
+  `workspace_access`), and helper modules never import the `execute` router
+  module back. It scans each top-level function, class and module-level
+  statement (sessions only inside functions and classes), and it catches only
+  the `from .execute` and `from src.api.agent.execute` import forms; recorded
+  debt lives in a shrink-only allowlist keyed by module, top-level name and
+  rule.
 - `backend/tests/unit/architecture/test_maintenance_contracts.py` — every
   scope/access getter in `workspace_access.py` requires the caller's
   identity (fails closed).

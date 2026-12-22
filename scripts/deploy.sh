@@ -398,14 +398,6 @@ post_deploy_verification() {
     log "Memory usage:"
     echo "$memory_usage"
 
-    # Run integration tests if available
-    if [[ -f "${PROJECT_ROOT}/backend/tests/integration/test_api.py" ]]; then
-        log "Running integration tests..."
-        cd "${PROJECT_ROOT}/backend"
-        python -m pytest tests/integration/ -v || warning "Integration tests failed"
-        cd ..
-    fi
-
     success "Post-deployment verification completed"
 }
 

@@ -421,25 +421,42 @@ def _reachable(fn: Scope) -> Iterator[ast.AST]:
             if truth is not None:
                 todo.append(node.test)
                 branch = node.body if truth else node.orelse
-                todo += branch if isinstance(branch, list) else [branch]
+                if isinstance(branch, list):
+                    todo.extend(branch)
+                else:
+                    todo.append(branch)
                 continue
         todo += ast.iter_child_nodes(node)
 
 
-def _local_callables(fn: Scope) -> dict[str, Scope]:
-    """Nested defs, and lambdas assigned to a plain name, that ``fn`` itself
-    binds (in code that runs), by the name it can call them with."""
-    found: dict[str, Scope] = {}
+Position = tuple[int, int]
+
+
+def _local_callables(fn: Scope) -> dict[str, list[tuple[Position, Scope | None]]]:
+    """Record when a binding takes effect, including non-callable replacements.
+
+    The traversal is a stack walk. Source order matters, and a call in an
+    assignment's right-hand side still sees the previous binding.
+    """
+    found: dict[str, list[tuple[Position, Scope | None]]] = {}
     for node in _reachable(fn):
+        value: Scope | None
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            found[node.name] = node
-        elif (
-            isinstance(node, ast.Assign)
-            and len(node.targets) == 1
-            and isinstance(node.targets[0], ast.Name)
-            and isinstance(node.value, ast.Lambda)
-        ):
-            found[node.targets[0].id] = node.value
+            names = [node.name]
+            value = node
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            if node.value is None:
+                continue
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names = [target.id for target in targets if isinstance(target, ast.Name)]
+            value = node.value if isinstance(node.value, ast.Lambda) else None
+        else:
+            continue
+        end = (node.end_lineno or node.lineno, node.end_col_offset or 0)
+        for name in names:
+            found.setdefault(name, []).append((end, value))
+    for bindings in found.values():
+        bindings.sort(key=lambda binding: binding[0], reverse=True)
     return found
 
 
@@ -456,12 +473,12 @@ def _scoped_runs(
     bound = enclosing | set(local)
     for node in _reachable(fn):
         yield node, bound
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and (inner := local.get(node.func.id)) is not None
-            and id(inner) not in seen
-        ):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+            continue
+        position = (node.lineno, node.col_offset)
+        bindings = local.get(node.func.id, [])
+        inner = next((value for end, value in bindings if end <= position), None)
+        if inner is not None and id(inner) not in seen:
             yield from _scoped_runs(inner, seen | {id(inner)}, bound)
 
 
@@ -676,6 +693,25 @@ async def w(db, pid):
 async def w(db, pid):
     later = lambda: resolve_for_staling(db, pid)
 """,
+    "lambda replaced before the call": """
+async def w(db, pid):
+    go = lambda: lock_active_project(db, pid)
+    go = lambda: harmless(db, pid)
+    await go()
+""",
+    "nested def replaced by a non-lambda": """
+async def w(db, pid):
+    async def go():
+        await lock_active_project(db, pid)
+    go = harmless
+    await go()
+""",
+    "lambda assigned after the call": """
+async def w(db, pid):
+    go = lambda: harmless(db, pid)
+    await go()
+    go = lambda: lock_active_project(db, pid)
+""",
     "in a nested class body": """
 async def w(db, pid):
     class _Unused:
@@ -765,6 +801,19 @@ async def w(db, pid):
     go = lambda: lock_active_project(db, pid)
     await go()
 """,
+    "replacement lambda takes the lock": """
+async def w(db, pid):
+    go = lambda: harmless(db, pid)
+    go = lambda: lock_active_project(db, pid)
+    await go()
+""",
+    "nested def replaced after its call": """
+async def w(db, pid):
+    async def go():
+        await lock_active_project(db, pid)
+    await go()
+    go = lambda: harmless(db, pid)
+""",
     "mutating resolve_project in a nested def that is then called": """
 async def w(db, pid, uid):
     async def _go():
@@ -803,13 +852,11 @@ def test_the_lock_graph_ignores_a_call_in_a_nested_def(
         "    await _locks(db, pid)\n"
     )
     monkeypatch.setattr(sys.modules[__name__], "SRC", src)
-    for cached in (_lock_graph, _action_forwarders, _imports):
-        cached.cache_clear()
+    _clear_scan_caches()
     try:
         _, reaches = _lock_graph()
     finally:
-        for cached in (_lock_graph, _action_forwarders, _imports):
-            cached.cache_clear()
+        _clear_scan_caches()
     assert (module, "live") in reaches
     assert (module, "parked") not in reaches
 

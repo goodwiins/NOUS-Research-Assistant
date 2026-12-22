@@ -6,7 +6,7 @@ import asyncio
 import logging
 import uuid as uuid_module
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional
+from typing import List, Optional, cast
 
 from fastapi import (
     APIRouter,
@@ -39,12 +39,21 @@ def validate_uuid(value: str, field_name: str = "id") -> str:
 
 
 from src.core.dependencies import get_current_organization, get_current_user
+from src.core.processing_error_policy import (
+    public_processing_error,
+    public_processing_event_data,
+)
 from src.models.document import Document, DocumentType, ProcessingStatus
 from src.models.entity import Entity, EntityType
 from src.models.organization import Organization
 from src.models.processing import JobStatus, ProcessingJob
 from src.models.user import User, UserRole
 from src.services.documents.file_service import FileService, get_file_service
+from src.services.processing.batch_trigger_admission import (
+    BatchAdmissionError,
+    batch_trigger_admission,
+    lock_live_processing_actor,
+)
 from src.shared.enums import (
     ApiDocumentStatus,
     DocumentDateRange,
@@ -573,14 +582,14 @@ async def get_document(
         content_preview=document.get_content_preview(500),
         content_summary=document.content_summary,
         content_text=document.content_text if include_content else None,
-        metadata=document.get_metadata(),
+        metadata=public_processing_event_data(document.get_metadata()),
         created_at=document.created_at.isoformat(),
         updated_at=document.updated_at.isoformat(),
         uploaded_by_user_id=str(document.uploaded_by_user_id),
         organization_id=str(document.organization_id),
         processing_started_at=document.processing_started_at,
         processing_completed_at=document.processing_completed_at,
-        processing_error=document.processing_error,
+        processing_error=public_processing_error(document.processing_error),
         processing_retry_count=document.processing_retry_count,
     )
 
@@ -846,8 +855,10 @@ async def get_document_status(
         current_step=processing_job.current_step if processing_job else None,
         processing_started_at=document.processing_started_at,
         estimated_completion=estimated_completion,
-        error_message=document.processing_error
-        or (processing_job.error_message if processing_job else None),
+        error_message=public_processing_error(
+            document.processing_error
+            or (processing_job.error_message if processing_job else None)
+        ),
     )
 
 
@@ -1221,8 +1232,16 @@ async def reprocess_document(
 
     from src.services.documents.file_service import FileService
 
+    try:
+        actor = await lock_live_processing_actor(
+            db,
+            user_id=cast(uuid_module.UUID, current_user.id),
+            organization_id=cast(uuid_module.UUID, organization.id),
+        )
+    except BatchAdmissionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     document = await FileService(db).lock_document_for_reprocessing(
-        document_id, organization.id, current_user
+        document_id, organization.id, actor
     )
 
     # Check if reprocessing is needed
@@ -1231,6 +1250,19 @@ async def reprocess_document(
             "message": "Document already processed successfully. Use force_reprocess=true to override.",
             "processing_status": document.processing_status.value,
         }
+
+    # The locked document has already passed live org/uploader authorization.
+    # Reserve shared processing work before resetting status or creating a job.
+    try:
+        admitted = await batch_trigger_admission.reserve_direct(
+            user_id=cast(uuid_module.UUID, actor.id),
+            organization_id=cast(uuid_module.UUID, organization.id),
+            document_count=1,
+        )
+    except BatchAdmissionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    if not admitted:
+        raise HTTPException(status_code=429, detail="Processing work limit exceeded")
 
     try:
         # Reset processing status
@@ -1256,7 +1288,7 @@ async def reprocess_document(
             priority=JobPriority.NORMAL,
             document_id=document.id,
             organization_id=organization.id,
-            created_by_user_id=current_user.id,
+            created_by_user_id=actor.id,
             parameters={
                 "document_id": str(document.id),
                 "file_path": document.file_path,

@@ -7,13 +7,23 @@ the binding onto the agent thread. See the helper docstring for the three
 resolution paths under test here.
 """
 
-import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
+import pytest
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.services.agent.agent_execution_service import _resolve_and_bind_project
+
+
+@pytest.fixture(autouse=True)
+def authorized_project():
+    with patch(
+        "src.services.research_engine.project_access.resolve_project",
+        new=AsyncMock(),
+    ):
+        yield
 
 
 @pytest.fixture
@@ -81,13 +91,16 @@ async def test_unowned_client_project_is_dropped(mock_user, agent_thread, mock_d
     # workspace bridge (path 3) find nothing either.
     mock_db.execute.return_value = _result(first=None)
 
-    with patch(
-        "src.services.agent.agent_execution_service._resolve_project_for_thread",
-        new=AsyncMock(return_value=(None, None)),
-    ), patch(
-        "src.services.research.project_thread_service.attach_thread_to_project",
-        new=AsyncMock(),
-    ) as attach:
+    with (
+        patch(
+            "src.services.agent.agent_execution_service._resolve_project_for_thread",
+            new=AsyncMock(return_value=(None, None)),
+        ),
+        patch(
+            "src.services.research.project_thread_service.attach_thread_to_project",
+            new=AsyncMock(),
+        ) as attach,
+    ):
         await _resolve_and_bind_project(mock_db, mock_user, agent_thread, page_context)
 
     assert page_context["project_id"] is None
@@ -103,18 +116,51 @@ async def test_already_linked_thread_resolves_without_reattach(
     agent_thread.source_project_id = project_id
     page_context = {"type": "chat"}
 
-    with patch(
-        "src.services.agent.agent_execution_service._resolve_project_for_thread",
-        new=AsyncMock(return_value=(str(project_id), "Linked Project")),
-    ), patch(
-        "src.services.research.project_thread_service.attach_thread_to_project",
-        new=AsyncMock(),
-    ) as attach:
+    with (
+        patch(
+            "src.services.agent.agent_execution_service._resolve_project_for_thread",
+            new=AsyncMock(return_value=(str(project_id), "Linked Project")),
+        ),
+        patch(
+            "src.services.research.project_thread_service.attach_thread_to_project",
+            new=AsyncMock(),
+        ) as attach,
+    ):
         await _resolve_and_bind_project(mock_db, mock_user, agent_thread, page_context)
 
     assert page_context["project_id"] == str(project_id)
     assert page_context["project_name"] == "Linked Project"
     attach.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "stored_scalar", [True, False], ids=["scalar", "join_fallback"]
+)
+@pytest.mark.asyncio
+async def test_linked_thread_project_denied_to_editor(
+    mock_user, agent_thread, mock_db, stored_scalar
+):
+    project_id = uuid4()
+    agent_thread.source_project_id = project_id if stored_scalar else None
+    page_context = {"type": "chat"}
+
+    with (
+        patch(
+            "src.services.agent.agent_execution_service._resolve_project_for_thread",
+            new=AsyncMock(return_value=(str(project_id), "Private Project")),
+        ),
+        patch(
+            "src.services.research_engine.project_access.resolve_project",
+            new=AsyncMock(side_effect=HTTPException(status_code=404)),
+        ) as authorize,
+    ):
+        resolved = await _resolve_and_bind_project(
+            mock_db, mock_user, agent_thread, page_context
+        )
+
+    authorize.assert_awaited_once_with(mock_db, project_id, mock_user.id)
+    assert resolved is None
+    assert not page_context.get("project_id")
 
 
 @pytest.mark.asyncio
@@ -143,13 +189,16 @@ async def test_workspace_thread_bridge_resolves_and_binds_agent_thread(
             return str(project_id), "Bound Project"
         return None, None
 
-    with patch(
-        "src.services.agent.agent_execution_service._resolve_project_for_thread",
-        new=AsyncMock(side_effect=resolve),
-    ), patch(
-        "src.services.research.project_thread_service.attach_thread_to_project",
-        new=AsyncMock(),
-    ) as attach:
+    with (
+        patch(
+            "src.services.agent.agent_execution_service._resolve_project_for_thread",
+            new=AsyncMock(side_effect=resolve),
+        ),
+        patch(
+            "src.services.research.project_thread_service.attach_thread_to_project",
+            new=AsyncMock(),
+        ) as attach,
+    ):
         await _resolve_and_bind_project(mock_db, mock_user, agent_thread, page_context)
 
     assert page_context["project_id"] == str(project_id)

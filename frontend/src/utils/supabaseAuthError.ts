@@ -1,19 +1,4 @@
-/**
- * Normalize a Supabase auth error into a message that is safe to show a user.
- *
- * `@supabase/auth-js` derives an auth error's `message` with
- * `err.msg || err.message || err.error_description || err.error ||
- * JSON.stringify(err)`. For gateway-level failures (502, 503, 504, 520-524,
- * 530) it hands the raw `fetch` `Response` to that helper — and a `Response`
- * has no enumerable own properties, so `JSON.stringify` yields the literal
- * string `"{}"`. Rendering `supabaseError.message` verbatim then puts `{}` in
- * the error banner instead of anything the user can act on.
- *
- * The same applies to any body that stringifies to an opaque blob, so treat
- * "message starts with `{` or `[`" as "not a message".
- */
-
-/** A message we must not show a user: empty, a JSON blob, or a null literal. */
+/** Empty, JSON and null messages from the gateway aren't useful in a form. */
 export function isOpaqueAuthMessage(message: unknown): boolean {
   if (typeof message !== 'string') return true;
 
@@ -27,39 +12,37 @@ export function isOpaqueAuthMessage(message: unknown): boolean {
 export const AUTH_SERVICE_UNAVAILABLE =
   'The authentication service is temporarily unavailable. Please try again in a moment.';
 
-/**
- * True when the failure is an infrastructure blip rather than something the
- * user did wrong — a 5xx from GoTrue, or auth-js's retryable fetch error.
- */
-function isServiceUnavailable(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false;
-
-  const candidate = error as { name?: unknown; status?: unknown };
-  if (candidate.name === 'AuthRetryableFetchError') return true;
-
-  return typeof candidate.status === 'number' && candidate.status >= 500;
+export class AuthServiceUnavailableError extends Error {
+  constructor() {
+    super(AUTH_SERVICE_UNAVAILABLE);
+    this.name = 'AuthServiceUnavailableError';
+  }
 }
 
-/**
- * Resolve the message to surface for a Supabase auth failure.
- *
- * Real GoTrue messages ("Invalid login credentials", "User already
- * registered", …) pass through untouched; opaque ones are replaced by
- * {@link AUTH_SERVICE_UNAVAILABLE} for 5xx/retryable failures and by `fallback`
- * otherwise.
- */
-export function supabaseAuthErrorMessage(
-  error: unknown,
-  fallback: string
-): string {
-  const message =
-    typeof error === 'object' && error !== null
-      ? (error as { message?: unknown }).message
-      : undefined;
+/** Keep the failure type for callers that can offer recovery. */
+export function supabaseAuthError(error: unknown, fallback: string): Error {
+  if (typeof error !== 'object' || error === null) return new Error(fallback);
 
-  if (!isOpaqueAuthMessage(message)) {
-    return (message as string).trim();
+  const { name, status, message } = error as {
+    name?: unknown;
+    status?: unknown;
+    message?: unknown;
+  };
+
+  // Safari can include the project hostname in "Load failed". A gateway
+  // response can also have readable text such as "HTTP 526". Neither is
+  // account feedback, even when the SDK supplies a nonempty message.
+  if (
+    name === 'AuthRetryableFetchError' ||
+    status === 0 ||
+    (typeof status === 'number' && status >= 500)
+  ) {
+    return new AuthServiceUnavailableError();
   }
 
-  return isServiceUnavailable(error) ? AUTH_SERVICE_UNAVAILABLE : fallback;
+  return new Error(
+    typeof message === 'string' && !isOpaqueAuthMessage(message)
+      ? message.trim()
+      : fallback
+  );
 }

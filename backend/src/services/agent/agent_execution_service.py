@@ -30,14 +30,36 @@ from src.core.database import AsyncSessionLocal
 from src.models.user import User
 
 from ._errors import client_safe_error
+from .actor_access import is_live_agent_actor
 
 logger = logging.getLogger(__name__)
+
+CONFIRM_HISTORY_CHANGED_MESSAGE = (
+    "Thread history changed. Cancel this confirmation and start a new request."
+)
 
 _CANCELLATION_POLL_SECONDS = 0.5
 # A Stop-marker read is advisory while the graph runs: one pool timeout or
 # connection blip must not cancel a turn mid-tool. Only this many consecutive
 # failed polls (~5 s at the default interval) escalate to a failed turn.
 _CANCELLATION_POLL_MAX_CONSECUTIVE_FAILURES = 10
+
+
+class AgentActorStateUnavailable(RuntimeError):
+    """The worker cannot establish whether its detached actor remains active."""
+
+
+class DeletedTurnRefused(RuntimeError):
+    """The request's newest turn names a message its user has deleted.
+
+    Not transient: the same client_message_id is refused again, so the
+    client message must not advise a retry.
+    """
+
+    client_message = "This message was deleted. Send it as a new message."
+
+    def __init__(self) -> None:
+        super().__init__(self.client_message)
 
 
 # ---------------------------------------------------------------------------
@@ -247,8 +269,7 @@ async def _publish_producer_status(
     this producer acknowledges the request once as CANCELLED before returning.
     """
     scoped_payload = {**payload, **_actor_fields(current_user)}
-    if thread_id is not None:
-        scoped_payload["thread_id"] = str(thread_id)
+    scoped_payload["thread_id"] = str(thread_id) if thread_id is not None else None
     decision = await _set_job_async(
         job_id,
         scoped_payload,
@@ -271,8 +292,9 @@ async def _publish_producer_status(
         "error": "execution cancelled",
         **_actor_fields(current_user),
     }
-    if thread_id is not None:
-        cancellation_payload["thread_id"] = str(thread_id)
+    cancellation_payload["thread_id"] = (
+        str(thread_id) if thread_id is not None else None
+    )
     acknowledged = await _set_job_async(
         job_id,
         cancellation_payload,
@@ -542,6 +564,9 @@ async def build_thread_seed_messages(db: AsyncSession, thread_id: str) -> List[A
         select(ChatMessage.id)
         .where(
             ChatMessage.thread_id == tid,
+            # Apply the deletion boundary before LIMIT: newer tombstones must
+            # not displace live turns or re-enter a rebuilt model checkpoint.
+            ChatMessage.is_deleted.is_(False),
             ChatMessage.superseded_by_message_id.is_(None),
         )
         .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
@@ -706,9 +731,9 @@ async def _chat_user_row_count(
         .where(
             ChatMessage.thread_id == tid,
             ChatMessage.role == MessageRole.USER,
-            # MUST match ``build_thread_seed_messages``: counting superseded
-            # rows the seed excludes makes every edited thread trip the
-            # dual-store divergence WARN.
+            # MUST match ``build_thread_seed_messages``: tombstoned or
+            # superseded rows are absent from the rebuilt model context.
+            ChatMessage.is_deleted.is_(False),
             ChatMessage.superseded_by_message_id.is_(None),
         )
     )
@@ -888,6 +913,157 @@ async def build_graph_input_messages(
     finally:
         if got_lock:
             await _release_seed_lock(thread_id)
+
+
+async def newest_turn_row_is_deleted(
+    db: AsyncSession, thread_id: str, request_messages: List[Any]
+) -> bool:
+    """True when the request's newest user turn names a soft-deleted row.
+
+    A resent or retried request can carry the client_message_id of a message
+    the user has since deleted. Its persist is a no-op (the row exists), so
+    without this check the turn would run and put the deleted content back
+    into the checkpoint. Callers refuse the turn with ``DeletedTurnRefused``.
+    ``thread_id`` must be the
+    ownership-verified thread id. A turn without a client_message_id cannot
+    name a row, so it is never refused here.
+    """
+    last = next(
+        (m for m in reversed(request_messages) if getattr(m, "role", None) == "user"),
+        None,
+    )
+    cmid = getattr(last, "client_message_id", None) if last is not None else None
+    if not cmid:
+        return False
+    try:
+        thread_uuid = _uuid.UUID(str(thread_id))
+        cmid_uuid = _uuid.UUID(str(cmid))
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+    from sqlalchemy import select
+
+    from src.models.chat_message import ChatMessage, MessageRole
+
+    deleted_row = await db.execute(
+        select(ChatMessage.id)
+        .where(
+            ChatMessage.thread_id == thread_uuid,
+            ChatMessage.role == MessageRole.USER,
+            ChatMessage.client_message_id == cmid_uuid,
+            ChatMessage.is_deleted.is_(True),
+        )
+        .limit(1)
+    )
+    return deleted_row.first() is not None
+
+
+async def build_deleted_history_input_messages(
+    db: AsyncSession,
+    graph: Any,
+    thread_id: str,
+    request_messages: List[Any],
+    *,
+    current_user: Optional[User] = None,
+) -> Optional[List[Any]]:
+    """Model input for a turn on a thread with soft-deleted messages (BD-4).
+
+    Such a turn must never take the legacy path: ``build_user_history_messages``
+    replays the client's resent window, which can still carry a deleted turn
+    back into the checkpoint. The caller has already run
+    ``reconcile_deleted_thread_messages``, so the checkpoint holds only live DB
+    rows. The request contributes its newest user turn and nothing else; every
+    older entry in ``request_messages`` is ignored.
+
+    With a client_message_id this is Option B (``build_graph_input_messages``),
+    whatever ``AGENT_SERVER_SIDE_HISTORY`` says. Without one, the turn's id may
+    come from its persisted row, so a checkpoint reseeded on this turn holds
+    the turn once. The candidate is the newest live user row, if it has no
+    client_message_id and the same content. A content match alone does not
+    prove the row is this turn's: if this turn's persist failed, it can be an
+    earlier, already-answered turn with the same text. So the row's seed id is
+    reused only when the checkpoint does not hold it, or holds it as its LAST
+    message (the reseed-on-this-turn case, where the upsert must stay in
+    place). If the checkpoint holds it with later messages, or there is no
+    candidate row, a fresh random id is used; it cannot overwrite an existing
+    checkpoint message.
+
+    Without a client_message_id the checkpoint is read once, and that one
+    snapshot decides both the id and whether to seed. If the read fails,
+    neither is known: a fresh id could repeat a turn the checkpoint already
+    holds, and the row's id could overwrite an earlier turn. The turn is
+    refused instead.
+
+    Returns ``None`` when the request has no user turn, or when the turn has
+    no client_message_id and the checkpoint cannot be read. The caller must
+    then refuse the turn rather than fall back to the legacy path.
+    """
+    messages = await build_graph_input_messages(
+        db, graph, thread_id, request_messages, current_user=current_user
+    )
+    if messages is not None:
+        return messages
+
+    last = next(
+        (m for m in reversed(request_messages) if getattr(m, "role", None) == "user"),
+        None,
+    )
+    if last is None:
+        return None
+
+    from langchain_core.messages import HumanMessage
+    from sqlalchemy import select
+
+    from src.models.chat_message import ChatMessage, MessageRole
+
+    newest_row = (
+        await db.execute(
+            select(ChatMessage)
+            .where(
+                ChatMessage.thread_id == _uuid.UUID(thread_id),
+                ChatMessage.role == MessageRole.USER,
+                ChatMessage.is_deleted.is_(False),
+                ChatMessage.superseded_by_message_id.is_(None),
+            )
+            .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    try:
+        snapshot = await graph.aget_state({"configurable": {"thread_id": thread_id}})
+    except Exception:
+        logger.warning(
+            "Deleted-history input: checkpoint read failed for thread %s; "
+            "refusing the turn",
+            thread_id,
+            exc_info=True,
+        )
+        return None
+    values = getattr(snapshot, "values", None) or {}
+    checkpoint_messages = list(values.get("messages", []))
+    checkpoint_ids = [getattr(m, "id", None) for m in checkpoint_messages]
+
+    newest_id = str(_uuid.uuid4())
+    if (
+        newest_row is not None
+        and newest_row.client_message_id is None
+        and newest_row.content == last.content
+    ):
+        row_id = _seed_message_id(thread_id, newest_row)
+        # Followed by later messages means an earlier, answered turn: reusing
+        # its id would overwrite it in place and drop this turn.
+        if row_id not in checkpoint_ids or checkpoint_ids[-1] == row_id:
+            newest_id = row_id
+    newest = HumanMessage(content=last.content, id=newest_id)
+
+    # Same rule as Option B: seed only a genuinely empty checkpoint, from the
+    # live DB rows; otherwise append the newest turn alone.
+    if not any(isinstance(m, HumanMessage) for m in checkpoint_messages):
+        seed = await build_thread_seed_messages(db, thread_id)
+        if not _seed_has_id(seed, newest.id):
+            seed.append(newest)
+        return seed
+    return [newest]
 
 
 def build_user_history_messages(messages: List[Any], thread_id: str) -> List[Any]:
@@ -1188,6 +1364,20 @@ async def _resolve_and_bind_project(
     if project_id is None:
         return None
 
+    # Stored links can outlive the creator's access or predate workspace
+    # validation. Recheck the acting user's project access before any caller
+    # scopes RAG or injects project memories from this resolved id.
+    from fastapi import HTTPException
+
+    from src.services.research_engine.project_access import resolve_project
+
+    try:
+        await resolve_project(db, _UUID(project_id), current_user.id)
+    except HTTPException:
+        page_context["project_id"] = None
+        page_context["project_name"] = None
+        return None
+
     page_context["project_id"] = project_id
     if project_name and not page_context.get("project_name"):
         page_context["project_name"] = project_name
@@ -1363,6 +1553,8 @@ async def resync_thread_checkpoint(
     *,
     thread_id: str,
     user: Any,
+    empty_ok: bool = False,
+    deleted_history_count: Optional[int] = None,
 ) -> bool:
     """Converge a thread's HEAD checkpoint on the DB's post-edit view.
 
@@ -1423,15 +1615,17 @@ async def resync_thread_checkpoint(
             async with AsyncSessionLocal() as db:
                 seed = await build_thread_seed_messages(db, str(thread_id))
 
-            if not present_ids and not seed:
-                return False
+            if not present_ids and not seed and not deleted_history_count:
+                return empty_ok
 
+            state_update: Dict[str, Any] = {
+                "messages": [RemoveMessage(id=mid) for mid in present_ids] + list(seed)
+            }
+            if deleted_history_count is not None:
+                state_update["deleted_history_reconciled_count"] = deleted_history_count
             await graph.aupdate_state(
                 config,
-                {
-                    "messages": [RemoveMessage(id=mid) for mid in present_ids]
-                    + list(seed)
-                },
+                state_update,
                 as_node="memory_save_node",
             )
             return True
@@ -1462,6 +1656,126 @@ async def resync_thread_checkpoint(
             return False
 
     return False
+
+
+async def deleted_thread_message_count(db: AsyncSession, thread_id: str) -> int:
+    """Count durable soft-delete markers for an ownership-verified thread."""
+    from sqlalchemy import func, select
+
+    from src.models.chat_message import ChatMessage
+
+    try:
+        tid = _uuid.UUID(thread_id)
+    except (ValueError, TypeError, AttributeError):
+        return 0  # Ephemeral turns have no persisted thread or deletion.
+
+    return int(
+        await db.scalar(
+            select(func.count())
+            .select_from(ChatMessage)
+            .where(ChatMessage.thread_id == tid, ChatMessage.is_deleted.is_(True))
+        )
+    )
+
+
+async def confirmation_history_is_current(
+    db: AsyncSession, thread_id: str, snapshot: Any
+) -> bool:
+    """Reject a saved HITL interrupt if a later deletion changed its history."""
+    count = await deleted_thread_message_count(db, thread_id)
+    if count == 0:
+        return True
+    values = getattr(snapshot, "values", None) or {}
+    return values.get("deleted_history_reconciled_count") == count
+
+
+async def confirmation_checkpoint_is_current(
+    db: AsyncSession, thread_id: str, user: Any
+) -> bool:
+    """Read a saved checkpoint only when this thread has prior deletions."""
+    count = await deleted_thread_message_count(db, thread_id)
+    if count == 0:
+        return True
+
+    from src.services.agent.checkpointer import get_checkpointer
+    from src.services.agent.graph import compile_agent_graph
+    from src.services.agent.memory import get_memory_store
+
+    graph = compile_agent_graph(
+        checkpointer=await get_checkpointer(), store=await get_memory_store()
+    )
+    snapshot = await graph.aget_state(
+        {
+            "configurable": {
+                "thread_id": thread_id,
+                "user_id": str(user.id),
+                "organization_id": str(getattr(user, "organization_id", "") or ""),
+            }
+        }
+    )
+    values = getattr(snapshot, "values", None) or {}
+    return values.get("deleted_history_reconciled_count") == count
+
+
+async def reconcile_deleted_thread_messages(
+    db: AsyncSession,
+    graph: Any,
+    *,
+    thread_id: str,
+    user: Any,
+) -> bool:
+    """Rebuild a deleted thread's checkpoint before the next model turn.
+
+    A committed soft-delete row is a durable pending marker. We deliberately
+    leave it in place: an interrupted resync or a concurrent stale graph write
+    is retried on every later turn. A failed read or resync must not let the
+    model consume the old checkpoint.
+    """
+    deleted_count: Optional[int] = None
+    for _attempt in range(3):
+        if deleted_count is None:
+            deleted_count = await deleted_thread_message_count(db, thread_id)
+        if not deleted_count:
+            return False
+
+        config = {
+            "configurable": {
+                "thread_id": thread_id,
+                "user_id": str(getattr(user, "id", "") or ""),
+                "organization_id": str(getattr(user, "organization_id", "") or ""),
+            }
+        }
+        snapshot = await graph.aget_state(config)
+        values = getattr(snapshot, "values", None) or {}
+        if values.get("deleted_history_reconciled_count") == deleted_count:
+            # A completed repair already seeded live history. Later graph
+            # turns may contain valid checkpoint-only tool/assistant messages
+            # that another full DB reseed would erase. An in-flight writer
+            # started before the repair carries its older marker, so a stale
+            # checkpoint that wins HEAD is repaired on the next turn.
+            current_count = await deleted_thread_message_count(db, thread_id)
+            if current_count == deleted_count:
+                return True
+            deleted_count = current_count
+            continue
+
+        if not await resync_thread_checkpoint(
+            graph,
+            thread_id=thread_id,
+            user=user,
+            empty_ok=True,
+            deleted_history_count=deleted_count,
+        ):
+            raise RuntimeError("Deleted thread history could not be reconciled")
+        # The seed uses a separate committed-read session. A deletion can land
+        # between that read and the checkpoint write; never hand that stale
+        # seed to a model. Retry with the newer durable marker or fail closed.
+        current_count = await deleted_thread_message_count(db, thread_id)
+        if current_count == deleted_count:
+            return True
+        deleted_count = current_count
+
+    raise RuntimeError("Deleted thread history changed during reconciliation")
 
 
 class TombstoneReport:
@@ -1950,6 +2264,7 @@ async def _persist_user_message_guarded(
     request: Any,  # AgentExecuteRequest
     *,
     tombstoned_out: Optional["TombstoneReport"] = None,
+    require_live_actor: bool = False,
 ) -> bool:
     """Persist the user turn, retrying once, then loudly marking a failure.
 
@@ -1972,6 +2287,8 @@ async def _persist_user_message_guarded(
     history. Other persistence failures retain the legacy fallback. Returns the
     underlying insert result on success (``True`` inserted / ``False`` duplicate
     or nothing to insert), or ``False`` when both attempts failed.
+    Background jobs set ``require_live_actor`` so every attempt holds the
+    account row until its message transaction commits.
     """
     from src.services.threads.message_branches import BranchAccessError
 
@@ -1986,6 +2303,13 @@ async def _persist_user_message_guarded(
     # the turn the user edited away.
     sticky_any = False
     for attempt in (1, 2):
+        # Authorization failure is not a retryable persistence error. Keep it
+        # outside the handler below, which deliberately falls back after two
+        # failed inserts.
+        if require_live_actor and not await is_live_agent_actor(
+            db, current_user.id, lock_for_write=True
+        ):
+            raise asyncio.CancelledError("Agent run owner unavailable")
         try:
             if tombstoned_out is None:
                 return await _persist_user_message(db, current_user, request)
@@ -2336,6 +2660,7 @@ async def _persist_assistant_message_safe(
     progress_steps: Optional[list] = None,
     required: bool = False,
     parent_message_id: Optional[str] = None,
+    user_id: Optional[_uuid.UUID] = None,
 ) -> Optional[str]:
     """Background-task-safe wrapper around ``_persist_assistant_message``.
 
@@ -2347,9 +2672,14 @@ async def _persist_assistant_message_safe(
     the failure after the metric is recorded. Bumps
     ``agent_assistant_persist_failures_total`` on failure so dashboards
     surface silently-lost assistant rows.
+    Job callers pass ``user_id`` to fence the write against account cleanup.
     """
     try:
         async with AsyncSessionLocal() as db:
+            if user_id is not None and not await is_live_agent_actor(
+                db, user_id, lock_for_write=True
+            ):
+                raise asyncio.CancelledError("Agent run owner unavailable")
             persisted_id = await _persist_assistant_message(
                 db,
                 thread_id=thread_id,
@@ -2544,6 +2874,14 @@ async def _invoke_graph_with_cancellation_monitor(
     async def cancellation_requested() -> bool:
         try:
             async with AsyncSessionLocal() as cancellation_db:
+                try:
+                    actor_live = await is_live_agent_actor(
+                        cancellation_db, current_user.id
+                    )
+                except Exception as exc:
+                    raise AgentActorStateUnavailable from exc
+                if not actor_live:
+                    return True
                 return await is_run_cancellation_requested(
                     cancellation_db,
                     job_id,
@@ -2573,6 +2911,10 @@ async def _invoke_graph_with_cancellation_monitor(
             try:
                 requested = await cancellation_requested()
             except asyncio.CancelledError:
+                raise
+            except AgentActorStateUnavailable:
+                # A missing account check cannot authorize further graph
+                # steps, even while the Stop-marker reader may retry.
                 raise
             except Exception:
                 # Already logged by cancellation_requested(). The strict
@@ -2637,12 +2979,14 @@ async def _run_agent_graph(
     client_message_id = getattr(latest_user_message, "client_message_id", None)
 
     async with AsyncSessionLocal() as db:
+        resolved_thread_id: Optional[str] = None
         try:
+            if not await is_live_agent_actor(db, current_user.id):
+                raise asyncio.CancelledError("Agent run owner unavailable")
             # Persist the user turn BEFORE the LLM call so a graph failure or
             # client cancellation still leaves the user row durable. The
             # assistant row continues to be written after the graph
             # finishes — Task 4 of docs/plans/2026-05-13-agent-persist-perf.md.
-            resolved_thread_id: Optional[str] = None
             thread_obj = None
             tombstones = TombstoneReport()
             # Any resolution failure (access loss or a DB error during the
@@ -2659,7 +3003,11 @@ async def _run_agent_graph(
                 # Retry-once + observable-on-failure so a swallowed persist
                 # can't silently diverge the two stores (audit D3 / P2.6).
                 await _persist_user_message_guarded(
-                    db, current_user, request, tombstoned_out=tombstones
+                    db,
+                    current_user,
+                    request,
+                    tombstoned_out=tombstones,
+                    require_live_actor=True,
                 )
 
             # Configure LangSmith tracing if available
@@ -2682,6 +3030,15 @@ async def _run_agent_graph(
                     thread_id=resolved_thread_id or (request.thread_id or ""),
                     user=current_user,
                 )
+            deleted_history = False
+            if resolved_thread_id:
+                deleted_history = await reconcile_deleted_thread_messages(
+                    db, graph, thread_id=resolved_thread_id, user=current_user
+                )
+                if deleted_history and await newest_turn_row_is_deleted(
+                    db, resolved_thread_id, request.messages
+                ):
+                    raise DeletedTurnRefused()
 
             from src.core.config import get_settings
 
@@ -2708,6 +3065,20 @@ async def _run_agent_graph(
                         exc_info=True,
                     )
                     messages = None
+            if deleted_history and messages is None:
+                # BD-4: never replay the client window on a deleted thread.
+                # Build from the reconciled checkpoint instead, flag on or off.
+                messages = await build_deleted_history_input_messages(
+                    db,
+                    graph,
+                    resolved_thread_id or "",
+                    request.messages,
+                    current_user=current_user,
+                )
+                if messages is None:
+                    raise RuntimeError(
+                        "Deleted thread history requires verified server-side input"
+                    )
             if messages is None:
                 # Legacy path (flag off, or Option B declined/failed): B1's
                 # deterministic-id rebuild of the resent history.
@@ -2925,6 +3296,7 @@ async def _run_agent_graph(
                     )
                     persisted_assistant_id = await _persist_assistant_message_safe(
                         thread_id=thread_id,
+                        user_id=current_user.id,
                         content=assistant_content,
                         model_name=request.model,
                         tool_executions_out=tool_executions_out,
@@ -3023,6 +3395,22 @@ async def _run_agent_graph(
                 current_user,
                 thread_id=resolved_thread_id,
             )
+        except DeletedTurnRefused as refusal:
+            # The client's fault, with its own stable message: no traceback,
+            # and not the generic text that advises a retry.
+            logger.info(
+                "Agent graph refused a turn that names a deleted message",
+                extra={"job_id": job_id},
+            )
+            await _publish_producer_status(
+                job_id,
+                {
+                    "status": JobStatus.FAILED,
+                    "error": refusal.client_message,
+                },
+                current_user,
+                thread_id=resolved_thread_id,
+            )
         except Exception as e:
             logger.error("Agent graph execution failed", exc_info=e)
             await _publish_producer_status(
@@ -3098,6 +3486,8 @@ async def _resume_agent_graph(
             if not owns_approval or run_status != JobStatus.RUNNING.value:
                 return
             confirmation_claim_owned = True
+            if not await is_live_agent_actor(db, current_user.id):
+                raise asyncio.CancelledError("Agent run owner unavailable")
             # L1 first, then Redis: in Celery dispatch mode (or behind a
             # multi-replica API) the pod resuming the confirm may not be the
             # pod that dispatched, so the request payload only exists in
@@ -3285,6 +3675,27 @@ async def _resume_agent_graph(
                 and str(durable_run.thread_id) == str(resume_thread_id)
             ):
                 verified_thread_id = str(durable_run.thread_id)
+            history_thread_id = (
+                original_request.thread_id
+                if original_request is not None and original_request.thread_id
+                else verified_thread_id
+            )
+            if history_thread_id and not await confirmation_history_is_current(
+                db, history_thread_id, snapshot
+            ):
+                # Deletion may commit after the HTTP route's pre-claim check.
+                # End this claimed run without resuming or rewriting its saved
+                # interrupt; the user can start a fresh turn from live history.
+                await _publish_producer_status(
+                    job_id,
+                    {
+                        "status": JobStatus.FAILED,
+                        "error": CONFIRM_HISTORY_CHANGED_MESSAGE,
+                    },
+                    current_user,
+                    thread_id=verified_thread_id,
+                )
+                return
             config["metadata"] = build_trace_metadata(
                 trace_source=TraceSource.GRAPH,
                 user_id=current_user.id,
@@ -3421,6 +3832,7 @@ async def _resume_agent_graph(
                         )
                         persisted_assistant_id = await _persist_assistant_message_safe(
                             thread_id=thread_id,
+                            user_id=current_user.id,
                             content=assistant_content,
                             model_name=original_request.model,
                             tool_executions_out=tool_executions_out,

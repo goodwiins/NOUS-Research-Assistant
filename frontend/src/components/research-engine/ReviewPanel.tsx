@@ -2,6 +2,8 @@
 
 import { useMemo, useState, type ReactElement } from 'react';
 import { AlertCircle, CheckCircle2, Loader2, Play } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
+import { cn } from '@/lib/utils';
 import {
   resumeRun,
   submitReview,
@@ -129,6 +131,75 @@ function safeJson(value: unknown): string {
   }
 }
 
+function fieldLabel(name: string): string {
+  return name.replace(/_/g, ' ');
+}
+
+function displayFieldValue(value: unknown): string {
+  if (value === null || value === '') return 'Not reported';
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value);
+  }
+  if (
+    Array.isArray(value) &&
+    value.every(
+      (entry) => typeof entry === 'string' || typeof entry === 'number'
+    )
+  ) {
+    return value.join(', ');
+  }
+  return 'See raw JSON';
+}
+
+type ClaimCheck = {
+  claimId: string;
+  claim: string;
+  status: string;
+  reason?: string;
+  evidenceIds: string[];
+};
+
+function claimChecks(
+  checks: Record<string, unknown>[],
+  reportClaims: Record<string, unknown>[]
+): ClaimCheck[] {
+  const claimTextById = new Map(
+    reportClaims.flatMap((claim) => {
+      const claimId = text(claim.claim_id);
+      const claimText = text(claim.claim_text);
+      return claimId && claimText ? [[claimId, claimText] as const] : [];
+    })
+  );
+  return checks.map((check) => {
+    const claimId = text(check.claim_id) ?? '';
+    return {
+      claimId,
+      claim:
+        claimTextById.get(claimId) ??
+        text(check.claim_text) ??
+        `Claim ${claimId}`,
+      status:
+        text(check.status) ?? text(check.verification_status) ?? 'unverified',
+      reason:
+        text(check.reason) || text(check.verification_reason) || undefined,
+      evidenceIds: Array.isArray(check.evidence_ids)
+        ? check.evidence_ids.filter(
+            (id): id is string => typeof id === 'string'
+          )
+        : [],
+    };
+  });
+}
+
+function statusLabel(status: string): string {
+  return status.charAt(0).toUpperCase() + status.slice(1);
+}
+
+function isHttpUrl(url: unknown): url is string {
+  return typeof url === 'string' && /^https?:\/\//i.test(url);
+}
+
 export function ReviewPanel({
   runId,
   review,
@@ -163,6 +234,22 @@ export function ReviewPanel({
     record(stageOutput?.exported) ?? record(stageOutput?.artifact);
   const finalVerification = record(finalArtifact?.verification);
   const finalChecks = finalVerification?.claims ?? finalArtifact?.claims;
+  const normalizedChecks = Array.isArray(finalChecks)
+    ? claimChecks(records(finalChecks), records(finalArtifact?.claims))
+    : [];
+  const failedChecks = normalizedChecks.filter(
+    (check) => check.status !== 'supported'
+  );
+  const passingChecks = normalizedChecks.filter(
+    (check) => check.status === 'supported'
+  );
+  const evidenceSourceIds = new Map(
+    records(finalArtifact?.evidence).flatMap((evidence) => {
+      const evidenceId = text(evidence.evidence_id);
+      const sourceId = text(evidence.source_id);
+      return evidenceId && sourceId ? [[evidenceId, sourceId] as const] : [];
+    })
+  );
   const projectedOutput = isProjectedOutput(stageOutput);
   const unresolvedNonFinalProjection =
     projectedOutput && descriptor?.review_kind !== 'final';
@@ -299,6 +386,92 @@ export function ReviewPanel({
     finalStatusValue !== undefined &&
     finalStatusValue !== 'verified';
 
+  const renderEvidenceReference = (
+    evidenceId: string,
+    index: number
+  ): ReactElement => {
+    const sourceId = evidenceSourceIds.get(evidenceId);
+    const source = sourceId ? sourcesById.get(sourceId) : undefined;
+    const url = source?.url;
+    const label = source?.title ? `${evidenceId}: ${source.title}` : evidenceId;
+    return (
+      <li key={`${evidenceId}-${index}`}>
+        {isHttpUrl(url) ? (
+          <a
+            href={url}
+            target="_blank"
+            rel="noreferrer"
+            className="text-primary underline underline-offset-2"
+          >
+            {label}
+          </a>
+        ) : (
+          label
+        )}
+      </li>
+    );
+  };
+
+  const renderCheckList = (
+    headingId: string,
+    heading: string,
+    checks: ClaimCheck[]
+  ): ReactElement => (
+    <div className="space-y-2">
+      <h4 id={headingId} className="text-sm font-medium text-foreground">
+        {heading}
+      </h4>
+      <ul aria-labelledby={headingId} className="space-y-2">
+        {checks.map((check, index) => (
+          <li
+            key={`${check.claimId}-${index}`}
+            className={cn(
+              'rounded-lg border p-3 text-sm',
+              check.status === 'supported'
+                ? 'border-border'
+                : check.status === 'contradicted'
+                  ? 'border-(--nous-mars)/30 bg-(--nous-mars)/10'
+                  : 'border-(--nous-helios)/30 bg-(--nous-helios)/10'
+            )}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <p className="text-foreground">{check.claim}</p>
+              <Badge
+                variant={
+                  check.status === 'supported'
+                    ? 'success'
+                    : check.status === 'contradicted'
+                      ? 'destructive'
+                      : 'warning'
+                }
+                className="shrink-0"
+              >
+                {statusLabel(check.status)}
+              </Badge>
+            </div>
+            {check.reason && (
+              <p className="mt-1 text-muted-foreground">
+                Reason: {check.reason}
+              </p>
+            )}
+            {check.evidenceIds.length > 0 ? (
+              <div className="mt-2 text-xs text-muted-foreground">
+                <p>Evidence:</p>
+                <ul className="mt-1 space-y-1">
+                  {check.evidenceIds.map(renderEvidenceReference)}
+                </ul>
+              </div>
+            ) : (
+              <p className="mt-2 text-xs text-muted-foreground">
+                No evidence linked.
+              </p>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+
   return (
     <section
       aria-labelledby="run-review-title"
@@ -380,14 +553,45 @@ export function ReviewPanel({
             </pre>
           </div>
           {finalChecks !== undefined && (
-            <details className="rounded-lg border border-border p-3">
-              <summary className="cursor-pointer text-sm font-medium">
+            <section
+              aria-labelledby="final-checks-title"
+              className="space-y-3 rounded-lg border border-border p-4"
+            >
+              <h3
+                id="final-checks-title"
+                className="text-sm font-semibold text-foreground"
+              >
                 Claim coverage and checks
-              </summary>
-              <pre className="mt-2 overflow-auto whitespace-pre-wrap text-xs">
-                {safeJson(finalChecks)}
-              </pre>
-            </details>
+              </h3>
+              {Array.isArray(finalChecks) && (
+                <>
+                  <p className="text-sm text-muted-foreground">
+                    {passingChecks.length} of {normalizedChecks.length} claims
+                    supported
+                  </p>
+                  {failedChecks.length > 0 &&
+                    renderCheckList(
+                      'final-failed-checks-title',
+                      `Failed or uncertain checks (${failedChecks.length})`,
+                      failedChecks
+                    )}
+                  {passingChecks.length > 0 &&
+                    renderCheckList(
+                      'final-passing-checks-title',
+                      `Passing checks (${passingChecks.length})`,
+                      passingChecks
+                    )}
+                </>
+              )}
+              <details className="rounded-lg border border-border p-3">
+                <summary className="cursor-pointer text-sm font-medium">
+                  Show raw JSON
+                </summary>
+                <pre className="mt-2 overflow-auto whitespace-pre-wrap text-xs">
+                  {safeJson(finalChecks)}
+                </pre>
+              </details>
+            </section>
           )}
         </div>
       )}
@@ -405,6 +609,7 @@ export function ReviewPanel({
             );
             if (!draft) return null;
             const isScreening = descriptor.review_kind === 'screening';
+            const extractedFields = record(item.data);
             const decisions = isScreening
               ? ['include', 'exclude', 'unresolved']
               : ['accept', 'reject', 'unresolved'];
@@ -459,14 +664,42 @@ export function ReviewPanel({
                     </>
                   ) : (
                     <>
-                      <pre className="overflow-auto whitespace-pre-wrap rounded-lg bg-muted/40 p-3 text-xs text-foreground">
-                        {safeJson(item.data)}
-                      </pre>
+                      {extractedFields ? (
+                        <dl className="grid grid-cols-[minmax(0,10rem)_1fr] gap-x-4 gap-y-1 rounded-lg bg-muted/40 p-3">
+                          {Object.entries(extractedFields).map(
+                            ([field, value]) => (
+                              <div key={field} className="contents">
+                                <dt className="text-muted-foreground">
+                                  {fieldLabel(field)}
+                                </dt>
+                                <dd className="text-foreground">
+                                  {displayFieldValue(value)}
+                                </dd>
+                              </div>
+                            )
+                          )}
+                        </dl>
+                      ) : (
+                        <p className="text-muted-foreground">
+                          No extracted fields in this record.
+                        </p>
+                      )}
                       {records(item.evidence).map((evidence, index) => (
                         <blockquote
                           key={`${partId}-evidence-${index}`}
                           className="border-l-2 border-primary/40 pl-3 text-foreground"
                         >
+                          {text(evidence.pointer) && (
+                            <p className="text-xs text-muted-foreground">
+                              Field:{' '}
+                              {fieldLabel(
+                                (text(evidence.pointer) ?? '').replace(
+                                  /^\//,
+                                  ''
+                                )
+                              )}
+                            </p>
+                          )}
                           <p>
                             {text(evidence.quote) ?? 'No quotation supplied.'}
                           </p>
@@ -477,6 +710,14 @@ export function ReviewPanel({
                           )}
                         </blockquote>
                       ))}
+                      <details className="rounded-lg border border-border p-3">
+                        <summary className="cursor-pointer text-sm font-medium">
+                          Show raw JSON
+                        </summary>
+                        <pre className="mt-2 overflow-auto whitespace-pre-wrap text-xs text-foreground">
+                          {safeJson(item)}
+                        </pre>
+                      </details>
                     </>
                   )}
                 </div>

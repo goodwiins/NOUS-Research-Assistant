@@ -155,13 +155,17 @@ class RAGEvaluationService:
             )
 
             db.add(job)
-            db.commit()
-            db.refresh(job)
+            # Keep the admission lock and job reservation in one transaction
+            # with its dataset. A failed dataset insert must not strand a
+            # PENDING job that consumes capacity but can never be enqueued.
+            db.flush()
 
             # Create evaluation dataset
+            dataset_name_prefix = "Dataset for "
             dataset = EvaluationDataset(
                 job_id=job.id,
-                name=f"Dataset for {request.name}",
+                name=dataset_name_prefix
+                + request.name[: 255 - len(dataset_name_prefix)],
                 description=request.description,
                 questions=[item.query for item in request.dataset],
                 reference_answers=[item.reference_answer for item in request.dataset],
@@ -170,11 +174,13 @@ class RAGEvaluationService:
             )
 
             db.add(dataset)
-            db.commit()
-            # The commit expired ``job``; reload it here, in the worker
-            # thread, so the async caller's attribute reads don't lazy-load
-            # on the event loop.
+            db.flush()
+            # Load generated fields while the reservation is still uncommitted.
+            # A refresh failure now rolls back both rows, rather than leaving
+            # a committed PENDING job that the route never enqueues.
             db.refresh(job)
+            db.expunge(job)
+            db.commit()
 
             logger.info(
                 f"Created evaluation job {job.id} with {len(request.dataset)} items"
