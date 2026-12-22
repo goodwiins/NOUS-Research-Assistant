@@ -107,6 +107,17 @@ test('parseFeatureMap rejects a map without version 1 and a features list', () =
   assert.throws(() => parseFeatureMap('version: 1\n'), /features list/);
 });
 
+test('parseFeatureMap rejects a feature status other than covered or planned, or none', () => {
+  assert.throws(
+    () => parseFeatureMap('version: 1\nfeatures:\n  - id: odd-feature\n    status: partial\n    scenarios: [smoke.x]\n'),
+    /odd-feature: status must be one of covered, planned/,
+  );
+  assert.throws(
+    () => parseFeatureMap('version: 1\nfeatures:\n  - id: no-status\n    scenarios: [smoke.x]\n'),
+    /no-status: status must be one of covered, planned/,
+  );
+});
+
 test('loadFeatureMap reads YAML from disk', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'nous-verify-'));
   try {
@@ -292,7 +303,11 @@ test('credential login is never traced: tracing starts after login and pauses fo
     const firstStart = events.indexOf('tracing.start');
     assert.ok(firstStart > events.indexOf('submit'), `tracing started before login completed: ${events.join(', ')}`);
     events.length = 0;
+    // Reusing the signed-in page checks access without submitting credentials.
+    // A replacement page must sign in again with tracing paused.
+    session.page = { ...session.page };
     await session.login();
+    assert.ok(events.includes('submit'));
     assert.deepEqual(events.slice(0, 1), ['tracing.stop trace.zip']);
     assert.ok(events.indexOf('tracing.start') > events.indexOf('submit'));
     await session.close();
@@ -414,6 +429,18 @@ test('evidence README records SHA, target, per-scenario result and checkpoints, 
   assert.match(text, /\| smoke\.login-availability \| login\.form \| smoke\.login-availability--login\.form\.png \|/);
   assert.match(text, /Overall: BLOCKED/);
   assert.doesNotMatch(text, /\]\(/, 'binaries are listed by name, never linked');
+});
+
+test('a reason with a backslash before a pipe stays inside its table cell', () => {
+  // CodeQL js/incomplete-sanitization: "\|" must become "\\\|" (escaped
+  // backslash, escaped pipe), not "\\|", which ends the cell early.
+  const report = { ...REPORT, cases: [{ ...REPORT.cases[1], reason: 'C:\\dir\\| injected' }] };
+  const row = renderEvidenceReadme(report).split('\n').find((line) => line.startsWith('| workflow.x |'));
+  assert.equal(row, '| workflow.x | BLOCKED (NOT RUN) | C:\\dir\\\\\\| injected |');
+  // Backslashes that do not precede a pipe are left alone, so a code span
+  // in the reason still shows the path as written.
+  const spanned = { ...REPORT, cases: [{ ...REPORT.cases[1], reason: 'see `C:\\dir`' }] };
+  assert.match(renderEvidenceReadme(spanned), /\| see `C:\\dir` \|/);
 });
 
 test('overall is PASS only when every case passed and cleanup completed', () => {
@@ -924,6 +951,9 @@ test('--features with an explicit non-all --suite is a configuration error', asy
 function fakeJourney({ onSend = () => {}, projects = () => [], messages = () => [], upload = null, deadlineInMs = null } = {}) {
   const state = { transcript: [], dialogVisible: false, registered: [], decision: null, attached: null, uploadWaitMs: null };
   const roleLocator = (selector) => {
+    if (selector === '[data-role="assistant"] [role="alert"]:visible') {
+      return { count: async () => state.transcript.filter((row) => row.role === 'assistant' && row.alert).length };
+    }
     const roles = [...selector.matchAll(/data-role="([a-z]+)"/g)].map((match) => match[1]);
     return {
       filter: ({ hasText }) => {
@@ -1067,6 +1097,12 @@ test('HITL deny passes only when no project appears and the transcript records t
   const clean = fakeJourney({ onSend: (state) => { state.dialogVisible = true; } });
   const result = await scenario.run(clean.session, clean.evidence);
   assert.match(result.assertion, /left no project behind/);
+
+  const conflicted = fakeJourney({ onSend: (state) => {
+    state.dialogVisible = true;
+    state.transcript.push({ role: 'assistant', text: 'This response failed to generate.', alert: true });
+  } });
+  await assert.rejects(scenario.run(conflicted.session, conflicted.evidence), /assistant error/);
 
   const silent = fakeJourney({ onSend: (state) => { state.dialogVisible = true; } });
   silent.session.page.getByRole = ((original) => (role, options) => {

@@ -3,8 +3,8 @@ real SQLAlchemy session (SQLite), as GOO-743's tests are.
 
 - A crash after ``success`` is computed returned ``success=True`` with an
   error, so the retry task reported ``completed`` while the rows said FAILED.
-- A ``fail_job`` that raised inside an error path escaped and hid the
-  original error.
+- A ``fail_job`` that raises inside an error path still produces a terminal
+  document state and a stable error without exposing private exception text.
 - The retry task read its status from the returned dict, not from the job
   row the run committed.
 """
@@ -56,8 +56,8 @@ def _broken_fail_job(job: ProcessingJob, monkeypatch: pytest.MonkeyPatch) -> Non
 def _fail_job_logged(caplog: pytest.LogCaptureFixture) -> bool:
     return any(
         r.name == SVC_LOGGER
-        and r.exc_info is not None
-        and isinstance(r.exc_info[1], ValueError)
+        and r.exc_info is None
+        and "(ValueError)" in r.getMessage()
         and "fail_job" in r.getMessage()
         for r in caplog.records
     )
@@ -82,7 +82,7 @@ async def test_a_crash_after_success_is_computed_reports_failure(
 
 
 @pytest.mark.asyncio
-async def test_a_failing_fail_job_on_the_crash_path_surfaces_the_original(
+async def test_a_failing_fail_job_on_the_crash_path_returns_stable_error(
     db: Session,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -95,17 +95,19 @@ async def test_a_failing_fail_job_on_the_crash_path_surfaces_the_original(
     _broken_fail_job(job, monkeypatch)
 
     with caplog.at_level(logging.ERROR, logger=SVC_LOGGER):
-        with pytest.raises(OriginalError, match="late crash"):
+        with pytest.raises(RuntimeError, match="^Document processing failed$"):
             await svc.process_document(doc, job)
 
     assert _fail_job_logged(caplog)
+    assert "late crash" not in caplog.text
+    assert "fail_job is broken" not in caplog.text
     # The document still ends terminal: a PROCESSING row is never retried.
     stored_doc, _job = _stored(db, doc_id, job_id)
     assert stored_doc.processing_status == ProcessingStatus.FAILED
 
 
 @pytest.mark.asyncio
-async def test_a_failing_fail_job_on_a_required_step_surfaces_the_step_error(
+async def test_a_failing_fail_job_on_a_required_step_returns_stable_error(
     db: Session,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -121,10 +123,12 @@ async def test_a_failing_fail_job_on_a_required_step_surfaces_the_step_error(
     _broken_fail_job(job, monkeypatch)
 
     with caplog.at_level(logging.ERROR, logger=SVC_LOGGER):
-        with pytest.raises(OriginalError, match="required step down"):
+        with pytest.raises(RuntimeError, match="^Document processing failed$"):
             await svc.process_document(doc, job)
 
     assert _fail_job_logged(caplog)
+    assert "required step down" not in caplog.text
+    assert "fail_job is broken" not in caplog.text
     stored_doc, _job = _stored(db, doc_id, job_id)
     assert stored_doc.processing_status == ProcessingStatus.FAILED
 

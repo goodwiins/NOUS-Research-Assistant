@@ -18,6 +18,7 @@ import pytest
 pytestmark = pytest.mark.unit
 
 from src.api.search import knowledge_graph as kg
+from src.models.user import UserRole
 
 
 def test_extracted_entities_stamped_with_caller_org(monkeypatch):
@@ -49,7 +50,13 @@ def test_extracted_entities_stamped_with_caller_org(monkeypatch):
 
     monkeypatch.setattr(kg.knowledge_graph_service, "create_entities_batch", _batch)
 
-    caller = SimpleNamespace(id="u1", organization_id="org-A")
+    caller = SimpleNamespace(
+        id="u1",
+        organization_id="org-A",
+        is_active=True,
+        is_deleted=False,
+        role=UserRole.ADMIN,
+    )
     kg.extract_entities_from_document(document_id="doc1", current_user=caller, db=db)
 
     ents = captured["req"].entities

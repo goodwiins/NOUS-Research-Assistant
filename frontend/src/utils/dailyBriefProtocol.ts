@@ -1,4 +1,7 @@
-import type { ProtocolSnapshot } from '@/services/researchProtocolService';
+import type {
+  ProtocolSnapshot,
+  ResearchProtocolResponse,
+} from '@/services/researchProtocolService';
 
 export const DAILY_BRIEF_TEMPLATE_SOURCE = 'daily_research_brief';
 
@@ -8,34 +11,35 @@ export const DAILY_BRIEF_PROTOCOL_NAME = 'Daily Research Brief protocol';
 export const DAILY_BRIEF_AMENDMENT_REASON =
   'Daily Research Brief setup changed and was saved again.';
 
-/** The protocol fields the brief lookup reads, from a list or query result. */
-export interface DailyBriefProtocolCandidate {
-  name: string;
-  current_approved_version_id?: string | null;
-  current_draft_version_id?: string | null;
-  versions?: ReadonlyArray<{ id: string; blueprint_id: string }> | null;
-}
-
 /**
- * Find the Daily Research Brief's protocol: the record with the fixed name,
- * else (for a brief saved before the fixed name existed) the first protocol
- * whose approved version or draft is bound to the brief's saved blueprint.
- * Without a blueprint only the name matches.
+ * Find the brief's protocol: the one with the fixed name, else the first
+ * protocol whose current approved version, else whose current draft, is bound
+ * to `blueprintId`. A brief saved before the fixed name existed keeps its
+ * protocol that way. With no `blueprintId`, only the name matches.
  */
-export function findDailyBriefProtocol<T extends DailyBriefProtocolCandidate>(
-  protocols: readonly T[],
-  blueprintId?: string | null
-): T | undefined {
+export function findDailyBriefProtocol(
+  protocols: readonly ResearchProtocolResponse[],
+  blueprintId?: string
+): ResearchProtocolResponse | undefined {
   const named = protocols.find(
-    (candidate) => candidate.name === DAILY_BRIEF_PROTOCOL_NAME
+    (protocol) => protocol.name === DAILY_BRIEF_PROTOCOL_NAME
   );
   if (named || !blueprintId) return named;
-  return protocols.find((candidate) =>
-    (candidate.versions ?? []).some(
+  const isBound = (
+    protocol: ResearchProtocolResponse,
+    versionId?: string | null
+  ): boolean =>
+    Boolean(versionId) &&
+    (protocol.versions ?? []).some(
       (version) =>
-        version.blueprint_id === blueprintId &&
-        (version.id === candidate.current_approved_version_id ||
-          version.id === candidate.current_draft_version_id)
+        version.id === versionId && version.blueprint_id === blueprintId
+    );
+  return (
+    protocols.find((protocol) =>
+      isBound(protocol, protocol.current_approved_version_id)
+    ) ??
+    protocols.find((protocol) =>
+      isBound(protocol, protocol.current_draft_version_id)
     )
   );
 }
@@ -47,7 +51,7 @@ function stringList(value: unknown): string[] {
 }
 
 /**
- * Map confirmed Daily Research Brief parameters to the protocol snapshot the
+ * Map saved Daily Research Brief parameters to the protocol snapshot the
  * supervisor approves. Every section is a non-empty object, as the backend
  * `ProtocolSnapshot` contract requires.
  */

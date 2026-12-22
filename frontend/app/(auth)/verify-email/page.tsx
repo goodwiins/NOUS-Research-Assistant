@@ -2,7 +2,7 @@
 
 import { useAuth } from '@/hooks/useAuth';
 import { createClient } from '@/lib/supabase/client';
-import { motion } from 'framer-motion';
+import { m } from 'framer-motion';
 import { AlertTriangle, CheckCircle2, Loader2 } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -165,7 +165,7 @@ function VerifyEmailContent(): React.JSX.Element | null {
     const message = otpErrorMessage ?? describeError(errorCode);
     return (
       <div className="min-h-screen flex items-center justify-center bg-background px-6">
-        <motion.div
+        <m.div
           initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
@@ -203,7 +203,7 @@ function VerifyEmailContent(): React.JSX.Element | null {
               </Link>
             </div>
           </div>
-        </motion.div>
+        </m.div>
       </div>
     );
   }
@@ -211,7 +211,7 @@ function VerifyEmailContent(): React.JSX.Element | null {
   if (view === 'pending') {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background px-6">
-        <motion.div
+        <m.div
           initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
@@ -235,14 +235,14 @@ function VerifyEmailContent(): React.JSX.Element | null {
               Setting up your session. This only takes a moment.
             </p>
           </div>
-        </motion.div>
+        </m.div>
       </div>
     );
   }
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-background px-6">
-      <motion.div
+      <m.div
         initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
@@ -263,7 +263,7 @@ function VerifyEmailContent(): React.JSX.Element | null {
             Your account is active. Taking you to your workspace.
           </p>
           <div className="h-1 w-24 mx-auto rounded-full bg-muted overflow-hidden mb-8">
-            <motion.div
+            <m.div
               initial={{ width: 0 }}
               animate={{ width: '100%' }}
               transition={{ duration: VERIFIED_REDIRECT_DELAY_MS / 1000 }}
@@ -277,7 +277,7 @@ function VerifyEmailContent(): React.JSX.Element | null {
             Go to workspace
           </Link>
         </div>
-      </motion.div>
+      </m.div>
     </div>
   );
 }

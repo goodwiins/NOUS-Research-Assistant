@@ -1,12 +1,10 @@
 """apply_changes must not persist state for changes that failed to apply.
 
 detect_changes stamps the new hash into per-org state BEFORE apply_changes
-runs, and apply_changes ends with save_state() regardless of per-paper
-failures. A transient fetch failure (arXiv 429 — Sentry
-JAVASCRIPT-NEXTJS-48/49) therefore persisted the new hash with the paper
-never ingested/updated, and the next scan saw "no change": the paper was
-silently lost. These tests pin the revert path that makes the next scan
-re-emit the change.
+runs. A transient fetch failure (arXiv 429 — Sentry JAVASCRIPT-NEXTJS-48/49)
+must restore the prior state; otherwise the next scan sees "no change" and
+silently loses the paper. These tests pin the revert path that makes the next
+scan re-emit the change.
 """
 
 from __future__ import annotations
@@ -58,9 +56,7 @@ async def test_failed_new_paper_fetch_reverts_state(tracker, stub_session, monke
     changes = tracker.detect_changes([_paper()], ORG)
     assert [c.change_type for c in changes] == ["new"]
 
-    monkeypatch.setattr(
-        tracker, "_fetch_paper_details", AsyncMock(return_value=None)
-    )
+    monkeypatch.setattr(tracker, "_fetch_paper_details", AsyncMock(return_value=None))
     summary = await tracker.apply_changes(changes, ORG, update_kg=False)
 
     assert summary == {"new": 0, "updated": 0, "deleted": 0, "errors": 1}
@@ -85,9 +81,7 @@ async def test_failed_update_fetch_restores_old_hash(
     v2 = _paper(title="A Better Title")
     changes = tracker.detect_changes([v2], ORG)
     assert [c.change_type for c in changes] == ["updated"]
-    monkeypatch.setattr(
-        tracker, "_fetch_paper_details", AsyncMock(return_value=None)
-    )
+    monkeypatch.setattr(tracker, "_fetch_paper_details", AsyncMock(return_value=None))
     summary = await tracker.apply_changes(changes, ORG, update_kg=False)
 
     assert summary["errors"] == 1
@@ -104,9 +98,7 @@ async def test_apply_exception_reverts_deleted_marker(
     tracker.detect_changes([_paper()], ORG)
     deletion_changes = []
     for _ in range(tracker.DELETION_MISS_THRESHOLD):
-        deletion_changes = tracker.detect_changes(
-            [], ORG, tracked_categories={"cs.AI"}
-        )
+        deletion_changes = tracker.detect_changes([], ORG, tracked_categories={"cs.AI"})
     assert [c.change_type for c in deletion_changes] == ["deleted"]
 
     monkeypatch.setattr(

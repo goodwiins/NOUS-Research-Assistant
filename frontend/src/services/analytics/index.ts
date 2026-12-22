@@ -9,7 +9,6 @@ import {
   isApiError,
   handleApiError,
 } from './analyticsApi';
-import { createWebSocketService, analyticsWebSocket } from './websocketService';
 
 // API Services
 export {
@@ -23,27 +22,6 @@ export {
   isApiError,
   handleApiError,
 } from './analyticsApi';
-
-// WebSocket Service
-export {
-  WebSocketService,
-  createWebSocketService,
-  analyticsWebSocket,
-  useWebSocket,
-} from './websocketService';
-
-export type {
-  WebSocketConfig,
-  WebSocketMessage,
-  WebSocketEventHandlers,
-  MetricUpdateMessage,
-  TimeSeriesUpdateMessage,
-  GraphUpdateMessage,
-  AlertTriggeredMessage,
-  ConnectionStatusMessage,
-  HeartbeatMessage,
-  ErrorMessage,
-} from './websocketService';
 
 // Service Factory
 export class AnalyticsServiceFactory {
@@ -99,16 +77,6 @@ export class AnalyticsServiceFactory {
     return this.services.get('export');
   }
 
-  getWebSocketService(config?: any) {
-    if (!this.services.has('websocket')) {
-      this.services.set(
-        'websocket',
-        config ? createWebSocketService(config) : analyticsWebSocket
-      );
-    }
-    return this.services.get('websocket');
-  }
-
   reset(): void {
     this.services.clear();
   }
@@ -120,16 +88,11 @@ export const analyticsServiceFactory = AnalyticsServiceFactory.getInstance();
 // Utility functions for service initialization
 export const initializeAnalyticsServices = (config?: {
   apiBaseUrl?: string;
-  websocketUrl?: string;
   authToken?: string;
 }) => {
   // Update API configuration
   if (config?.apiBaseUrl) {
     process.env.NEXT_PUBLIC_API_URL = config.apiBaseUrl;
-  }
-
-  if (config?.websocketUrl) {
-    process.env.NEXT_PUBLIC_WEBSOCKET_URL = config.websocketUrl;
   }
 
   // SECURITY (audit #18): do NOT persist the auth token to localStorage — it
@@ -145,7 +108,6 @@ export const initializeAnalyticsServices = (config?: {
     reports: analyticsServiceFactory.getReportApi(),
     alerts: analyticsServiceFactory.getAlertApi(),
     export: analyticsServiceFactory.getExportApi(),
-    websocket: analyticsServiceFactory.getWebSocketService(),
   };
 };
 
@@ -192,14 +154,7 @@ export const createServiceErrorHandler = (serviceName: string) => {
 
 // Service status monitoring
 export const getServiceStatus = () => {
-  const ws = analyticsServiceFactory.getWebSocketService();
-
   return {
-    websocket: {
-      connected: ws.isConnected(),
-      connecting: ws.isConnecting(),
-      stats: ws.getConnectionStats(),
-    },
     api: {
       baseUrl: getPublicApiOrigin(),
     },
@@ -216,10 +171,6 @@ export const performHealthCheck = async () => {
       healthy: true,
       services: {
         api: { status: 'healthy', responseTime: Date.now() },
-        websocket: {
-          status: analyticsWebSocket.isConnected() ? 'healthy' : 'unhealthy',
-          stats: analyticsWebSocket.getConnectionStats(),
-        },
       },
     };
   } catch (error) {
@@ -227,10 +178,6 @@ export const performHealthCheck = async () => {
       healthy: false,
       services: {
         api: { status: 'unhealthy', error: handleApiError(error) },
-        websocket: {
-          status: analyticsWebSocket.isConnected() ? 'healthy' : 'unhealthy',
-          stats: analyticsWebSocket.getConnectionStats(),
-        },
       },
     };
   }

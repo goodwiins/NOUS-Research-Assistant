@@ -789,7 +789,9 @@ async def get_available_channels(current_user: User = Depends(get_current_user))
 
 
 @router.get("/health")
-async def websocket_health_check(current_user: User = Depends(get_current_user)):
+async def websocket_health_check(
+    current_user: User = Depends(require_platform_operator),
+):
     """
     WebSocket service health check endpoint
 

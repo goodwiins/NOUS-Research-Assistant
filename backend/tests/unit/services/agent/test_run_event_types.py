@@ -316,3 +316,48 @@ def test_assistant_delta_still_caps_after_redaction() -> None:
     )
 
     assert len(payload["text"]) == MAX_DELTA_TEXT_CHARS
+
+
+def test_usage_payload_accepts_a_context_reading() -> None:
+    payload = {"context": {"used": 12000, "budget": 24000, "reserved": 1500}}
+
+    assert validate_payload("usage.updated", payload) == payload
+
+
+def test_usage_payload_accepts_a_compaction_fact() -> None:
+    payload = {"compaction": {"round": 1, "tokens_before": 9000, "tokens_after": 800}}
+
+    assert validate_payload("usage.updated", payload) == payload
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"context": {"used": 1, "budget": 24000, "reserved": 0, "text": "x"}},
+        {"context": {"used": -1, "budget": 24000, "reserved": 0}},
+        {"context": {"used": 1, "budget": 24000, "reserved": -1}},
+        {"context": {"used": 1, "budget": 0, "reserved": 0}},
+        {
+            "compaction": {
+                "round": 1,
+                "tokens_before": 9000,
+                "tokens_after": 800,
+                "summary": "x",
+            }
+        },
+        {"compaction": {"round": 0, "tokens_before": 9000, "tokens_after": 800}},
+        {"compaction": {"round": 1, "tokens_before": -1, "tokens_after": 800}},
+        {"compaction": {"round": 1, "tokens_before": 9000, "tokens_after": -1}},
+    ],
+)
+def test_usage_context_payloads_reject_text_and_out_of_range_values(
+    payload: dict,
+) -> None:
+    with pytest.raises(ValidationError):
+        validate_payload("usage.updated", payload)
+
+
+def test_token_only_usage_payload_is_unchanged() -> None:
+    payload = {"input_tokens": 10, "output_tokens": 20, "total_tokens": 30}
+
+    assert validate_payload("usage.updated", payload) == payload

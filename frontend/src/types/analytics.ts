@@ -261,6 +261,110 @@ export interface Recommendation {
   action_items: string[];
 }
 
+// Local models for the legacy services/analytics/analyticsApi.ts client.
+// Its /analytics/{metrics,graph,dashboards,widgets,reports,alerts} routes have
+// no operation in backend/openapi.json. Keep these separate from generated
+// contracts for the supported behavior, performance and quality endpoints.
+export interface AnalyticsMetric {
+  id: string;
+  name: string;
+  value: number | string;
+  unit?: string;
+  trend?: {
+    direction: 'up' | 'down' | 'stable';
+    percentage: number;
+    period: string;
+  };
+  metadata?: Record<string, unknown>;
+}
+
+export interface TimeSeriesData {
+  timestamp: string;
+  value: number;
+  metadata?: Record<string, unknown>;
+}
+
+export interface AnalyticsGraphNode {
+  id: string;
+  label: string;
+  type: string;
+  properties: Record<string, unknown>;
+  position?: { x: number; y: number };
+  color?: string;
+  size?: number;
+}
+
+export interface AnalyticsGraphEdge {
+  id: string;
+  source: string;
+  target: string;
+  type: string;
+  properties: Record<string, unknown>;
+  weight?: number;
+  color?: string;
+}
+
+export interface AnalyticsGraphData {
+  nodes: AnalyticsGraphNode[];
+  edges: AnalyticsGraphEdge[];
+  metadata: {
+    totalNodes: number;
+    totalEdges: number;
+    lastUpdated: string;
+  };
+}
+
+export interface Widget {
+  id: string;
+  type: 'metric' | 'chart' | 'graph' | 'table' | 'text';
+  title: string;
+  position: { x: number; y: number; width: number; height: number };
+  config: Record<string, unknown>;
+  data: unknown;
+  lastUpdated: string;
+  isRefreshing: boolean;
+}
+
+export interface Dashboard {
+  id: string;
+  name: string;
+  description?: string;
+  widgets: Widget[];
+  layout: 'grid' | 'free';
+  createdAt: string;
+  updatedAt: string;
+  isPublic: boolean;
+  tags: string[];
+}
+
+export interface Report {
+  id: string;
+  name: string;
+  type: 'summary' | 'detailed' | 'custom';
+  schedule?: {
+    frequency: 'daily' | 'weekly' | 'monthly';
+    time: string;
+    enabled: boolean;
+  };
+  format: 'pdf' | 'csv' | 'json';
+  recipients: string[];
+  lastGenerated?: string;
+  nextRun?: string;
+  template: string;
+  config: Record<string, unknown>;
+}
+
+export interface AlertRule {
+  id: string;
+  name: string;
+  metric: string;
+  condition: 'greater_than' | 'less_than' | 'equals' | 'not_equals';
+  threshold: number;
+  enabled: boolean;
+  channels: ('email' | 'webhook' | 'slack')[];
+  lastTriggered?: string;
+}
+
 // Backward compatibility exports
 export type { SystemPerformanceMetrics as PerformanceMetrics };
 export type { SystemUsageMetrics as UsageMetrics };

@@ -48,15 +48,27 @@ key and fingerprint identifies the original decision; conflicting reuse fails.
 Fingerprints include the actor, target, expected state and rationale.
 
 **Daily Research Brief (2026-11-26, GOO-803).** The brief's setup is the only
-place its research question and scope are entered. Each successful brief save
-creates the protocol records from that setup: a question version (only when the
-question text changed) and the `Daily Research Brief protocol` draft, or an
-amendment to it bound to the newly saved blueprint. The brief's protocol is
-found by that fixed name first, then by a protocol whose approved version or
-draft is bound to the brief's saved blueprint, so a brief created before the
-fixed name keeps and amends its existing protocol. The approval rules above
-are unchanged: an independent, explicitly assigned supervisor who is not the
-author still approves the exact draft before a run can start.
+place its research question and scope are entered. A brief save syncs the
+protocol records from that setup. The first sync creates a new question and the
+`Daily Research Brief protocol` draft. Later syncs create a question version
+only when the trimmed question text changed, plus an amendment to the current
+draft bound to the newly saved blueprint. The brief protocol is found by the
+fixed name `Daily Research Brief protocol` first. If there is none, it is the
+protocol whose current approved version, or else whose current draft, is bound
+to the brief's saved blueprint. If another tab moves the draft, a save can
+recover the protocol through a unique historical match for the previous
+blueprint. The editor retains that binding across a stale retry until sync
+succeeds. If an amendment response is lost, the mounted editor keeps the
+selected protocol ID for Retry and the next Save. Retry recognizes a committed
+draft by its blueprint, parent and question version. A subsequent Save amends
+that same protocol even if another draft still matches the earlier blueprint.
+History never grants approval or enables Start. A brief save creates no protocol
+records when it has no research question, or when a newer save owns the brief
+(the stale case); in the stale case, a question or question version made before
+the stale check may remain. The sync hook itself refuses a blank question. The
+approval rules above are unchanged: an independent, explicitly assigned
+supervisor who is not the author still approves the exact draft before a run
+can start.
 
 ## Canonical content hashes
 

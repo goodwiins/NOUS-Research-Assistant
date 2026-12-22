@@ -4,7 +4,7 @@ vi.mock('../PdfArtifactPreview', () => ({
     <p data-testid="pdf-renderer">{blob.size}</p>
   ),
 }));
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import type { User } from '@/types/auth';
 import { act, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

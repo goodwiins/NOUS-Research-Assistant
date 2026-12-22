@@ -10,7 +10,7 @@ import React, {
   useState,
 } from 'react';
 import { VariableSizeList as List } from 'react-window';
-import { motion } from 'framer-motion';
+import { m } from 'framer-motion';
 import { InlineAgentSummary } from '@/components/chat/shared/InlineAgentSummary';
 import { ChatBubble } from '@/components/chat/shared/ChatBubble';
 import { AuiMessageByIndex } from '@/components/chat/aui/AuiMessage';
@@ -186,13 +186,13 @@ const MessageRow = memo(function MessageRow({ index, style, data }: RowProps) {
   if (shouldAnimate) {
     return (
       <div style={style} ref={rowRef}>
-        <motion.div
+        <m.div
           initial={{ opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.3, ease: [0.25, 0.46, 0.45, 0.94] }}
         >
           {bubble}
-        </motion.div>
+        </m.div>
       </div>
     );
   }

@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple, cast
 
 from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -58,9 +58,24 @@ class ChangeRecord:
     old_paper_metadata: Optional[Dict[str, Any]] = None
 
 
+class BudgetedChanges(List[ChangeRecord]):
+    """Changes kept by a scan budget, with the number it deferred.
+
+    The count travels with the result, never on the tracker: concurrent
+    requests share one tracker instance.
+    """
+
+    def __init__(self, changes: List[ChangeRecord], deferred: int) -> None:
+        super().__init__(changes)
+        self.deferred = deferred
+
+
 # Per-category page size for the change scan. A page this full means arXiv
 # had more results, so the scan is truncated (no deletion evidence).
 _SCAN_PAGE_SIZE = 20
+# An admitted scan may search multiple categories, but must only fetch,
+# ingest, and run optional KG work for this many changed papers.
+MAX_APPLIED_CHANGES_PER_SCAN = 10
 
 
 def _parse_arxiv_datetime(value: Any) -> Optional[datetime]:
@@ -242,6 +257,23 @@ class ArXivChangeTracker:
         with self._state_update_lock():
             self._save_state_unlocked()
 
+    def record_paper_state(self, paper: Dict[str, Any], organization_id: Any) -> None:
+        """Record a manually ingested paper without overwriting another scan."""
+        with self._state_update_lock():
+            shared = self._redis_get_state()
+            if isinstance(shared, dict):
+                self.state = shared
+            self._org_state(organization_id)[paper["id"]] = {
+                "hash": self.compute_paper_hash(paper),
+                "last_seen": datetime.utcnow().isoformat(),
+                "paper_metadata": {
+                    "title": paper.get("title", ""),
+                    "authors": paper.get("authors", [])[:5],
+                    "primary_category": paper.get("primary_category"),
+                },
+            }
+            self._save_state_unlocked()
+
     def compute_paper_hash(self, paper: Dict[str, Any]) -> str:
         """Compute hash of paper metadata to detect changes"""
         # Fields to include in hash (exclude dynamic fields like last_updated)
@@ -276,16 +308,28 @@ class ArXivChangeTracker:
         commit: bool = True,
         scan_truncated: bool = False,
         window_start: Optional[datetime] = None,
+        max_changes: Optional[int] = None,
     ) -> List[ChangeRecord]:
-        """Detect changes under the shared tracker state lock."""
+        """Detect changes under the shared tracker state lock.
+
+        The result is a ``BudgetedChanges`` list whose ``deferred`` attribute
+        counts the changes ``max_changes`` held back for a later scan.
+        """
         if not commit:
-            return self._detect_changes_unlocked(
+            changes = self._detect_changes_unlocked(
                 papers,
                 organization_id,
                 tracked_categories=tracked_categories,
                 commit=False,
                 scan_truncated=scan_truncated,
                 window_start=window_start,
+            )
+            # Dry runs still confirm deletion candidates against arXiv. Limit
+            # those outbound lookups even though no state will be persisted.
+            if max_changes is None:
+                return BudgetedChanges(changes, deferred=0)
+            return BudgetedChanges(
+                changes[:max_changes], deferred=max(len(changes) - max_changes, 0)
             )
 
         with self._state_update_lock():
@@ -302,10 +346,36 @@ class ArXivChangeTracker:
                 scan_truncated=scan_truncated,
                 window_start=window_start,
             )
+            deferred = 0
+            if max_changes is not None and len(changes) > max_changes:
+                # Rotate the candidate window across scans. A persistently
+                # failing new-paper ingest must not keep later updates and
+                # deletions behind the cap forever.
+                cursors = self.state.get("__scan_cursors__")
+                if not isinstance(cursors, dict):
+                    cursors = {}
+                    self.state["__scan_cursors__"] = cursors
+                cursor = cursors.get(str(organization_id), 0)
+                start = cursor % len(changes) if isinstance(cursor, int) else 0
+                ordered = changes[start:] + changes[:start]
+                # Detection stamps the new hashes before apply_changes runs.
+                # Restore deferred records while the same state lock is held;
+                # otherwise the next scan would mistake unprocessed papers for
+                # successfully ingested ones.
+                for change in ordered[max_changes:]:
+                    self._revert_change_state(organization_id, change)
+                deferred = len(changes) - max_changes
+                logger.info(
+                    "Deferred %s arXiv changes beyond per-scan budget of %s",
+                    deferred,
+                    max_changes,
+                )
+                cursors[str(organization_id)] = (start + max_changes) % len(changes)
+                changes = ordered[:max_changes]
             # Persist the read/modify/write as one locked operation. apply_changes
             # may later revert failed records and save the corrected state.
             self._save_state_unlocked()
-            return changes
+            return BudgetedChanges(changes, deferred=deferred)
 
     def _detect_changes_unlocked(
         self,
@@ -491,7 +561,7 @@ class ArXivChangeTracker:
 
         for paper_id in sorted(stored_ids & current_ids):
             org_state[paper_id].pop("miss_count", None)
-        for paper_id in stored_ids - current_ids:
+        for paper_id in sorted(stored_ids - current_ids):
             data = org_state[paper_id]
             if "deleted" in data:
                 # Already deleted, skip
@@ -563,6 +633,7 @@ class ArXivChangeTracker:
             Summary of applied changes
         """
         summary = {"new": 0, "updated": 0, "deleted": 0, "errors": 0}
+        failed_changes: List[ChangeRecord] = []
 
         async with get_async_session() as db:
             for change in changes:
@@ -578,7 +649,7 @@ class ArXivChangeTracker:
                             logger.info(f"Added new paper: {change.paper_id}")
                         else:
                             summary["errors"] += 1
-                            self._revert_change_state(organization_id, change)
+                            failed_changes.append(change)
 
                     elif change.change_type == "updated":
                         # Handle updated paper
@@ -597,7 +668,7 @@ class ArXivChangeTracker:
                             )
                         else:
                             summary["errors"] += 1
-                            self._revert_change_state(organization_id, change)
+                            failed_changes.append(change)
 
                     elif change.change_type == "deleted":
                         # Handle deleted paper
@@ -609,11 +680,34 @@ class ArXivChangeTracker:
 
                 except Exception as e:
                     summary["errors"] += 1
-                    self._revert_change_state(organization_id, change)
+                    failed_changes.append(change)
                     logger.error(f"Error applying change for {change.paper_id}: {e}")
 
-        # Save updated state
-        self.save_state()
+        # Detection already saved successful changes. Merge only failed-paper
+        # corrections into the latest shared state so another worker's scan
+        # cursor and paper updates are not overwritten by this older snapshot.
+        if failed_changes:
+            with self._state_update_lock():
+                shared = self._redis_get_state()
+                if isinstance(shared, dict):
+                    self.state = shared
+                org_state = self.state.get("__orgs__", {}).get(str(organization_id), {})
+                corrected = False
+                for change in failed_changes:
+                    current = org_state.get(change.paper_id)
+                    if not isinstance(current, dict):
+                        continue
+                    expected_hash = (
+                        change.old_hash
+                        if change.change_type == "deleted"
+                        else change.new_hash
+                    )
+                    if current.get("hash") != expected_hash:
+                        continue
+                    self._revert_change_state(organization_id, change)
+                    corrected = True
+                if corrected:
+                    self._save_state_unlocked()
 
         return summary
 
@@ -962,16 +1056,20 @@ class ArXivChangeTracker:
 
         # Detect changes — restrict deletion candidates to the scanned
         # categories, and never mutate persisted state on a dry run.
-        changes = self.detect_changes(
+        budgeted = self.detect_changes(
             unique_papers,
             organization_id=organization_id,
             tracked_categories=set(categories),
             commit=update_db,
             scan_truncated=scan_truncated,
             window_start=window_start,
+            max_changes=MAX_APPLIED_CHANGES_PER_SCAN,
         )
+        # Only report the budget as exhausted when it deferred work; decide
+        # before deletion confirmation can drop candidates.
+        budget_exhausted = cast(BudgetedChanges, budgeted).deferred > 0
         changes = await self._confirm_deletions(
-            changes, organization_id, commit=update_db
+            budgeted, organization_id, commit=update_db
         )
 
         # Group changes by type
@@ -1009,6 +1107,8 @@ class ArXivChangeTracker:
             "period_days": days_back,
             "papers_found": len(unique_papers),
             "changes_detected": len(changes),
+            "change_budget": MAX_APPLIED_CHANGES_PER_SCAN,
+            "budget_exhausted": budget_exhausted,
             "changes_by_type": changes_by_type,
             "applied": update_db,
             "summary": summary,
@@ -1051,22 +1151,26 @@ class ArXivChangeTracker:
         scoped to a single organization."""
         cutoff = datetime.now(timezone.utc) - timedelta(days=days)
 
-        org_state = self._org_state(organization_id)
-        to_remove = []
-        for paper_id, data in org_state.items():
-            last_seen = datetime.fromisoformat(data["last_seen"])
-            # Convert last_seen to timezone-aware if it's naive
-            if last_seen.tzinfo is None:
-                last_seen = last_seen.replace(tzinfo=timezone.utc)
-            if last_seen < cutoff and not data.get("deleted"):
-                to_remove.append(paper_id)
+        with self._state_update_lock():
+            shared = self._redis_get_state()
+            if isinstance(shared, dict):
+                self.state = shared
+            org_state = self._org_state(organization_id)
+            to_remove = []
+            for paper_id, data in org_state.items():
+                last_seen = datetime.fromisoformat(data["last_seen"])
+                # Convert last_seen to timezone-aware if it's naive
+                if last_seen.tzinfo is None:
+                    last_seen = last_seen.replace(tzinfo=timezone.utc)
+                if last_seen < cutoff and not data.get("deleted"):
+                    to_remove.append(paper_id)
 
-        for paper_id in to_remove:
-            del org_state[paper_id]
-            logger.info(f"Removed stale state for {paper_id}")
+            for paper_id in to_remove:
+                del org_state[paper_id]
+                logger.info(f"Removed stale state for {paper_id}")
 
-        if to_remove:
-            self.save_state()
+            if to_remove:
+                self._save_state_unlocked()
 
         return len(to_remove)
 

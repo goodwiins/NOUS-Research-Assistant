@@ -215,13 +215,12 @@ def test_title_enrichment_query_is_scoped() -> None:
 
 
 # ---------------------------------------------------------------------------
-# F2 — two-endpoint traversal scope ORs org with the legacy doc-id list
+# F2 — two-endpoint traversal keeps legacy document fallback tenant-bound
 # ---------------------------------------------------------------------------
 
 
-def test_two_endpoint_scope_ors_org_and_doc_ids() -> None:
-    """Org-exclusive precedence made legacy NULL-org relationships listable
-    (via the OR'ing _entity_scope_predicate) but undeletable/untraversable."""
+def test_two_endpoint_scope_guards_legacy_doc_fallback() -> None:
+    """Legacy NULL-org nodes remain traversable; foreign stamps cannot bypass org."""
     import sys
 
     sys.path.insert(0, str(BACKEND_ROOT))
@@ -229,8 +228,11 @@ def test_two_endpoint_scope_ors_org_and_doc_ids() -> None:
 
     frag, params = _two_endpoint_scope("a", "b", ["d1", "d2"], "org-1")
 
-    assert f"AND (a.organization_id = $organization_id OR {_doc_member('a')})" in frag
-    assert f"AND (b.organization_id = $organization_id OR {_doc_member('b')})" in frag
+    for alias in ("a", "b"):
+        assert (
+            f"AND ({alias}.organization_id = $organization_id OR "
+            f"({alias}.organization_id IS NULL AND {_doc_member(alias)}))"
+        ) in frag
     assert params == {
         "organization_id": "org-1",
         "source_document_ids": ["d1", "d2"],

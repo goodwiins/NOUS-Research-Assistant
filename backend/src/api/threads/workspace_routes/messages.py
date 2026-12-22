@@ -94,12 +94,16 @@ async def list_messages(
     if result is None:
         raise HTTPException(status_code=404, detail="Thread not found")
     messages, total, has_more = result
+    visible_document_ids = await workspace_access.visible_message_document_ids(
+        db, messages, current_user.id
+    )
 
     return ChatMessageListResponse(
         messages=[
             _message_to_response(
                 m,
                 trusted=workspace_access.message_viewer_is_trusted(m, current_user.id),
+                visible_document_ids=visible_document_ids,
             )
             for m in messages
         ],
@@ -145,6 +149,9 @@ async def update_message_feedback(
     return _message_to_response(
         message,
         trusted=workspace_access.message_viewer_is_trusted(message, current_user.id),
+        visible_document_ids=await workspace_access.visible_message_document_ids(
+            db, [message], current_user.id
+        ),
     )
 
 
@@ -218,12 +225,16 @@ async def list_messages_standalone(
     if result is None:
         raise HTTPException(status_code=404, detail="Thread not found")
     messages, total, has_more = result
+    visible_document_ids = await workspace_access.visible_message_document_ids(
+        db, messages, current_user.id
+    )
 
     return ChatMessageListResponse(
         messages=[
             _message_to_response(
                 m,
                 trusted=workspace_access.message_viewer_is_trusted(m, current_user.id),
+                visible_document_ids=visible_document_ids,
             )
             for m in messages
         ],
@@ -295,6 +306,9 @@ async def create_message_standalone(
     return _message_to_response(
         message,
         trusted=workspace_access.message_viewer_is_trusted(message, current_user.id),
+        visible_document_ids=await workspace_access.visible_message_document_ids(
+            db, [message], current_user.id
+        ),
     )
 
 
@@ -312,6 +326,9 @@ async def get_message_standalone(
     return _message_to_response(
         message,
         trusted=workspace_access.message_viewer_is_trusted(message, current_user.id),
+        visible_document_ids=await workspace_access.visible_message_document_ids(
+            db, [message], current_user.id
+        ),
     )
 
 
@@ -337,6 +354,9 @@ async def update_message_standalone(
     return _message_to_response(
         message,
         trusted=workspace_access.message_viewer_is_trusted(message, current_user.id),
+        visible_document_ids=await workspace_access.visible_message_document_ids(
+            db, [message], current_user.id
+        ),
     )
 
 

@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { render } from '@/test/test-utils';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import type { User } from '@/types/auth';
 import { useChatStore } from '@/store/chat-store';
 import { useArtifactPanelStore } from '@/store/artifactPanelStore';

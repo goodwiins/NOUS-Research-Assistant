@@ -7,7 +7,7 @@ import type { QueryClient } from '@tanstack/react-query';
 // that don't register one, so callers must optional-chain.
 let appQueryClient: QueryClient | null = null;
 
-export function setAppQueryClient(client: QueryClient): void {
+export function setAppQueryClient(client: QueryClient | null): void {
   appQueryClient = client;
 }
 

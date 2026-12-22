@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { immer } from 'zustand/middleware/immer';
 import { toolLabel } from '@/components/context-rail/toolLabels';
 import { getAppQueryClient } from '@/lib/query-client';
+import { reconcileThreadCopies } from '@/store/chat-store';
 import type {
   AgentErrorCategory,
   AgentExecuteRequest,
@@ -541,9 +542,13 @@ export const useAgentChatStore = create<AgentChatStore>()(
               {
                 onTrace: (threadId: string) => {
                   if (!isCurrentGeneration()) return;
+                  const startedThread = !get().activeThreadId;
                   set((state) => {
                     if (!state.activeThreadId) state.activeThreadId = threadId;
                   });
+                  // A send that started a new thread: chat-store's thread
+                  // search must see it.
+                  if (startedThread) reconcileThreadCopies({ type: 'created' });
                 },
                 onToken: (content: string) => {
                   if (!isCurrentGeneration()) return;
@@ -2125,6 +2130,41 @@ export const useAgentChatStore = create<AgentChatStore>()(
         });
       }
     },
+
+    reconcileChatThread: (change) =>
+      set((state) => {
+        if (change.type === 'updated') {
+          const { thread } = change;
+          const agentThread = state.threads.find((t) => t.id === thread.id);
+          if (agentThread) {
+            // Same mapping as loadThreads.
+            agentThread.title = thread.title ?? 'Untitled';
+            agentThread.messageCount = thread.message_count;
+            agentThread.updatedAt = new Date(thread.updated_at);
+          }
+          return;
+        }
+        const { threadId } = change;
+        state.threads = state.threads.filter((t) => t.id !== threadId);
+        // Only the deleted thread's card: other threads' approvals stay, and
+        // transcriptEpoch is not bumped (unlike clearMessages).
+        delete state.pendingConfirmations[threadId];
+        if (state.activeThreadId !== threadId) return;
+        // A transcript load still pending for the deleted thread must not
+        // commit, and its spinner must not stay on.
+        threadLoadEpoch += 1;
+        state.isLoadingMessages = false;
+        if (state._abortController) {
+          state._abortController.abort();
+          state._abortController = null;
+        }
+        state.messages = [];
+        state.activeThreadId = null;
+        state.isStreaming = false;
+        state.isConfirming = false;
+        state.messagesError = null;
+        state.currentPlan = null;
+      }),
 
     // Context
     setPageContext: (context: PageContext) => {

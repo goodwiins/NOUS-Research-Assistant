@@ -5,16 +5,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import redis as redis_lib
-from fastapi import (
-    APIRouter,
-    Depends,
-    Header,
-    HTTPException,
-    Query,
-    Request,
-    Response,
-    status,
-)
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from pydantic import BaseModel
 
 from src.api.integrations.auth import require_interactive_user
@@ -128,20 +119,14 @@ async def get_cli_auth_status(
     session_id: str,
     response: Response,
     header_poll_token: str | None = Header(default=None, alias=POLL_TOKEN_HEADER),
-    poll_token: str | None = Query(
-        default=None,
-        description=f"Deprecated: send the {POLL_TOKEN_HEADER} header instead.",
-    ),
     store: InMemoryCLIAuthSessionStore = Depends(get_cli_auth_session_store),
 ) -> dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
-    token = header_poll_token
-    if token is None and poll_token is not None:
-        # Compat window for CLIs installed before the header existed; the token
-        # still reaches access logs here. Delete with the Query param (audit I22).
-        logger.warning("cli-auth: poll token sent in query string; client must upgrade")
-        token = poll_token
-    session = store.get_session(session_id, token) if token else None
+    session = (
+        store.consume_session(session_id, header_poll_token)
+        if header_poll_token
+        else None
+    )
     if session is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -149,13 +134,17 @@ async def get_cli_auth_status(
             headers={"Cache-Control": "no-store"},
         )
 
+    expired = session.is_expired()
     body: dict[str, Any] = {
         "session_id": session.session_id,
-        "status": session.status,
+        "status": "expired" if expired else session.status,
         "expires_at": _serialize_datetime(session.expires_at),
     }
-    if session.credential_payload:
-        body.update(session.credential_payload)
+    if session.status == "approved" and not expired:
+        if session.credential_payload:
+            body.update(session.credential_payload)
+        else:
+            body["status"] = "consumed"
     return body
 
 

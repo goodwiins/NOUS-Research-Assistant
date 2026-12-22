@@ -33,7 +33,7 @@ vi.mock('@/services/agentChatService', () => ({
   },
 }));
 
-vi.mock('@/stores/authStore', () => ({
+vi.mock('@/store/authStore', () => ({
   useAuthStore: (selector: (state: { user: { id: string } }) => unknown) =>
     selector({ user: { id: 'user-a' } }),
 }));

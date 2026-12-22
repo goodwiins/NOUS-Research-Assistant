@@ -4,10 +4,9 @@ This document provides comprehensive documentation for the enhanced New Chat Dia
 
 ## Overview
 
-The New Chat Dialog components provide a beautiful, accessible, and feature-rich interface for users to select AI assistants for their conversations. Two versions are available:
+The New Chat Dialog components provide a beautiful, accessible, and feature-rich interface for users to select AI assistants for their conversations:
 
-1. **NewChatDialog** - Standard version with essential features
-2. **EnhancedNewChatDialog** - Advanced version with additional features and animations
+- **NewChatDialog** - Standard version with essential features
 
 ## Installation
 
@@ -59,45 +58,6 @@ function App() {
 }
 ```
 
-### Enhanced NewChatDialog
-
-```tsx
-import { EnhancedNewChatDialog } from '@/components/ui/enhanced-new-chat-dialog'
-import { useNewChatDialog, useChatKeyboardShortcuts } from '@/hooks/useNewChatDialog'
-
-function App() {
-  const {
-    isOpen,
-    selectedAssistantId,
-    recentSelections,
-    openDialog,
-    closeDialog,
-    selectAssistant,
-    handleDialogChange
-  } = useNewChatDialog({
-    onAssistantSelect: (assistant) => {
-      console.log('Starting chat with:', assistant)
-    }
-  })
-
-  // Enable keyboard shortcuts
-  useChatKeyboardShortcuts(openDialog)
-
-  return (
-    <EnhancedNewChatDialog
-      open={isOpen}
-      onOpenChange={handleDialogChange}
-      assistants={assistants}
-      onSelectAssistant={selectAssistant}
-      categories={ASSISTANT_CATEGORIES}
-      showCategories={true}
-      showTrending={true}
-      recentlyUsed={recentSelections}
-    />
-  )
-}
-```
-
 ## Features
 
 ### Core Features
@@ -113,19 +73,6 @@ function App() {
 - ✅ Keyboard navigation
 - ✅ Accessibility (ARIA labels)
 
-### Enhanced Features
-- ✅ Advanced animations (scale, rotate, spring physics)
-- ✅ Metrics display (usage count, ratings)
-- ✅ Premium/PRO badges
-- ✅ Recently used tracking
-- ✅ Category icons and colors
-- ✅ Trending indicators
-- ✅ Assistant variants (compact, detailed)
-- ✅ Persistent state management
-- ✅ Keyboard shortcuts (Cmd/Ctrl + K)
-- ✅ Custom scrollbars
-- ✅ Hover effects and micro-interactions
-
 ## Props
 
 ### NewChatDialog
@@ -137,18 +84,6 @@ function App() {
 | `assistants` | `Assistant[]` | `[]` | List of available assistants |
 | `onSelectAssistant` | `(assistant: Assistant) => void` | Required | Called when assistant is selected |
 | `isLoading` | `boolean` | `false` | Show loading state |
-
-### EnhancedNewChatDialog
-
-Includes all props from NewChatDialog plus:
-
-| Prop | Type | Default | Description |
-|------|------|---------|-------------|
-| `error` | `string | null` | `null` | Error message to display |
-| `categories` | `AssistantCategory[]` | `[]` | List of categories for filtering |
-| `showCategories` | `boolean` | `true` | Show category filter buttons |
-| `showTrending` | `boolean` | `true` | Show usage metrics |
-| `recentlyUsed` | `Assistant[]` | `[]` | Recently used assistants |
 
 ### Assistant Interface
 
@@ -343,43 +278,6 @@ export function ChatButton() {
         onSelectAssistant={(a) => console.log(a)}
       />
     </>
-  )
-}
-```
-
-### Advanced Example with Custom Styling
-
-```tsx
-import { EnhancedNewChatDialog } from '@/components/ui/enhanced-new-chat-dialog'
-
-export function CustomChatDialog() {
-  const [open, setOpen] = useState(false)
-
-  const customAssistants = [
-    {
-      id: 'custom',
-      name: 'Custom Assistant',
-      description: 'My custom assistant',
-      category: 'custom',
-      capabilities: ['Custom feature 1', 'Custom feature 2'],
-      color: 'from-indigo-500 via-purple-500 to-pink-500',
-      isPremium: true,
-      usageCount: 1234,
-      avgRating: 4.8
-    }
-  ]
-
-  return (
-    <EnhancedNewChatDialog
-      open={open}
-      onOpenChange={setOpen}
-      assistants={customAssistants}
-      onSelectAssistant={(a) => {
-        // Handle selection
-      }}
-      showCategories={false}
-      showTrending={true}
-    />
   )
 }
 ```

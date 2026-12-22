@@ -19,13 +19,17 @@ import * as useEvidenceMeterModule from '@/hooks/useEvidenceMeter';
 import type { EvidenceMeterData } from '@/types/evidence';
 
 // Mock framer-motion to avoid animation issues in tests
-vi.mock('framer-motion', () => ({
-  motion: {
+vi.mock('framer-motion', () => {
+  const motionStub = {
     div: ({ children, ...props }: any) => <div {...props}>{children}</div>,
     span: ({ children, ...props }: any) => <span {...props}>{children}</span>,
-  },
-  AnimatePresence: ({ children }: any) => <>{children}</>,
-}));
+  };
+  return {
+    motion: motionStub,
+    m: motionStub,
+    AnimatePresence: ({ children }: any) => <>{children}</>,
+  };
+});
 
 // Mock the hook module
 vi.mock('@/hooks/useEvidenceMeter', () => ({

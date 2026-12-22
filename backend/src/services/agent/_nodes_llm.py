@@ -29,13 +29,17 @@ from langchain_core.runnables import RunnableConfig
 
 from src.core.config import get_settings
 from src.services.agent._nodes_rag import _coerce_text
-from src.services.agent._nodes_tools import AGENT_LLM_TIMEOUT_SECONDS
+from src.services.agent._nodes_tools import (
+    AGENT_LLM_TIMEOUT_SECONDS,
+    freeze_destructive_tool_calls,
+)
 from src.services.agent._prompts import _LLM_NODE_STATIC_PROMPT, _merge_run_config
 from src.services.agent._sanitize import _sanitize_prompt_field
 from src.services.agent.observability import (
     record_loop_exhaustion,
     track_node_execution,
 )
+from src.services.agent.pdf_identifier import exact_pdf_answer
 from src.services.agent.retrieval_provenance import (
     NO_RETRIEVAL_GUIDANCE,
     render_retrieval_prompt,
@@ -103,6 +107,29 @@ def tools_for_runtime_projection(state: AgentState, *, branch: str) -> list:
         descriptor.tool
         for descriptor in runtime_tool_descriptors(branch, state, TOOL_REGISTRY)
     ]
+
+
+def direct_listing_message(
+    messages: list, state: AgentState, *, branch: str
+) -> AIMessage | None:
+    """Request a projected read through the ordinary graph tool node."""
+    from uuid import uuid4
+
+    from src.services.agent.planner import direct_project_listing
+    from src.services.agent.tool_registry import ToolEffectMode
+
+    name = direct_project_listing(messages, state, branch)
+    if not name or not any(
+        descriptor.name == name and descriptor.effect_mode == ToolEffectMode.READ_ONLY
+        for descriptor in runtime_tool_descriptors(branch, state, TOOL_REGISTRY)
+    ):
+        return None
+    # The executor injects the active page project and checks access. Never
+    # derive a project from arbitrary text or a previous search result here.
+    return AIMessage(
+        content="",
+        tool_calls=[{"name": name, "args": {}, "id": f"direct_{name}_{uuid4().hex}"}],
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -274,6 +301,13 @@ async def llm_node(state: AgentState, config: RunnableConfig) -> dict:
     # (graph.py re-exports llm_node from here).
     from src.services.agent.graph import _build_llm, _sanitize_messages
 
+    copied = exact_pdf_answer(state)
+    if copied is not None:
+        return {"messages": [AIMessage(content=copied)]}
+
+    listing = direct_listing_message(state["messages"], state, branch="main")
+    if listing is not None:
+        return {"messages": [listing]}
     sanitized = _sanitize_messages(state["messages"])
     page_context = state.get("page_context", {})
     retrieved = state.get("retrieved_contexts", [])
@@ -429,6 +463,7 @@ async def llm_node(state: AgentState, config: RunnableConfig) -> dict:
             timeout=AGENT_LLM_TIMEOUT_SECONDS,
         )
         response = normalize_ai_content(response)
+        response = freeze_destructive_tool_calls(response, page_context)
     except asyncio.TimeoutError:
         logger.warning(
             "llm_node: LLM exceeded %ds (intent=%s); emitting fallback",

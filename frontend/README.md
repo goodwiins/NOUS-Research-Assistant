@@ -57,12 +57,9 @@ no business logic.
 
 `components/`, `hooks/`, `services/`, `lib/`, `types/` (with generated API types
 in `types/generated/api.d.ts`, never hand-edited), `contexts/`, `page-components/`,
-`theme/`, `utils/` and two client-state directories:
-
-- `src/store/` (singular): chat, agent chat, project, pipeline, research-engine,
-  citation, notification, sidebar and artifact-panel stores.
-- `src/stores/` (plural): auth, agent activity, analytics, graph, enhanced
-  graph and monitoring stores.
+`theme/`, `utils/` and one client-state directory, `src/store/`: chat, agent
+chat, project, pipeline, research-engine, citation, notification, sidebar,
+artifact-panel, auth, agent activity and analytics stores.
 
 Which store owns what, and the import rules for the chat store, are in
 [`src/store/README.md`](src/store/README.md).
