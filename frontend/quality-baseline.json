@@ -2,9 +2,9 @@
   "tsconfigProductionExclusions": [],
   "eslint": {
     "errors": 26,
-    "warnings": 1409,
+    "warnings": 1381,
     "rules": {
-      "noExplicitAny": 393,
+      "noExplicitAny": 379,
       "asUnknownAs": 258,
       "eslintDisable": 38
     },
@@ -1131,11 +1131,7 @@
       },
       "src/services/analytics/index.ts": {
         "errors": 0,
-        "warnings": 13
-      },
-      "src/services/analytics/websocketService.ts": {
-        "errors": 0,
-        "warnings": 4
+        "warnings": 11
       },
       "src/services/analyticsService.ts": {
         "errors": 0,
@@ -1236,22 +1232,6 @@
       "src/store/sidebar-store.ts": {
         "errors": 0,
         "warnings": 3
-      },
-      "src/stores/analytics/analyticsStore.ts": {
-        "errors": 0,
-        "warnings": 10
-      },
-      "src/stores/analytics/graphStore.ts": {
-        "errors": 0,
-        "warnings": 2
-      },
-      "src/stores/analytics/index.ts": {
-        "errors": 0,
-        "warnings": 6
-      },
-      "src/stores/analytics/realtimeStore.ts": {
-        "errors": 0,
-        "warnings": 4
       },
       "src/stores/analyticsStore.ts": {
         "errors": 0,

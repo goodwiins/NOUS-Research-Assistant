@@ -16,6 +16,13 @@ route left to consume the feed, #2611 removes `monitoringWebsocketService.ts`,
 `stores/monitoringStore.ts`, `types/monitoring.ts` and the store test.
 There is no replacement monitoring subscription or Query cache.
 
+The analytics cleanup in #2561 removes the unused `/ws/analytics` client
+and its `stores/analytics/` chain. The separate
+[`useRealTimeMetrics` hook](../../frontend/src/hooks/useAnalytics.ts)
+still opens `/analytics/metrics`. It writes incoming metrics with
+`setQueryData` to the same `['real-time-metrics']` TanStack Query entry
+that polling updates. The top-level `stores/analyticsStore.ts` holds UI state.
+
 ## Historical context (July 2026)
 
 The `frontend/src/services/` layer accumulated several overlapping WebSocket
