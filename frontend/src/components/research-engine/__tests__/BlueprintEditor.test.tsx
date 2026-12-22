@@ -1044,9 +1044,13 @@ describe('BlueprintEditor Daily Research Brief protocol flow', () => {
     expect(researchProtocolService.createProtocol).not.toHaveBeenCalled();
   });
 
-  it.each(['Retry', 'Save'])(
-    'keeps the selected legacy protocol on %s after a lost amendment response',
-    async (action) => {
+  it.each([
+    { action: 'Retry', competing: false },
+    { action: 'Save', competing: false },
+    { action: 'Retry', competing: true },
+  ])(
+    'keeps the selected legacy protocol on $action after a lost amendment response (competing draft: $competing)',
+    async ({ action, competing }) => {
       // A draft-only legacy protocol, bound to the loaded brief.
       const legacyProtocol = {
         ...BRIEF_PROTOCOL,
@@ -1066,6 +1070,14 @@ describe('BlueprintEditor Daily Research Brief protocol flow', () => {
             parent_version_id: 'protocol-version-1',
             question_version_id: 'question-version-1',
             blueprint_id: 'blueprint-2',
+            // JSON object keys can be reordered on the server.
+            snapshot: {
+              ...EXPECTED_SNAPSHOT,
+              sources_search: {
+                limit_per_provider: competing ? 50 : 25,
+                providers: ['openalex', 'crossref'],
+              },
+            },
           },
         ],
       };
@@ -1098,9 +1110,17 @@ describe('BlueprintEditor Daily Research Brief protocol flow', () => {
       await waitFor(() =>
         expect(researchProtocolService.listProtocols).toHaveBeenCalledTimes(2)
       );
-      await waitFor(() =>
-        expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-      );
+      if (competing) {
+        await waitFor(() =>
+          expect(screen.getByRole('alert')).toHaveTextContent(
+            'The brief protocol settings changed. Review the draft before saving again.'
+          )
+        );
+      } else {
+        await waitFor(() =>
+          expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+        );
+      }
       expect(
         researchProtocolService.createProtocolVersion
       ).toHaveBeenCalledTimes(action === 'Retry' ? 1 : 2);

@@ -2,6 +2,7 @@
 
 import { useCallback, useRef } from 'react';
 import {
+  hashKey,
   useMutation,
   useQuery,
   useQueryClient,
@@ -332,6 +333,13 @@ export function useDailyBriefProtocolSync(
           draft.question_version_id === pending.questionVersionId
         ) {
           if (await isStale()) return 'stale';
+          // IDs alone can also describe a competing amendment. Compare JSON
+          // with stable object key order, preserving the order of arrays.
+          if (hashKey([draft.snapshot]) !== hashKey([snapshot])) {
+            throw new Error(
+              'The brief protocol settings changed. Review the draft before saving again.'
+            );
+          }
           pendingAmendment.current = undefined;
           return 'synced';
         }

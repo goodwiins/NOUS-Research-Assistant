@@ -60,7 +60,8 @@ recover the protocol through a unique historical match for the previous
 blueprint. The editor retains that binding across a stale retry until sync
 succeeds. If an amendment response is lost, the mounted editor keeps the
 selected protocol ID for Retry and the next Save. Retry recognizes a committed
-draft by its blueprint, parent and question version. A subsequent Save amends
+draft by its blueprint, parent, question version and snapshot. If the settings
+differ, Retry reports a conflict and leaves the draft intact. A subsequent Save amends
 that same protocol even if another draft still matches the earlier blueprint.
 History never grants approval or enables Start. A brief save creates no protocol
 records when it has no research question, or when a newer save owns the brief
