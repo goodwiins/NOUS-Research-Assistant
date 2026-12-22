@@ -1,7 +1,8 @@
 #!/bin/bash
 # shellcheck disable=SC2034  # settings are used by the scripts that source this
-# Shared settings and helpers for the nous-home deployer. deploy.sh, poll.sh
-# and install.sh source this file; never run it directly.
+# Shared settings and helpers for the nous-home deployer and backups. deploy.sh,
+# poll.sh, install.sh, backup.sh and restore-check.sh source this file; never
+# run it directly.
 # Keep it compatible with macOS /bin/bash 3.2: no associative arrays, no
 # mapfile, no ${var,,}.
 
@@ -17,6 +18,24 @@ NOUS_LOCK_STALE="${NOUS_LOCK_STALE:-30}"  # seconds before a lock without a pid 
 NOUS_INSTALL_MARKER="$NOUS_STATE_DIR/installing"
 NOUS_INSTALL_STALE="${NOUS_INSTALL_STALE:-600}"
 NOUS_BACKUP_DIR="${NOUS_BACKUP_DIR:-$NOUS_ROOT/backups}"
+# backup.sh holds its pid in this file while it uses the live stack. It writes
+# the marker first and then checks for a deploy; deploy.sh takes its lock first
+# and then checks the marker. In that order, at least one of the two always
+# backs off.
+NOUS_BACKUP_MARKER="$NOUS_STATE_DIR/backing-up"
+# Its pid while it only pushes a finished snapshot off-box. That keeps out a
+# second backup and an install.sh reload, but not a deploy.
+NOUS_BACKUP_PUSH_MARKER="$NOUS_STATE_DIR/backup-pushing"
+# The ID of the Neo4j container while backup.sh has it stopped. It outlives a
+# SIGKILL or a power cut; poll.sh then has backup.sh start Neo4j again.
+NOUS_NEO4J_STOPPED_FILE="$NOUS_STATE_DIR/backup-stopped-neo4j"
+NOUS_NIGHTLY_DIR="$NOUS_BACKUP_DIR/nightly"
+NOUS_BACKUP_KEEP="${NOUS_BACKUP_KEEP:-7}"  # full local snapshots kept, and as many incomplete ones
+# Refuse a backup that would leave less than this, judged by the last one's size.
+NOUS_BACKUP_MIN_FREE_MB="${NOUS_BACKUP_MIN_FREE_MB:-3072}"
+# Optional, mode 600: the off-box target and its credentials. Kept apart from
+# NOUS_ENV_FILE so that no storage credential reaches a container.
+NOUS_BACKUP_ENV_FILE="${NOUS_BACKUP_ENV_FILE:-$NOUS_ROOT/.env.backup}"
 NOUS_LOG_FILE="${NOUS_LOG_FILE:-$NOUS_ROOT/logs/deployer.log}"
 NOUS_ENV_FILE="${NOUS_ENV_FILE:-$NOUS_ROOT/.env.nous-home}"
 NOUS_REPO="${NOUS_REPO:-goodwiins/NOUS-Research-Assistant}"
@@ -84,7 +103,7 @@ install_in_progress() {  # true while a live install.sh marker exists
   ((age < NOUS_INSTALL_STALE))
 }
 
-is_deploy_pid() {  # pid -> true if it is a live bash running a deploy.sh
+is_script_pid() {  # pid script-name -> true if it is a live bash running that script
   # kill -0 alone is not enough: after a reboot or a SIGKILL, the pid in a
   # stale lock can belong to any other process of this user.
   local cmd
@@ -92,10 +111,24 @@ is_deploy_pid() {  # pid -> true if it is a live bash running a deploy.sh
   # -ww: never cut the command line, however long the path is.
   cmd="$(ps -ww -p "$1" -o command= 2>/dev/null)" || return 1
   case "$cmd" in
-    *bash*/deploy.sh | *bash*/deploy.sh\ * | *bash\ deploy.sh | *bash\ deploy.sh\ *) return 0 ;;
+    *bash*/"$2" | *bash*/"$2"\ * | *bash\ "$2" | *bash\ "$2"\ *) return 0 ;;
   esac
   return 1
 }
+
+is_deploy_pid() { is_script_pid "$1" deploy.sh; }
+
+backup_marker_pid() {  # marker -> the pid of the backup.sh in it; fails if none
+  # A marker whose pid is not a running backup.sh is stale and counts as none.
+  local pid
+  pid="$(cat "$1" 2>/dev/null || true)"
+  is_script_pid "$pid" backup.sh || return 1
+  printf '%s\n' "$pid"
+}
+
+backup_pid() { backup_marker_pid "$NOUS_BACKUP_MARKER"; }
+
+backup_push_pid() { backup_marker_pid "$NOUS_BACKUP_PUSH_MARKER"; }
 
 deploy_lock_pid() {  # -> the pid of the deploy.sh holding the lock; fails if none
   local pid
