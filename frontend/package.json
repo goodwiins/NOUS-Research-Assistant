@@ -9,6 +9,9 @@
   },
   "dependencies": {
     "@assistant-ui/react": "^0.15.37",
+    "@assistant-ui/core": "0.3.43",
+    "@assistant-ui/store": "0.3.26",
+    "@assistant-ui/tap": "0.9.29",
     "@nous/chat-runtime": "workspace:*",
     "@radix-ui/react-alert-dialog": "^1.1.15",
     "@radix-ui/react-avatar": "^1.1.11",
