@@ -27,7 +27,7 @@ import type {
 } from '@/hooks/chat/useChatStreaming';
 import { makeChatPageMessage } from '@/test/chatMessageFactory';
 import { useChatStore } from '@/store/chat-store';
-import { useAgentActivityStore } from '@/stores/agentActivityStore';
+import { useAgentActivityStore } from '@/store/agentActivityStore';
 
 const mocks = vi.hoisted(() => ({
   toastError: vi.fn(),

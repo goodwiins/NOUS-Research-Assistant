@@ -2,7 +2,7 @@
 
 import { cn } from '@/lib/utils';
 import { api } from '@/services/api-client';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import { AnimatePresence, m, useReducedMotion } from 'framer-motion';
 import {
   AlertCircle,

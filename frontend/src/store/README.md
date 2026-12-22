@@ -4,17 +4,16 @@ Client state management for NOUS, using [Zustand](https://github.com/pmndrs/zust
 
 ## Ownership rules
 
-- TanStack Query owns request-backed server data. The sanctioned exceptions are the chat Zustand store (`chat-store.ts`), for the chat transcript, and `authStore` (`src/stores/authStore.ts`), for the session and the `/auth/me` profile. Several stores below (`projectStore`, `pipelineStore`, `research-engine-store`) still fetch from services and keep the results in Zustand; `projectStore` explicitly invalidates the matching Query caches after mutations. Do not add a second cache for an entity that already has an owner.
+- TanStack Query owns request-backed server data. The sanctioned exceptions are the chat Zustand store (`chat-store.ts`), for the chat transcript, and `authStore` (`authStore.ts`), for the session and the `/auth/me` profile. The legacy `projectStore` and `pipelineStore` still keep service results in Zustand. The research engine stores only the selection here. Query owns project and run reads. Do not add a second cache for an entity that already has an owner.
 - Import chat state only from `@/store/chat-store`. Never import from `store/chat/*`; those are internal slices.
 - The backend is the sole persisted-chat writer, so hooks must not add a second create-message call. Terminal reconciliation belongs to `chat-store`'s `refreshMessages`.
 - See [`frontend/AGENTS.md`](../../AGENTS.md) and [`docs/engineering/frontend.md`](../../../docs/engineering/frontend.md) for the full contract.
 
-## two store directories
+## one store directory
 
-State lives in two sibling directories, which is easy to mix up:
-
-- `src/store/` (this directory, singular) holds the chat, project, pipeline, research-engine, notification, citation and sidebar stores listed below, plus `artifactPanelStore.ts`.
-- `src/stores/` (plural) holds `authStore.ts`, `agentActivityStore.ts`, `analyticsStore.ts`, `graphStore.ts`, `monitoringStore.ts`, and an `analytics/` subfolder (`analyticsStore`, `graphStore`, `realtimeStore` behind an `index.ts`). Its tests are in `src/stores/__tests__/` (only `agentActivityStore.test.ts`); the auth-store tests are in `src/store/__tests__/`.
+All Zustand stores live here in `src/store/`. Import them as `@/store/<file>`.
+See the [server-state audit](../../../docs/engineering/frontend.md#legacy-server-state-stores--audit-verdicts--contracts)
+for cache ownership. Store tests live in `__tests__/`.
 
 ## chat store layout
 
@@ -43,9 +42,12 @@ State lives in two sibling directories, which is easy to mix up:
 | `citationStore.ts`           | RAG citations                                 | `citations` (capped at 500), `citationsByMessage` index                                                                                                                                                                                               | `fetchCitationsForMessage`, `addCitation`, `clearCitations`                                                                                                                                                                                                                                                                            |
 | `notificationStore.ts`       | app-level notifications                       | `notifications` (channel, severity, read)                                                                                                                                                                                                             | `addNotification`, `markRead`, `markAllRead`, `dismiss`, `clearAll`; selectors: `selectUnreadCount`, `selectByChannel`, `selectRecent`                                                                                                                                                                                                 |
 | `pipelineStore.ts`           | research pipeline wizard                      | `pipeline` (current step, completed, skipped, invalidated steps, step data)                                                                                                                                                                           | `fetchPipeline`, `advanceStep`, `skipStep`, `goToStep`, `updateStepData`, `resetPipeline`                                                                                                                                                                                                                                              |
-| `research-engine-store.ts`   | research-engine runs                          | `projects`, `activeProject`, `activeRun`, `runEvents` (SSE step events)                                                                                                                                                                               | `setActiveProject`, `setActiveRun`, `addRunEvent`, `clearRunEvents`                                                                                                                                                                                                                                                                    |
+| `research-engine-store.ts` | research selection | `activeProject`, `activeRunId` | `setActiveProject`, `setActiveRunId` |
 | `sidebar-store.ts`           | sidebar layout                                | `state` (expanded / collapsed / mini), `position`, `isMobile`, `isTablet`, `mobileOpen`                                                                                                                                                               | `toggleSidebar`, `expandSidebar`, `setMiniMode`, `setIsMobile`, `setIsTablet`; hook: `useSidebarKeyboardShortcuts` (Cmd+B, Escape)                                                                                                                                                                                                     |
 | `llm-chat-store.ts`          | legacy LLM chat UI chrome                     | `shortcutsDialogOpen`, `copiedMessageId`                                                                                                                                                                                                              | `setShortcutsDialogOpen`, `setCopiedMessageId`                                                                                                                                                                                                                                                                                         |
+| `authStore.ts`               | authentication and account                    | `user`, `organization` (from `/auth/me`), `isAuthenticated`, `isLoading`, `profileUnavailable`                                                                                                                                                         | `signIn`, `signUp`, `signOut`, `initialize`, `fetchProfile`; clears every user-scoped store on an account change                                                                                                                                                                                                                      |
+| `agentActivityStore.ts`      | live agent run progress                       | `runs` (keyed by thread: plan items, tool steps, stream cursor, run id), `currentThreadId`                                                                                                                                                            | `startRun`, `pushToolStart`, `pushToolEnd`, `setPlan`, `setStreamSeq`, `setRunId`, `finishRun`, `clearRun`                                                                                                                                                                                                                             |
+| `analyticsStore.ts`          | analytics dashboard filters                   | `timeRange`, `filters`, selected metrics, chart view and refresh settings (UI only)                                                                                                                                                                     | `setTimeRange`, `setFilters`, `resetFilters`; selectors: `useTimeRange`, `useAnalyticsFilters`, `useChartView`                                                                                                                                                                                                                          |
 
 ## middleware usage
 
@@ -53,16 +55,18 @@ State lives in two sibling directories, which is easy to mix up:
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `immer`                  | `chat-store`, `agentChatStore`, `projectChatStore`                                                                                                            |
 | `persist` (localStorage) | `chat-store` (persists `currentWorkspaceId`, `currentConversationId`, `currentThreadId`, `sidebarCollapsed`), `sidebar-store` (persists `state`, `position`) |
+| `subscribeWithSelector` | `analyticsStore` |
 
 ## tests
 
 Unit tests live in `__tests__/` alongside the store files. Coverage includes:
 
+- `agentActivityStore.test.ts` — run lifecycle, plan items matched to tool results, plan carry-over on re-send, per-thread isolation, stream cursor
 - `agentChatStore.test.ts` — message sending, streaming, HITL confirmation, abort
 - `agentChatStore.project-sync.test.ts` — `projectDataVersion` bump after mutating tool calls
 - `auth-store-login/signout/signup.test.ts` — authentication flows
+- `auth-account-isolation.test.ts`, `auth-client-owner.test.ts`, `auth-store-storage-failures.test.ts` — clearing user-scoped state on an account change
 - `chat-store-streaming.test.ts`, `chat-store-bulk-operations.test.ts`, `chat-store-project-binding.test.ts` — streaming lifecycle, bulk thread ops, project binding
-- `chat-store-thread-copies.test.ts` — `reconcileThreadCopies`: thread mutations reach thread search, the agent widget and the project links
 - `citationStore.test.ts` — dedup and cap enforcement
 - `projectChatStore.test.ts` — link/unlink, optimistic updates
 - `sidebar-store.test.ts` — responsive state transitions

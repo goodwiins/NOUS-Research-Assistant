@@ -5,13 +5,13 @@ import {
   downloadStoredNousCliAuth,
 } from '@/services/nousCliAuth';
 import { createClient } from '@/lib/supabase/client';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 
 vi.mock('@/lib/supabase/client', () => ({
   createClient: vi.fn(),
 }));
 
-vi.mock('@/stores/authStore', () => ({
+vi.mock('@/store/authStore', () => ({
   useAuthStore: {
     getState: vi.fn(),
   },

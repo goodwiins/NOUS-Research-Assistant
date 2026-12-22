@@ -10,8 +10,8 @@ import { createElement, type ReactElement, type ReactNode } from 'react';
 import type { ChatPageMessage } from '@/components/chat/shared/cloudMessageView';
 import type { UseChatStreamingReturn } from '@/hooks/chat/useChatStreaming';
 import { useChatStore } from '@/store/chat-store';
-import { useAgentActivityStore } from '@/stores/agentActivityStore';
-import { useAuthStore } from '@/stores/authStore';
+import { useAgentActivityStore } from '@/store/agentActivityStore';
+import { useAuthStore } from '@/store/authStore';
 
 const mocks = vi.hoisted(() => ({
   toastError: vi.fn(),
