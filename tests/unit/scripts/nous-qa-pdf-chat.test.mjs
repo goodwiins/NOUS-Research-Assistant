@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import {
   assertPdfPersistence, assertPdfQuoteRequest, assertPdfRequest, assertPdfStream, assertSelectedAnswer,
-  makeSelectionPdf, observePdfUi, parseNativeSse, registerPdfUiReceipt,
+  makeSelectionPdf, observePdfUi, parseNativeSse, registerPdfUiReceipt, verifyPdfResult,
 } from '../../e2e/qa/pdf-chat.mjs';
 import { FixtureLedger } from '../../e2e/qa/session.mjs';
 import { registry } from '../../e2e/qa/scenarios.mjs';
@@ -257,4 +257,36 @@ test('passive observer ignores foreign origins even when path and echoed ancestr
   assert.equal(session.pendingStreams.size, 0);
   assert.equal(observer.state.events, null);
   observer.dispose();
+});
+
+test('an incorrect answer fails after confirmed completion settles the owned PDF run', async () => {
+  const completed = [];
+  const session = {
+    config: { timeoutMs: 100 },
+    ledger: { requireOwned(kind, id) { assert.equal(kind, 'thread'); assert.equal(id, threadId); } },
+    async request(path) {
+      assert.equal(path, `/api/v1/agent/jobs/${runId}`);
+      return { data: { thread_id: threadId, status: 'completed' } };
+    },
+    markRunTerminal(id) { completed.push(id); },
+  };
+  const stream = events();
+  stream[2].data.content = tokens[1].slice(0, -4) + ' [Doc 1]';
+  const once = async (check) => assert.equal(await check(), true);
+  await assert.rejects(verifyPdfResult(session, stream, expected, once), /omitted/);
+  assert.deepEqual(completed, [runId]);
+});
+
+test('a foreign or unfinished job never releases PDF cleanup ownership', async () => {
+  for (const job of [{ status: 'completed', thread_id: foreignId }, { status: 'running', thread_id: threadId }]) {
+    let cleared = false;
+    const session = {
+      config: { timeoutMs: 100 }, ledger: { requireOwned() {} },
+      async request() { return { data: job }; },
+      markRunTerminal() { cleared = true; },
+    };
+    const once = async (check, timeout, reason) => { if (!(await check())) throw new Error(reason); };
+    await assert.rejects(verifyPdfResult(session, events(), expected, once), /did not complete/);
+    assert.equal(cleared, false);
+  }
 });

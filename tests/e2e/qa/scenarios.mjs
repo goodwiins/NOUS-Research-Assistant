@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { assertPdfPersistence, assertPdfQuoteRequest, assertPdfRequest, assertPdfStream, makeSelectionPdf, observePdfUi } from './pdf-chat.mjs';
+import { capabilityProbe, responsiveNavigation } from './release.mjs';
+import { assertPdfPersistence, assertPdfQuoteRequest, assertPdfRequest, makeSelectionPdf, observePdfUi, verifyPdfResult } from './pdf-chat.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SAFE_STREAM_EVENT_TYPES = new Set(['status', 'token', 'done', 'error', 'confirmation', 'tool_call', 'tool_result', 'metadata']);
@@ -300,6 +301,14 @@ async function assertTranscriptContains(page, text, label, timeoutMs = 10_000) {
   assertThat(await marker.count() > 0, `${label} did not render the expected transcript message`);
 }
 
+// The stored text can contain inline code delimiters which disappear
+// when rendered. Keep the complete text, including case and punctuation.
+export function stoppedTextMatches(stored, rendered) {
+  const body = normalizedAnswer(rendered);
+  const source = normalizedAnswer(stored);
+  return body.length > 0 && (source === body || source.replace(/`([^`]+)`/g, '$1') === body);
+}
+
 async function waitForVisibleUnique(locator, label, timeoutMs) {
   try {
     await locator.first().waitFor({ state: 'visible', timeout: timeoutMs });
@@ -534,6 +543,13 @@ async function sendFromComposer(page, content) {
   await page.getByRole('button', { name: 'Send', exact: true }).click();
 }
 
+// These fixtures start with an empty thread. An assistant error alongside
+// a successful project action is still a user-visible failure.
+export async function assertProjectTranscript(page) {
+  const count = await page.locator('[data-role="assistant"] [role="alert"]:visible').count();
+  assertThat(count === 0, 'Project action showed an assistant error alongside its result');
+}
+
 const DENY_SETTLE_MS = 10_000;
 // Emitted by the main graph when the user denies a destructive tool call
 // (backend/src/services/agent/_nodes_tools.py).
@@ -663,6 +679,34 @@ const scenarios = [
     },
   },
   {
+    id: 'workflow.login-authenticated',
+    title: 'Valid credentials leave /login and land on a protected route',
+    suite: 'workflow',
+    prerequisites: ['auth', 'browser'],
+    mode: 'live',
+    async run(session, evidence) {
+      const page = await session.login();
+      const path = new URL(page.url()).pathname;
+      assertThat(!/^\/login(?:\/|$)/.test(path), 'Login is still on /login');
+      await evidence.checkpoint('login.landed');
+      return { assertion: 'Login left /login for a protected route', evidence: [{ path }] };
+    },
+  },
+  {
+    id: 'workflow.capability-discovery',
+    title: 'The draft and artifact capability endpoints report explicit flags',
+    suite: 'workflow',
+    prerequisites: ['auth', 'browser'],
+    run: capabilityProbe,
+  },
+  {
+    id: 'workflow.responsive-navigation',
+    title: 'Protected routes render on desktop and narrow screens',
+    suite: 'workflow',
+    prerequisites: ['auth', 'browser'],
+    run: responsiveNavigation,
+  },
+  {
     id: 'workflow.workspace-conversation-thread-lifecycle',
     title: 'Owned workspace, conversation, thread, message, and state lifecycle persists',
     suite: 'workflow',
@@ -703,7 +747,7 @@ const scenarios = [
   },
   {
     id: 'workflow.q-and-a-memory',
-    title: 'Authenticated Q&A emits a terminal answer and preserves a follow-up thread',
+    title: 'A follow-up recalls a fresh label without repeating it in the question',
     suite: 'workflow',
     prerequisites: ['auth', 'writes', 'model'],
     createsFixtures: true,
@@ -711,27 +755,35 @@ const scenarios = [
     mode: 'live-model',
     async run(session, evidence) {
       const fixture = await makeThread(session, evidence, 'qa');
+      const label = 'Linden' + randomUUID().slice(0, 8);
       evidence.consumeModelTurn();
       const first = await session.streamAgent({
-        messages: [{ role: 'user', content: `Answer exactly with KestrelAck42 for ${evidence.fixturePrefix}.` }],
+        messages: [{ role: 'user', content: `For this chat only, the fictional notebook label is ${label}. Acknowledge by replying with only Ready.` }],
         thread_id: fixture.threadId,
         use_rag: false,
       });
       assertStreamDone(first, 'q-and-a-first');
-      const firstAnswer = assertExactAnswer(first.events, 'KestrelAck42', 'q-and-a-first-answer');
+      const firstAnswer = assertExactAnswer(first.events, 'Ready', 'q-and-a-first-answer');
       const firstMessages = await session.request(`/api/v2/threads/${fixture.threadId}/messages?limit=20`, { target: 'backend' });
       const firstValues = firstMessages.data?.messages ?? firstMessages.data?.items ?? [];
       assertThat(firstValues.some((item) => item?.role === 'assistant' && item?.content === firstAnswer), 'The first Q&A answer was not persisted on its owned thread');
       evidence.consumeModelTurn();
+      const followup = 'What was the fictional notebook label in my previous message? Reply only with the exact label.';
       const second = await session.streamAgent({
-        messages: [{ role: 'user', content: 'Reply exactly with KestrelAck42 and no other text.' }],
+        messages: [{ role: 'user', content: followup }],
         thread_id: fixture.threadId,
         use_rag: false,
       });
       assertStreamDone(second, 'q-and-a-followup');
-      const secondAnswer = assertExactAnswer(second.events, 'KestrelAck42', 'q-and-a-followup-answer');
+      const secondAnswer = assertExactAnswer(second.events, label, 'q-and-a-followup-answer');
+      const saved = await session.request(`/api/v2/threads/${fixture.threadId}/messages?limit=20`, { target: 'backend' });
+      const history = saved.data?.messages ?? saved.data?.items ?? [];
+      assertThat(history.some((m) => m.role === 'user' && m.content === followup), 'Follow-up question was not persisted');
+      for (const reply of [firstAnswer, secondAnswer]) {
+        assertThat(history.some((m) => m.role === 'assistant' && m.content === reply), 'Saved answers did not match the two streams');
+      }
       return {
-        assertion: 'Two bounded inline-only turns reached done and the first answer persisted on the owned thread',
+        assertion: 'The second turn recalled the label from the first turn and both replies persisted',
         evidence: [{ firstTerminal: first.terminal, secondTerminal: second.terminal, firstAnswerLength: firstAnswer.length, secondAnswerLength: secondAnswer.length, persistedFirstAnswer: true }],
       };
     },
@@ -834,20 +886,6 @@ const scenarios = [
     },
   },
   {
-    id: 'workflow.login-authenticated',
-    title: 'Valid credentials leave /login and land on a protected route',
-    suite: 'workflow',
-    prerequisites: ['auth', 'browser'],
-    mode: 'live',
-    async run(session, evidence) {
-      const page = await session.login();
-      const path = new URL(page.url()).pathname;
-      assertThat(!/^\/login(?:\/|$)/.test(path), 'Login is still on /login');
-      await evidence.checkpoint('login.landed');
-      return { assertion: 'Login left /login for a protected route', evidence: [{ path }] };
-    },
-  },
-  {
     id: 'workflow.chat-send-stream-reload',
     title: 'A message sent from the composer streams an answer that survives reload',
     suite: 'workflow',
@@ -895,6 +933,7 @@ const scenarios = [
       const { page, match } = await driveProjectCreation(session, evidence, 'approve');
       assertThat(match && UUID.test(String(match.id)), 'Approved project creation produced no owned project');
       await evidence.checkpoint('hitl.approved');
+      await assertProjectTranscript(page);
       await session.goto(`/projects/${encodeURIComponent(match.id)}`);
       await page.getByRole('heading', { name: match.name }).first().waitFor({ state: 'visible', timeout: session.config.timeoutMs });
       await evidence.checkpoint('project.created');
@@ -914,6 +953,7 @@ const scenarios = [
       assertThat(match === null, 'Denied project creation still created a project');
       await assertAssistantContains(session.page, HITL_DENIED_TEXT, 'Denied run', session.config.timeoutMs);
       await evidence.checkpoint('hitl.denied');
+      await assertProjectTranscript(session.page);
       return { assertion: 'HITL Deny left no project behind', evidence: [{ created: false }] };
     },
   },
@@ -942,10 +982,10 @@ const scenarios = [
     createsFixtures: true,
     mode: 'live',
     async run(session, evidence) {
-      const firstFixture = await makeThread(session, evidence, 'history-a');
-      const secondFixture = await makeThread(session, evidence, 'history-b', { workspaceId: firstFixture.workspaceId });
-      const firstTitle = `${evidence.fixturePrefix} history-a`;
-      const secondTitle = `${evidence.fixturePrefix} history-b`;
+      const firstFixture = await makeThread(session, evidence, 'kestrelthorn');
+      const secondFixture = await makeThread(session, evidence, 'pinevelvet', { workspaceId: firstFixture.workspaceId });
+      const firstTitle = `${evidence.fixturePrefix} kestrelthorn`;
+      const secondTitle = `${evidence.fixturePrefix} pinevelvet`;
       const page = await session.login();
       const previousCache = await setDefaultWorkspaceCache(session, page, firstFixture.workspaceId);
       const waitMs = () => stepTimeout(session);
@@ -955,15 +995,22 @@ const scenarios = [
         await rows.filter({ hasText: firstTitle }).first().waitFor({ state: 'visible', timeout: waitMs() });
         await rows.filter({ hasText: secondTitle }).first().waitFor({ state: 'visible', timeout: waitMs() });
         const search = page.getByLabel('Search threads');
-        await search.fill('history-a');
+        // Full-text search strips punctuation and single letters. Distinct
+        // words avoid two equivalent queries. Wait through the debounce.
+        const [response] = await Promise.all([
+          page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/api/v2/search/threads')
+            && r.request().method() === 'POST', { timeout: waitMs() }),
+          search.fill('kestrelthorn'),
+        ]);
+        assertThat(response.ok() && (await response.json()).results?.length === 1, 'Search did not return one owned thread');
         await rows.filter({ hasText: firstTitle }).first().waitFor({ state: 'visible', timeout: waitMs() });
         await waitForCondition(
           async () => (await rows.filter({ hasText: secondTitle }).count()) === 0,
           waitMs(),
           'History search still displayed the other owned conversation'
         );
-        assertThat(await search.inputValue() === 'history-a', 'History search input did not retain the query');
-        const draft = `${evidence.fixturePrefix} draft only on history-a`;
+        assertThat(await search.inputValue() === 'kestrelthorn', 'History search input did not retain the query');
+        const draft = `${evidence.fixturePrefix} draft only on kestrelthorn`;
         const message = messageComposer(page);
         await message.fill(draft);
         assertThat(await message.inputValue() === draft, 'Draft input did not retain its thread-scoped value');
@@ -972,17 +1019,17 @@ const scenarios = [
         await rows.filter({ hasText: secondTitle }).first().click();
         await waitForCondition(
           async () => new URL(page.url()).searchParams.get('thread') === secondFixture.threadId
-            && (await messageComposer(page).inputValue()) !== draft,
+            && (await messageComposer(page).inputValue()) === '',
           waitMs(),
-          'Sidebar switch to history-b did not restore an independent draft'
+          'Sidebar switch to pinevelvet did not restore an independent draft'
         );
-        assertThat(await messageComposer(page).inputValue() !== draft, 'Draft from history-a leaked into history-b');
+        assertThat(await messageComposer(page).inputValue() !== draft, 'Draft from kestrelthorn leaked into pinevelvet');
         await rows.filter({ hasText: firstTitle }).first().click();
         await waitForCondition(
           async () => new URL(page.url()).searchParams.get('thread') === firstFixture.threadId
             && (await messageComposer(page).inputValue()) === draft,
           waitMs(),
-          'Sidebar switch back to history-a did not restore its draft'
+          'Sidebar switch back to kestrelthorn did not restore its draft'
         );
         assertThat(await messageComposer(page).inputValue() === draft, 'History-a draft was not restored after returning');
         return { assertion: 'History search and in-app sidebar switching keep drafts isolated across two threads in one owned workspace', evidence: ['Search threads', 'button.sb-conv', 'Message', 'thread A/B switch', 'default workspace cache precondition'] };
@@ -1040,7 +1087,7 @@ const scenarios = [
     mode: 'live-model',
     async run(session, evidence) {
       const fixture = await makeThread(session, evidence, 'stop');
-      const prompt = `Keep this bounded QA response working for ${evidence.fixturePrefix}; stop it after acceptance.`;
+      const prompt = 'Write one 150-word paragraph explaining ocean tides. Start with Ocean tides. Use plain text without Markdown or links.';
       let acceptedRunId = null;
       let partialSeen = false;
       let streamSettled = false;
@@ -1111,14 +1158,21 @@ const scenarios = [
         provenTerminal = true;
         const page = await authenticatedPage(session, threadUrl(fixture.threadId));
         const assertStoppedRendered = async (label) => {
-          await page.waitForFunction((threadId) => new URL(window.location.href).searchParams.get('thread') === threadId, fixture.threadId, { timeout: session.config.timeoutMs });
-          await assertTranscriptContains(page, stoppedContent.slice(0, Math.min(120, stoppedContent.length)), label, session.config.timeoutMs);
-          await page.locator('[title="You stopped this response; the text above is partial."]').first().waitFor({ state: 'visible', timeout: session.config.timeoutMs });
+          await waitForCondition(() => new URL(page.url()).searchParams.get('thread') === fixture.threadId,
+            stepTimeout(session), `${label} did not open the cancelled thread`);
+          const partial = page.locator('[data-role="assistant"]');
+          await waitForVisibleUnique(partial, `${label} stopped response`, stepTimeout(session));
+          const body = partial.locator('.nous-chat-body');
+          await waitForVisibleUnique(body, `${label} stopped assistant text`, stepTimeout(session));
+          assertThat(stoppedTextMatches(stoppedContent, await body.innerText({ timeout: stepTimeout(session) })),
+            `${label} partial text differs from the saved response`);
+          const marker = partial.locator('[title="You stopped this response; the text above is partial."]');
+          await waitForVisibleUnique(marker, `${label} partial output marker`, stepTimeout(session));
           const stopControl = page.getByLabel('Stop agent');
           assertThat(await stopControl.count() === 0 || !(await stopControl.isVisible()), `${label} left the Stop control active after durable cancellation`);
         };
         await assertStoppedRendered('Initial render');
-        await page.reload({ waitUntil: 'domcontentloaded', timeout: session.config.timeoutMs });
+        await page.reload({ waitUntil: 'domcontentloaded', timeout: stepTimeout(session) });
         await assertStoppedRendered('Reload');
         return {
           assertion: 'Exact accepted run reaches durable cancelled status, persists non-empty stopped output, and stays idle after resume/reload',
@@ -1253,12 +1307,9 @@ const scenarios = [
           observer.check();
           return observer.state.events;
         }, session.config.timeoutMs, 'PDF native stream did not finish');
-        const streamed = assertPdfStream(observer.state.events, { documentId, threadId, tokens: fixture.tokens });
-        await waitForCondition(async () => {
-          const job = await session.request(`/api/v1/agent/jobs/${streamed.runId}`, { target: 'backend' });
-          return job.data?.status === 'completed';
-        }, session.config.timeoutMs, 'PDF accepted run did not durably complete');
-        session.markRunTerminal(streamed.runId);
+        const streamed = await verifyPdfResult(
+          session, observer.state.events, { documentId, threadId, tokens: fixture.tokens }, waitForCondition,
+        );
         await assertAssistantContains(page, fixture.tokens[1], 'Selected PDF answer', session.config.timeoutMs);
         await page.getByLabel('Selected PDF passage', { exact: true }).waitFor({ state: 'hidden', timeout: session.config.timeoutMs });
         assertThat(await page.getByRole('button', { name: 'Remove PDF scope', exact: true }).isVisible(), 'Sending the quote removed the PDF scope');

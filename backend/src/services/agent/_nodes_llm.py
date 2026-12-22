@@ -40,6 +40,7 @@ from src.services.agent.observability import (
     record_loop_exhaustion,
     track_node_execution,
 )
+from src.services.agent.pdf_identifier import exact_pdf_answer
 from src.services.agent.retrieval_provenance import (
     NO_RETRIEVAL_GUIDANCE,
     render_retrieval_prompt,
@@ -317,6 +318,10 @@ async def llm_node(state: AgentState, config: RunnableConfig) -> dict:
     # sanitiser, but importing them at module load would create a cycle
     # (graph.py re-exports llm_node from here).
     from src.services.agent.graph import _build_llm, _sanitize_messages
+
+    copied = exact_pdf_answer(state)
+    if copied is not None:
+        return {"messages": [AIMessage(content=copied)]}
 
     listing = direct_listing_message(state["messages"], state, branch="main")
     if listing is not None:
