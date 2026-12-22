@@ -7,7 +7,7 @@ import json
 import uuid
 from collections.abc import Iterator, Mapping
 from typing import Any, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -749,6 +749,108 @@ def test_projection_rejects_malformed_external_namespace_and_normalizes_arxiv() 
     assert projection["records"][0]["namespace"] == "arxiv"
     assert projection["omitted_record_count"] == 1
     assert projection["incomplete"] is True
+
+
+# Mutation check for identity_ledger.py:1109 and :1115. Disable both replay skips.
+# python -m pytest -q -o addopts="" backend/tests/unit/agent/test_identity_ledger.py -k replay_decodes_only
+def test_replay_decodes_only_new_tool_results_and_keeps_turn_scope() -> None:
+    from src.services.agent.identity_ledger import harvest_legacy_tool_messages
+
+    def turn(turn_id: str, status: str) -> list[Any]:
+        return [
+            HumanMessage(content="Check task", id=turn_id),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "get_task", "args": {}, "id": "same-call"}],
+            ),
+            ToolMessage(
+                content=json.dumps({"task_id": "task-1", "status": status}),
+                tool_call_id="same-call",
+            ),
+        ]
+
+    old = turn("first", "pending")
+    new = turn("second", "completed")
+    checkpoint = harvest_legacy_tool_messages(old)
+    with patch.object(json, "loads", wraps=json.loads) as decode:
+        updated = harvest_legacy_tool_messages([*old, *new], checkpoint)
+
+    decode.assert_called_once_with(new[-1].content)
+    assert updated == harvest_legacy_tool_messages([*old, *new])
+    assert updated["records"][0]["observed_status"] == "completed"
+    assert checkpoint["records"][0]["observed_status"] == "pending"
+
+
+def test_ledger_sizing_avoids_reencoding_every_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.services.agent import identity_ledger
+
+    # Count records serialized instead of timing the CPU on a shared runner.
+    measured = 0
+    original = identity_ledger._ledger_size
+
+    def measure(value: Mapping[str, Any]) -> int:
+        nonlocal measured
+        measured += len(value.get("records", ())) if "records" in value else 1
+        return original(value)
+
+    monkeypatch.setattr(identity_ledger, "_ledger_size", measure)
+    rows = [
+        {"id": str(uuid.UUID(int=i)), "name": f'Project "{i}" 🔭' * 8}
+        for i in range(100)
+    ]
+    incoming = identity_ledger.extract_tool_identities(
+        "list_projects", {"projects": rows}, "call", "turn"
+    )
+    ledger = identity_ledger.merge_identity_ledger({}, incoming, [])
+    projection = identity_ledger.render_identity_ledger(ledger, max_bytes=1024)
+    assert 0 < len(projection["records"]) < len(ledger["records"]) < len(rows)
+    assert original(ledger) <= identity_ledger.MAX_LEDGER_BYTES
+    assert original(projection) <= 1024
+    assert measured <= 4 * len(rows)
+
+
+def test_pasted_uppercase_uuid_pins_the_matching_document_in_a_full_context() -> None:
+    from src.services.agent.identity_ledger import (
+        extract_tool_identities,
+        identity_references_from_text,
+        merge_identity_ledger,
+        render_identity_ledger,
+    )
+
+    target = "abcde123-4567-89ab-cdef-0123456789ab"
+    incoming = extract_tool_identities(
+        "search_documents",
+        {"documents": [{"id": target}, {"id": str(uuid.uuid4())}]},
+        "call",
+        "turn",
+    )
+    ledger = merge_identity_ledger({}, incoming, [])
+    refs = identity_references_from_text(f"Use {target.upper()}")
+    result = render_identity_ledger(ledger, current_references=refs, max_bytes=400)
+    assert [record["id"] for record in result["records"]] == [target]
+    assert result["omitted_record_count"] == 1
+
+
+def test_uuid_like_task_references_keep_their_original_case() -> None:
+    from src.services.agent.identity_ledger import (
+        extract_tool_identities,
+        identity_references_from_text,
+        merge_identity_ledger,
+        render_identity_ledger,
+    )
+
+    target = "ABCDE123-4567-89AB-CDEF-0123456789AB"
+    ledger: dict[str, Any] = {}
+    for task_id in (target, target.lower()):
+        incoming = extract_tool_identities(
+            "get_task", {"task_id": task_id}, task_id, "turn"
+        )
+        ledger = merge_identity_ledger(ledger, incoming, [])
+    refs = identity_references_from_text(f"Use {target}")
+    result = render_identity_ledger(ledger, current_references=refs)
+    assert [record["id"] for record in result["records"]] == [target, target.lower()]
 
 
 def test_legacy_harvest_caps_tool_call_metadata_and_marks_loss() -> None:

@@ -19,7 +19,6 @@ This directory is the frontend's API client layer. Every call to the FastAPI bac
 | `ragService.ts`                 | RAG context retrieval for in-browser (WebLLM) models — token-budget management and citation formatting, adapts to model size (small/medium/large/cloud).                                            |
 | `citationService.ts`            | Citation save/list/delete for research documents.                                                                                                                                                   |
 | `threadSearchService.ts`        | Full-text search scoped to a thread's message history.                                                                                                                                              |
-| `monitoringWebsocketService.ts` | Admin monitoring feed over WebSocket.                                                                                                                                                               |
 | `analyticsService.ts`           | Usage and document analytics (`/api/v1/analytics/`).                                                                                                                                                |
 | `documentAnalyticsApi.ts`       | Document-level analytics calls distinct from general analytics.                                                                                                                                     |
 | `evaluationService.ts`          | RAG evaluation metrics.                                                                                                                                                                             |
@@ -74,7 +73,7 @@ Retries use exponential backoff (default 3 attempts, starting at 1 s). 4xx error
 
 The FE WebSocket realtime stack (`websocket.ts`'s `WebSocketManager`, `realtimeWebSocketService.ts`, and the hooks/components built on them) never worked end-to-end — handshake and payload-shape mismatches, and the server emitted no events on those channels — and has been removed. Document/upload processing status is now polled (`GET /processing/documents/{id}/status`, `uploadService.ts` / `useDocuments.ts`).
 
-The backend's v2 WebSocket infra (`websocket_v2` routes, `services/websocket/*`) and `monitoringWebsocketService.ts` remain, unaffected by this. Browser WebSocket does not allow custom headers, so authentication is passed via the `Sec-WebSocket-Protocol` subprotocol field:
+The backend's v2 WebSocket infra (`websocket_v2` routes, `services/websocket/*`) remains, unaffected by this. Browser WebSocket does not allow custom headers, so authentication is passed via the `Sec-WebSocket-Protocol` subprotocol field:
 
 ```ts
 new WebSocket(url, ['auth', token]);

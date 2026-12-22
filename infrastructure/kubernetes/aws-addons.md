@@ -167,7 +167,17 @@ and database connectivity after an authorized rotation.
 
 ## external-dns (chart 1.22.0 / app v0.22.0)
 
-DNS is Cloudflare (NOT Route53). Needs a Cloudflare API token in the secret
+Authoritative DNS for `goodwiinz.tech` is Namify, and its records are
+hand-managed. This controller can write only a Cloudflare zone, which is not
+authoritative until the cutover in
+[`docs/runbooks/cloudflare-dns-migration.md`](../../docs/runbooks/cloudflare-dns-migration.md).
+Until then, keep it scaled to 0 and, after an ALB replacement, update
+`dev-api` and `dev-ws` at Namify by hand (that runbook's Fallback section).
+No Ingress carries `external-dns.alpha.kubernetes.io/*` annotations, but that
+does not keep the controller away: with `sources[0]=ingress` it also builds
+records from each Ingress's rule and TLS hosts.
+
+It needs a Cloudflare API token in the secret
 `kube-system/cloudflare-api-token` (key `api-token`). A placeholder was
 created at install time, so the pod crash-loops with
 `Invalid format for Authorization header` until the real token is supplied

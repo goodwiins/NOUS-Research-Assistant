@@ -15,7 +15,11 @@ import {
 } from '@/types/workspace';
 import type { Thread } from '@/types/workspace';
 import { getErrorStatus } from '@/lib/error-status';
+import { getAppQueryClient } from '@/lib/query-client';
 import { workspaceService } from '@/services/workspaceService';
+import { useAgentChatStore } from '@/store/agentChatStore';
+import { useChatStore } from '@/store/chat-store';
+import { useProjectChatStore } from '@/store/projectChatStore';
 import { dropConversationLocally } from '../conversationCache';
 import { captureChatSession } from '../requestCoordinator';
 import type { ChatSliceCreator } from '../types';
@@ -41,6 +45,41 @@ export interface ThreadSlice {
   bulkArchiveThreads: () => Promise<BulkThreadResponse | null>;
   bulkSummarizeThreads: () => Promise<BulkThreadResponse | null>;
   bulkDeleteThreads: (ids?: string[]) => Promise<BulkThreadResponse | null>;
+}
+
+/** A change to a chat thread row that copies outside chat-store mirror. */
+export type ThreadCopyChange =
+  | { type: 'updated'; thread: Thread }
+  | { type: 'deleted'; threadId: string }
+  | { type: 'created'; conversationId?: string };
+
+/**
+ * The single place that reconciles copies of a chat thread outside
+ * chat-store (docs/engineering/frontend.md, "Legacy server-state stores"):
+ * the thread-search Query cache, the agent widget's thread list and the
+ * project links. The owning stores apply the change through their own
+ * actions. Not ordering-safe against concurrent list loads or delayed
+ * mutation responses. Cross-store reads happen only inside this body: the
+ * stores import each other in a cycle.
+ */
+export function reconcileThreadCopies(change: ThreadCopyChange): void {
+  void getAppQueryClient()?.invalidateQueries({
+    queryKey: ['chat-thread-search'],
+  });
+  if (change.type === 'created') {
+    // A thread created outside chat-store reaches a conversation list only
+    // when chat-store already holds that list.
+    const { conversationId } = change;
+    if (
+      conversationId &&
+      useChatStore.getState().threads[conversationId] !== undefined
+    ) {
+      void useChatStore.getState().loadThreads(conversationId);
+    }
+    return;
+  }
+  useAgentChatStore.getState().reconcileChatThread(change);
+  useProjectChatStore.getState().reconcileThreadLinks(change);
 }
 
 // Identity for in-flight loadThreads calls, keyed by conversation. Module
@@ -152,6 +191,8 @@ export const createThreadSlice: ChatSliceCreator<ThreadSlice> = (set, get) => ({
         // Populate reverse index (GOO-86)
         state.threadToConversation[thread.id] = conversationId;
       });
+      // The row is already in its list: invalidate search only.
+      reconcileThreadCopies({ type: 'created' });
       return thread;
     } catch (error) {
       if (!isCurrentSession()) return null;
@@ -176,6 +217,7 @@ export const createThreadSlice: ChatSliceCreator<ThreadSlice> = (set, get) => ({
           state.threads[conversationId][index] = thread;
         }
       });
+      reconcileThreadCopies({ type: 'updated', thread });
       return thread;
     } catch (error) {
       if (!isCurrentSession()) return null;
@@ -207,6 +249,7 @@ export const createThreadSlice: ChatSliceCreator<ThreadSlice> = (set, get) => ({
           state.currentThreadId = null;
         }
       });
+      reconcileThreadCopies({ type: 'deleted', threadId: id });
       return true;
     } catch (error) {
       if (!isCurrentSession()) return false;
@@ -292,6 +335,11 @@ export const createThreadSlice: ChatSliceCreator<ThreadSlice> = (set, get) => ({
         state.selectedThreadIds = new Set();
         state.isSelectMode = false;
       });
+      for (const result of response.results) {
+        if (result.success && result.thread) {
+          reconcileThreadCopies({ type: 'updated', thread: result.thread });
+        }
+      }
 
       return response;
     } catch (error) {
@@ -329,6 +377,11 @@ export const createThreadSlice: ChatSliceCreator<ThreadSlice> = (set, get) => ({
         state.selectedThreadIds = new Set();
         state.isSelectMode = false;
       });
+      for (const result of response.results) {
+        if (result.success && result.thread) {
+          reconcileThreadCopies({ type: 'updated', thread: result.thread });
+        }
+      }
 
       return response;
     } catch (error) {
@@ -419,6 +472,14 @@ export const createThreadSlice: ChatSliceCreator<ThreadSlice> = (set, get) => ({
         state.selectedThreadIds = new Set();
         state.isSelectMode = false;
       });
+      for (const result of response.results) {
+        if (result.success) {
+          reconcileThreadCopies({
+            type: 'deleted',
+            threadId: result.thread_id,
+          });
+        }
+      }
 
       return response;
     } catch (error) {

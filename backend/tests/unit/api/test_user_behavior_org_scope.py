@@ -207,6 +207,45 @@ async def test_session_analysis_passes_caller_org(monkeypatch):
     assert svc.await_args.kwargs["organization_id"] == "org-A"
 
 
+@pytest.mark.parametrize(
+    ("role", "expected_status"),
+    [(UserRole.USER, 403), (UserRole.ADMIN, 200)],
+)
+async def test_session_analysis_null_owner_does_not_expose_queries(
+    monkeypatch, role, expected_status
+):
+    analysis = SimpleNamespace(
+        session_id="legacy-session",
+        user_id=None,
+        duration=1.0,
+        search_count=1,
+        avg_response_time=0.1,
+        clicked_results=0,
+        total_results_viewed=0,
+        queries=["coworker's confidential search"],
+        search_types=[],
+        bounce_rate=0.0,
+        task_completion_rate=0.0,
+        satisfaction_indicators={},
+    )
+    monkeypatch.setattr(
+        ub.user_behavior_service, "analyze_session", AsyncMock(return_value=analysis)
+    )
+    caller = SimpleNamespace(id="member", role=role, organization_id="org-A")
+
+    if expected_status == 403:
+        with pytest.raises(HTTPException) as exc:
+            await ub.get_session_analysis(
+                session_id="legacy-session", current_user=caller
+            )
+        assert exc.value.status_code == expected_status
+    else:
+        result = await ub.get_session_analysis(
+            session_id="legacy-session", current_user=caller
+        )
+        assert result["queries"] == analysis.queries
+
+
 # ---- generate_behavior_report: body user_id bound to the caller's org (GOO-407)
 # Causal guard: backend/src/api/quality/user_behavior.py:592-597.
 # Removing only the report tenant guard fails all three foreign/missing/null

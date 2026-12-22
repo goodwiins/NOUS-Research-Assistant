@@ -342,14 +342,22 @@ async def interrupt_node(state: AgentState, config: RunnableConfig) -> dict:
     # resume. Shared with the research/writing interrupt nodes.
     await record_hitl_decision(config, destructive_calls, confirmed)
 
-    if confirmed:
+    unapproved_target = confirmed and has_unapproved_project_target(
+        destructive_calls, state.get("page_context", {})
+    )
+    if confirmed and not unapproved_target:
         return {"pending_confirmation": {}, "user_confirmed": True}
 
     # User denied — add a message explaining and skip tool execution
     return {
         "messages": [
             AIMessage(
-                content="Action cancelled by user. Let me know if you'd like to proceed differently."
+                content=(
+                    "Action cancelled because the project was missing from the "
+                    "approval details. Please start a new request."
+                    if unapproved_target
+                    else "Action cancelled by user. Let me know if you'd like to proceed differently."
+                )
             ),
         ],
         "pending_confirmation": {},
@@ -475,6 +483,65 @@ def _with_injected_project_id(tc: dict, page_context: dict) -> dict:
     ):
         tool_args["project_id"] = page_context["project_id"]
     return {**tc, "args": tool_args}
+
+
+def freeze_destructive_tool_calls(response: AIMessage, page_context: dict) -> AIMessage:
+    """Checkpoint the exact destructive arguments before asking for approval.
+
+    Interrupt nodes replay on resume, so normalizing inside an interrupt could
+    bind a newly changed page context after the user saw the approval card.
+    The LLM node persists this copied message before routing to an interrupt.
+    Invalid arguments stay unvalidated so the existing executor rejects them
+    without running the tool.
+    """
+    if not response.tool_calls:
+        return response
+
+    frozen = []
+    for tc in response.tool_calls:
+        if not TOOL_REGISTRY.has_policy(tc["name"], ToolPolicyTag.DESTRUCTIVE):
+            frozen.append(tc)
+            continue
+        bound = _with_injected_project_id(tc, page_context)
+        try:
+            from src.services.agent.tools_impl import _validated_tool_arguments
+
+            bound["args"] = _validated_tool_arguments(tc["name"], bound["args"])
+        except (ValidationError, TypeError, ValueError):
+            # The executor makes the same validation attempt and fails before
+            # dispatch. Keep the injected target visible in the approval card.
+            pass
+        frozen.append(bound)
+    return response.model_copy(update={"tool_calls": frozen})
+
+
+def has_unapproved_project_target(
+    destructive_calls: list[dict], page_context: dict
+) -> bool:
+    """Reject pre-fix approvals whose shown args omit an executable target.
+
+    A pending checkpoint can outlive a deployment. Such a call was saved
+    before producer-side freezing and its old approval card had no project ID.
+    Check the effective *validated* arguments so tools without a project_id
+    schema are unaffected by the executor's generic page-context injection.
+    """
+    if page_context.get("type") != "project" or not page_context.get("project_id"):
+        return False
+    from src.services.agent.tools_impl import _validated_tool_arguments
+
+    for tc in destructive_calls:
+        shown = tc.get("args") or {}
+        bound = _with_injected_project_id(tc, page_context)["args"]
+        if shown.get("project_id") == bound.get("project_id"):
+            continue
+        try:
+            effective = _validated_tool_arguments(tc["name"], bound)
+        except (ValidationError, TypeError, ValueError):
+            # The executor will reject invalid arguments before any write.
+            continue
+        if shown.get("project_id") != effective.get("project_id"):
+            return True
+    return False
 
 
 def _batch_contains_mutation(tool_calls: list[dict]) -> bool:
@@ -1018,12 +1085,9 @@ async def tool_node(state: AgentState, config: RunnableConfig) -> dict:
     # Prune to last 20 entries to prevent unbounded growth
     tool_executions = tool_executions[-20:]
 
-    # True iff every tool call in the batch was a cache hit (fully deduped).
-    # An empty tool_calls list cannot reach here (guarded at entry), so
-    # len(cached) > 0 is equivalent to "there were calls" in this context.
-    # When True, route_after_tool_node skips the compactor→llm re-plan loop
-    # (saving ~8 s Azure p95) and goes straight to force_synthesis_node.
-    tools_all_deduped: bool = len(fresh_calls) == 0 and len(cached) > 0
+    # A capped failure also skips execution, but the model may still need
+    # to change strategy. Only an entirely cached batch can end the loop.
+    tools_all_deduped = len(cached) == len(last_message.tool_calls)
     loaded_skill_versions = list(state.get("loaded_skill_versions", []))
     for execution in tool_executions:
         result = execution.get("result") if isinstance(execution, dict) else None
@@ -1322,11 +1386,8 @@ def make_filtered_tool_node(
         # Prune to last 20 entries to prevent unbounded growth
         tool_executions = tool_executions[-20:]
 
-        # True iff every *allowed* tool call in the batch was a cache hit.
-        # Mirrors the main tool_node's tools_all_deduped computation so the
-        # subgraph route_after_*_tool_node helpers can skip the wasted
-        # compactor → llm re-plan round-trip when no new data arrived.
-        tools_all_deduped: bool = len(fresh_calls) == 0 and len(cached) > 0
+        # As in tool_node, capped failures are not completed cache hits.
+        tools_all_deduped = len(cached) == len(allowed_calls)
 
         return {
             "messages": tool_messages,

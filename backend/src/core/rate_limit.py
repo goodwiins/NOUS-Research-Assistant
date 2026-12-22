@@ -12,6 +12,7 @@ from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
 
 from src.core.config import settings
+from src.core.redis_url_policy import verified_rediss_url
 from src.core.url_redaction import redact_url
 
 logger = logging.getLogger(__name__)
@@ -151,7 +152,7 @@ class RedisRateLimiter(RateLimiterInterface):
     ):
         self.max_attempts = max_attempts
         self.window_minutes = window_minutes
-        self.redis_url = redis_url or settings.REDIS_URL
+        self.redis_url = verified_rediss_url(redis_url or settings.REDIS_URL)
         self.operation_timeout = operation_timeout
         self._redis: Optional[redis.Redis] = None
         # R7-M7: a Redis outage used to fail OPEN (every request allowed).

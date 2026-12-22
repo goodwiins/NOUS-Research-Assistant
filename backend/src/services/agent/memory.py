@@ -24,6 +24,7 @@ from src.services.agent._pool_utils import (
     require_durable_or_fallback,
 )
 from src.services.agent.checkpointer import get_db_uri
+from src.services.agent.langgraph_schema import setup_or_verify, store_expected_versions
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +102,14 @@ async def get_memory_store():
             # earlier would leave a half-initialised store (tables missing)
             # in the global when setup() raises, and every later call would
             # short-circuit on ``is not None`` and hand it out.
-            await store.setup()
+            # The non-owner app role (GOO-454) may not run setup()'s DDL;
+            # it then verifies the owner already migrated the tables.
+            await setup_or_verify(
+                "Postgres memory store",
+                store.setup,
+                pool,
+                store_expected_versions(store),
+            )
             _store = store
             # Diagnostic: confirm backend class + whether semantic index is
             # wired. Trace evidence shows asearch returns score=None for
@@ -287,7 +295,7 @@ async def delete_memory_by_query(
         # B8-S1: never report a failed search as "nothing matched" — the
         # caller turns that into {"status": "completed", "deleted": 0} for a
         # HITL-approved destructive action that never ran.
-        logger.warning("forget_memory: asearch failed: %s", exc)
+        logger.warning("forget_memory: asearch failed (%s)", type(exc).__name__)
         raise
 
     matches = [
@@ -350,13 +358,12 @@ async def delete_memory_by_query(
             await store.adelete(namespace, m["key"])
             deleted += 1
         except Exception as exc:  # noqa: BLE001
-            logger.warning("forget_memory: adelete failed for %s: %s", m["key"], exc)
+            logger.warning("forget_memory: adelete failed (%s)", type(exc).__name__)
 
     if unranked:
         logger.warning(
             "forget_memory: store has no semantic index; used text "
-            "fallback for query=%r (deleted=%d of %d candidates)",
-            query,
+            "fallback (deleted=%d of %d candidates)",
             deleted,
             len(matches),
         )

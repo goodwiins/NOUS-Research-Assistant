@@ -61,3 +61,24 @@ def test_timed_searches_still_average(org_db: sessionmaker) -> None:
     result = search_api._load_search_analytics(str(org), 30)
 
     assert result["average_search_time_ms"] == pytest.approx(200.0)
+
+
+def test_searches_timed_at_zero_average_zero(org_db: sessionmaker) -> None:
+    org = uuid4()
+    with org_db() as db:
+        for _ in range(2):
+            db.add(
+                SearchAnalyticsEvent(
+                    search_id=str(uuid4()),
+                    query="q",
+                    organization_id=org,
+                    result_count=1,
+                    search_time_ms=0.0,
+                )
+            )
+        db.commit()
+
+    result = search_api._load_search_analytics(str(org), 30)
+
+    assert result["average_search_time_ms"] == 0.0
+    assert result["average_search_time_ms"] is not None

@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from src.core.dependencies import get_current_user, require_admin
+from src.core.tenant_rls import run_in_current_context
 from src.models.user import User
 from src.services.diagnostics.bottleneck_analyzer import BottleneckAnalyzer
 from src.services.diagnostics.diagnostics_store import (
@@ -187,7 +188,9 @@ async def run_weight_experiment(
 
         response, trace = await loop.run_in_executor(
             None,
-            lambda cfg=config: hybrid_search_service.search_with_diagnostics(
+            # Carry the tenant DB scope into the executor thread (GOO-455).
+            run_in_current_context(
+                hybrid_search_service.search_with_diagnostics,
                 search_request=search_request,
                 user_id=str(current_user.id),
                 # Without this the fulltext leg drops its tenant predicate
@@ -195,7 +198,7 @@ async def run_weight_experiment(
                 # every tenant's documents, returning cross-tenant match counts
                 # and relevance scores.
                 organization_id=organization_id,
-                weights_override=cfg,
+                weights_override=config,
             ),
         )
 

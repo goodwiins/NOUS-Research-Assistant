@@ -60,6 +60,20 @@ backend:
   # AWS Argo rollout barrier; other overlays retain their existing init path.
   migrations:
     enabled: false
+  # GOO-454: opt-in non-owner application database role. Off (the default)
+  # renders exactly what the chart rendered before. On, the backend,
+  # celery-worker, celery-beat and synthetic-traffic containers read
+  # DATABASE_URL from <secretName>/<secretKey>, with SUPABASE_DB_URL,
+  # POSTGRES_USER and POSTGRES_PASSWORD blanked so the owner login in envFrom
+  # can neither win nor leak. The migration writers keep the owner login and
+  # get APP_DB_ROLE=<roleName>, so every applied migration re-syncs the role's
+  # grants and RLS policies (backend/src/core/app_db_role.py). Create the role
+  # and the secret first: docs/runbooks/app-database-role.md.
+  appDatabase:
+    enabled: false
+    secretName: ""
+    secretKey: DATABASE_URL
+    roleName: nous_app
   enabled: true
   replicaCount: 3
 
@@ -69,6 +83,15 @@ backend:
   # preStop drain (15s) + gunicorn graceful timeout (30s, GUNICORN_GRACEFUL_TIMEOUT
   # in backend/docker/Dockerfile.prod) is 45s, so 45 left no margin before SIGKILL.
   terminationGracePeriodSeconds: 60
+
+  # wait-for-postgres init container. The image must be pinned by digest
+  # (rendering fails otherwise). The digest is the multi-arch index digest,
+  # resolved with: docker buildx imagetools inspect postgres:15-alpine
+  # The init container exits non-zero once timeoutSeconds pass without a ready
+  # database, so the pod shows Init:Error instead of hanging.
+  postgresWait:
+    image: postgres:15-alpine@sha256:71280c83ff4f237f613c69f706729310e1ab65f70f6c06824bc53ba6b7480875
+    timeoutSeconds: 300
 
   image:
     repository: your-registry/knowledge-graph-backend

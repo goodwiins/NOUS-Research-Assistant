@@ -1,9 +1,12 @@
 """Supabase client initialization and storage helpers."""
 
 import os
+import shutil
 import tempfile
 from contextlib import contextmanager
-from typing import Optional
+from io import BufferedReader, FileIO
+from pathlib import Path
+from typing import BinaryIO, Optional
 
 import structlog
 
@@ -108,10 +111,48 @@ class StorageHelper:
             )
             raise
 
-    def upload_fileobj(self, fileobj, bucket: str, key: str, content_type: str) -> str:
-        """Upload from a binary stream without full in-memory read."""
-        data = fileobj.read()
-        return self.upload_file(bucket, key, data, content_type)
+    def upload_fileobj(
+        self, fileobj: BinaryIO, bucket: str, key: str, content_type: str
+    ) -> str:
+        """Stream a buffered file through Storage3's multipart upload."""
+        self._log.info(
+            "storage_upload_start",
+            bucket=bucket,
+            key=key,
+            content_type=content_type,
+        )
+        temp_path = None
+        temp_source = None
+        try:
+            # Storage3 streams BufferedReader and FileIO through HTTPX. Other
+            # binary readers would be interpreted as paths, so copy those to a
+            # temporary file in bounded chunks first.
+            if isinstance(fileobj, (BufferedReader, FileIO)):
+                source = fileobj
+            else:
+                fd, temp_path = tempfile.mkstemp(prefix="supabase_upload_")
+                with os.fdopen(fd, "wb") as spool:
+                    shutil.copyfileobj(fileobj, spool, length=1024 * 1024)
+                temp_source = open(temp_path, "rb")
+                source = temp_source
+            self.client.storage.from_(bucket).upload(
+                path=key,
+                file=source,
+                file_options={"content-type": content_type},
+            )
+            storage_key = f"{bucket}/{key}"
+            self._log.info("storage_upload_complete", storage_key=storage_key)
+            return storage_key
+        except Exception as exc:
+            self._log.error(
+                "storage_upload_failed", bucket=bucket, key=key, error=str(exc)
+            )
+            raise
+        finally:
+            if temp_source is not None:
+                temp_source.close()
+            if temp_path is not None:
+                Path(temp_path).unlink(missing_ok=True)
 
     def download_file(self, bucket: str, key: str) -> bytes:
         """Download a file from Supabase Storage. Returns file bytes."""

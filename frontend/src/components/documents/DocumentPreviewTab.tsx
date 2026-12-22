@@ -5,7 +5,7 @@ import { DocumentInlineViewer } from './DocumentInlineViewer';
 import { useRouter } from 'next/navigation';
 import { stagePdfQuoteIntent } from '@/lib/pdf/chat-intent';
 import { captureChatSession, useChatStore } from '@/store/chat-store';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 
 interface DocumentPreviewTabProps {
   documentId: string;

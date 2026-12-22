@@ -60,15 +60,15 @@ src/
     researchEngineService.ts, integration*Service.ts, harnessService.ts, ...
     analytics/      Analytics-specific clients
   store/            Zustand slices (import chat state only via `@/store/chat-store`)
-    chat-store.ts + chat/   Conversation transcript (the one sanctioned Zustand cache of server data)
+    chat-store.ts + chat/   Conversation transcript (a sanctioned Zustand cache of server data, with authStore for the session and /auth/me profile)
     agentChatStore.ts, llm-chat-store.ts, projectChatStore.ts, citationStore.ts,
     projectStore.ts, pipelineStore.ts, research-engine-store.ts, sidebar-store.ts,
-    artifactPanelStore.ts, notificationStore.ts
-  stores/           Remaining legacy stores (authStore, graphStore, monitoringStore, analyticsStore, ...)
+    artifactPanelStore.ts, notificationStore.ts,
+    authStore.ts, agentActivityStore.ts, analyticsStore.ts
   hooks/            Cross-feature React hooks
   lib/              Framework glue (cn, Supabase client, animations)
   types/            Cross-feature TypeScript types
-  utils/            Shared utilities (formatUtils.ts, analytics/formatUtils.ts, ...)
+  utils/            Shared utilities (formatUtils.ts, ...)
   contexts/         React contexts (auth, theme)
   providers/        Provider wrappers
   styles/           Additional CSS
@@ -87,14 +87,14 @@ Set `BACKEND_URL` in env for server-side rewrites. Vercel builds fail if neither
 
 ## Store slices (src/store/)
 
-State that comes from requests is owned by TanStack Query; the chat Zustand store is the single exception. See `docs/engineering/frontend.md` for the one-cache-owner rule and `frontend/src/store/README.md` for the slice list.
+State that comes from requests is owned by TanStack Query; the exceptions are the chat Zustand store, for the chat transcript, and `authStore`, for the session and the `/auth/me` profile. See `docs/engineering/frontend.md` for the one-cache-owner rule and `frontend/src/store/README.md` for the slice list.
 
 ## Known deduplication targets
 
 | Concept | Files | Note |
 |---|---|---|
-| Store root | `src/store/` and `src/stores/` | `src/stores/` still holds several stores; migrate deliberately |
-| Format utils | `src/lib/format-utils.ts`, `src/utils/formatUtils.ts`, `src/utils/analytics/formatUtils.ts` | Three files, no single `utils/format.ts` exists |
+| Store root | `src/store/` | Import stores from `@/store/` (GOO-566) |
+| Format utils | `src/lib/format-utils.ts`, `src/utils/formatUtils.ts` | Two files, no single `utils/format.ts` exists |
 
 ## Adding a new feature
 

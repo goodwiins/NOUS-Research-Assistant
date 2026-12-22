@@ -61,7 +61,7 @@ import {
 import { completeStreamingMarkdown } from '@/lib/markdown-utils';
 import { cn } from '@/lib/utils';
 import { useChatStore } from '@/store/chat-store';
-import { useAgentActivityStore } from '@/stores/agentActivityStore';
+import { useAgentActivityStore } from '@/store/agentActivityStore';
 import { normalizeCitation } from '@/utils/citationNormalizer';
 import { getVisibleCitations, type Citation } from '@/utils/citationParser';
 import { stripHighlightTags } from '@/utils/searchHighlight';

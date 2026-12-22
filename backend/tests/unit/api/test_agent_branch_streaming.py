@@ -180,6 +180,11 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> _StreamHarness:
     monkeypatch.setattr(agent_execution_service, "build_user_history_messages", legacy)
     monkeypatch.setattr(agent_execution_service, "build_graph_input_messages", server)
     monkeypatch.setattr(
+        agent_execution_service,
+        "deleted_thread_message_count",
+        AsyncMock(return_value=0),
+    )
+    monkeypatch.setattr(
         agent_execution_service, "_persist_assistant_message_safe", state.persist
     )
     monkeypatch.setattr(

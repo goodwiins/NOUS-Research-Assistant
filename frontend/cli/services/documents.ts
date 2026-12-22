@@ -30,10 +30,11 @@ export async function fetchDocuments(
   if (search) params.set('search', search);
   if (documentType) params.set('document_type', documentType);
 
-  const url = `${getApiBase()}/documents?${params.toString()}`;
+  const apiBase = getApiBase();
+  const url = `${apiBase}/documents?${params.toString()}`;
   const res = await fetchFn(url, {
     method: 'GET',
-    headers: getCliAuthHeaders(),
+    headers: getCliAuthHeaders(apiBase),
     signal,
   });
   if (!res.ok) {
@@ -62,10 +63,11 @@ export async function fetchProjectDocuments(
   options: { fetchFn?: typeof fetch; signal?: AbortSignal } = {}
 ): Promise<RemoteDocumentSummary[]> {
   const { fetchFn = fetch, signal } = options;
-  const url = `${getApiBase()}/projects/${encodeURIComponent(projectId)}/documents`;
+  const apiBase = getApiBase();
+  const url = `${apiBase}/projects/${encodeURIComponent(projectId)}/documents`;
   const res = await fetchFn(url, {
     method: 'GET',
-    headers: getCliAuthHeaders(),
+    headers: getCliAuthHeaders(apiBase),
     signal,
   });
   if (!res.ok) {
@@ -91,10 +93,11 @@ export async function fetchDocument(
   options: { fetchFn?: typeof fetch; signal?: AbortSignal } = {}
 ): Promise<RemoteDocumentSummary | null> {
   const { fetchFn = fetch, signal } = options;
-  const url = `${getApiBase()}/documents/${encodeURIComponent(id)}`;
+  const apiBase = getApiBase();
+  const url = `${apiBase}/documents/${encodeURIComponent(id)}`;
   const res = await fetchFn(url, {
     method: 'GET',
-    headers: getCliAuthHeaders(),
+    headers: getCliAuthHeaders(apiBase),
     signal,
   });
   if (res.status === 404) return null;

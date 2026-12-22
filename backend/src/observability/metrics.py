@@ -37,6 +37,11 @@ logger = structlog.get_logger(__name__)
 
 # Global meter and metrics instances
 _meter = None
+# The provider configure_metrics() built last. A later call shuts it down so
+# only one PrometheusMetricReader stays registered on the prometheus_client
+# REGISTRY: two readers each emit a ``target_info`` family, and Prometheus
+# rejects a scrape that repeats a metric family (GOO-451).
+_meter_provider: Optional[MeterProvider] = None
 
 HISTOGRAM = "histogram"
 COUNTER = "counter"
@@ -157,7 +162,13 @@ def _instrument(name: str, kind: str) -> Any:
 
 def configure_metrics() -> metrics.Meter:
     """Configure OpenTelemetry metrics with Prometheus and OTLP exporters"""
-    global _meter, _metrics_registry
+    global _meter, _metrics_registry, _meter_provider
+
+    # main.py and instrument_app() both call this. Shutting the previous
+    # provider down unregisters its PrometheusMetricReader from REGISTRY.
+    if _meter_provider is not None:
+        _meter_provider.shutdown()
+        _meter_provider = None
 
     # Set up resource attributes
     resource = Resource.create(
@@ -196,6 +207,7 @@ def configure_metrics() -> metrics.Meter:
 
     # Create meter provider
     meter_provider = MeterProvider(resource=resource, metric_readers=metric_readers)
+    _meter_provider = meter_provider
 
     # Set as global meter provider
     metrics.set_meter_provider(meter_provider)

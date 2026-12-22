@@ -49,10 +49,9 @@ For how the application reaches the cluster see
 
 Terraform defines CloudWatch and SNS alerting for the AWS resources. The
 Prometheus, Alertmanager and Grafana files under
-[../../monitoring/](../../monitoring/README.md) are a local compose stack, and
-[../../deployment/monitoring/](../../deployment/monitoring/README.md) holds
-unconsumed legacy manifests. Whether `ContainerInsights` metrics actually
-exist for the cluster-level alarms is **not verified**.
+[../../monitoring/](../../monitoring/README.md) are a local compose stack.
+Whether `ContainerInsights` metrics actually exist for the cluster-level alarms
+is **not verified**.
 
 Set `database_connections_alarm_threshold` below the database's effective
 `max_connections` after accounting for reserved connections. For the ALB
@@ -63,6 +62,36 @@ Update those suffixes if the controller replaces the resources.
 When enabling email alerts, the recipient must confirm the SNS subscription.
 Use a read-only subscription check to verify the ARN is present and the
 subscription has left `PendingConfirmation`.
+
+## Availability: accepted dev risk
+
+The dev stack trades availability for cost. These gaps are accepted dev risk.
+They are not a production setup.
+
+- NAT: `single_nat_gateway = true` and `one_nat_gateway_per_az = false` give
+  one NAT gateway shared by all AZs. If its AZ fails, private-subnet egress
+  fails in every AZ.
+- Nodes: the only EKS managed node group, `default`, uses
+  `capacity_type = "SPOT"`. `terraform.tfvars.example` sets `min_nodes` and
+  `desired_nodes` to 1, so a SPOT reclaim of that node takes the whole
+  workload down until a new node joins and the pods reschedule.
+- Redis: `terraform.tfvars.example` sets `redis_number_nodes = 1`, and
+  `main.tf` hard-codes `automatic_failover_enabled = false` and
+  `multi_az_enabled = false` whatever `redis_number_nodes` is. If the node
+  fails, the Celery broker and the cache are gone until ElastiCache replaces
+  it.
+
+Before production use, change all three:
+
+- Use per-AZ NAT gateways: `one_nat_gateway_per_az = true` and
+  `single_nat_gateway = false`.
+- Add an on-demand node group as a base for the SPOT group.
+- Set `redis_number_nodes >= 2`, and turn `automatic_failover_enabled` and
+  `multi_az_enabled` on in `main.tf`. Raising the node count alone does not
+  turn failover on.
+
+The pod-level side (single replicas, PDBs, Neo4j) is recorded in
+[the chart README](../helm/knowledge-graph-analytics/README.md#availability-accepted-dev-risk).
 
 ## Safe read-only checks
 

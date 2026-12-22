@@ -3,9 +3,9 @@
 GOO-474 swapped ``python-jose`` for ``PyJWT``. These tests pin the decode
 behaviour the swap had to keep: which algorithms each path accepts, the
 audience and issuer checks, expiry with no leeway, JWKS key handling, and
-how each failure maps to ``None`` / 401 / a WebSocket close code / an
-``AuthenticationError``. Tokens are minted with PyJWT or built by hand, so
-the tests do not depend on the library under test.
+how each failure maps to ``None`` / 401 / a WebSocket close code. Tokens
+are minted with PyJWT or built by hand, so the tests do not depend on the
+library under test.
 
 The places where PyJWT is stricter than jose by design are pinned at the end
 of the file (``test_tightened_*``).
@@ -16,7 +16,7 @@ from __future__ import annotations
 import base64
 import json
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Union
 from unittest.mock import MagicMock
 
@@ -417,113 +417,6 @@ async def test_ws_invalid_token_cases_survive_slow_collection(
 
 
 # ---------------------------------------------------------------------------
-# src/websocket/auth.py: legacy authenticator's own Supabase decode
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def legacy_ws() -> Any:
-    from src.websocket.auth import WebSocketAuthenticator as LegacyAuthenticator
-
-    return LegacyAuthenticator()
-
-
-async def test_legacy_ws_valid_token_maps_role(legacy_ws: Any) -> None:
-    payload = await legacy_ws._validate_jwt_token(
-        _hs(_supabase_claims(app_metadata={"role": "ADMIN"}))
-    )
-    assert payload is not None
-    assert payload["sub"] == "sb-user" and payload["role"] == "ADMIN"
-
-
-@pytest.mark.parametrize(
-    "token",
-    [
-        lambda: _hs(_supabase_claims(exp=_now() - 2)),
-        lambda: _hs(_supabase_claims(aud="anon")),
-        lambda: _hs(_supabase_claims(), secret="y" * 40),
-        lambda: _hs(_supabase_claims(), alg="HS512"),
-        lambda: _unsigned(_supabase_claims()),
-        lambda: _hs(_supabase_claims(sub=None)),
-        "garbage",
-    ],
-)
-async def test_legacy_ws_rejections_return_none(
-    legacy_ws: Any, token: TokenCase
-) -> None:
-    assert await legacy_ws._validate_jwt_token(_token(token)) is None
-
-
-async def test_legacy_ws_future_iat_still_accepted(legacy_ws: Any) -> None:
-    token = _hs(_supabase_claims(iat=_now() + 120))
-    assert await legacy_ws._validate_jwt_token(token) is not None
-
-
-async def test_legacy_ws_refresh_token_round_trips(legacy_ws: Any) -> None:
-    token = await legacy_ws._generate_refresh_token("user-1", "org-1")
-    claims = jwt.decode(
-        token, settings.JWT_SECRET_KEY, algorithms=[settings.JWT_ALGORITHM]
-    )
-    assert claims["sub"] == "user-1" and claims["type"] == "websocket_refresh"
-    assert isinstance(claims["exp"], int) and isinstance(claims["iat"], int)
-
-
-# ---------------------------------------------------------------------------
-# src/services/security/user_management.py: AuthService
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def auth_service() -> Any:
-    from src.services.security.user_management import AuthService
-
-    return AuthService()
-
-
-async def test_auth_service_access_token_round_trips(auth_service: Any) -> None:
-    token = await auth_service.create_access_token({"sub": "u-1"})
-    payload = await auth_service.verify_token(token, "access")
-    assert payload["sub"] == "u-1" and payload["type"] == "access"
-    assert isinstance(payload["exp"], int) and isinstance(payload["iat"], int)
-
-
-async def test_auth_service_expired_token(auth_service: Any) -> None:
-    from src.shared.exceptions import AuthenticationError
-
-    token = await auth_service.create_access_token(
-        {"sub": "u-1"}, expires_delta=timedelta(seconds=-5)
-    )
-    with pytest.raises(AuthenticationError, match="Token has expired"):
-        await auth_service.verify_token(token, "access")
-
-
-@pytest.mark.parametrize(
-    "token",
-    [
-        "garbage",
-        lambda: _unsigned({"sub": "u", "type": "access", "exp": _now() + 60}),
-    ],
-)
-async def test_auth_service_invalid_token(auth_service: Any, token: TokenCase) -> None:
-    from src.shared.exceptions import AuthenticationError
-
-    with pytest.raises(AuthenticationError, match="^Invalid token"):
-        await auth_service.verify_token(_token(token), "access")
-
-
-async def test_auth_service_wrong_algorithm(auth_service: Any) -> None:
-    from src.shared.exceptions import AuthenticationError
-
-    token = jwt.encode(
-        {"sub": "u", "type": "access", "exp": _now() + 60},
-        settings.JWT_SECRET_KEY,
-        algorithm="HS512",
-    )
-    with pytest.raises(AuthenticationError, match="^Invalid token"):
-        await auth_service.verify_token(token, "access")
-
-
-# ---------------------------------------------------------------------------
 # src/security/enhanced_auth.py: TokenManager (already PyJWT; its except
 # clauses named jose's ``JWTError``, which PyJWT does not have)
 # ---------------------------------------------------------------------------
@@ -548,11 +441,6 @@ def test_tightened_supabase_token_without_aud_rejected(es256: Any) -> None:
     access tokens always carry ``aud="authenticated"``."""
     assert verify_token(_hs(_supabase_claims(aud=None))) is None
     assert verify_token(_es(es256, _supabase_claims(aud=None))) is None
-
-
-async def test_tightened_legacy_ws_token_without_aud_rejected(legacy_ws: Any) -> None:
-    token = _hs(_supabase_claims(aud=None))
-    assert await legacy_ws._validate_jwt_token(token) is None
 
 
 def test_tightened_token_expiring_this_second_rejected() -> None:

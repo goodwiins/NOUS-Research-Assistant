@@ -123,7 +123,11 @@ async def test_verified_promotion_carries_into_next_turn() -> None:
         runtime_state_fields,
     )
 
-    update, thread, attach, _ = await _run_turn_one()
+    with patch(
+        "src.services.research_engine.project_access.resolve_project",
+        new=AsyncMock(),
+    ) as authorize_project:
+        update, thread, attach, _ = await _run_turn_one()
 
     assert update["current_project_id"] == PROJECT_ID
     attach.assert_awaited_once()
@@ -131,6 +135,7 @@ async def test_verified_promotion_carries_into_next_turn() -> None:
     assert call is not None
     assert call.args[1] is thread
     assert call.args[2] == UUID(PROJECT_ID)
+    authorize_project.assert_awaited_once()
 
     # Turn 2: the client re-sends no project. The request path resolves the
     # thread binding (path 2) into page_context, which both builders then
@@ -138,9 +143,14 @@ async def test_verified_promotion_carries_into_next_turn() -> None:
     db = MagicMock()
     db.execute = AsyncMock(return_value=_result(first=(PROJECT_ID, "Thesis")))
     page_context: dict = {"type": "chat"}
-    await _resolve_and_bind_project(
-        db, cast(Any, SimpleNamespace(id=USER_ID)), thread, page_context
-    )
+    with patch(
+        "src.services.research_engine.project_access.resolve_project",
+        new=AsyncMock(),
+    ) as authorize_project:
+        await _resolve_and_bind_project(
+            db, cast(Any, SimpleNamespace(id=USER_ID)), thread, page_context
+        )
+    authorize_project.assert_awaited_once_with(db, UUID(PROJECT_ID), USER_ID)
     turn_two = runtime_state_fields(
         empty_runtime_snapshot(), page_context.get("project_id")
     )

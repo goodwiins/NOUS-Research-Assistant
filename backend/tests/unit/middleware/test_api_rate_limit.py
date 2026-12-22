@@ -137,6 +137,16 @@ def test_bucket_table_longest_prefix_and_method_match() -> None:
     assert resolve_bucket("/api/v1/chat", "POST").name == "chat"
     assert resolve_bucket("/api/v1/research/writer", "POST").name == "research"
     assert resolve_bucket("/api/v1/connectors", "GET").name == "connectors"
+    pubmed = resolve_bucket("/api/v1/connectors/pubmed/12345678", "GET")
+    assert (pubmed.name, pubmed.requests, pubmed.window) == (
+        "pubmed_fetch",
+        10,
+        60,
+    )
+    assert (
+        resolve_bucket("/api/v1/connectors/pubmed/12345678", "POST").name
+        == "connectors"
+    )
 
     # Codex P1: the upload bucket targets the real upload route
     # (POST /api/v1/files/upload), not unrelated /documents POSTs.
@@ -206,6 +216,36 @@ def test_search_bucket_429_with_retry_after_and_error_body() -> None:
     assert body["error"]["status_code"] == 429
     assert body["error"]["type"] == "rate_limit_error"
     assert "message" in body["error"]
+
+
+def test_rewrite_bucket_stops_a_fourth_paid_call_for_one_user() -> None:
+    app = _make_app(_memory_limiter())
+    admitted: list[str] = []
+
+    @app.post("/api/v1/research/rewrite")
+    async def rewrite(request: Request) -> dict[str, bool]:
+        admitted.append(request.state.user_id)
+        return {"ok": True}
+
+    client = TestClient(app)
+    headers = {"x-test-user": "user-one"}
+    for _ in range(3):
+        assert (
+            client.post("/api/v1/research/rewrite", headers=headers).status_code == 200
+        )
+
+    denied = client.post("/api/v1/research/rewrite", headers=headers)
+    assert denied.status_code == 429
+    assert denied.headers["Retry-After"]
+    assert admitted == ["user-one"] * 3
+
+    assert (
+        client.post(
+            "/api/v1/research/rewrite", headers={"x-test-user": "user-two"}
+        ).status_code
+        == 200
+    )
+    assert admitted[-1] == "user-two"
 
 
 def test_default_bucket_independent_of_heavy_buckets() -> None:

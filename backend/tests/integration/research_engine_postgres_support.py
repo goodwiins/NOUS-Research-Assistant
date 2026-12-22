@@ -119,8 +119,6 @@ async def seed_canonical_project_scope(
     Also seeds REVIEWER assignments for ``reviewer_ids`` (reviewers must be
     the owner or a member).
     """
-    workspace_id = workspace_id or uuid4()
-    collection_id = collection_id or uuid4()
     organization_ids = dict.fromkeys((organization_id, *additional_organization_ids))
     for candidate_id in organization_ids:
         await executor.execute(
@@ -135,6 +133,35 @@ async def seed_canonical_project_scope(
             ),
             {"id": user_id, "organization_id": user_organization_id},
         )
+    return await seed_project_scope(
+        executor,
+        owner_id=owner_id,
+        organization_id=organization_id,
+        workspace_id=workspace_id,
+        collection_id=collection_id,
+        reviewer_ids=reviewer_ids,
+    )
+
+
+async def seed_project_scope(
+    executor: Any,
+    *,
+    owner_id: UUID,
+    organization_id: UUID,
+    workspace_id: UUID | None = None,
+    collection_id: UUID | None = None,
+    name: str = "Research fixture",
+    viewer_ids: tuple[UUID, ...] = (),
+    reviewer_ids: tuple[UUID, ...] = (),
+    supervisor_ids: tuple[UUID, ...] = (),
+) -> CanonicalProjectScope:
+    """Seed one more owner workspace and Collection for seeded principals.
+
+    ``viewer_ids`` become VIEWER workspace members; ``reviewer_ids`` and
+    ``supervisor_ids`` get REVIEWER and SUPERVISOR project assignments.
+    """
+    workspace_id = workspace_id or uuid4()
+    collection_id = collection_id or uuid4()
     await executor.execute(
         text("""INSERT INTO workspaces (
                    id, created_at, updated_at, is_deleted, deleted_at,
@@ -142,11 +169,12 @@ async def seed_canonical_project_scope(
                    owner_id, organization_id
                ) VALUES (
                    :id, now(), now(), false, NULL,
-                   'Research fixture', NULL, false, false,
+                   :name, NULL, false, false,
                    :owner_id, :organization_id
                )"""),
         {
             "id": workspace_id,
+            "name": name,
             "owner_id": owner_id,
             "organization_id": organization_id,
         },
@@ -159,29 +187,48 @@ async def seed_canonical_project_scope(
                    deadline, tags, is_private
                ) VALUES (
                    :id, now(), now(), false, NULL,
-                   :workspace_id, 'Research fixture', NULL, NULL, NULL,
+                   :workspace_id, :name, NULL, NULL, NULL,
                    'research', 'active', NULL, NULL, '[]'::jsonb, true
                )"""),
-        {"id": collection_id, "workspace_id": workspace_id},
+        {"id": collection_id, "workspace_id": workspace_id, "name": name},
     )
-    for reviewer_id in reviewer_ids:
-        # Role literal stays inline: asyncpg binds a varchar, which PostgreSQL
-        # will not implicitly cast to the researchprojectrole enum.
+    for viewer_id in viewer_ids:
         await executor.execute(
-            text("""INSERT INTO research_project_role_assignments (
+            text("""INSERT INTO workspace_members (
                        id, created_at, updated_at, is_deleted, deleted_at,
-                       collection_id, user_id, role, assigned_by_id
+                       workspace_id, user_id, role, joined_at, invited_by_id
                    ) VALUES (
                        :id, now(), now(), false, NULL,
-                       :collection_id, :user_id, 'reviewer', :assigned_by_id
+                       :workspace_id, :user_id, 'viewer', now(), :invited_by_id
                    )"""),
             {
                 "id": uuid4(),
-                "collection_id": collection_id,
-                "user_id": reviewer_id,
-                "assigned_by_id": owner_id,
+                "workspace_id": workspace_id,
+                "user_id": viewer_id,
+                "invited_by_id": owner_id,
             },
         )
+    for role, user_ids in (("reviewer", reviewer_ids), ("supervisor", supervisor_ids)):
+        for user_id in user_ids:
+            # asyncpg binds a varchar, which PostgreSQL will not implicitly
+            # cast to the researchprojectrole enum, so the cast is explicit.
+            await executor.execute(
+                text("""INSERT INTO research_project_role_assignments (
+                           id, created_at, updated_at, is_deleted, deleted_at,
+                           collection_id, user_id, role, assigned_by_id
+                       ) VALUES (
+                           :id, now(), now(), false, NULL,
+                           :collection_id, :user_id,
+                           CAST(:role AS researchprojectrole), :assigned_by_id
+                       )"""),
+                {
+                    "id": uuid4(),
+                    "collection_id": collection_id,
+                    "user_id": user_id,
+                    "role": role,
+                    "assigned_by_id": owner_id,
+                },
+            )
     return CanonicalProjectScope(workspace_id, collection_id)
 
 
