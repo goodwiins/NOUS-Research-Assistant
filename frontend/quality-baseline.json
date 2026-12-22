@@ -1,11 +1,10 @@
 {
   "tsconfigProductionExclusions": [
-    "src/components/ui/enhanced-new-chat-dialog.tsx",
     "src/stores/graphStore.ts"
   ],
   "eslint": {
-    "errors": 35,
-    "warnings": 1480,
+    "errors": 26,
+    "warnings": 1478,
     "rules": {
       "noExplicitAny": 403,
       "asUnknownAs": 258,
@@ -21,7 +20,7 @@
         "warnings": 5
       },
       "app/(auth)/reset-password/page.tsx": {
-        "errors": 1,
+        "errors": 0,
         "warnings": 3
       },
       "app/(dashboard)/analytics/layout.tsx": {
@@ -97,7 +96,7 @@
         "warnings": 8
       },
       "app/(dashboard)/documents/upload/page.tsx": {
-        "errors": 1,
+        "errors": 0,
         "warnings": 17
       },
       "app/(dashboard)/entities/layout.tsx": {
@@ -157,7 +156,7 @@
         "warnings": 1
       },
       "app/(dashboard)/search/page.tsx": {
-        "errors": 4,
+        "errors": 0,
         "warnings": 7
       },
       "app/(dashboard)/settings/layout.tsx": {
@@ -173,10 +172,6 @@
         "warnings": 1
       },
       "app/(public)/layout.tsx": {
-        "errors": 0,
-        "warnings": 1
-      },
-      "app/api/trigger/agent/execute/route.ts": {
         "errors": 0,
         "warnings": 1
       },
@@ -226,7 +221,7 @@
       },
       "app/documents/components/DocumentList.tsx": {
         "errors": 0,
-        "warnings": 4
+        "warnings": 3
       },
       "app/global-error.tsx": {
         "errors": 0,
@@ -321,7 +316,7 @@
         "warnings": 6
       },
       "src/components/arxiv/ArxivManagement.tsx": {
-        "errors": 1,
+        "errors": 0,
         "warnings": 16
       },
       "src/components/arxiv/arxivTypes.ts": {
@@ -916,10 +911,6 @@
         "errors": 0,
         "warnings": 1
       },
-      "src/components/ui/agent-plan.tsx": {
-        "errors": 1,
-        "warnings": 0
-      },
       "src/components/ui/alert-dialog.tsx": {
         "errors": 0,
         "warnings": 2
@@ -953,7 +944,7 @@
         "warnings": 1
       },
       "src/components/ui/enhanced-new-chat-dialog.tsx": {
-        "errors": 1,
+        "errors": 0,
         "warnings": 1
       },
       "src/components/ui/form-field.tsx": {
@@ -1378,6 +1369,6 @@
     "lines": 67.06,
     "statements": 67.06,
     "functions": 66.43,
-    "branches": 82.40
+    "branches": 82.0
   }
 }

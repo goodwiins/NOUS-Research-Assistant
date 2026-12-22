@@ -273,7 +273,7 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'pnpm'
@@ -720,7 +720,7 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'pnpm'
@@ -861,7 +861,7 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'pnpm'
@@ -1184,11 +1184,17 @@ jobs:
         # objects and /api/v2/search/health on a migration-built schema.
         # GOO-423 also replays handoff-key migration/rollback on a disposable
         # database; it needs PostgreSQL but deliberately does not need pgvector.
+        # GOO-455's tenant row-level security proof creates a throwaway role
+        # (CREATE ROLE needs the same superuser) and drops it again.
+        # GOO-454 runs the application role's privilege sync SQL (scratch
+        # database and roles; CREATE ROLE needs the service's superuser).
         run: |
           mkdir -p test-results
           pytest backend/tests/integration/two_account/test_search_isolation_postgres.py \
+            backend/tests/integration/two_account/test_tenant_rls_postgres.py \
             backend/tests/integration/test_search_vector_repair_postgres.py \
             backend/tests/integration/test_handoff_org_slots_postgres.py \
+            backend/tests/integration/test_app_db_role_postgres.py \
             -c backend/pytest.ini -m integration \
             --junitxml=test-results/two-account-pg-search.xml -q -ra
           python - <<'PY'
@@ -1632,7 +1638,7 @@ jobs:
       - name: Set up pnpm for Playwright
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Setup Node.js for Playwright
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'pnpm'

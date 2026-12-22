@@ -427,6 +427,18 @@ test('evidence README records SHA, target, per-scenario result and checkpoints, 
   assert.doesNotMatch(text, /\]\(/, 'binaries are listed by name, never linked');
 });
 
+test('a reason with a backslash before a pipe stays inside its table cell', () => {
+  // CodeQL js/incomplete-sanitization: "\|" must become "\\\|" (escaped
+  // backslash, escaped pipe), not "\\|", which ends the cell early.
+  const report = { ...REPORT, cases: [{ ...REPORT.cases[1], reason: 'C:\\dir\\| injected' }] };
+  const row = renderEvidenceReadme(report).split('\n').find((line) => line.startsWith('| workflow.x |'));
+  assert.equal(row, '| workflow.x | BLOCKED (NOT RUN) | C:\\dir\\\\\\| injected |');
+  // Backslashes that do not precede a pipe are left alone, so a code span
+  // in the reason still shows the path as written.
+  const spanned = { ...REPORT, cases: [{ ...REPORT.cases[1], reason: 'see `C:\\dir`' }] };
+  assert.match(renderEvidenceReadme(spanned), /\| see `C:\\dir` \|/);
+});
+
 test('overall is PASS only when every case passed and cleanup completed', () => {
   const passing = { ...REPORT, cases: [REPORT.cases[0]], summary: { ...REPORT.summary, selected: 1, blocked: 0, incomplete: false } };
   assert.match(renderEvidenceReadme(passing), /Overall: PASS \(assertions\); visual confirmation pending/);

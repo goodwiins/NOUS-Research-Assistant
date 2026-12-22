@@ -4,8 +4,13 @@ services:
   # Backend API Service
   backend:
     build:
-      context: ./backend
-      dockerfile: docker/Dockerfile.simple
+      context: .
+      dockerfile: backend/docker/Dockerfile.prod
+    # Dockerfile.prod's ENTRYPOINT (start-production.sh) runs gunicorn. Run as
+    # the host user so the ./backend bind mount stays writable; override with
+    # DEV_UID/DEV_GID if yours is not 1000. That UID has no home in the image,
+    # so HOME points at /tmp (kagglehub and others cache under ~/.cache).
+    user: "${DEV_UID:-1000}:${DEV_GID:-1000}"
     ports:
       - "8000:8000"
       - "8002:8002"
@@ -25,6 +30,12 @@ services:
       # Generate with: openssl rand -base64 32
       - JWT_SECRET_KEY=${JWT_SECRET_KEY:-dev-jwt-persistent-secret-key-32chars!}
       - ENVIRONMENT=development
+      - HOME=/tmp/home
+      - HF_HOME=/tmp/huggingface
+      # The image defaults to recycling the single gunicorn worker every ~1000
+      # requests; with an open SSE/WebSocket stream that stalls the API until a
+      # liveness probe kills it, and Compose has none. 0 turns recycling off.
+      - GUNICORN_MAX_REQUESTS=0
       # This service publishes port 8000 directly, without a trusted ingress.
       # Keep the CLI start limiter keyed to the transport peer, not caller XFF.
       - TRUSTED_PROXY_ENABLED=false
@@ -85,10 +96,6 @@ services:
       - SUPABASE_JWT_SECRET=${SUPABASE_JWT_SECRET:-}
       - SUPABASE_STORAGE_ENABLED=${SUPABASE_STORAGE_ENABLED:-false}
       - SUPABASE_STORAGE_TEMP_DIR=/tmp/rag_storage
-    command: >-
-      sh -lc "python -m pip show langgraph >/dev/null 2>&1 ||
-      python -m pip install --no-cache-dir 'langgraph>=1.2.20,<2.0' &&
-      exec uvicorn src.main:app --host 0.0.0.0 --port 8000"
     volumes:
       - ./backend:/app
       - ./uploads:/app/uploads
@@ -221,8 +228,12 @@ services:
   celery-worker:
     container_name: rag-celery-worker-dev
     build:
-      context: ./backend
-      dockerfile: docker/Dockerfile.simple
+      context: .
+      dockerfile: backend/docker/Dockerfile.prod
+    # Skip Dockerfile.prod's gunicorn entrypoint and run the command below.
+    entrypoint: []
+    # Same user and HOME handling as the backend service.
+    user: "${DEV_UID:-1000}:${DEV_GID:-1000}"
     command: celery -A src.tasks.celery_app worker --loglevel=debug --concurrency=${WORKER_CONCURRENCY:-4} --hostname=worker@rag-celery-worker-dev --queues=celery,document_processing,text_processing,vector_processing,entity_processing,graph_processing
     environment:
       # Database Configuration
@@ -238,6 +249,8 @@ services:
       - SECRET_KEY=${SECRET_KEY:-dev-secret-key-change-in-production}
       - JWT_SECRET_KEY=${JWT_SECRET_KEY:-dev-jwt-persistent-secret-key-32chars!}
       - ENVIRONMENT=development
+      - HOME=/tmp/home
+      - HF_HOME=/tmp/huggingface
       - LOG_LEVEL=DEBUG
       - UPLOAD_DIR=/app/uploads
 
@@ -297,9 +310,13 @@ services:
   # Celery Beat Scheduler
   celery-beat:
     build:
-      context: ./backend
-      dockerfile: docker/Dockerfile.simple
-    command: celery -A src.tasks.celery_app beat --loglevel=debug
+      context: .
+      dockerfile: backend/docker/Dockerfile.prod
+    entrypoint: []
+    # /app is the ./backend bind mount, which the image user cannot write to
+    # on every host, so keep the beat schedule in /tmp. It resets when the
+    # container is recreated, which is fine for local development.
+    command: celery -A src.tasks.celery_app beat --loglevel=debug --schedule=/tmp/celerybeat-schedule
     environment:
       - DATABASE_URL=${DATABASE_URL:-postgresql://postgres:postgres@host.docker.internal:54322/postgres}
       - REDIS_URL=redis://redis:6379/0
@@ -312,7 +329,6 @@ services:
       - LOG_LEVEL=DEBUG
     volumes:
       - ./backend:/app
-      - celerybeat_dev_data:/app/celerybeat
     depends_on:
       redis:
         condition: service_healthy
@@ -324,8 +340,9 @@ services:
   flower:
     container_name: rag-flower-dev
     build:
-      context: ./backend
-      dockerfile: docker/Dockerfile.simple
+      context: .
+      dockerfile: backend/docker/Dockerfile.prod
+    entrypoint: []
     command: python -m celery --broker=redis://redis:6379/0 -A src.tasks.celery_app flower --port=5555 --max_tasks=10000 --purge_offline_workers=60 --basic_auth=${FLOWER_USER:-dev}:${FLOWER_PASSWORD:-dev-only-flower}
     ports:
       - "127.0.0.1:5555:5555"
@@ -400,7 +417,6 @@ volumes:
   neo4j_dev_logs:
   neo4j_dev_import:
   neo4j_dev_plugins:
-  celerybeat_dev_data:
   minio_dev_data:
   flower_data:
 

@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field, model_validator
 from src.api.search._tenancy import require_org_id as _require_org_id
 from src.core.database import get_db
 from src.core.dependencies import get_current_user
+from src.core.tenant_rls import run_in_current_context
 from src.models.search_schemas import (
     SearchQuery,
     SearchResponse,
@@ -196,13 +197,16 @@ async def evaluate_search_quality(
         )
     try:
         try:
+            # Carry the tenant DB scope into the pool thread (GOO-455).
             job = _evaluation_executor.submit(
-                search_quality_service.evaluate_search,
-                search_query=request.search_query,
-                search_response=request.search_response,
-                user_id=str(current_user.id),
-                organization_id=org_id,
-                ground_truth_docs=request.ground_truth_docs or [],
+                run_in_current_context(
+                    search_quality_service.evaluate_search,
+                    search_query=request.search_query,
+                    search_response=request.search_response,
+                    user_id=str(current_user.id),
+                    organization_id=org_id,
+                    ground_truth_docs=request.ground_truth_docs or [],
+                )
             )
         except BaseException:
             _evaluation_slots.release()

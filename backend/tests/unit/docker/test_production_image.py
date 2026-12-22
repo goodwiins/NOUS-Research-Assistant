@@ -5,8 +5,11 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import yaml  # type: ignore[import-untyped]
+
 REPO_ROOT = Path(__file__).resolve().parents[4]
 DOCKERFILE = REPO_ROOT / "backend/docker/Dockerfile.prod"
+DEPENDABOT = REPO_ROOT / ".github/dependabot.yml"
 
 PINNED_BASE = re.compile(r"^python:3\.11-slim@sha256:[0-9a-f]{64}$")
 RUNTIME_PACKAGES = {
@@ -134,3 +137,26 @@ def test_runtime_chain_has_no_build_tools() -> None:
             if package in BUILD_PACKAGES or package.endswith("-dev")
         }
         assert not forbidden, f"stage {name} installs {sorted(forbidden)}"
+
+
+def test_dependabot_keeps_python_base_on_its_minor() -> None:
+    config = yaml.safe_load(DEPENDABOT.read_text(encoding="utf-8"))
+    entries = [
+        entry
+        for entry in config["updates"]
+        if entry["package-ecosystem"] == "docker"
+        and entry["directory"] == "/backend/docker"
+    ]
+
+    assert len(entries) == 1, entries
+    rules = [
+        rule
+        for rule in entries[0].get("ignore", [])
+        if rule["dependency-name"] == "python"
+    ]
+    assert len(rules) == 1, entries[0].get("ignore")
+    assert "versions" not in rules[0], rules[0]
+    assert set(rules[0].get("update-types", [])) == {
+        "version-update:semver-major",
+        "version-update:semver-minor",
+    }, rules[0]

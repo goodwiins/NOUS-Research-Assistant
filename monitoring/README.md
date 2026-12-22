@@ -77,6 +77,50 @@ authenticated tunnel to the host instead of publishing their ports.
 - **Jaeger UI**: http://localhost:16686
 - **AlertManager**: http://localhost:9093
 
+### Scraping the NOUS backend
+
+The backend serves `GET /metrics` (Prometheus text format) only to a caller
+that sends `Authorization: Bearer <METRICS_BEARER_TOKEN>`. While the token is
+unset, or shorter than 32 characters, the route answers 404. A wrong or missing
+token, or a user's login token, gets 401. The code is
+`backend/src/observability/metrics_endpoint.py`.
+
+The `rag-backend` job in `prometheus.yml` scrapes `backend:8000/metrics` and
+reads the token from `monitoring/secrets/metrics_bearer_token`. To scrape the
+live nous-home backend from this stack:
+
+1. Generate a token: `openssl rand -hex 32`.
+2. Add `METRICS_BEARER_TOKEN=<token>` to `~/nous/.env.nous-home`, then let the
+   next deploy restart the backend, or restart it by hand.
+3. Write the same token to `monitoring/secrets/metrics_bearer_token` and run
+   `chmod 600` on it. Git ignores `monitoring/secrets/`.
+4. Check that `TRUSTED_HOSTS` in the env file lists `backend`; the
+   `.env.nous-home.example` default does. Without it the backend answers 400.
+5. Start Prometheus in the nous-home Docker context with the network overlay:
+
+   ```bash
+   docker --context colima-nous-home compose \
+     -f monitoring/docker-compose.monitoring.yml \
+     -f monitoring/docker-compose.nous-home-scrape.yml up -d prometheus
+   ```
+
+   The overlay joins Prometheus to the `nous-home_default` network and adds no
+   service. Nothing in the live deployment starts Prometheus.
+
+Check one scrape from the Mac mini with
+`curl -fsS -H "Authorization: Bearer $(cat monitoring/secrets/metrics_bearer_token)" http://127.0.0.1:8000/metrics | head`.
+
+Limits:
+
+- The scrape covers the API process only. Celery worker and beat metrics are
+  not served.
+- The API runs one gunicorn worker (`GUNICORN_WORKERS=1`). With more workers,
+  each scrape would read whichever worker answered, because the route is not in
+  Prometheus multiprocess mode.
+- `rule_files` in `prometheus.yml` does not match the mounted rule directory,
+  so this stack loads no alert or recording rules yet. Many of the rules also
+  read series the backend does not emit. GOO-813 tracks both.
+
 ### Security Checklist
 
 - [ ] `.env` file created with secure passwords

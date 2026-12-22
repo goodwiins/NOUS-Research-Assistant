@@ -66,10 +66,14 @@ const initial: TerminalMessage[] = [
     timestamp: 2,
   },
 ];
-async function until(fn: () => boolean) {
+async function until(fn: () => boolean, message = "UI ready") {
   for (let i = 0; i < 100 && !fn(); i++) await delay(20);
-  assert.ok(fn(), "UI ready");
+  assert.ok(fn(), message);
 }
+// Ink renders after the key's handler and any async command settle, so a
+// frame read right after the last key can still show the previous panel.
+const settled = (ui: ReturnType<typeof render>) =>
+  !ui.lastFrame()?.includes("Working on command");
 async function key(ui: ReturnType<typeof render>, text: string) {
   ui.stdin.write(text);
   await delay(70);
@@ -117,13 +121,19 @@ test("text panel after diff", async () => {
   const ui = await mount({ initialMessages: initial });
   await key(ui, `/diff ${old} | ${updated}`);
   await key(ui, "\r");
+  // /diff reads both files asynchronously; while it runs the app rejects a
+  // second command, so /history must wait until the diff panel is showing.
+  await until(
+    () => settled(ui) && !!ui.lastFrame()?.includes("new content"),
+    "Diff panel must render before /history",
+  );
   await key(ui, "/history");
   await key(ui, "\r");
-  assert.match(
-    ui.lastFrame()!,
-    /Original answer/,
+  await until(
+    () => settled(ui) && !!ui.lastFrame()?.includes("Original answer"),
     "History must replace a previous diff",
   );
+  assert.doesNotMatch(ui.lastFrame()!, /new content/);
 });
 test("deleted branches cannot be selected", async () => {
   const calls: { url: string; method?: string; body?: unknown }[] = [];

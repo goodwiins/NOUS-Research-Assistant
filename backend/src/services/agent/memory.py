@@ -24,6 +24,7 @@ from src.services.agent._pool_utils import (
     require_durable_or_fallback,
 )
 from src.services.agent.checkpointer import get_db_uri
+from src.services.agent.langgraph_schema import setup_or_verify, store_expected_versions
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +102,14 @@ async def get_memory_store():
             # earlier would leave a half-initialised store (tables missing)
             # in the global when setup() raises, and every later call would
             # short-circuit on ``is not None`` and hand it out.
-            await store.setup()
+            # The non-owner app role (GOO-454) may not run setup()'s DDL;
+            # it then verifies the owner already migrated the tables.
+            await setup_or_verify(
+                "Postgres memory store",
+                store.setup,
+                pool,
+                store_expected_versions(store),
+            )
             _store = store
             # Diagnostic: confirm backend class + whether semantic index is
             # wired. Trace evidence shows asearch returns score=None for

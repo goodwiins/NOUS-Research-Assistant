@@ -30,6 +30,7 @@ from src.core.analytics_privacy import can_read_raw_search_queries
 from src.core.api_key_auth import APIKeyData, APIKeyUsageLog, get_api_key_data
 from src.core.database import get_db_sync
 from src.core.dependencies import get_current_user
+from src.core.tenant_rls import db_tenant_scope
 from src.core.thread_offload import to_thread_finish_on_cancel
 from src.models.search_analytics import SearchAnalyticsEvent
 from src.models.search_schemas import (
@@ -922,13 +923,16 @@ async def authenticated_hybrid_search(
                 detail="API key is not scoped to an organization",
             )
 
-        # Perform hybrid search with API key context (R6-H1: off the loop)
-        result = await run_in_threadpool(
-            hybrid_search_service.search,
-            search_request=search_request,
-            user_id=f"api_key:{api_key.id}",
-            organization_id=api_key.organization_id,
-        )
+        # Perform hybrid search with API key context (R6-H1: off the loop).
+        # The tenancy middleware does not run for API-key routes, so the
+        # search acts for the key's organization explicitly (GOO-455).
+        with db_tenant_scope(api_key.organization_id):
+            result = await run_in_threadpool(
+                hybrid_search_service.search,
+                search_request=search_request,
+                user_id=f"api_key:{api_key.id}",
+                organization_id=api_key.organization_id,
+            )
 
         # Enhanced logging for API key usage
         await log_authenticated_search_query(

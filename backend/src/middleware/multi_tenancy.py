@@ -10,11 +10,15 @@ What this module actually does:
   ``validate_tenant_access`` read that per-request context (used by the RBAC,
   audit, compliance and tenant-management layers).
 
-What this module does NOT do: it does not enforce tenant isolation at the
-database layer. There is no PostgreSQL Row Level Security and no automatic
-query rewriting. Tenant isolation is a *per-query convention* — every
-tenant-scoped query explicitly filters ``organization_id`` (~1,600+ sites
-across the codebase). Earlier revisions carried an RLS/query-helper toolkit
+Tenant isolation is first a *per-query convention*: every tenant-scoped
+query explicitly filters ``organization_id`` (~1,600+ sites across the
+codebase). There is no automatic query rewriting. GOO-455 adds an opt-in
+database backstop: ``tenant_context_manager`` also enters
+``src.core.tenant_rls.db_tenant_scope``, and with the tenant DB context and a
+table's enforcement switched on, PostgreSQL row-level security hides other
+organizations' rows of that table from the application role (today only
+``documents``; see ``docs/runbooks/tenant-row-level-security.md``).
+Earlier revisions carried an RLS/query-helper toolkit
 (``add_row_level_security_filters``, ``setup_row_level_security``,
 ``TenantAwareQuery``, a no-op ``before_cursor_execute`` listener, …) that had
 zero callers and falsely implied centralized enforcement; it was removed so the
@@ -40,7 +44,9 @@ from src.core.security import (
     cli_token_exceeds_max_age,
     verify_token,
     verify_token_async,
+    verify_trigger_token,
 )
+from src.core.tenant_rls import db_tenant_scope, org_id_or_none
 from src.core.user_provisioning import SupabaseEmailLookupError, ensure_user_and_org
 from src.exceptions.analytics_exceptions import PermissionDeniedException
 from src.middleware.responses import error_response
@@ -133,6 +139,11 @@ _MIDDLEWARE_EXEMPT_PATH_REGEXES = (
     # GET /api/v1/search/authenticated/health — same endpoint-level API-key
     # auth contract as /authenticated/hybrid.
     re.compile(r"^/api/v1/search/authenticated/health$"),
+    # GET /metrics — Prometheus scrape (GOO-451). The handler authenticates
+    # its own METRICS_BEARER_TOKEN in constant time and answers 404 when that
+    # token is unset (src/observability/metrics_endpoint.py). The scrape token
+    # is not a user JWT, so the middleware's JWT check would 401 every scrape.
+    re.compile(r"^/metrics$"),
     # Trigger batch workers authenticate with an opaque, Redis-backed header
     # capability scoped to the admitted user, org, and document IDs. The
     # process route claims each document once; poll requires its bound job.
@@ -179,7 +190,9 @@ async def _verified_token_data(request: Request) -> Optional[TokenData]:
     if token is None:
         return None
     try:
-        token_data = await verify_token_async(token, verify=verify_token)
+        token_data = await verify_token_async(
+            token, verify=verify_token
+        ) or verify_trigger_token(token, request.method, request.scope["path"])
     except Exception:
         return None
     if not token_data or not token_data.user_id:
@@ -390,7 +403,7 @@ class MultiTenancyMiddleware(BaseHTTPMiddleware):
         # lookup failures propagate (-> 500), never collapse into None (-> 401).
         result = await db.execute(select(User).where(*active_user))
         user = result.scalars().first()
-        if not user:
+        if not user and not token_data.is_trigger_service:
             # User doesn't exist yet — JIT-provision, then re-query.
             try:
                 async with AsyncSessionLocal() as prov_db:
@@ -484,14 +497,22 @@ from contextlib import contextmanager
 
 @contextmanager
 def tenant_context_manager(organization_id: str, user_id: str, user_role: str = "user"):
-    """Context manager for setting tenant information"""
+    """Context manager for setting tenant information.
+
+    Also enters the database tenant scope (GOO-455), so every transaction the
+    request begins tells PostgreSQL its organization (``app.org_id``). That is
+    inert until the tenant DB context and a table's enforcement are on.
+    """
     try:
         # Set context
         token_tenant = tenant_context.set(organization_id)
         token_user = user_context.set(user_id)
         token_role = role_context.set(user_role)
 
-        yield
+        # A value that is not a UUID gives the database no organization
+        # (fail closed) instead of failing the request here.
+        with db_tenant_scope(org_id_or_none(organization_id)):
+            yield
 
     finally:
         # Reset context

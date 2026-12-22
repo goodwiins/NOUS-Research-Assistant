@@ -9,9 +9,12 @@ The backend accepts two JWT shapes:
    ``/cli-auth/approve`` time so the device-flow CLI doesn't have to
    re-authenticate every Supabase access-token refresh (~1h). CLI tokens
    carry ``scope=cli`` so they can be revoked / rate-limited separately.
+3. Trigger.dev task tickets and service credentials, accepted only by the HTTP
+   auth boundary on the task's allowlisted method and path.
 """
 
 import logging
+import re
 import secrets
 import threading
 import time
@@ -80,6 +83,11 @@ class TokenData(BaseModel):
     # can reject CLI tokens minted before a per-user "revoked before" cutoff.
     issued_at: Optional[datetime] = None
     is_cli: bool = False
+    is_trigger: bool = False
+    is_trigger_service: bool = False
+    # Trigger agent tickets only: the one run (newest user turn's
+    # client_message_id) the ticket may start. ``/agent/execute`` enforces it.
+    trigger_run_key: Optional[str] = None
     # Sign-up profile from Supabase ``user_metadata`` (see
     # ``_extract_signup_metadata``). DISPLAY TEXT ONLY — client-controlled, so
     # it must never influence role, permissions, org membership or tenant scope.
@@ -431,6 +439,112 @@ _CLI_TOKEN_ISSUER = "nous-backend"
 # check jose did make. `exp`, `nbf`, `aud` and `iss` stay fully verified.
 _DECODE_OPTIONS: Dict[str, Any] = {"require": ["exp"], "verify_iat": False}
 
+_TRIGGER_ISSUER = "nous-trigger"
+_TRIGGER_AUDIENCE = "nous-backend"
+_TRIGGER_AGENT_ROUTES = (
+    ("POST", re.compile(r"^/api/v1/agent/execute$")),
+    ("GET", re.compile(r"^/api/v1/agent/jobs/[0-9a-fA-F-]{36}$")),
+    ("POST", re.compile(r"^/api/v1/agent/confirm/[0-9a-fA-F-]{36}$")),
+)
+# Exactly the backend calls the Trigger tasks under ``src/trigger`` make with
+# the service identity. Batch document processing uses its own capability
+# header, and ``/health`` is public, so neither is listed here.
+_TRIGGER_SERVICE_ROUTES = (
+    ("POST", re.compile(r"^/api/v1/arxiv/search$")),
+    ("POST", re.compile(r"^/api/v1/arxiv/ingest$")),
+    ("GET", re.compile(r"^/api/v1/workers/status$")),
+    ("GET", re.compile(r"^/api/v1/workers/health$")),
+)
+_TRIGGER_AGENT_MAX_AGE_SECONDS = 90 * 60
+_TRIGGER_SERVICE_MAX_AGE_SECONDS = 120
+_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+
+
+def _trigger_keys_distinct() -> bool:
+    """Fail closed when a Trigger key is shared with any other signing key.
+
+    The frontend holds the agent key and Trigger.dev holds the service key. If
+    either equals another key, that holder could mint the other credential
+    (an agent ticket for any user, a CLI token, or a Supabase session).
+    """
+    agent = settings.TRIGGER_AGENT_SIGNING_KEY
+    service = settings.TRIGGER_SERVICE_SIGNING_KEY
+    others = {settings.JWT_SECRET_KEY, settings.SUPABASE_JWT_SECRET} - {""}
+    return agent != service and agent not in others and service not in others
+
+
+def verify_trigger_token(token: str, method: str, path: str) -> Optional[TokenData]:
+    """Accept only a bounded Trigger credential on its intended HTTP route."""
+    for scope, key, routes, max_age in (
+        (
+            "trigger:agent",
+            settings.TRIGGER_AGENT_SIGNING_KEY,
+            _TRIGGER_AGENT_ROUTES,
+            _TRIGGER_AGENT_MAX_AGE_SECONDS,
+        ),
+        (
+            "trigger:service",
+            settings.TRIGGER_SERVICE_SIGNING_KEY,
+            _TRIGGER_SERVICE_ROUTES,
+            _TRIGGER_SERVICE_MAX_AGE_SECONDS,
+        ),
+    ):
+        if len(key.encode("utf-8")) < 32 or not _trigger_keys_distinct():
+            continue
+        if not any(
+            allowed_method == method and pattern.fullmatch(path)
+            for allowed_method, pattern in routes
+        ):
+            continue
+        try:
+            payload = jwt.decode(
+                token,
+                key,
+                algorithms=["HS256"],
+                issuer=_TRIGGER_ISSUER,
+                audience=_TRIGGER_AUDIENCE,
+                options={"require": ["sub", "scope", "iss", "aud", "iat", "exp"]},
+                leeway=30,
+            )
+            now = int(time.time())
+            issued_at, expires_at = payload["iat"], payload["exp"]
+            if (
+                payload["scope"] != scope
+                or type(issued_at) is not int
+                or type(expires_at) is not int
+                or issued_at > now + 30
+                or expires_at <= now
+                or expires_at <= issued_at
+                or expires_at - issued_at > max_age
+                or not isinstance(payload["sub"], str)
+                or not payload["sub"]
+            ):
+                continue
+            if scope == "trigger:service" and (
+                not settings.TRIGGER_SERVICE_USER_ID
+                or payload["sub"] != settings.TRIGGER_SERVICE_USER_ID
+                or payload.get("method") != method
+                or payload.get("path") != path
+            ):
+                continue
+            run_key = payload.get("run")
+            if scope == "trigger:agent" and (
+                not isinstance(run_key, str) or not _UUID_RE.fullmatch(run_key)
+            ):
+                continue
+            return TokenData(
+                user_id=payload["sub"],
+                exp=datetime.fromtimestamp(expires_at, tz=timezone.utc),
+                is_trigger=True,
+                is_trigger_service=scope == "trigger:service",
+                trigger_run_key=run_key.lower() if scope == "trigger:agent" else None,
+            )
+        except (jwt.PyJWTError, ValueError, TypeError):
+            continue
+    return None
+
 
 def check_iat_is_numeric(payload: Dict[str, Any]) -> None:
     """Reject a non-numeric ``iat`` the way python-jose did.
@@ -668,6 +782,7 @@ def cli_token_exceeds_max_age(token_data: TokenData) -> bool:
 
 def get_current_user_token(
     credentials: HTTPAuthorizationCredentials = Depends(security),
+    request: Request = None,
 ) -> TokenData:
     """Get current user from JWT token"""
     credentials_exception = HTTPException(
@@ -679,12 +794,24 @@ def get_current_user_token(
     try:
         token = credentials.credentials
         token_data = verify_token(token)
+        if token_data is None and request is not None:
+            token_data = verify_trigger_token(
+                token, request.method, request.scope["path"]
+            )
+            if token_data is not None and token_data.trigger_run_key:
+                # Routes that start work (``/agent/execute``) enforce the run
+                # an agent ticket was minted for; the body is not read here.
+                request.state.trigger_run_key = token_data.trigger_run_key
 
         if token_data is None:
             raise credentials_exception
 
-        # Check if token is expired
-        if token_data.exp and token_data.exp < datetime.utcnow():
+        # Check if token is expired. A Trigger ticket carries an aware UTC
+        # ``exp``; the other paths still carry a naive UTC one.
+        exp = token_data.exp
+        if exp and exp < (
+            datetime.now(timezone.utc) if exp.tzinfo else datetime.utcnow()
+        ):
             raise credentials_exception
 
         # Hard max-age cap on CLI tokens, independent of the token's own `exp`

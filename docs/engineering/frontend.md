@@ -114,15 +114,19 @@ The fifth, `authStore`, is a sanctioned owner, not a grandfathered one
   `projectDataVersion`). `currentProject`/`projects`/`bibliography` have no
   Query duplicate. New consumers of project documents/notes/drafts should
   use the Query keys, not new store fields.
-- **`agentChatStore`** — sanctioned transcript owner, same status as the
-  chat store: server-canonical cache of the global agent widget's threads
-  and messages (`/api/v1/agent/*`), which no Query cache duplicates. Its
-  outbound obligation is the invalidation above whenever a
-  project-mutating tool completes.
+- **`agentChatStore`** — sanctioned transcript owner for the global agent
+  widget's messages (`/api/v1/agent/*`). Its `threads` list is a second
+  copy of the chat thread rows the chat store owns (`GET /agent/threads`
+  returns the same backend rows), reconciled by the chat-thread contract
+  below through its `reconcileChatThread` action. Its other outbound
+  obligation is the invalidation above whenever a project-mutating tool
+  completes.
 - **`projectChatStore`** — exemption: `linkedThreads` has no Query
-  duplicate. Its only second copy is the chat store's thread→project
-  binding mirror, reconciled by the in-file `threadBindingTokens`
-  contract (most recent link/unlink per thread wins).
+  duplicate. Each link copies `thread_title`, `message_count` and
+  `last_message_at` from a chat thread row, reconciled by the chat-thread
+  contract below through its `reconcileThreadLinks` action. The chat
+  store's thread→project binding mirror is reconciled by the in-file
+  `threadBindingTokens` contract (most recent link/unlink per thread wins).
 - **`pipelineStore`** — exemption: `PipelineState` has a single consumer
   (`ResearchPipeline`), no Query duplicate, and per-project supersession
   tokens; migrating it to Query would fix no live hazard.
@@ -136,6 +140,56 @@ The fifth, `authStore`, is a sanctioned owner, not a grandfathered one
   `hooks/useAuth.tsx`, or `useAuthStore`). A Query cache of `/auth/me`
   (for example `['auth', 'me']`) must not be added unless this contract is
   extended first.
+
+`research-engine-store` is not one of them: research-engine projects and
+runs are Query-owned (`src/hooks/useResearchEngine.ts`) under
+`['research-engine', 'projects']` and `['research-engine', 'run', runId]`,
+with the run's `'steps'`, `'pending-review'` and `'final-status'` keys
+below it. `RunView` applies each SSE event to those keys with
+`queryClient.setQueryData`, and the store holds only the selection,
+`activeProject` and `activeRunId`.
+
+**Chat-thread copies contract.** The chat store owns chat thread rows.
+Three other copies exist: thread search's Query cache
+(`['chat-thread-search', workspaceId, term]` in
+`hooks/chat/useThreadSearch.ts`), the agent widget's `threads`, and the
+project links. `reconcileThreadCopies(change)` in
+`store/chat/slices/threadSlice.ts` (re-exported by `@/store/chat-store`) is
+the only place that reconciles them. Each owning store applies the change
+through its own action; the thread slice never writes their state.
+
+- Every change invalidates the `['chat-thread-search']` prefix (every
+  workspace and term) through `src/lib/query-client.ts`.
+- `updated` (`updateThread`, so also `resolveThread`, `reopenThread` and
+  rename; each successful result with a thread from `bulkResolveThreads`
+  and `bulkArchiveThreads`): the agent thread with that id gets `title`
+  (`?? 'Untitled'`), `messageCount` and `updatedAt`, and is never added
+  when the widget does not hold it. Every matching project link gets
+  `message_count` and `last_message_at`, and `thread_title` unless the row's
+  title is null.
+- `deleted` (`deleteThread`, each successful result of
+  `bulkDeleteThreads`): the agent widget drops the thread and only its
+  pending confirmation. When it is the active thread, the widget aborts the
+  generation and empties the transcript but keeps `inputValue`. Every
+  project link for the thread is removed.
+- `created` (`createThread`, search only): invalidates search, and reloads
+  the conversation's thread list with `loadThreads` only when the chat store
+  already holds that list.
+- Outside creators call it through `@/store/chat-store`:
+  `projectChatStore.startChatFromProject` on success (with the returned
+  `conversation_id`), and the agent widget's `onTrace` when a send starts a
+  new thread (search only).
+- A failed mutation, or one whose chat session changed, reconciles nothing.
+- Only mutations through the chat store reconcile. The chat page's rename
+  dialog (`commitRename` in `hooks/chat/useChatThreadActions.ts`) calls
+  `workspaceService.updateThread` directly, so its renames do not reach the
+  copies yet; a follow-up issue routes it through the store.
+- It is not ordering-safe: a concurrent list load, a reload, pagination, a
+  delayed mutation response, or a confirmation stream of a deleted active
+  thread that settles after the delete can still restore an older copy. A
+  follow-up issue tracks those races.
+- Longer term, the agent widget should read its threads through chat-store
+  selectors instead of keeping its own copy.
 
 Don't add a second cache for any of these entities; if one becomes
 necessary, extend the contract here first.
@@ -173,11 +227,16 @@ necessary, extend the contract here first.
   `node scripts/ci/check_frontend_coverage.mjs
   frontend/coverage/coverage-summary.json` — fails if any global metric
   (lines/branches/functions/statements) drops below the floor committed in
-  `frontend/quality-baseline.json`. The measured roots are `app/`,
-  `src/components`, `src/hooks`, `src/services`, `src/store`, `src/stores`,
-  `src/utils`, `src/lib`, `src/contexts` and `src/page-components`
-  (`coverage.include` in `frontend/vitest.config.mts`). CI retries a failing
-  Vitest test up to twice; `src/test/reporters/retry-reporter.ts` reports
+  `frontend/quality-baseline.json`. The committed floors sit below the
+  measured totals, not at them, to absorb merge-order jitter: other PRs
+  that land between a PR's CI run and its merge move the totals by a few
+  hundredths. The branch floor is `82.0` against the 82.39% measured on
+  develop at f5d8f504b. A later change that raises a floor sets it a
+  margin below its own CI measurement, not equal to it. The measured
+  roots are `app/`, `src/components`, `src/hooks`, `src/services`,
+  `src/store`, `src/stores`, `src/utils`, `src/lib`, `src/contexts` and
+  `src/page-components` (`coverage.include` in
+  `frontend/vitest.config.mts`). CI retries a failing Vitest test up to twice; `src/test/reporters/retry-reporter.ts` reports
   every retried pass as a `::warning::` line and in a "Vitest retries"
   section of the job summary.
 - Full `pnpm --dir frontend lint` and the full-tree type-check stay
@@ -219,6 +278,43 @@ URL literals and template text in runtime `frontend/src` files. Colocated
 tests, `src/test`, comments, and the shared resolver's intentional development
 defaults are exempt. Endpoint and caller regression tests live in
 `src/utils/__tests__` and `src/services/__tests__/publicEndpoints.integration.test.ts`.
+
+## Animation
+
+- The app loads framer-motion through `<LazyMotion strict>` in
+  `frontend/app/providers.tsx`, which wraps every route. Its features load
+  asynchronously from `frontend/src/lib/motion-features.ts` (`domAnimation`)
+  through `loadMotionFeatures` in `src/lib/motion-loader.ts`, so they stay out
+  of each route's first-load chunk. `providers.tsx` preloads them when the
+  module evaluates, so the chunk downloads alongside the route's JavaScript.
+- Without features an `m.*` element keeps the `initial` style it mounted
+  with, such as `opacity: 0`. `createFeatureLoader` retries a failed import
+  twice (after 250 ms and 1 s). If every attempt fails, or none has succeeded
+  5 s after the load started (a request that stalls without failing), it logs
+  it and resolves with `staticFeatures` (`src/lib/motion-fallback.ts`). A
+  chunk that arrives after that deadline is not used. That renderer
+  writes each element's `animate` target to the DOM in place, on mount and on
+  every update, so content shows and follows its props without animating.
+  Nothing remounts, and client state survives. Gestures do nothing, exits
+  finish at once, and an element driven by `useAnimation()` controls keeps
+  its current style.
+- Components render `m.*` (`import { m } from 'framer-motion'`), never
+  `motion.*`. `AnimatePresence`, `useAnimation`, `useReducedMotion` and types
+  import from `framer-motion` as before.
+- `strict` throws in dev and tests when a `motion.*` component renders inside
+  `LazyMotion`. `src/test/motion/__tests__/lazyMotion.test.tsx` also fails on
+  any production import of `motion`, and on a static import of a feature
+  bundle (`domAnimation`, `domMax`, `domMin`) outside the two lazy
+  `motion-features*.ts` modules.
+- A feature beyond `domAnimation` (`layout`, `layoutId`, drag) needs `domMax`.
+  Wrap that subtree in `<LazyMotion features={loadMaxMotionFeatures} strict>`
+  and call `preloadFeatures(loadMaxMotionFeatures)` in its module, as
+  `src/components/ui/agent-plan.tsx`, `new-chat-dialog.tsx` and
+  `enhanced-new-chat-dialog.tsx` do for their `layout` animations. That loads
+  `src/lib/motion-features-max.ts` asynchronously, after the app-wide
+  features. If the app-wide load fell back to `staticFeatures`, the subtree
+  uses it too; if only the `domMax` chunk fails, the subtree keeps
+  `domAnimation` and loses only its layout animations.
 
 ## Toolchain
 

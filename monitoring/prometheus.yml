@@ -65,12 +65,19 @@ scrape_configs:
     static_configs:
       - targets: ['docker-exporter:9323']
 
-  # Custom Business Metrics
-  - job_name: 'business-metrics'
+  # NOUS backend API (GOO-451). GET /metrics answers 404 until the backend
+  # has METRICS_BEARER_TOKEN set; this job sends the same value, read from
+  # monitoring/secrets/metrics_bearer_token (git-ignored, chmod 600). The
+  # target host must be in the backend's TRUSTED_HOSTS. See
+  # monitoring/README.md, "Scraping the NOUS backend".
+  - job_name: 'rag-backend'
+    metrics_path: '/metrics'
+    scrape_interval: 30s
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/secrets/metrics_bearer_token
     static_configs:
       - targets: ['backend:8000']
-    metrics_path: '/business-metrics'
-    scrape_interval: 60s
 
 # Remote write configuration for long-term storage
 # SECURITY NOTE: Credentials must be provided via environment variables

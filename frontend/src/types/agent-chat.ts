@@ -3,6 +3,8 @@
  * Extends chat-widget types with agent-specific capabilities.
  */
 
+import type { Thread } from '@/types/workspace';
+
 // ============================================================================
 // Page Context Types
 // ============================================================================
@@ -173,6 +175,14 @@ export interface AgentChatActions {
   selectThread: (threadId: string) => void;
   loadThreads: () => Promise<void>;
   loadThreadMessages: (threadId: string) => Promise<void>;
+  /** Applies a chat-store thread change to the widget's copy. Called only by
+   * chat-store's reconcileThreadCopies: an update patches a thread the widget
+   * holds, a delete removes it and empties its transcript when active. */
+  reconcileChatThread: (
+    change:
+      | { type: 'updated'; thread: Thread }
+      | { type: 'deleted'; threadId: string }
+  ) => void;
   // Context
   setPageContext: (context: PageContext) => void;
   // Human-in-the-loop

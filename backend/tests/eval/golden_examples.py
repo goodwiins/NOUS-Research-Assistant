@@ -213,6 +213,16 @@ ARXIV_ID_CASES: tuple[GoldenCase, ...] = (
         question="Add arxiv 1706.03762 to my library",
         expected_intent="research",
         expected_tools=("ingest_arxiv_papers",),
+        # GOO-611: the project page_context is required. The harness has no
+        # authenticated user, and the "Resolving a save target" rule in
+        # _prompts.py sends an unscoped "add to my library" to list_projects
+        # first, which fails here with "Authentication required". With a known
+        # project the case still asserts arXiv id resolution.
+        page_context={
+            "type": "project",
+            "project_id": "42e805e9-7a8d-4117-86ff-b0f1169bc05a",
+            "project_name": "Transformer Papers",
+        },
         metadata={"feature": "arxiv_id_resolution"},
     ),
     GoldenCase(
