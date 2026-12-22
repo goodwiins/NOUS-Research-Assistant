@@ -2954,9 +2954,11 @@ _ARTICLE_DECLARATION = re.compile(
     r"(?=,| (?:we|organizes|presents|covers|summarizes|examines|provides|reviews|synthesizes)\b)",
     re.IGNORECASE,
 )
+# Reviewing prior work can be the preamble to an original contribution.
+# Require a synthesis claim instead of treating a background section as a review.
 _LITERATURE_SYNTHESIS = re.compile(
-    r"\b(?:this (?:paper|work|article) (?:organizes|reviews|surveys|synthesizes)"
-    r"|we (?:organize|review|survey|synthesize)) (?:the )?"
+    r"\b(?:this (?:paper|work|article) (?:organizes|synthesizes)"
+    r"|we (?:organize|synthesize)) (?:the )?"
     r"(?:(?:existing|prior|recent|relevant) )?(?:literature|research|studies|works)\b",
     re.IGNORECASE,
 )

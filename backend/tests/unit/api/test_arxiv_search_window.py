@@ -283,6 +283,8 @@ async def test_results_of_different_depths_are_cached_apart() -> None:
         ("We train a model on product reviews and tutorial videos.", None),
         ("We review the training pipeline before each run.", None),
         ("We review prior work and propose a new method.", None),
+        ("We review the literature on agents. We then propose our own model.", None),
+        ("This paper surveys prior studies and introduces a new benchmark.", None),
         ("We present a review dataset for sentiment analysis.", None),
         ("We conduct a survey of 300 clinicians.", None),
         ("This survey of 100 developers measures tool usage.", None),
