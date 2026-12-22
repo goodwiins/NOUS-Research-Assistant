@@ -1281,6 +1281,11 @@ def test_install_loads_the_agent(rig: Rig) -> None:
     assert bootout < bootstrap
 
 
+# Mutation check for deployment/nous-home/install.sh:117. Removing the deploy
+# lock check allowed both reload modes to succeed during an active deploy.
+# After restoration the script diff was empty and both cases passed.
+# python -m pytest --confcutdir=tests/unit/scripts -q -p no:cacheprovider --no-cov \
+#   tests/unit/scripts/test_nous_home_deployer.py::test_install_refuses_to_reload_during_a_deploy
 @pytest.mark.parametrize("mode", ["--with-deploy", "--with-backup"])
 def test_install_refuses_to_reload_during_a_deploy(rig: Rig, mode: str) -> None:
     pid = str(rig.fake_deploy())
@@ -1967,6 +1972,11 @@ def test_install_waits_longer_for_the_backup_agent(rig: Rig, wait: str) -> None:
     assert "com.nous-home.deployer still loaded" in rig.log()
 
 
+# Mutation check for deployment/nous-home/install.sh:124. Removing the first
+# refuse_during_backup call broke the early refusal in all four cases.
+# After restoration the script diff was empty and all four cases passed.
+# python -m pytest --confcutdir=tests/unit/scripts -q -p no:cacheprovider --no-cov \
+#   tests/unit/scripts/test_nous_home_deployer.py::test_install_refuses_to_reload_during_a_backup
 @pytest.mark.parametrize("marker", ["backing-up", "backup-pushing"])
 @pytest.mark.parametrize("args", [["--with-deploy"], ["--with-backup"]])
 def test_install_refuses_to_reload_during_a_backup(

@@ -802,6 +802,13 @@ def test_recovery_removes_only_our_own_dump_container(
     assert not any(" rm " in c for c in rig.calls())
 
 
+# Mutation check for deployment/nous-home/recover-neo4j.sh:12.
+# python -m pytest --confcutdir=tests/unit/scripts -q -p no:cacheprovider --no-cov \
+#   tests/unit/scripts/test_nous_home_backup.py::test_recovery_stays_out_of_a_running_backup_or_deploy
+# Removing backup_pid alone made the recovery agent run into a live backup.
+# Removing deploy_lock_pid alone made it run into a live deploy. Each mutation
+# failed only its matching case. After each restore git diff was empty for the
+# script and all four cases passed.
 @pytest.mark.parametrize("script", ["backup.sh", "deploy.sh"])
 @pytest.mark.parametrize("agent", ["poll.sh", "recover-neo4j.sh"])
 def test_recovery_stays_out_of_a_running_backup_or_deploy(
@@ -816,8 +823,8 @@ def test_recovery_stays_out_of_a_running_backup_or_deploy(
     marker.write_text(f"{rig.fake_script(script)}\n")
     assert rig.run(script=agent).returncode == 0
     assert rig.log() == ""
-    # The other one may also start just after poll.sh has looked. Waiting for it
-    # would hold up poll.sh.
+    # A job may also start just after either agent has checked. Recovery
+    # must still return immediately when it reaches the inner guard.
     started = time.monotonic()
     waits = {"NOUS_BACKUP_BUSY_WAIT": "30", "NOUS_BACKUP_DEPLOY_WAIT": "30"}
     assert rig.run("--start-neo4j", **waits).returncode == 75
