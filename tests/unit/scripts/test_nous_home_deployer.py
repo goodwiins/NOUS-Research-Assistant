@@ -1742,9 +1742,10 @@ def test_poll_skips_a_green_commit_that_is_not_on_develop(rig: Rig) -> None:
 #
 # Mutation-verified (docs/engineering/testing.md) with
 #   pytest -q tests/unit/scripts/test_nous_home_deployer.py -k backup
-# Guards: refuse_during_backup in deploy.sh and its call after acquire_lock,
-# the backup_pid checks in poll.sh (main, rotate_log) and install.sh, and the
-# script-name match in lib.sh's is_script_pid.
+# Guards (lines on 2026-12-22): refuse_during_backup in deploy.sh:101 and its
+# call after acquire_lock (deploy.sh:665), the backup_pid checks in poll.sh:75
+# (main), poll.sh:41 (rotate_log) and install.sh:57, and the script-name match in
+# lib.sh:108 (is_script_pid).
 
 
 def _backup_running(rig: Rig) -> str:

@@ -74,8 +74,12 @@ that suffix is always finished. A **full** snapshot holds all three stores. An
 
 Each pair holds the count just before and just after that store's dump. The
 app keeps writing during a backup, so a restored count is right when it lies
-between the smaller and the larger number. If Neo4j cannot be counted after its
-dump, the first count stands for both. `neo4j` or `objects` is `null` when
+between the smaller and the larger number. (Not always: if a row is added before
+the dump and another deleted after it, both counts can miss the restored one.
+Neo4j cannot be counted while it is stopped, so this small gap stays. Then check
+another snapshot.) If Neo4j cannot be counted after its dump, the second number
+is `null`, and `restore-check.sh` only requires that the graph is not empty
+unless the first count was 0. `neo4j` or `objects` is `null` when
 the snapshot lacks that store. `rows` covers `documents`, `chat_messages` and `organizations`.
 
 ## `backup.sh [--skip-neo4j] [--no-prune]`
@@ -93,19 +97,21 @@ the snapshot lacks that store. `rows` covers `documents`, `chat_messages` and `o
    the run fails. If the objects or Neo4j fail, go on without that store.
 4. Write the manifest and checksums, then rename the snapshot into place. Write
    `state/last_backup`, or `state/last_incomplete_backup` for an incomplete one.
-5. Delete the oldest snapshots past `NOUS_BACKUP_KEEP`. Full and incomplete
-   ones count separately, so a store that keeps failing never pushes out the
-   last snapshots that hold it. Match names strictly; never touch
+5. Delete the oldest snapshots past `NOUS_BACKUP_KEEP`. Full ones, ones without
+   Neo4j, ones without the objects and ones without both count separately, so a
+   store that keeps failing never pushes out the last snapshots that hold it. Match names strictly; never touch
    `pre-*.dump`, which belongs to `deploy.sh`.
 6. If `NOUS_BACKUP_ENV_FILE` exists, swap the marker for the push marker, so
    that deploys can run again. Then `restic unlock` (stale locks only) and
    `restic backup` with host `nous-home` and tag `nous-home`, or
-   `nous-home-incomplete`. After a full snapshot, write
+   `nous-home-incomplete` plus `lacks-neo4j`, `lacks-objects` or both. After a
+   full snapshot, write
    `state/last_offbox_backup`. Without the file, log a clear
    `WARNING: no off-box copy`.
 7. For each tag, `restic forget --keep-within 3d --keep-daily 7 --keep-weekly 4
    --keep-monthly 6 --prune`. `--keep-daily` alone keeps only a day's last
-   snapshot, which may be the bad one. Never run `restic init`; that is a setup
+   snapshot, which may be the bad one. `--group-by host,tags` gives each set of
+   tags the whole policy, as in step 5. Never run `restic init`; that is a setup
    step.
 
 `--no-prune` skips the deletions in steps 5 and 7; it is for the backup before
@@ -143,7 +149,8 @@ snapshot.
 ## `restore-check.sh [<snapshot-dir> | --offbox]`
 
 Defaults to the newest finished local snapshot, full or not. `--offbox` restores
-the latest full restic snapshot to a temporary directory first. A store that is
+the latest full restic snapshot to a temporary directory first, and only the
+snapshot's own directory, never a pushed env file. A store that is
 `null` in the manifest is reported as `SKIPPED`, not as a failure.
 
 1. Verify `SHA256SUMS`.
@@ -152,12 +159,13 @@ the latest full restic snapshot to a temporary directory first. A store that is
    `com.nous-home.restore-check=<pid>`, an `--internal` network, no published
    ports, no named volumes, memory limits. Use plain `dk run`, never `compose`,
    so the live project cannot be touched.
-3. Run `nous-home-postgres-init.sql` for the stub roles, `pg_restore
+3. Run `nous-home-postgres-init.sql` for the stub roles, create any other role
+   that a policy in the dump names (the application role), `pg_restore
    --exit-on-error`, then compare the alembic revision, table count and rows.
 4. `neo4j-admin database load`, start, then compare nodes and relationships.
 5. Compare the object count and bytes.
-6. Remove only what it created, on every exit path. Write
-   `state/last_restore_check`.
+6. Remove only what it created, on every exit path. Then write
+   `state/last_restore_check`: a failed cleanup is a failed run.
 
 Exit codes: 0 every check passed, 1 failed, 2 usage.
 

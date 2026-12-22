@@ -30,7 +30,7 @@ NOUS_BACKUP_PUSH_MARKER="$NOUS_STATE_DIR/backup-pushing"
 # SIGKILL or a power cut; poll.sh then has backup.sh start Neo4j again.
 NOUS_NEO4J_STOPPED_FILE="$NOUS_STATE_DIR/backup-stopped-neo4j"
 NOUS_NIGHTLY_DIR="$NOUS_BACKUP_DIR/nightly"
-NOUS_BACKUP_KEEP="${NOUS_BACKUP_KEEP:-7}"  # full local snapshots kept, and as many incomplete ones
+NOUS_BACKUP_KEEP="${NOUS_BACKUP_KEEP:-7}"  # local snapshots kept of each kind (see prune_snapshots)
 # Refuse a backup that would leave less than this, judged by the last one's size.
 NOUS_BACKUP_MIN_FREE_MB="${NOUS_BACKUP_MIN_FREE_MB:-3072}"
 # Optional, mode 600: the off-box target and its credentials. Kept apart from
@@ -78,10 +78,12 @@ compose() {
 
 read_state() { cat "$NOUS_STATE_DIR/$1" 2>/dev/null || true; }
 
-write_state() {  # name value
-  mkdir -p "$(dirname "$NOUS_STATE_DIR/$1")"
-  printf '%s\n' "$2" >"$NOUS_STATE_DIR/$1.tmp"
-  mv "$NOUS_STATE_DIR/$1.tmp" "$NOUS_STATE_DIR/$1"
+write_state() {  # name value: on failure the old value stays
+  # Joined with &&: in front of "||", set -e does not stop at a failed write,
+  # and the mv would then put an empty file in place.
+  mkdir -p "$(dirname "$NOUS_STATE_DIR/$1")" &&
+    printf '%s\n' "$2" >"$NOUS_STATE_DIR/$1.tmp" &&
+    mv "$NOUS_STATE_DIR/$1.tmp" "$NOUS_STATE_DIR/$1"
 }
 
 mark_failures() { write_state "failures/$1" "$2"; }

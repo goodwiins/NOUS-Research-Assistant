@@ -20,7 +20,7 @@ that a copy restores. Setup, checks and a live restore:
 | `poll.sh` | The deployer agent runs it every 120 s. It asks GitHub for the newest green `develop` commit, and runs `deploy.sh` if that commit is new, is on `develop` and moves forward along it. It also starts Neo4j again if a killed backup left it stopped. It always exits 0. |
 | `deploy.sh` | Deploys one commit. It refuses to run without `HEALTH_EXPOSE_BUILD_SHA=true`. It checks out the commit, scans the rendered compose config for AWS or DigitalOcean endpoints, and builds `nous-home/backend:<sha>`. If migrations are pending, it runs `pg_dump` and then `alembic upgrade heads`. With the optional application role (below), it then runs the LangGraph schema setup as the owner. It restarts `backend`, `celery-worker` and `celery-beat`, and waits until `/health` reports the new `git_sha`, `backend` and `celery-worker` report healthy, and `celery-beat` runs without restarting. If any step after the switch fails, it rolls back. |
 | `lib.sh` | Settings (most are overridable by env, such as `NOUS_ROOT`) and helpers that the other scripts source. |
-| `backup.sh` | The backup agent runs it daily at 04:30. It writes one snapshot (PostgreSQL, the objects, Neo4j) to `~/nous/backups/nightly/`, keeps the newest 7 full ones, and pushes it off-box with `restic` if `~/nous/.env.backup` exists. Neo4j is down while it is dumped; `--skip-neo4j` avoids that and leaves Neo4j out. |
+| `backup.sh` | The backup agent runs it daily at 04:30. It writes one snapshot (PostgreSQL, the objects, Neo4j) to `~/nous/backups/nightly/`, keeps the newest 7 full ones (and 7 of each incomplete kind), and pushes it off-box with `restic` if `~/nous/.env.backup` exists. Neo4j is down while it is dumped; `--skip-neo4j` avoids that and leaves Neo4j out. |
 | `restore-check.sh` | Restores a snapshot into throwaway containers and compares it with the snapshot's manifest. It never touches the live stack. |
 | `install.sh` | Copies the five scripts above to `~/nous/deployer/`, writes both LaunchAgents, and loads the deployer's. It loads the backup agent only with `--with-backup`. |
 | `com.nous-home.deployer.plist`, `com.nous-home.backup.plist` | The LaunchAgent templates. `install.sh` fills in `NOUS_ROOT`. |
@@ -43,6 +43,9 @@ Tests: `tests/unit/scripts/test_nous_home_deployer.py`,
 | Optional: the application role (GOO-454). With `APP_DATABASE_URL` and `APP_DB_ROLE` in the env file, `backend`, `celery-worker` and `celery-beat` log in as that role; migrations, the LangGraph setup (which re-syncs the role's grants on every deploy) and `pg_dump` keep the owner login. Unset, nothing changes. Set them only after the role exists: [runbook](../../docs/runbooks/app-database-role.md). | `deploy.sh --dry-run <sha>` fails if `APP_DATABASE_URL` is set without `APP_DB_ROLE`, or logs in as another user than `APP_DB_ROLE`. |
 
 ## Commands
+
+To paste these into zsh, comments included, run `setopt interactivecomments`
+first. Without it, zsh passes the comment to the script as arguments.
 
 ```bash
 deployment/nous-home/install.sh --no-load                   # install only; never touches launchd
@@ -81,7 +84,7 @@ then `success` or `failure`.
 
 `backup.sh` has two more. 4: the snapshot is there, but it is incomplete, or
 Neo4j needs attention (it did not come back as it should; the log says
-`CRITICAL`). 3: the snapshot is there, but the off-box push or its pruning
+`CRITICAL`), or its `last_*` state file could not be written. 3: the snapshot is there, but the off-box push or its pruning
 failed. 3 hides a 4, so check the log for both.
 
 An unexpected command failure inside `deploy.sh` exits with that command's
@@ -130,7 +133,7 @@ run again.
 | Docker or Colima is unreachable (for example, at login) | `poll.sh` logs `docker (colima-nous-home) unreachable; will retry next poll`. No failure is counted. | Start Colima if it does not come up. |
 | GitHub is unreachable, or a deploy or a backup is already running | `poll.sh` logs it and tries again next poll. No failure is counted. | Nothing. |
 | The green commit is not on `develop` (a force-push or abandoned history), older than the deployed one, or not a descendant of it | `poll.sh` skips it for good. When the deployed commit is not on `develop` (a PR branch, or a rollback target), any newer green `develop` commit replaces it. | Nothing. |
-| A backup fails (exit 1), its push fails (3), or the snapshot is incomplete or Neo4j needs attention (4) | `backup.sh` logs `FAILED` or `ERROR`. After exit 1 it removes the unfinished snapshot; after 3 or 4 the snapshot stays. It starts Neo4j again on every exit path; if that does not work, it logs `CRITICAL`. Snapshots that lack a store are pruned separately, so they never push out full ones. Nothing sends an alert. | `grep '\[backup\]' ~/nous/logs/deployer.log`, then the [backup runbook](../../docs/runbooks/nous-home-backup.md). |
+| A backup fails (exit 1), its push fails (3), or the snapshot is incomplete or Neo4j needs attention (4) | `backup.sh` logs `FAILED` or `ERROR`. After exit 1 it removes the unfinished snapshot; after 3 or 4 the snapshot stays. It starts Neo4j again on every exit path; if that does not work, it logs `CRITICAL`. Snapshots that lack a store are pruned separately, by what they lack, so they never push out the last ones that hold it. Nothing sends an alert. | `grep '\[backup\]' ~/nous/logs/deployer.log`, then the [backup runbook](../../docs/runbooks/nous-home-backup.md). |
 | A power loss or SIGKILL during a backup | The marker's pid is dead, so it blocks nothing. If Neo4j was left stopped, the next `poll.sh` starts it, also while paused. The next `backup.sh` removes the unfinished snapshot. | Only if the deployer agent is not loaded: `docker --context colima-nous-home start nous-home-neo4j-1`. |
 
 ## State on the Mac mini

@@ -1,9 +1,11 @@
 # Runbook: nous-home backups (GOO-1153)
 
-Status: written 2026-12-21. Nothing in this runbook has been run on the live
-stack yet. The `restic` commands were run with restic 0.20.0 against a throwaway
-local repository, not against B2 or R2. Steps marked **(not verified)** replace
-live data and were written from the code only.
+Status: written 2026-12-21. On 2026-12-22 backups went live with restic 0.20.0
+and Cloudflare R2, not B2. `restore-check.sh` passed for a local and an off-box
+snapshot, and the first nightly run exited 0. The scripts and the backup agent
+were copied in by hand, so the `install.sh` commands have not been run there.
+Steps marked **(not verified)** replace live data and were written from the code
+only.
 
 `backup.sh` takes one snapshot of PostgreSQL, the object store and Neo4j, and
 pushes it off this Mac when a target is set up. Scripts, exit codes and state
@@ -70,11 +72,17 @@ Until step 1 is done, every copy is on the same disk as the data.
 
 ## 2. Take and check a first backup
 
-Neo4j is down while it is dumped. From an up-to-date `develop` checkout:
+Neo4j is down while it is dumped. From an up-to-date `develop` checkout, copy
+the scripts (this loads nothing):
 
 ```bash
-deployment/nous-home/install.sh --no-load   # copies the scripts, loads nothing
-~/nous/deployer/backup.sh; echo "exit $?"   # expect 0
+deployment/nous-home/install.sh --no-load
+```
+
+Then take the backup, and expect `exit 0`:
+
+```bash
+~/nous/deployer/backup.sh; echo "exit $?"
 tail -n 30 ~/nous/logs/deployer.log
 cat ~/nous/state/last_backup ~/nous/state/last_offbox_backup
 (set -a; . ~/nous/.env.backup; set +a; restic snapshots --host nous-home)
@@ -91,21 +99,25 @@ If restic keeps saying that the repository is locked, make sure that no
 `backup.sh` removes only stale locks, before each push.
 
 Then prove that it restores. This uses throwaway containers and about 1 GB of
-memory, and never touches the live stack:
+memory, and never touches the live stack. The first command checks the newest
+local snapshot, the second the newest full off-box one:
 
 ```bash
-~/nous/deployer/restore-check.sh            # newest local snapshot
-~/nous/deployer/restore-check.sh --offbox   # newest full off-box snapshot
+~/nous/deployer/restore-check.sh
+~/nous/deployer/restore-check.sh --offbox
 ```
 
 It also exits 0 for a store that the snapshot lacks, so look for `SKIPPED`.
 
 ## 3. Turn on the nightly run
 
+`install.sh --with-backup` also loads the auto-deploy agent. The last command
+runs the backup once through launchd:
+
 ```bash
 deployment/nous-home/install.sh --with-backup
 launchctl print "gui/$(id -u)/com.nous-home.backup" | head
-launchctl kickstart "gui/$(id -u)/com.nous-home.backup"   # run it once through launchd
+launchctl kickstart "gui/$(id -u)/com.nous-home.backup"
 ```
 
 It runs daily at 04:30 local time. A run missed while the Mac sleeps starts at
@@ -122,8 +134,10 @@ Nothing sends an alert when a backup fails, so look regularly:
   old and `~/nous/state/last_incomplete_backup` is recent, the nightly run ends
   with exit 4: PostgreSQL is saved, but the objects or Neo4j are not. Find the
   reason with `grep '\[backup\]' ~/nous/logs/deployer.log`. A `CRITICAL` line
-  there means that Neo4j needs attention, even if the snapshot is full.
-- Monthly: `restore-check.sh --offbox`, and
+  there means that Neo4j needs attention, even if the snapshot is full. If the
+  log has no end for the last run, Docker may hang: `backup.sh` then waits for
+  it, and no later backup or deploy starts. Restarting Colima should end the wait.
+- Monthly: `~/nous/deployer/restore-check.sh --offbox`, and
   `(set -a; . ~/nous/.env.backup; set +a; restic check --read-data-subset=10%)`.
 
 ## 4. Restore live by hand
@@ -162,8 +176,21 @@ The container names below are the usual ones. Confirm them first with
    after the restore prune again: off-box, they keep everything for 3 days, then
    only the last snapshot of each day, which can be this broken one.
 
-   Exit 3 or 4 still leaves a local snapshot; the log names any store it lacks.
-   On exit 1 there is none: copy the data some other way before you go on.
+   On exit 75 it took no snapshot, because another backup, its push or a deploy
+   still runs. Wait for that to end, then run the command again. On exit 1 there
+   is no snapshot either: copy the data some other way before you go on.
+
+   After exit 0, 3 or 4 there is a local snapshot. Prove that it restores,
+   because it is your only way back:
+
+   ```bash
+   BEFORE="$(ls -d ~/nous/backups/nightly/*Z | tail -n 1)"; echo "$BEFORE"
+   ~/nous/deployer/restore-check.sh "$BEFORE"; echo "exit $?"
+   ```
+
+   The name must be the one you just took. Do not overwrite a store that says
+   `SKIPPED` or `FAIL` here: first save a copy of it some other way, such as
+   its Docker volume with its container stopped.
 4. Choose the snapshot. Not `latest`: that is the one you just took.
 
    ```bash
@@ -172,7 +199,8 @@ The container names below are the usual ones. Confirm them first with
    ```
 
    Or fetch one from off-box. `restic snapshots` shows its ID and its path. One
-   tagged `nous-home-incomplete` lacks the objects or Neo4j.
+   tagged `nous-home-incomplete` lacks a store, which `lacks-objects` or
+   `lacks-neo4j` names.
 
    ```bash
    (set -a; . ~/nous/.env.backup; set +a; restic snapshots --host nous-home)
@@ -206,17 +234,31 @@ that table first, then run the command again.
 ### Neo4j (not verified)
 
 The database must be stopped, and the load runs in a one-off container on the
-same volume. The first command must print the volume that `run` uses. The `rm`
-keeps `poll.sh` from starting Neo4j during the load, which it does, even while
-paused, if a backup left that file behind.
+same volume. This must print the volume that `run` uses below:
 
 ```bash
 docker --context colima-nous-home inspect --format '{{range .Mounts}}{{.Destination}} {{.Name}}{{println}}{{end}}' nous-home-neo4j-1
-rm -f ~/nous/state/backup-stopped-neo4j
-docker --context colima-nous-home stop -t 120 nous-home-neo4j-1
-docker --context colima-nous-home run --rm -i --init --pull never --network none --hostname localhost --user neo4j:neo4j -v nous-home_neo4j_data:/data --entrypoint neo4j-admin neo4j:5.26-community database load neo4j --from-stdin --overwrite-destination=true < "$SNAP/neo4j.dump"
-docker --context colima-nous-home start nous-home-neo4j-1
 ```
+
+If a backup left its state file behind, `poll.sh` starts Neo4j, even while
+paused. Remove the file, then wait for a start that is already under way:
+
+```bash
+rm -f ~/nous/state/backup-stopped-neo4j; while pgrep -f 'backup.sh --start-neo4j' >/dev/null; do sleep 1; done
+```
+
+Stop, load and start. Each step runs only if the one before it worked:
+
+```bash
+docker --context colima-nous-home stop -t 120 nous-home-neo4j-1 &&
+  docker --context colima-nous-home run --rm -i --init --pull never --network none --hostname localhost --user neo4j:neo4j -v nous-home_neo4j_data:/data --entrypoint neo4j-admin neo4j:5.26-community database load neo4j --from-stdin --overwrite-destination=true < "$SNAP/neo4j.dump" &&
+  docker --context colima-nous-home start nous-home-neo4j-1
+echo "exit $?"
+```
+
+If it does not print `exit 0`, go no further and leave the application stopped:
+the graph may be half loaded. Fix the cause and run it again, or load
+`$BEFORE/neo4j.dump` the same way.
 
 Users and passwords are in Neo4j's `system` database. The dump does not contain
 it, and the load leaves it alone.
@@ -255,7 +297,16 @@ NOUS_ENV_FILE="$HOME/nous/.env.nous-home" docker --context colima-nous-home comp
    deployment/nous-home/install.sh --with-backup
    ```
 
-To undo the restore, repeat it with the snapshot from "Prepare", step 3.
+To undo the restore, repeat it for the same stores with `SNAP="$BEFORE"`, the
+snapshot from "Prepare", step 3. For the objects, that puts back every old
+version but deletes nothing: an object that only the restore brought in stays in
+the bucket. After PostgreSQL is back too, no document refers to it. To list
+those objects, run this before you change `SNAP`. Both snapshots must have an
+`objects` folder, or the list is wrong:
+
+```bash
+LC_ALL=C comm -13 <(cd "$BEFORE/objects" && find . -type f | LC_ALL=C sort) <(cd "$SNAP/objects" && find . -type f | LC_ALL=C sort)
+```
 
 ### On a new Mac
 

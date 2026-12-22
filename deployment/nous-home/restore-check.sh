@@ -40,6 +40,7 @@ NAMES_FREE=0    # 1 once our names were checked: only then may cleanup remove th
 FINISHED=0      # 1 once every check has run, or die() has said why not
 ERR_LINE=""
 FAILURES=0
+RESULT=""       # passed or failed, once every check has run
 SKIPPED=""      # ", <store> SKIPPED" for each store the snapshot lacks
 POSTGRES_UP=0   # 1 while the restored database can be queried
 NEO4J_UP=0
@@ -78,7 +79,14 @@ check_equal() {  # name expected actual
 check_range() {  # name low high actual
   local verdict=FAIL expected="$2"
   if [[ "$2" != "$3" ]]; then expected="$2 to $3"; fi
-  if [[ "$4" =~ ^[0-9]+$ ]] && (($4 >= $2 && $4 <= $3)); then verdict=PASS; fi
+  if [[ "$3" == unknown ]]; then
+    # backup.sh could not count a second time, so the writes since the first
+    # count are not bounded. Only an empty store is certainly wrong.
+    expected="about $2 (not counted after the dump)"
+    if [[ "$4" =~ ^[0-9]+$ ]] && (($4 > 0 || $2 == 0)); then verdict=PASS; fi
+  elif [[ "$4" =~ ^[0-9]+$ ]] && (($4 >= $2 && $4 <= $3)); then
+    verdict=PASS
+  fi
   report "$verdict" "$1" "expected $expected, actual $4"
 }
 
@@ -158,6 +166,14 @@ on_exit() {
     say "FAILED: stopped before every check ran (exit $rc${ERR_LINE:+, last error at $ERR_LINE})"
   fi
   if [[ "$rc" == 0 && "$clean" == 0 ]]; then rc=1; fi
+  # The result is final only now: a failed cleanup fails the run too. Record a
+  # run that stopped early as well, or an older "passed" would stay.
+  if [[ -z "$RESULT" ]]; then SKIPPED=", not every check ran"; fi
+  if [[ "$clean" == 0 ]]; then SKIPPED="$SKIPPED, cleanup incomplete"; fi
+  if [[ "$rc" != 0 || -z "$RESULT" ]]; then RESULT=failed; fi
+  write_state last_restore_check \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ) $SOURCE $SNAPSHOT_NAME $RESULT$SKIPPED" || rc=1
+  say "restore check of $SNAPSHOT_NAME: $RESULT$SKIPPED ($FAILURES failed)"
   exit "$rc"
 }
 
@@ -190,10 +206,12 @@ restic_restore() {  # target -> run by run_child in a subshell, so no setting le
     exit 1
   }
   set +a
-  # backup.sh can add the live env file to the push. It is not needed here,
-  # so keep that secret off the disk.
+  # Only the snapshot directory, by its name. backup.sh can add the live env
+  # file to the push: keep that secret off the disk, whatever its path was on
+  # the Mac that pushed it.
+  local d='[0-9]'
   exec restic restore latest --host nous-home --tag nous-home \
-    --exclude "$NOUS_ENV_FILE" --target "$1"
+    --include "$d$d$d$d$d$d$d${d}T$d$d$d$d$d${d}Z" --target "$1"
 }
 
 # restic restores the snapshot under its original absolute path. Prints the one
@@ -327,6 +345,10 @@ def number(value, what):
 def pair(value, what):
     need(type(value) is list and len(value) == 2, what + " must be a pair")
     return "%d %d" % tuple(sorted(number(v, what) for v in value))
+def neo4j_pair(value, what):
+    if type(value) is list and len(value) == 2 and value[1] is None:
+        return "%d unknown" % number(value[0], what)
+    return pair(value, what)
 def section(parent, key):
     need(type(parent.get(key)) is dict, key + " must be an object")
     return parent[key]
@@ -357,7 +379,7 @@ if data["neo4j"] is None:
 else:
     neo4j = section(data, "neo4j")
     for kind in ("nodes", "relationships"):
-        out.append("%s %s" % (kind, pair(neo4j.get(kind), "neo4j." + kind)))
+        out.append("%s %s" % (kind, neo4j_pair(neo4j.get(kind), "neo4j." + kind)))
 need("objects" in data, "objects is missing (null means skipped)")
 if data["objects"] is None:
     out.append("objects-skipped")
@@ -421,6 +443,39 @@ reason() {  # -> one line of the last command's errors
 
 # --- PostgreSQL -----------------------------------------------------------
 
+# Reads the dump's post-data SQL and prints SQL that creates every role that a
+# policy names, unless it is there: the application role's name is a setting of
+# the live server. pg_dump writes a policy's roles on its first line. A name
+# with unusual characters gets no role; the restore then fails and names it.
+# shellcheck disable=SC2016  # Python and SQL, not shell expansions
+POLICY_ROLES='
+import re, sys
+name = r"(?:\"(?:[^\"]|\"\")+\"|[a-z_][a-z0-9_$]*)"
+policy = re.compile(
+    r"CREATE POLICY %s ON %s(?:\.%s)?(?: AS RESTRICTIVE)?(?: FOR [A-Z]+)? TO (%s(?:, %s)*)" % ((name,) * 5)
+)
+roles = set()
+with open(sys.argv[1], encoding="utf-8", errors="surrogateescape") as fh:
+    for line in fh:
+        match = policy.match(line)
+        if match:
+            roles.update(re.findall(name, match[1]))
+for role in sorted(roles):
+    role = role.strip("\"")
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", role):
+        print("DO $r$ BEGIN CREATE ROLE \"%s\" NOLOGIN; "
+              "EXCEPTION WHEN duplicate_object THEN NULL; END $r$;" % role)
+'
+
+create_policy_roles() {  # fails with the cause in $WORK/err
+  run_child "$SNAPSHOT/postgres.dump" "$WORK/post-data.sql" "$WORK/err" dk exec -i "$POSTGRES" \
+    pg_restore --section=post-data -f - || return 1
+  python3 -I -c "$POLICY_ROLES" "$WORK/post-data.sql" >"$WORK/roles.sql" 2>"$WORK/err" || return 1
+  [[ -s "$WORK/roles.sql" ]] || return 0
+  run_child "$WORK/roles.sql" /dev/null "$WORK/err" dk exec -i "$POSTGRES" \
+    psql -X -q -v ON_ERROR_STOP=1 -U postgres -d "$DATABASE"
+}
+
 restore_postgres() {  # fails with the cause in $WORK/err
   # /dev/shm: Docker's 64 MB is too small for a parallel HNSW index build.
   # The password is never used: psql connects over the container's socket.
@@ -431,8 +486,9 @@ restore_postgres() {  # fails with the cause in $WORK/err
   wait_ready "$POSTGRES" pg_isready -q -h 127.0.0.1 -U postgres -d "$DATABASE" || return 1
   run_child "$INIT_SQL" /dev/null "$WORK/err" dk exec -i "$POSTGRES" \
     psql -X -q -v ON_ERROR_STOP=1 -U postgres -d "$DATABASE" || return 1
-  # Owners and grants name roles of the live server (POSTGRES_USER, the
-  # application role) that do not exist here. Policies name the stub roles.
+  # Owners and grants name roles of the live server that do not exist here,
+  # so leave them out. No option leaves out the roles that policies name.
+  create_policy_roles || return 1
   run_child "$SNAPSHOT/postgres.dump" /dev/null "$WORK/err" dk exec -i "$POSTGRES" \
     pg_restore --exit-on-error --no-owner --no-privileges -U postgres -d "$DATABASE" || return 1
 }
@@ -527,6 +583,7 @@ check_neo4j() {
 [[ $# -le 1 ]] || usage
 SOURCE=local
 SNAPSHOT=""
+SNAPSHOT_NAME="an unknown snapshot"
 case "${1-}" in
   --offbox) SOURCE=offbox ;;
   -*) usage ;;
@@ -577,8 +634,5 @@ fi
 
 RESULT=passed
 if ((FAILURES > 0)); then RESULT=failed; fi
-RESULT="$RESULT$SKIPPED"
-write_state last_restore_check "$(date -u +%Y-%m-%dT%H:%M:%SZ) $SOURCE $SNAPSHOT_NAME $RESULT"
-FINISHED=1
-say "restore check of $SNAPSHOT_NAME: $RESULT ($FAILURES failed)"
+FINISHED=1  # on_exit cleans up, then records and prints the result
 if ((FAILURES > 0)); then exit 1; fi

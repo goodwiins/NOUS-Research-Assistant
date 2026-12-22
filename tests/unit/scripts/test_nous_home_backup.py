@@ -25,9 +25,9 @@ named tests fail, and they passed again once it was undone:
 - main calls fail when copy_objects fails, keeps a bad neo4j.dump, or does not
   set rc=4: test_an_object_failure_keeps_the_other_stores,
   test_a_failed_neo4j_dump_starts_neo4j_again
-- prune_snapshots counts all snapshots as one kind:
+- prune_snapshots counts all snapshots, or all incomplete ones, as one kind:
   test_full_and_incomplete_snapshots_are_pruned_apart
-- push_offbox always uses the tag nous-home:
+- push_offbox always uses the tag nous-home, or adds no lacks-* tag:
   test_an_incomplete_snapshot_is_pushed_under_its_own_tag
 - stop_child always waits 2 s, hand_over keeps the first marker, take_marker
   ignores the push marker, or run_restic's sed dies of the signal:
@@ -47,8 +47,21 @@ named tests fail, and they passed again once it was undone:
 - dump_neo4j returns 1 when start_neo4j or the second count fails, or does not
   set NEO4J_ALERT: test_a_good_dump_survives_trouble_with_the_restart
 - main ignores a failed recovery: test_skip_neo4j_reports_a_failed_recovery
-- take_marker does not compare the marker it moved aside:
+- replace_stale_marker does not compare the marker with the stale pid, or
+  take_marker moves the marker aside to look at it:
   test_two_backups_never_clear_the_same_stale_marker
+- write_state (lib.sh) joins its steps with newlines instead of &&:
+  test_neo4j_is_not_stopped_without_its_recovery_file
+- hand_over ignores a failed write: test_no_push_without_its_marker
+
+Focused command, with a name from the list:
+  pytest -q tests/unit/scripts/test_nous_home_backup.py -k <test name>
+Guards, as backup.sh lines on 2026-12-22 (the function names outlive them):
+stop_child 98, remove_helper 114, on_exit 132, replace_stale_marker 166,
+take_marker 186, wait_for_deploy 213, hand_over 229, is_snapshot_name 240,
+prune_snapshots 274, start_neo4j 437, remove_leftover_dumps 473, recover_neo4j
+489, dump_neo4j 524, run_restic 675, restic_forget 703, push_offbox 717, main
+759. Others: lib.sh:81 (write_state), poll.sh:53 (the Neo4j recovery).
 """
 
 from __future__ import annotations
@@ -589,6 +602,19 @@ def test_a_failed_stop_still_starts_neo4j(rig: Rig) -> None:
     _assert_incomplete(rig, "neo4j")
 
 
+def test_neo4j_is_not_stopped_without_its_recovery_file(rig: Rig) -> None:
+    # A full disk, for example. With an empty file, nothing could start Neo4j
+    # again after a crash.
+    path = rig.root / "state" / "backup-stopped-neo4j"
+    (path.parent / f"{path.name}.tmp").mkdir()
+    # mv would move that directory into place without an error.
+    assert rig.run().returncode == 4, rig.log()
+    _assert_incomplete(rig, "neo4j")
+    assert not path.exists()
+    assert not any(" stop -t " in c for c in rig.calls("docker"))
+    assert rig.state()["neo4j"] == "running healthy"
+
+
 def test_docker_start_is_the_fallback_for_compose_start(rig: Rig) -> None:
     rig.update(fail=["start"])
     assert rig.run().returncode == 0, rig.log()
@@ -613,7 +639,7 @@ def test_a_good_dump_survives_trouble_with_the_restart(
     snapshot = rig.snapshot()
     assert (snapshot / "neo4j.dump").read_text() == "DZV1-fake"
     manifest = json.loads((snapshot / "manifest.json").read_text())
-    assert manifest["neo4j"] == {"nodes": [7, 7], "relationships": [3, 3]}
+    assert manifest["neo4j"] == {"nodes": [7, None], "relationships": [3, None]}
     assert f"CRITICAL: {message}" in rig.log()
     assert "CRITICAL: Neo4j needs attention" in rig.log()
     assert "INCOMPLETE" not in rig.log()
@@ -899,7 +925,8 @@ def test_a_short_recovery_run_does_not_cost_the_backup(rig: Rig) -> None:
 
 def test_two_backups_never_clear_the_same_stale_marker(rig: Rig) -> None:
     # While this run asks about the stale pid, another backup clears the
-    # marker and writes its own. This run must put that one back.
+    # marker and writes its own. This run must leave that one in place all the
+    # time: a deploy that looks while it is away would go ahead.
     live = rig.fake_script("backup.sh")
     marker = rig.root / "state" / "backing-up"
     marker.write_text("99999999\n")
@@ -911,7 +938,15 @@ def test_two_backups_never_clear_the_same_stale_marker(rig: Rig) -> None:
         f'exec "{real}" "$@"\n'
     )
     ps.chmod(0o755)
+    move = rig.tmp / "bin" / "mv"
+    move.write_text(
+        "#!/bin/bash\n"
+        '/bin/mv "$@" || exit\n'
+        f'[[ -e "{marker}" ]] || touch "{rig.tmp}/marker-was-away"\n'
+    )
+    move.chmod(0o755)
     assert rig.run().returncode == 75, rig.log()
+    assert not (rig.tmp / "marker-was-away").exists()
     assert rig.state_file_text("backing-up") == str(live)
     assert rig.calls() == []
     names = {p.name for p in marker.parent.iterdir()}
@@ -922,7 +957,7 @@ def test_a_stale_marker_is_cleared(rig: Rig) -> None:
     # This test's own pid is alive, but it is not a backup.sh.
     (rig.root / "state" / "backing-up").write_text(f"{os.getpid()}\n")
     assert rig.run().returncode == 0, rig.log()
-    assert "clearing a stale backup marker" in rig.log()
+    assert "cleared a stale backup marker" in rig.log()
     assert not (rig.root / "state" / "backing-up").exists()
 
 
@@ -982,18 +1017,23 @@ def test_pruning_only_touches_exact_snapshot_directories(rig: Rig) -> None:
 @pytest.mark.parametrize("skip", [False, True])
 def test_full_and_incomplete_snapshots_are_pruned_apart(rig: Rig, skip: bool) -> None:
     full = [f"2020010{day}T000000Z" for day in range(1, 5)]
-    incomplete = [f"2021010{day}T000000Z" for day in range(1, 5)]
+    bare = [f"2021010{day}T000000Z" for day in range(1, 5)]
+    no_neo4j = [f"2022010{day}T000000Z" for day in range(1, 5)]
+    # The only one with Neo4j and no objects: newer ones of other kinds must
+    # not push it out.
+    no_objects = "20190101T000000Z"
     for name in full:
         rig.old_snapshot(name)
-    for name in incomplete:
+    for name in [*bare, *no_neo4j, no_objects]:
         rig.old_snapshot(name, full=False)
-    # One of the two other stores is not enough to be full.
-    (rig.nightly / incomplete[3] / "neo4j.dump").write_text("x")
+    for name in no_neo4j:
+        (rig.nightly / name / "objects").mkdir()
+    (rig.nightly / no_objects / "neo4j.dump").write_text("x")
     args = ["--skip-neo4j"] if skip else []
     assert rig.run(*args, NOUS_BACKUP_KEEP="3").returncode == 0, rig.log()
     new = rig.state_file_text("last_incomplete_backup" if skip else "last_backup")
-    kept = [*full[1:], *incomplete[2:]] if skip else [*full[2:], *incomplete[1:]]
-    assert rig.names() == [*kept, new]
+    kept = (full[1:], no_neo4j[2:]) if skip else (full[2:], no_neo4j[1:])
+    assert rig.names() == [no_objects, *kept[0], *bare[1:], *kept[1], new]
 
 
 @pytest.mark.parametrize(
@@ -1070,9 +1110,21 @@ def test_an_incomplete_snapshot_is_pushed_under_its_own_tag(
         assert rig.run().returncode == 4, rig.log()
     _assert_incomplete(rig, "neo4j")
     (backup,) = rig.calls("restic backup")
-    assert " --tag nous-home-incomplete " in backup
+    # forget groups by the set of tags, so what a snapshot lacks is one.
+    assert " --tag nous-home-incomplete --tag lacks-neo4j --host " in backup
     assert len(rig.calls("restic forget")) == 2
     assert rig.state_file_text("last_offbox_backup") == ""
+
+
+def test_a_snapshot_of_postgres_alone_has_a_tag_for_each_missing_store(
+    rig: Rig,
+) -> None:
+    rig.offbox()
+    rig.update(fail=["objects", "neo4j_dump"])
+    assert rig.run().returncode == 4, rig.log()
+    (backup,) = rig.calls("restic backup")
+    tags = "nous-home-incomplete --tag lacks-neo4j --tag lacks-objects"
+    assert f" --tag {tags} --host " in backup
 
 
 def test_an_incomplete_snapshot_that_is_not_pushed_either(rig: Rig) -> None:
@@ -1082,6 +1134,23 @@ def test_an_incomplete_snapshot_that_is_not_pushed_either(rig: Rig) -> None:
     _assert_incomplete(rig, "objects")
     assert "INCOMPLETE; missing: objects" in rig.log()
     assert "the off-box push failed" in rig.log()
+
+
+def test_no_push_without_its_marker(rig: Rig) -> None:
+    rig.offbox()
+    (rig.root / "state" / "backup-pushing.tmp").mkdir()
+    assert rig.run().returncode == 3, rig.log()
+    assert rig.calls("restic") == []
+    assert rig.state_file_text("last_backup") == rig.snapshot().name
+    assert not (rig.root / "state" / "backing-up").exists()
+
+
+def test_a_snapshot_is_pushed_even_if_its_state_file_fails(rig: Rig) -> None:
+    rig.offbox()
+    (rig.root / "state" / "last_backup.tmp").mkdir()
+    assert rig.run().returncode == 4, rig.log()
+    assert "could not write last_backup" in rig.log()
+    assert rig.state_file_text("last_offbox_backup") == rig.snapshot().name
 
 
 def test_a_failed_unlock_does_not_stop_the_push(rig: Rig) -> None:

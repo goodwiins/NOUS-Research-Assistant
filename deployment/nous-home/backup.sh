@@ -163,8 +163,28 @@ busy() {  # message
   finish_with 75
 }
 
+replace_stale_marker() {  # new-file stale-pid: fails if the marker changed
+  # One rename, under a kernel lock that ends with this process. So of two
+  # backups that clear the same stale marker only one succeeds, and a live
+  # marker is never away, not even for the moment in which deploy.sh looks.
+  python3 -I - "$1" "$NOUS_BACKUP_MARKER" "$2" <<'PY'
+import fcntl, os, sys
+
+mine, marker, stale = sys.argv[1:]
+folder = os.open(os.path.dirname(marker), os.O_RDONLY)
+fcntl.flock(folder, fcntl.LOCK_EX)
+try:
+    with open(marker, encoding="utf-8", errors="surrogateescape") as fh:
+        if fh.read().rstrip("\n") != stale:
+            sys.exit(1)
+except FileNotFoundError:
+    sys.exit(1)
+os.replace(mine, marker)
+PY
+}
+
 take_marker() {
-  local pid stale i=0 mine="$NOUS_BACKUP_MARKER.$$" aside="$NOUS_BACKUP_MARKER.stale.$$"
+  local pid stale i=0 mine="$NOUS_BACKUP_MARKER.$$"
   mkdir -p "$NOUS_STATE_DIR"
   # poll.sh's --start-neo4j holds the marker for a few seconds. That must not
   # cost the nightly backup.
@@ -177,19 +197,8 @@ take_marker() {
   if ! ln "$mine" "$NOUS_BACKUP_MARKER" 2>/dev/null; then
     stale="$(cat "$NOUS_BACKUP_MARKER" 2>/dev/null || true)"
     if is_script_pid "$stale" backup.sh; then busy "another backup (pid $stale) is running"; fi
-    # Rename it aside, as deploy.sh does with its lock: of two backups that
-    # clear the same stale marker, only one rename can succeed.
-    mv "$NOUS_BACKUP_MARKER" "$aside" 2>/dev/null || busy "lost a race for the backup marker"
-    if [[ "$(cat "$aside" 2>/dev/null || true)" != "$stale" ]]; then
-      # Another backup cleared the stale marker first; this one is its own.
-      ln "$aside" "$NOUS_BACKUP_MARKER" 2>/dev/null ||
-        log "WARNING: could not put back another backup's marker"
-      rm -f "$aside"
-      busy "lost a race for the backup marker"
-    fi
-    rm -f "$aside"
-    log "clearing a stale backup marker (pid ${stale:-none})"
-    ln "$mine" "$NOUS_BACKUP_MARKER" 2>/dev/null || busy "lost a race for the backup marker"
+    replace_stale_marker "$mine" "$stale" || busy "lost a race for the backup marker"
+    log "cleared a stale backup marker (pid ${stale:-none})"
   fi
   rm -f "$mine"
   MARKER_HELD=1
@@ -218,7 +227,11 @@ wait_for_deploy() {
 }
 
 hand_over() {  # only the push is left: let deploys run, keep out other backups
-  write_state "${NOUS_BACKUP_PUSH_MARKER##*/}" "$$"
+  # Without the second marker, keep the first and do not push.
+  write_state "${NOUS_BACKUP_PUSH_MARKER##*/}" "$$" || {
+    log "ERROR: could not write ${NOUS_BACKUP_PUSH_MARKER##*/}; not pushing"
+    return 1
+  }
   drop_marker "$NOUS_BACKUP_MARKER"
 }
 
@@ -231,6 +244,13 @@ is_snapshot() {  # path -> true for a real directory with a snapshot's name
 }
 
 is_full() { [[ -f "$1/neo4j.dump" && -d "$1/objects" ]]; }  # snapshot-dir
+
+snapshot_kind() {  # snapshot-dir -> full, or the stores that it lacks
+  local kind=""
+  if [[ ! -f "$1/neo4j.dump" ]]; then kind=lacks-neo4j; fi
+  if [[ ! -d "$1/objects" ]]; then kind="${kind:+$kind,}lacks-objects"; fi
+  printf '%s\n' "${kind:-full}"
+}
 
 remove_snapshot_dir() {  # path: only a real snapshot directory of ours
   local name="${1##*/}"
@@ -252,24 +272,22 @@ remove_stale_partials() {
 }
 
 prune_snapshots() {  # current-snapshot-dir
-  # Full and incomplete snapshots count separately, so that a store that keeps
-  # failing never pushes out the last snapshots that hold it. The glob sorts
-  # by name, which is by age. The current snapshot counts as one of the kept,
-  # and stays even if the clock went backwards.
-  local kind this dir i excess old
-  for kind in full incomplete; do
+  # Snapshots that lack different stores count separately, so that a store that
+  # keeps failing never pushes out the last snapshots that hold it. The glob
+  # sorts by name, which is by age. The current snapshot counts as one of the
+  # kept, and stays even if the clock went backwards.
+  local kind dir i excess old
+  for kind in full lacks-neo4j lacks-objects lacks-neo4j,lacks-objects; do
     old=()
     excess=$((-NOUS_BACKUP_KEEP))
     for dir in "$NOUS_NIGHTLY_DIR"/*; do
       is_snapshot "$dir" || continue
-      this=incomplete
-      if is_full "$dir"; then this=full; fi
-      [[ "$this" == "$kind" ]] || continue
+      [[ "$(snapshot_kind "$dir")" == "$kind" ]] || continue
       excess=$((excess + 1))
       if [[ "$dir" != "$1" ]]; then old+=("$dir"); fi
     done
     for ((i = 0; i < excess; i++)); do
-      log "removing the old $kind snapshot ${old[i]##*/}"
+      log "removing the old snapshot ${old[i]##*/} ($kind)"
       remove_snapshot_dir "${old[i]}"
     done
   done
@@ -551,8 +569,9 @@ dump_neo4j() {  # fails without a good dump; the caller then drops the file
     rc=1
   fi
   # From here on, trouble with Neo4j does not make a good dump worse. Without
-  # a second count, the first one stands for both.
-  NEO4J_COUNTS="$before"
+  # a second count, writes between the first one and the stop are not bounded,
+  # and the manifest holds null for it.
+  NEO4J_COUNTS=""
   if ! start_neo4j; then  # it logs why
     NEO4J_ALERT=1
   elif ((rc == 0)) && ! neo4j_counts; then
@@ -562,7 +581,7 @@ dump_neo4j() {  # fails without a good dump; the caller then drops the file
   ((rc == 0)) || return 1
   NEO4J_BEFORE="$before"
   NEO4J_AFTER="$NEO4J_COUNTS"
-  log "neo4j.dump: $(file_bytes "$PARTIAL/neo4j.dump") bytes; nodes and relationships: $NEO4J_AFTER"
+  log "neo4j.dump: $(file_bytes "$PARTIAL/neo4j.dump") bytes; nodes and relationships: ${NEO4J_AFTER:-$before before the dump, not counted after it}"
 }
 
 # --- manifest and checksums ------------------------------------------------
@@ -581,7 +600,8 @@ if (before["alembic"], before["public_tables"]) != (after["alembic"], after["pub
     sys.exit("the database schema changed during the dump")
 neo4j = objects = None
 if neo_before:
-    pairs = zip(map(int, neo_before.split()), map(int, neo_after.split()))
+    after_counts = map(int, neo_after.split()) if neo_after else (None, None)
+    pairs = zip(map(int, neo_before.split()), after_counts)
     neo4j = dict(zip(("nodes", "relationships"), map(list, pairs)))
 if count:
     objects = {"count": int(count), "bytes": int(size)}
@@ -661,8 +681,10 @@ run_restic() {  # arguments...: log its errors, without a login in a URL
   ); } 2>/dev/null
 }
 
-restic_backup() {  # snapshot-dir tag
-  local paths=("$1")
+restic_backup() {  # snapshot-dir tag...
+  local paths=("$1") tags=() tag
+  shift
+  for tag in "$@"; do tags+=(--tag "$tag"); done
   check_offbox_settings || return 1
   if [[ "${NOUS_BACKUP_INCLUDE_ENV:-}" == true ]]; then
     if [[ ! -r "$NOUS_ENV_FILE" ]]; then
@@ -675,15 +697,16 @@ restic_backup() {  # snapshot-dir tag
   # Plain unlock removes only the locks of dead processes. One that a killed
   # run left would block this push or its pruning.
   run_restic unlock --quiet || log "WARNING: restic could not look for stale locks"
-  run_restic backup --quiet --tag "$2" --host nous-home "${paths[@]}"
+  run_restic backup --quiet "${tags[@]}" --host nous-home "${paths[@]}"
 }
 
 restic_forget() {
   # --group-by: every snapshot has its own path, and restic groups by path
   # unless told otherwise. Each would be alone in its group and kept forever.
   # --keep-within: --keep-daily alone drops an earlier snapshot of the same
-  # day. Each tag gets the whole policy, so an incomplete snapshot never
-  # displaces a full one.
+  # day. Each set of tags is a group of its own and gets the whole policy. So
+  # an incomplete snapshot displaces neither a full one nor one that lacks
+  # another store.
   local tag
   for tag in nous-home nous-home-incomplete; do
     run_restic forget --quiet --tag "$tag" --host nous-home --group-by host,tags \
@@ -692,7 +715,7 @@ restic_forget() {
 }
 
 push_offbox() {  # snapshot-dir: fails if the off-box copy is not in order
-  local mode tag=nous-home-incomplete
+  local mode kind tags
   if [[ ! -e "$NOUS_BACKUP_ENV_FILE" && ! -L "$NOUS_BACKUP_ENV_FILE" ]]; then
     log "WARNING: no off-box copy (${NOUS_BACKUP_ENV_FILE##*/} does not exist)"
     return 0
@@ -706,15 +729,24 @@ push_offbox() {  # snapshot-dir: fails if the off-box copy is not in order
     log "ERROR: restic is not installed or not on PATH"
     return 1
   fi
-  if is_full "$1"; then tag=nous-home; fi
+  kind="$(snapshot_kind "$1")"
+  tags=(nous-home)
+  if [[ "$kind" != full ]]; then
+    # Unquoted on purpose: one more tag for each store that it lacks.
+    # shellcheck disable=SC2206
+    tags=(nous-home-incomplete ${kind//,/ })
+  fi
   PUSHING=1
   hand_over || return 1
   log "pushing the snapshot off-box"
-  if ! run_child "$PUSH_LIMIT" with_offbox_env restic_backup "$1" "$tag"; then
+  if ! run_child "$PUSH_LIMIT" with_offbox_env restic_backup "$1" "${tags[@]}"; then
     log "ERROR: the off-box push failed"
     return 1
   fi
-  if [[ "$tag" == nous-home ]]; then write_state last_offbox_backup "${1##*/}"; fi
+  if [[ "$kind" == full ]] && ! write_state last_offbox_backup "${1##*/}"; then
+    log "ERROR: the snapshot is off-box, but last_offbox_backup could not be written"
+    return 1
+  fi
   if [[ "$NO_PRUNE" == 0 ]] && ! run_child "$PUSH_LIMIT" with_offbox_env restic_forget; then
     log "ERROR: the snapshot is off-box, but restic could not prune old ones"
     return 1
@@ -725,7 +757,7 @@ push_offbox() {  # snapshot-dir: fails if the off-box copy is not in order
 # --- main ------------------------------------------------------------------
 
 main() {
-  local stamp snapshot created pg_cid recovered=1 state rc=0
+  local stamp snapshot created pg_cid recovered=1 state last rc=0
   PG_BEFORE="" PG_AFTER="" NEO4J_BEFORE="" NEO4J_AFTER="" OBJECT_COUNT="" OBJECT_BYTES=""
 
   take_marker
@@ -784,11 +816,14 @@ main() {
   sync  # the data must reach the disk before the final name does
   mv "$PARTIAL" "$snapshot"
   PARTIAL=""
-  if is_full "$snapshot"; then
-    write_state last_backup "$stamp"
-  else
-    write_state last_incomplete_backup "$stamp"
-  fi
+  last=last_incomplete_backup
+  if is_full "$snapshot"; then last=last_backup; fi
+  # The snapshot is there. A failure here must not keep it from going off-box,
+  # nor exit 1, which means that there is none.
+  write_state "$last" "$stamp" || {
+    log "ERROR: could not write $last"
+    rc=4
+  }
   log "snapshot $stamp published: $(du -sk "$snapshot" | awk '{print $1}') KB in $snapshot"
   if [[ -n "$FAILED_STORES" ]]; then
     log "ERROR: snapshot $stamp is INCOMPLETE; missing: $FAILED_STORES"

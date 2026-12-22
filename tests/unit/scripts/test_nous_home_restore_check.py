@@ -19,12 +19,17 @@ restore-check.sh makes the named test fail; restore the line afterwards:
   owner test: ``test_refuses_a_name_that_is_taken``
 - drop_container without the owner test:
   ``test_leaves_a_container_without_its_label``
+- on_exit records the result before it cleans up:
+  ``test_a_failed_cleanup_is_recorded_as_a_failure``
+- restore_postgres without create_policy_roles:
+  ``test_policy_roles_are_created_first``
 
 Run: pytest -q tests/unit/scripts/test_nous_home_restore_check.py
 """
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import os
@@ -47,7 +52,7 @@ BASH = "/bin/bash"
 NAME = "20261221T093000Z"
 
 DOCKER_STUB = r"""#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, re, sys, time
 
 PATH, PID = os.environ["STUB_STATE"], os.environ["STUB_PID"]
 LABEL = "com.nous-home.restore-check"
@@ -115,6 +120,8 @@ if argv[0] == "run":
     }
     done(out="cid")
 if argv[0] == "rm":
+    if argv[-1].endswith(state.get("stuck", "none")):
+        die("cannot remove container")
     del containers[argv[-1]]
     done()
 if argv[0] == "exec":
@@ -132,14 +139,24 @@ if argv[0] == "exec":
         sys.exit(0)
     text = sys.stdin.read() if stdin else ""
     if command[0] == "psql" and "-c" not in command:
-        container["roles"] = "service_role" in text
+        # The init SQL lists its roles in an array.
+        roles = re.findall(r"'(anon|authenticated|service_role)'", text)
+        roles += re.findall(r'CREATE ROLE "([^"]+)"', text)
+        container.setdefault("roles", []).extend(roles)
+        done()
+    if "--section=post-data" in command:
+        # Only the policies of a dump's SQL matter here.
+        print(json.loads(text).get("policies", "") if text.startswith("{") else "")
         done()
     if command[0] in ("pg_restore", "neo4j-admin"):
         if state.get("hang"):
             open(os.environ["STUB_STATE"] + ".hanging", "w").close()
             time.sleep(60)
-        if command[0] == "pg_restore" and not container.get("roles"):
-            die('pg_restore: error: role "authenticated" does not exist')
+        if command[0] == "pg_restore":
+            needed = ["authenticated", *state.get("policy_roles", [])]
+            for role in needed:
+                if role not in container.get("roles", []):
+                    die('pg_restore: error: role "%s" does not exist' % role)
         if command[0] == "neo4j-admin" and user != "neo4j":
             die("loaded as the wrong user")
         try:
@@ -523,6 +540,60 @@ def test_leaves_a_container_without_its_label(rig: Rig) -> None:
     assert len(rig.docker()["containers"]) == 3
 
 
+def test_a_failed_cleanup_is_recorded_as_a_failure(rig: Rig) -> None:
+    rig.set_docker(stuck="-neo4j")
+    code, out = rig.run()
+    assert code == 1
+    assert "FAIL " not in out
+    assert rig.last_check().endswith(f"local {NAME} failed, cleanup incomplete")
+    assert f"{NAME}: failed, cleanup incomplete (0 failed)" in out
+
+
+def test_a_run_that_stops_early_replaces_the_last_result(rig: Rig) -> None:
+    assert rig.run()[0] == 0
+    assert rig.last_check().endswith("passed")
+    rig.set_docker(down=True)
+    assert rig.run()[0] == 1
+    assert rig.last_check().endswith(f"local {NAME} failed, not every check ran")
+
+
+def test_policy_roles_are_created_first(rig: Rig) -> None:
+    dump = rig.snapshot / "postgres.dump"
+    data = json.loads(dump.read_text())
+    data["policies"] = (
+        "CREATE POLICY app ON public.documents TO nous_app USING (true) WITH CHECK (true);\n"
+        'CREATE POLICY "a TO b" ON public."Odd" AS RESTRICTIVE FOR SELECT'
+        ' TO authenticated, "Mixed-Case" USING (true);\n'
+        "CREATE POLICY everyone ON public.documents FOR ALL USING (true);\n"
+        'CREATE POLICY evil ON public.documents TO "x$r$; DROP" USING (true);\n'
+    )
+    dump.write_text(json.dumps(data))
+    rig.checksum(rig.snapshot)
+    rig.set_docker(policy_roles=["nous_app", "Mixed-Case"])
+    code, out = rig.run()
+    assert code == 0, out
+    assert rig.last_check().endswith("passed")
+    # A role that cannot be created is named by the failed restore.
+    rig.set_docker(policy_roles=["DROP"])
+    code, out = rig.run()
+    assert code == 1
+    assert 'role "DROP" does not exist' in out
+
+
+@pytest.mark.parametrize(
+    ("low", "restored", "code"), [(5, 7, 0), (9, 7, 0), (0, 7, 0), (7, 0, 1)]
+)
+def test_an_unknown_second_neo4j_count(
+    rig: Rig, low: int, restored: int, code: int
+) -> None:
+    dump = {"nodes": restored, "relationships": 3}
+    (rig.snapshot / "neo4j.dump").write_text(json.dumps(dump))
+    rig.edit_manifest("neo4j", "nodes", value=[low, None])
+    result, out = rig.run()
+    assert result == code, out
+    assert f"expected about {low} (not counted after the dump)" in out
+
+
 def test_failed_restore_cleans_up(rig: Rig) -> None:
     rig.set_docker(dies=True)
     code, out = rig.run()
@@ -544,7 +615,7 @@ def test_sigterm_stops_the_restore_and_cleans_up(rig: Rig) -> None:
     out, _ = proc.communicate(timeout=20)  # the stub would hang for 60 s
     assert proc.returncode == 143, out
     assert "stopped before every check ran" in out
-    assert rig.last_check() == ""
+    assert rig.last_check().endswith("failed, not every check ran")
     rig.assert_clean()
 
 
@@ -624,8 +695,10 @@ def test_offbox_restores_the_latest_push(rig: Rig, tmp_path: Path) -> None:
     assert len(restic) == 1
     assert restic[0][1:4] == ["s3:example/bucket", "restore", "latest"]
     assert "--host nous-home --tag nous-home" in " ".join(restic[0])
-    env_file = str(rig.root / ".env.nous-home")
-    assert restic[0][restic[0].index("--exclude") + 1] == env_file
+    # Nothing but the snapshot, so never the pushed env file, wherever it was.
+    pattern = restic[0][restic[0].index("--include") + 1]
+    assert fnmatch.fnmatchcase(NAME, pattern)
+    assert not fnmatch.fnmatchcase(".env.nous-home", pattern)
     assert not any("leaked" in call for call in rig.calls())
     assert rig.last_check().endswith(f"offbox {NAME} passed")
     rig.assert_clean()
