@@ -1,5 +1,5 @@
 import { api } from '@/services/api-client';
-import {
+import type {
   AnalyticsMetric,
   TimeSeriesData,
   AnalyticsGraphData,

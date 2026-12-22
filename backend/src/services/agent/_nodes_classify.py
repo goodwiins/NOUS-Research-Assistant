@@ -43,6 +43,7 @@ from src.services.agent.observability import (
     tag_trace_intent,
     track_node_execution,
 )
+from src.services.agent.pdf_identifier import exact_pdf_answer
 from src.services.agent.state import AgentState
 
 logger = logging.getLogger(__name__)
@@ -387,6 +388,8 @@ async def preprocessing_node(state: AgentState, config: RunnableConfig) -> dict:
 
 def route_by_intent(state: AgentState) -> str:
     """Route to the appropriate sub-graph based on classified intent."""
+    if exact_pdf_answer(state) is not None:
+        return "llm_node"
     intent = state.get("intent", "general")
     if intent == "research":
         return "research_subgraph"

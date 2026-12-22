@@ -1,14 +1,12 @@
 {
-  "tsconfigProductionExclusions": [
-    "src/stores/graphStore.ts"
-  ],
+  "tsconfigProductionExclusions": [],
   "eslint": {
     "errors": 26,
-    "warnings": 1478,
+    "warnings": 1381,
     "rules": {
-      "noExplicitAny": 403,
+      "noExplicitAny": 379,
       "asUnknownAs": 258,
-      "eslintDisable": 39
+      "eslintDisable": 38
     },
     "byFile": {
       "app/(auth)/layout.tsx": {
@@ -907,10 +905,6 @@
         "errors": 0,
         "warnings": 15
       },
-      "src/components/ui/__tests__/enhanced-new-chat-dialog.test.tsx": {
-        "errors": 0,
-        "warnings": 1
-      },
       "src/components/ui/alert-dialog.tsx": {
         "errors": 0,
         "warnings": 2
@@ -940,10 +934,6 @@
         "warnings": 1
       },
       "src/components/ui/EmptyState.tsx": {
-        "errors": 0,
-        "warnings": 1
-      },
-      "src/components/ui/enhanced-new-chat-dialog.tsx": {
         "errors": 0,
         "warnings": 1
       },
@@ -1099,10 +1089,6 @@
         "errors": 2,
         "warnings": 7
       },
-      "src/integration/__tests__/monitoring-store.test.ts": {
-        "errors": 0,
-        "warnings": 5
-      },
       "src/lib/analytics.ts": {
         "errors": 0,
         "warnings": 27
@@ -1179,10 +1165,6 @@
         "errors": 0,
         "warnings": 39
       },
-      "src/services/monitoringWebsocketService.ts": {
-        "errors": 0,
-        "warnings": 7
-      },
       "src/services/projectService.ts": {
         "errors": 0,
         "warnings": 1
@@ -1255,14 +1237,6 @@
         "errors": 0,
         "warnings": 6
       },
-      "src/stores/graphStore.ts": {
-        "errors": 0,
-        "warnings": 24
-      },
-      "src/stores/monitoringStore.ts": {
-        "errors": 0,
-        "warnings": 46
-      },
       "src/test/a11y.ts": {
         "errors": 0,
         "warnings": 1
@@ -1315,10 +1289,6 @@
         "errors": 0,
         "warnings": 2
       },
-      "src/types/monitoring.ts": {
-        "errors": 0,
-        "warnings": 13
-      },
       "src/types/research.ts": {
         "errors": 0,
         "warnings": 1
@@ -1366,9 +1336,9 @@
     }
   },
   "coverage": {
-    "lines": 67.06,
-    "statements": 67.06,
-    "functions": 66.43,
-    "branches": 82.0
+    "lines": 65.91,
+    "statements": 64.57,
+    "functions": 57.44,
+    "branches": 62.09
   }
 }

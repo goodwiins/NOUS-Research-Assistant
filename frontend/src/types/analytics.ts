@@ -261,7 +261,10 @@ export interface Recommendation {
   action_items: string[];
 }
 
-// Analytics REST client shapes (services/analytics/analyticsApi.ts)
+// Local models for the legacy services/analytics/analyticsApi.ts client.
+// Its /analytics/{metrics,graph,dashboards,widgets,reports,alerts} routes have
+// no operation in backend/openapi.json. Keep these separate from generated
+// contracts for the supported behavior, performance and quality endpoints.
 export interface AnalyticsMetric {
   id: string;
   name: string;

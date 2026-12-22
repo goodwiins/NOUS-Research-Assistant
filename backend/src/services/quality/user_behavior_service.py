@@ -97,7 +97,8 @@ class UserBehaviorMetrics:
     session_count: int
     total_searches: int
     avg_session_duration: float
-    avg_response_time: float
+    # None when the user has no search to time: no data is not 0 ms (GOO-807)
+    avg_response_time: Optional[float]
     success_rate: float
     click_through_rate: float
     avg_results_per_search: float
@@ -1133,7 +1134,7 @@ class UserBehaviorService:
 
         # Response times
         response_times = [e.response_time for e in events]
-        avg_response_time = statistics.mean(response_times) if response_times else 0
+        avg_response_time = statistics.mean(response_times) if response_times else None
 
         # Success metrics
         successful_events = [e for e in events if e.clicked_results > 0]
@@ -1269,7 +1270,7 @@ class UserBehaviorService:
         self,
         session_count: int,
         search_count: int,
-        avg_response_time: float,
+        avg_response_time: Optional[float],
         click_rate: float,
         avg_rating: Optional[float],
     ) -> BehaviorPattern:
@@ -1284,11 +1285,20 @@ class UserBehaviorService:
             return BehaviorPattern.FRUSTRATED_USER
 
         # Researcher: Long sessions, diverse queries
-        if search_count > 20 and avg_response_time > 3000:  # > 3 seconds avg
+        # No timed search (None) is neither slow nor fast: skip both rules.
+        if (
+            search_count > 20
+            and avg_response_time is not None
+            and avg_response_time > 3000  # > 3 seconds avg
+        ):
             return BehaviorPattern.RESEARCHER
 
         # Efficient user: Fast searches, high success rate
-        if avg_response_time < 2000 and click_rate > 0.7:
+        if (
+            avg_response_time is not None
+            and avg_response_time < 2000
+            and click_rate > 0.7
+        ):
             return BehaviorPattern.EFFICIENT_USER
 
         # Explorer: Moderate activity, diverse patterns
@@ -1329,7 +1339,7 @@ class UserBehaviorService:
             session_count=0,
             total_searches=0,
             avg_session_duration=0,
-            avg_response_time=0,
+            avg_response_time=None,
             success_rate=0,
             click_through_rate=0,
             avg_results_per_search=0,

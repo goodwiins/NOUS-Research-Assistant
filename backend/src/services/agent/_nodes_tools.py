@@ -1085,12 +1085,9 @@ async def tool_node(state: AgentState, config: RunnableConfig) -> dict:
     # Prune to last 20 entries to prevent unbounded growth
     tool_executions = tool_executions[-20:]
 
-    # True iff every tool call in the batch was a cache hit (fully deduped).
-    # An empty tool_calls list cannot reach here (guarded at entry), so
-    # len(cached) > 0 is equivalent to "there were calls" in this context.
-    # When True, route_after_tool_node skips the compactor→llm re-plan loop
-    # (saving ~8 s Azure p95) and goes straight to force_synthesis_node.
-    tools_all_deduped: bool = len(fresh_calls) == 0 and len(cached) > 0
+    # A capped failure also skips execution, but the model may still need
+    # to change strategy. Only an entirely cached batch can end the loop.
+    tools_all_deduped = len(cached) == len(last_message.tool_calls)
     loaded_skill_versions = list(state.get("loaded_skill_versions", []))
     for execution in tool_executions:
         result = execution.get("result") if isinstance(execution, dict) else None
@@ -1389,11 +1386,8 @@ def make_filtered_tool_node(
         # Prune to last 20 entries to prevent unbounded growth
         tool_executions = tool_executions[-20:]
 
-        # True iff every *allowed* tool call in the batch was a cache hit.
-        # Mirrors the main tool_node's tools_all_deduped computation so the
-        # subgraph route_after_*_tool_node helpers can skip the wasted
-        # compactor → llm re-plan round-trip when no new data arrived.
-        tools_all_deduped: bool = len(fresh_calls) == 0 and len(cached) > 0
+        # As in tool_node, capped failures are not completed cache hits.
+        tools_all_deduped = len(cached) == len(allowed_calls)
 
         return {
             "messages": tool_messages,

@@ -64,7 +64,7 @@ src/
     agentChatStore.ts, llm-chat-store.ts, projectChatStore.ts, citationStore.ts,
     projectStore.ts, pipelineStore.ts, research-engine-store.ts, sidebar-store.ts,
     artifactPanelStore.ts, notificationStore.ts
-  stores/           Remaining legacy stores (authStore, graphStore, monitoringStore, analyticsStore, ...)
+  stores/           Remaining legacy stores (authStore, agentActivityStore, analyticsStore, ...)
   hooks/            Cross-feature React hooks
   lib/              Framework glue (cn, Supabase client, animations)
   types/            Cross-feature TypeScript types

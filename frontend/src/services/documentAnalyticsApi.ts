@@ -473,7 +473,8 @@ export interface OrganizationTrendsResponse {
   search_trends: Array<{
     period: string;
     search_count: number;
-    avg_response_time: number;
+    // GOO-761: null when no search in the period was timed.
+    avg_response_time: number | null;
     avg_results: number;
     total_clicks: number;
   }>;
