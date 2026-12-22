@@ -262,7 +262,12 @@ class TestUntrackedFiles:
         result = _run(repo, "--base", base)
         assert result.returncode == 0, result.stderr
         payload = json.loads(result.stdout)
-        assert payload == {"python": [], "python_added": [], "frontend": []}
+        assert payload == {
+            "python": [],
+            "python_added": [],
+            "frontend": [],
+            "markdown": [],
+        }
 
     def test_untracked_and_tracked_changes_are_merged(self, repo: Path) -> None:
         base = _base_sha(repo)
@@ -296,3 +301,61 @@ class TestUntrackedFiles:
         payload = json.loads(result.stdout)
         assert payload["python"] == ["backend/src/untracked.py"]
         assert payload["frontend"] == ["frontend/src/untracked.ts"]
+
+
+class TestMarkdownKind:
+    """``--kind markdown`` lists changed ``.md`` files for the doc-snippet check.
+
+    Scope filtering (which docs are checked) stays in check_doc_snippets.py,
+    so every changed Markdown path is listed, wherever it lives.
+    """
+
+    def test_changed_markdown_is_listed_sorted(self, repo: Path) -> None:
+        _write(repo, "docs/guides/existing.md")
+        _commit_all(repo, "add doc")
+        base = _base_sha(repo)
+        (repo / "docs/guides/existing.md").write_text("changed\n", encoding="utf-8")
+        _write(repo, "README.md")
+        _commit_all(repo)
+        result = _run(repo, "--base", base, "--kind", "markdown")
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines() == ["README.md", "docs/guides/existing.md"]
+
+    def test_rename_reports_new_markdown_path(self, repo: Path) -> None:
+        _write(repo, "docs/guides/old.md", "# Title\n\nSome stable body text.\n")
+        _commit_all(repo, "add doc")
+        base = _base_sha(repo)
+        _git(repo, "mv", "docs/guides/old.md", "docs/guides/new.md")
+        _commit_all(repo)
+        result = _run(repo, "--base", base, "--kind", "markdown")
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines() == ["docs/guides/new.md"]
+
+    def test_deleted_markdown_is_excluded(self, repo: Path) -> None:
+        _write(repo, "docs/guides/gone.md")
+        _commit_all(repo, "add doc")
+        base = _base_sha(repo)
+        (repo / "docs/guides/gone.md").unlink()
+        _commit_all(repo)
+        result = _run(repo, "--base", base, "--kind", "markdown")
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == ""
+
+    def test_python_is_not_markdown(self, repo: Path) -> None:
+        base = _base_sha(repo)
+        _write(repo, "backend/src/service.py")
+        _write(repo, "docs/notes.md")
+        _commit_all(repo)
+        result = _run(repo, "--base", base, "--kind", "markdown")
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines() == ["docs/notes.md"]
+
+    def test_json_output_includes_markdown(self, repo: Path) -> None:
+        base = _base_sha(repo)
+        _write(repo, "backend/src/service.py")
+        _write(repo, "docs/notes.md")
+        result = _run(repo, "--base", base)
+        assert result.returncode == 0, result.stderr
+        payload = json.loads(result.stdout)
+        assert payload["markdown"] == ["docs/notes.md"]
+        assert payload["python"] == ["backend/src/service.py"]

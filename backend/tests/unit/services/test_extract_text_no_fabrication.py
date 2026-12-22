@@ -17,6 +17,9 @@ import pytest
 from src.models.document import DocumentType
 from src.services.documents import file_service as fs_mod
 from src.services.documents.file_service import FileService
+from src.services.documents.spreadsheet_ingestion_budget import (
+    SpreadsheetParserUnavailable,
+)
 
 
 def _svc():
@@ -36,7 +39,11 @@ def test_text_extraction_failure_raises_not_error_string():
 def test_spreadsheet_capability_gap_returns_empty_not_string():
     svc = _svc()
     doc = SimpleNamespace(id="d2", document_type=DocumentType.SPREADSHEET)
-    with patch.object(fs_mod, "PANDAS_AVAILABLE", False):
+    with patch.object(
+        fs_mod,
+        "extract_bounded_spreadsheet_text",
+        side_effect=SpreadsheetParserUnavailable("parser unavailable"),
+    ):
         result = svc._extract_text_from_path("/whatever.xlsx", doc)
     assert result == ""
     assert "not available" not in result
@@ -44,15 +51,14 @@ def test_spreadsheet_capability_gap_returns_empty_not_string():
 
 @pytest.mark.unit
 def test_spreadsheet_parse_failure_raises():
-    """pandas IS available but the file is corrupt → must raise (FAILED), not
+    """The parser is available but the file is corrupt → must raise (FAILED), not
     return "" (which would index the corrupt spreadsheet as empty)."""
     svc = _svc()
     doc = SimpleNamespace(id="d3", document_type=DocumentType.SPREADSHEET)
-    fake_pd = MagicMock()
-    fake_pd.read_excel.side_effect = ValueError("corrupt xlsx")
-    with (
-        patch.object(fs_mod, "PANDAS_AVAILABLE", True),
-        patch.object(fs_mod, "pd", fake_pd),
+    with patch.object(
+        fs_mod,
+        "extract_bounded_spreadsheet_text",
+        side_effect=ValueError("corrupt xlsx"),
     ):
         with pytest.raises(Exception):
             svc._extract_text_from_path("/corrupt.xlsx", doc)

@@ -68,9 +68,13 @@ class ObservabilityMiddleware(BaseHTTPMiddleware):
         # Generate correlation ID
         correlation_id = request.headers.get("x-correlation-id") or get_correlation_id()
 
-        # Extract user and tenant information
-        user_id = request.headers.get("x-user-id")
-        tenant_id = request.headers.get("x-tenant-id")
+        # MultiTenancyMiddleware runs before this middleware and places the
+        # verified identity on request.state. Public routes have neither field.
+        # Caller-supplied x-user-id/x-tenant-id headers are never identity.
+        verified_user_id = getattr(request.state, "user_id", None)
+        verified_tenant_id = getattr(request.state, "tenant_id", None)
+        user_id = str(verified_user_id) if verified_user_id is not None else None
+        tenant_id = str(verified_tenant_id) if verified_tenant_id is not None else None
         request_id = request.headers.get("x-request-id")
 
         # Start correlation context
@@ -81,7 +85,9 @@ class ObservabilityMiddleware(BaseHTTPMiddleware):
                 span_name,
                 attributes={
                     "http.method": request.method,
-                    "http.url": str(request.url),
+                    # Query strings can contain CLI poll tokens and other
+                    # bearer capabilities; never export them in traces.
+                    "http.url": str(request.url.replace(query="")),
                     "http.scheme": request.url.scheme,
                     "http.host": request.url.hostname,
                     "http.target": request.url.path,
@@ -89,7 +95,6 @@ class ObservabilityMiddleware(BaseHTTPMiddleware):
                     "http.client_ip": (
                         request.client.host if request.client else "unknown"
                     ),
-                    "http.referer": request.headers.get("referer", ""),
                 },
             ) as span:
                 start_time = time.time()
@@ -117,9 +122,8 @@ class ObservabilityMiddleware(BaseHTTPMiddleware):
                         "status_code": str(status_code),
                         "status_class": f"{status_code // 100}xx",
                     }
-                    # user_id / tenant_id stay in logs and the correlation
-                    # context, not metric labels: they come from client
-                    # headers, so as labels they are unbounded and caller-set.
+                    # User and tenant stay out of metric labels to preserve
+                    # bounded cardinality; logs use verified request state.
 
                     record_histogram(
                         "http_request_duration_seconds", duration, attributes
@@ -349,7 +353,7 @@ class HTTPClientInstrumentation:
                 "http.client.request",
                 attributes={
                     "http.method": method.upper(),
-                    "http.url": str(url),
+                    "http.url": str(parsed_url.copy_with(query=None)),
                     "http.scheme": parsed_url.scheme,
                     "http.host": parsed_url.host,
                     "http.target": str(parsed_url.path),
@@ -416,10 +420,13 @@ def instrument_app(app: FastAPI) -> FastAPI:
 
     configure_logging()
 
-    # Configure metrics
-    from .metrics import configure_metrics
+    # Metrics: reuse what main.py configured; configure only if nothing has.
+    # OpenTelemetry keeps the first global MeterProvider it is given, so a
+    # second configure_metrics() here would shut down the provider that
+    # stays global, and meters taken from the global API would stop exporting.
+    from .metrics import get_meter
 
-    configure_metrics()
+    get_meter()
 
     # Configure tracing
     from .tracer import configure_tracing

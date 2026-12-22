@@ -3,22 +3,27 @@
 {{- fail "Use either backend.migrations.enabled or backend.initContainers.runMigrations, never two migration writers" }}
 {{- end }}
 {{- $pod := include "knowledge-graph-analytics.migrationPod" . }}
+{{- $failurePolicy := include "knowledge-graph-analytics.migrationFailurePolicy" . }}
 apiVersion: batch/v1
 kind: Job
 metadata:
   # A normal resource participates in ApplyOutOfSyncOnly. The name hashes the
-  # image, the DB settings and the static pod settings; non-DB backend.env flags
-  # are deliberately excluded. Retain completion until the next identity; TTL
+  # pod (image, DB settings, static pod settings; not feature flags) and the
+  # immutable podFailurePolicy. Retain completion until the next identity; TTL
   # would cause self-heal to rerun it.
-  name: {{ printf "%s-migrate-%s" (.Release.Name | trunc 20 | trimSuffix "-") ($pod | sha256sum | trunc 32) }}
+  name: {{ printf "%s-migrate-%s" (.Release.Name | trunc 20 | trimSuffix "-") (print $failurePolicy $pod | sha256sum | trunc 32) }}
   annotations:
     argocd.argoproj.io/sync-wave: "1"
   labels:
     {{- include "knowledge-graph-analytics.labels" . | nindent 4 }}
     app.kubernetes.io/component: migrations
 spec:
+  # Only a failed connection probe (exit 75) counts against this limit; see
+  # migrationFailurePolicy. podFailurePolicy needs restartPolicy: Never.
   backoffLimit: 2
   activeDeadlineSeconds: 600
+  podFailurePolicy:
+    {{- $failurePolicy | nindent 4 }}
   template:
     {{- $pod | nindent 4 }}
 {{- end }}

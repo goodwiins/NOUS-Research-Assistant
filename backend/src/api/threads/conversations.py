@@ -29,6 +29,7 @@ from src.schemas.chat import (  # Workspace schemas; Conversation schemas
     WorkspaceResponse,
     WorkspaceUpdate,
 )
+from src.services.threads import workspace_access
 from src.services.threads.chat_service import ChatService, get_chat_service
 
 router = APIRouter(prefix="/conversations", tags=["Conversations"])
@@ -135,22 +136,27 @@ async def get_workspace(
             detail="Workspace not found or access denied",
         )
 
-    members = [
-        WorkspaceMemberResponse(
-            id=m.id,
-            workspace_id=m.workspace_id,
-            user_id=m.user_id,
-            role=m.role,
-            joined_at=m.joined_at,
-            invited_by_id=m.invited_by_id,
-            created_at=m.created_at,
-            updated_at=m.updated_at,
-            user_email=m.user.email if m.user else None,
-            user_name=f"{m.user.first_name} {m.user.last_name}" if m.user else None,
+    members = []
+    for m in workspace.members:
+        if m.is_deleted:
+            continue
+        user_email, user_name = workspace_access.member_profile_for_viewer(
+            m, current_user
         )
-        for m in workspace.members
-        if not m.is_deleted
-    ]
+        members.append(
+            WorkspaceMemberResponse(
+                id=m.id,
+                workspace_id=m.workspace_id,
+                user_id=m.user_id,
+                role=m.role,
+                joined_at=m.joined_at,
+                invited_by_id=m.invited_by_id,
+                created_at=m.created_at,
+                updated_at=m.updated_at,
+                user_email=user_email,
+                user_name=user_name,
+            )
+        )
 
     return WorkspaceDetailResponse(
         id=workspace.id,
@@ -308,9 +314,11 @@ async def list_conversations(
 ):
     """
     List conversations in a workspace.
+
+    Returns 404 when the workspace is missing or not accessible.
     """
     service = get_chat_service(db)
-    conversations, total = await service.list_conversations(
+    listed = await service.list_conversations(
         workspace_id=workspace_id,
         user_id=current_user.id,
         include_archived=include_archived,
@@ -318,6 +326,13 @@ async def list_conversations(
         limit=limit,
         offset=offset,
     )
+    if listed is None:
+        # Missing and forbidden answer alike (no existence oracle), as /context.
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workspace not found or access denied",
+        )
+    conversations, total = listed
 
     page = (offset // limit) + 1 if limit > 0 else 1
     has_more = (offset + len(conversations)) < total

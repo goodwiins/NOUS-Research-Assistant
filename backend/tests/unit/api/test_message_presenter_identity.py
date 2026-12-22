@@ -9,24 +9,29 @@ removing either keyword from ``_message_to_response`` must fail here.
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
-from uuid import UUID
+from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.threads import threads as legacy_threads
+from src.api.threads.threads import _format_message_response
+from src.api.threads.workspace_routes import messages as workspace_messages
 from src.api.threads.workspace_routes.presenters import (
     _message_to_response,
     _thread_to_detail_response,
 )
 from src.models.chat_message import ChatMessage, MessageRole
 from src.models.citation import Citation
+from src.models.document import Document, DocumentType
 from src.models.message_attachment import MessageAttachment
 from src.models.thread import Thread
 from src.models.user import User
+from src.services.threads import workspace_access
 
 pytestmark = pytest.mark.unit
 
@@ -252,7 +257,10 @@ def test_thread_detail_uses_message_presenter_without_losing_rich_provenance() -
         messages=[message],
     )
 
-    nested = _thread_to_detail_response(thread).messages[0]
+    nested = _thread_to_detail_response(
+        thread,
+        visible_document_ids=frozenset({UUID("a0000000-0000-0000-0000-00000000000a")}),
+    ).messages[0]
 
     assert nested.client_message_id == CLIENT_ASSISTANT_ID
     assert nested.stopped is True
@@ -262,3 +270,189 @@ def test_thread_detail_uses_message_presenter_without_losing_rich_provenance() -
     assert nested.progress_steps == [{"phase": "writing", "detail": "Drafting"}]
     assert nested.citations[0].document_title == "Stable Message Identity"
     assert nested.attachments[0].display_name == "identity-notes.pdf"
+
+
+@pytest.mark.parametrize("present", [_message_to_response, _format_message_response])
+def test_message_presenters_scope_citations_and_attachments_to_live_documents(
+    present,
+) -> None:
+    """Workspace membership never grants access to another org's document."""
+    own_id, foreign_id, deleted_id = uuid4(), uuid4(), uuid4()
+    own_doc = Document(
+        id=own_id,
+        title="own title",
+        document_type=DocumentType.PDF,
+        mime_type="application/pdf",
+        is_deleted=False,
+    )
+    foreign_doc = Document(
+        id=foreign_id,
+        title="foreign title",
+        document_type=DocumentType.PDF,
+        mime_type="application/pdf",
+        is_deleted=False,
+    )
+    deleted_doc = Document(
+        id=deleted_id,
+        title="deleted title",
+        document_type=DocumentType.PDF,
+        mime_type="application/pdf",
+        is_deleted=True,
+    )
+    message = _message(
+        database_id=DATABASE_ASSISTANT_ID,
+        role=MessageRole.ASSISTANT,
+        client_message_id=None,
+        stopped=False,
+    )
+    message.citations = [
+        Citation(
+            id=uuid4(), document_id=own_id, document=own_doc, snippet="own excerpt"
+        ),
+        Citation(
+            id=uuid4(),
+            document_id=foreign_id,
+            document=foreign_doc,
+            snippet="foreign excerpt",
+            document_title="stored foreign title",
+        ),
+        Citation(
+            id=uuid4(),
+            document_id=deleted_id,
+            document=deleted_doc,
+            snippet="deleted excerpt",
+        ),
+        Citation(id=uuid4(), snippet="unlinked private excerpt"),
+        Citation(
+            id=uuid4(),
+            external_reference_id="arXiv:2609.00001",
+            snippet="public external excerpt",
+        ),
+    ]
+    message.attachments = [
+        MessageAttachment(
+            id=uuid4(), document_id=own_id, document=own_doc, display_name="own.pdf"
+        ),
+        MessageAttachment(
+            id=uuid4(),
+            document_id=foreign_id,
+            document=foreign_doc,
+            display_name="foreign.pdf",
+        ),
+        MessageAttachment(
+            id=uuid4(),
+            document_id=deleted_id,
+            document=deleted_doc,
+            display_name="deleted.pdf",
+        ),
+    ]
+
+    response = present(message, trusted=True, visible_document_ids=frozenset({own_id}))
+    assert [c.document_id for c in response.citations] == [own_id, None]
+    assert [a.document_id for a in response.attachments] == [own_id]
+    payload = response.model_dump_json()
+    assert "own excerpt" in payload
+    assert "public external excerpt" in payload
+    for secret in (
+        "foreign",
+        "deleted",
+        "unlinked private",
+        str(foreign_id),
+        str(deleted_id),
+    ):
+        assert secret not in payload
+
+    default_response = present(message)
+    assert [c.external_reference_id for c in default_response.citations] == [
+        "arXiv:2609.00001"
+    ]
+    assert default_response.attachments == []
+
+
+@pytest.mark.asyncio
+async def test_message_document_ids_use_the_authoritative_document_filter() -> None:
+    own_id, foreign_id = uuid4(), uuid4()
+    message = _message(
+        database_id=DATABASE_ASSISTANT_ID,
+        role=MessageRole.ASSISTANT,
+        client_message_id=None,
+        stopped=False,
+    )
+    message.citations = [Citation(id=uuid4(), document_id=foreign_id)]
+    message.attachments = [MessageAttachment(id=uuid4(), document_id=own_id)]
+    db = AsyncMock()
+    with patch.object(
+        workspace_access,
+        "filter_owned_document_ids",
+        new=AsyncMock(return_value=[own_id]),
+    ) as owned_filter:
+        visible_ids = await workspace_access.visible_message_document_ids(
+            db, [message], USER_ID
+        )
+    assert visible_ids == frozenset({own_id})
+    args = owned_filter.await_args.args
+    assert args[0] is db
+    assert set(args[1]) == {own_id, foreign_id}
+    assert args[2] == USER_ID
+    assert owned_filter.await_args.kwargs == {"log_dropped": False}
+
+
+@pytest.mark.asyncio
+async def test_read_document_filter_does_not_log_foreign_ids(caplog) -> None:
+    foreign_id = uuid4()
+    organization_id = uuid4()
+    org_result = MagicMock()
+    org_result.scalar_one_or_none.return_value = organization_id
+    owned_result = MagicMock()
+    owned_result.scalars.return_value.all.return_value = []
+    db = AsyncMock()
+    db.execute.side_effect = [org_result, owned_result]
+
+    with caplog.at_level(logging.WARNING):
+        assert (
+            await workspace_access.filter_owned_document_ids(
+                db, [foreign_id], USER_ID, log_dropped=False
+            )
+            == []
+        )
+
+    assert str(foreign_id) not in caplog.text
+    assert str(organization_id) not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_by_id_workspace_route_redacts_foreign_document_sources() -> None:
+    foreign_id = uuid4()
+    message = _message(
+        database_id=DATABASE_ASSISTANT_ID,
+        role=MessageRole.ASSISTANT,
+        client_message_id=None,
+        stopped=False,
+    )
+    message.citations = [
+        Citation(id=uuid4(), document_id=foreign_id, snippet="private excerpt")
+    ]
+    message.attachments = [
+        MessageAttachment(id=uuid4(), document_id=foreign_id, display_name="secret.pdf")
+    ]
+    db = AsyncMock()
+    with (
+        patch.object(
+            workspace_messages.message_service,
+            "get_message",
+            new=AsyncMock(return_value=message),
+        ),
+        patch.object(
+            workspace_access,
+            "visible_message_document_ids",
+            new=AsyncMock(return_value=frozenset()),
+        ) as visible_ids,
+    ):
+        response = await workspace_messages.get_message_standalone(
+            message_id=message.id,
+            db=db,
+            current_user=SimpleNamespace(id=USER_ID),
+        )
+    visible_ids.assert_awaited_once_with(db, [message], USER_ID)
+    assert response.citations == []
+    assert response.attachments == []

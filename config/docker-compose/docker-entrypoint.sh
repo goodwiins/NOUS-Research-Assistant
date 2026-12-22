@@ -101,12 +101,6 @@ export LOG_LEVEL=${LOG_LEVEL:-INFO}
 
 # Wait for dependencies based on service
 case ${SERVICE_NAME:-unknown} in
-    "api-gateway")
-        echo "API Gateway starting..."
-        # API Gateway needs all services to be ready
-        wait_for_service postgres 5432 PostgreSQL
-        wait_for_service redis 6379 Redis
-        ;;
     "document-management")
         echo "Document Management Service starting..."
         wait_for_service postgres 5432 PostgreSQL
@@ -143,12 +137,6 @@ case ${SERVICE_NAME:-unknown} in
         wait_for_service postgres 5432 PostgreSQL
         wait_for_service redis 6379 Redis
         ;;
-    "user-management")
-        echo "User Management Service starting..."
-        wait_for_service postgres 5432 PostgreSQL
-        wait_for_service redis 6379 Redis
-        run_migrations
-        ;;
     "realtime-communications")
         echo "Real-time Communications Service starting..."
         wait_for_service redis 6379 Redis
@@ -156,14 +144,12 @@ case ${SERVICE_NAME:-unknown} in
     *)
         echo "Unknown service: ${SERVICE_NAME:-unknown}"
         echo "Available services:"
-        echo "  - api-gateway"
         echo "  - document-management"
         echo "  - search-service"
         echo "  - knowledge-graph-service"
         echo "  - evaluation-service"
         echo "  - processing-service"
         echo "  - analytics-service"
-        echo "  - user-management"
         echo "  - realtime-communications"
         exit 1
         ;;
@@ -176,9 +162,7 @@ echo "Debug mode: ${DEBUG}"
 echo "Log level: ${LOG_LEVEL}"
 
 # Start the service
-if [ "${SERVICE_NAME}" = "api-gateway" ]; then
-    exec python -m src.services.api_gateway
-elif [ "${SERVICE_NAME}" = "document-management" ]; then
+if [ "${SERVICE_NAME}" = "document-management" ]; then
     exec python -m src.services.document_management
 elif [ "${SERVICE_NAME}" = "search-service" ]; then
     exec python -m src.services.search_service
@@ -190,8 +174,6 @@ elif [ "${SERVICE_NAME}" = "processing-service" ]; then
     exec python -m src.services.processing_service
 elif [ "${SERVICE_NAME}" = "analytics-service" ]; then
     exec python -m src.services.analytics_service
-elif [ "${SERVICE_NAME}" = "user-management" ]; then
-    exec python -m src.services.user_management
 elif [ "${SERVICE_NAME}" = "realtime-communications" ]; then
     exec python -m src.services.realtime_service
 else

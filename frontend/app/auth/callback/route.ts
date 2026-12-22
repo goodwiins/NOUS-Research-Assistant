@@ -41,9 +41,20 @@ function buildVerifyEmailErrorRedirect(
 function getPublicOrigin(request: Request): string {
   const headers = new Headers(request.headers);
   const forwardedHost = headers.get('x-forwarded-host');
-  const forwardedProto = headers.get('x-forwarded-proto') || 'https';
+  const forwardedProto = headers.get('x-forwarded-proto')?.toLowerCase();
   if (forwardedHost && isTrustedForwardedHost(forwardedHost)) {
-    return `${forwardedProto}://${forwardedHost}`;
+    const protocol =
+      forwardedProto === 'http' || forwardedProto === 'https'
+        ? forwardedProto
+        : 'https';
+    try {
+      const forwardedOrigin = new URL(`${protocol}://${forwardedHost}`);
+      if (forwardedOrigin.host === forwardedHost) {
+        return forwardedOrigin.origin;
+      }
+    } catch {
+      // Ignore a malformed forwarded host even if it appears in the allowlist.
+    }
   }
   return new URL(request.url).origin;
 }

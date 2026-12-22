@@ -37,16 +37,25 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 import src.api.research_engine.runs as runs_module
+from src.api.research.projects import router as canonical_projects_router
 from src.api.research_engine.blueprints import router as blueprints_router
 from src.api.research_engine.capabilities import router as capabilities_router
 from src.api.research_engine.projects import router as projects_router
+from src.api.research_engine.protocols import router as protocols_router
 from src.api.research_engine.reviews import router as reviews_router
 from src.api.research_engine.runs import router as runs_router
 from src.api.research_engine.steps import router as steps_router
 from src.core.database import get_db
 from src.core.dependencies import get_current_user
+from src.models.collection import CollectionDocument
+from src.models.document import Document
+from src.models.project_note import ProjectNote
 from src.models.research_blueprint import ResearchBlueprint
 from src.models.research_project import ResearchProject
+from src.models.research_protocol import (
+    ProtocolDeviation,
+    ProtocolRegistrationOperation,
+)
 from src.models.research_run import ResearchRun, RunStatus
 from src.models.research_source import ResearchSource
 from src.models.research_stage_review import ResearchStageReview
@@ -76,6 +85,7 @@ from tests.integration.research_engine_postgres_support import (
     create_research_engine_tables,
     seed_approved_protocol_binding,
     seed_canonical_project_scope,
+    seed_project_scope,
 )
 
 pytestmark = [
@@ -1740,12 +1750,28 @@ def create_e2e_app() -> FastAPI:
         raise RuntimeError("ORCHESTRATION_TEST_DATABASE_URL is required")
 
     owner_id = uuid.uuid4()
+    supervisor_id = uuid.uuid4()
     same_org_intruder_id = uuid.uuid4()
     intruder_id = uuid.uuid4()
     owner_org_id = uuid.uuid4()
     intruder_org_id = uuid.uuid4()
+    # The supervisor is a second, independent principal: it approves the
+    # owner's protocol draft, which the owner (its author) may not do.
+    emails = {
+        owner_id: "owner@example.test",
+        supervisor_id: "supervisor@example.test",
+        same_org_intruder_id: "same-org-intruder@example.test",
+        intruder_id: "intruder@example.test",
+    }
+    organizations = {
+        owner_id: owner_org_id,
+        supervisor_id: owner_org_id,
+        same_org_intruder_id: owner_org_id,
+        intruder_id: intruder_org_id,
+    }
     fixture_state: dict[str, Any] = {
         "owner_id": owner_id,
+        "supervisor_id": supervisor_id,
         "same_org_intruder_id": same_org_intruder_id,
         "intruder_id": intruder_id,
         "owner_org_id": owner_org_id,
@@ -1775,6 +1801,11 @@ def create_e2e_app() -> FastAPI:
             async with scoped_engine.begin() as connection:
                 await create_research_engine_tables(
                     connection,
+                    Document,
+                    CollectionDocument,
+                    ProjectNote,
+                    ProtocolDeviation,
+                    ProtocolRegistrationOperation,
                     ResearchProject,
                     ResearchBlueprint,
                     ResearchRun,
@@ -1787,6 +1818,7 @@ def create_e2e_app() -> FastAPI:
                     owner_id=owner_id,
                     organization_id=owner_org_id,
                     additional_user_organizations={
+                        supervisor_id: owner_org_id,
                         same_org_intruder_id: owner_org_id,
                         intruder_id: intruder_org_id,
                     },
@@ -1838,18 +1870,13 @@ def create_e2e_app() -> FastAPI:
 
     async def override_current_user(request: Request) -> SimpleNamespace:
         subject = _unverified_jwt_subject(request)
-        if subject not in {owner_id, same_org_intruder_id, intruder_id}:
+        if subject not in emails:
             from fastapi import HTTPException
 
             raise HTTPException(
                 status_code=401, detail="Could not validate credentials"
             )
-        organization_id = (
-            owner_org_id
-            if subject in {owner_id, same_org_intruder_id}
-            else intruder_org_id
-        )
-        return SimpleNamespace(id=subject, organization_id=organization_id)
+        return SimpleNamespace(id=subject, organization_id=organizations[subject])
 
     app.dependency_overrides[get_db] = override_db
     app.dependency_overrides[get_current_user] = override_current_user
@@ -1907,10 +1934,9 @@ def create_e2e_app() -> FastAPI:
         return {"status": "ok"}
 
     def identity_for_email(email: str) -> tuple[uuid.UUID, str]:
-        if email == "same-org-intruder@example.test":
-            return same_org_intruder_id, email
-        if email == "intruder@example.test":
-            return intruder_id, email
+        for user_id, user_email in emails.items():
+            if email == user_email:
+                return user_id, email
         return owner_id, "owner@example.test"
 
     @app.post("/api/v1/auth-fixture/auth/v1/token")
@@ -1931,20 +1957,11 @@ def create_e2e_app() -> FastAPI:
     @app.get("/api/v1/auth-fixture/auth/v1/user")
     async def auth_user(request: Request) -> JSONResponse:
         subject = _unverified_jwt_subject(request)
-        if subject not in {owner_id, same_org_intruder_id, intruder_id}:
+        if subject not in emails:
             return JSONResponse(
                 status_code=401, content={"message": "Auth session missing"}
             )
-        email = (
-            "intruder@example.test"
-            if subject == intruder_id
-            else (
-                "same-org-intruder@example.test"
-                if subject == same_org_intruder_id
-                else "owner@example.test"
-            )
-        )
-        return JSONResponse(content=_supabase_user(subject, email))
+        return JSONResponse(content=_supabase_user(subject, emails[subject]))
 
     @app.post("/api/v1/auth-fixture/auth/v1/logout")
     async def logout() -> JSONResponse:
@@ -1953,22 +1970,10 @@ def create_e2e_app() -> FastAPI:
     @app.get("/api/v1/auth/me")
     async def profile(request: Request) -> JSONResponse:
         subject = _unverified_jwt_subject(request)
-        if subject not in {owner_id, same_org_intruder_id, intruder_id}:
+        if subject not in emails:
             return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
-        email = (
-            "intruder@example.test"
-            if subject == intruder_id
-            else (
-                "same-org-intruder@example.test"
-                if subject == same_org_intruder_id
-                else "owner@example.test"
-            )
-        )
-        organization_id = (
-            owner_org_id
-            if subject in {owner_id, same_org_intruder_id}
-            else intruder_org_id
-        )
+        email = emails[subject]
+        organization_id = organizations[subject]
         return JSONResponse(
             content={
                 "user": {
@@ -1986,6 +1991,29 @@ def create_e2e_app() -> FastAPI:
                 },
             }
         )
+
+    @app.post("/api/v1/e2e/projects", status_code=201)
+    async def seed_project(request: Request) -> dict[str, str]:
+        # Each scenario gets its own canonical project with the workflow
+        # enabled: the owner reviews and the supervisor approves protocols.
+        name = str((await request.json())["name"])
+        async with app.state.db_factory() as db:
+            scope = await seed_project_scope(
+                db,
+                owner_id=owner_id,
+                organization_id=owner_org_id,
+                name=name,
+                viewer_ids=(supervisor_id,),
+                reviewer_ids=(owner_id,),
+                supervisor_ids=(supervisor_id,),
+            )
+            db.add(
+                ResearchProject(
+                    collection_id=scope.collection_id, name=name, owner_id=owner_id
+                )
+            )
+            await db.commit()
+        return {"project_id": str(scope.collection_id)}
 
     @app.post("/api/v1/e2e/runs/{run_id}/rotate-review")
     async def rotate_review(run_id: uuid.UUID) -> JSONResponse:
@@ -2093,8 +2121,10 @@ def create_e2e_app() -> FastAPI:
             }
         )
 
+    app.include_router(canonical_projects_router)
     for research_router in (
         projects_router,
+        protocols_router,
         blueprints_router,
         capabilities_router,
         runs_router,

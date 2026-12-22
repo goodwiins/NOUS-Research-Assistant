@@ -31,6 +31,7 @@ beforeEach(() => {
     organization_id: "org",
     expires_at: "2099-01-01",
     thread_id: "thread-1",
+    token_api_url: "https://nous.invalid/api/v1",
   });
 });
 afterEach(() => {
@@ -65,10 +66,14 @@ const initial: TerminalMessage[] = [
     timestamp: 2,
   },
 ];
-async function until(fn: () => boolean) {
+async function until(fn: () => boolean, message = "UI ready") {
   for (let i = 0; i < 100 && !fn(); i++) await delay(20);
-  assert.ok(fn(), "UI ready");
+  assert.ok(fn(), message);
 }
+// Ink renders after the key's handler and any async command settle, so a
+// frame read right after the last key can still show the previous panel.
+const settled = (ui: ReturnType<typeof render>) =>
+  !ui.lastFrame()?.includes("Working on command");
 async function key(ui: ReturnType<typeof render>, text: string) {
   ui.stdin.write(text);
   await delay(70);
@@ -116,13 +121,19 @@ test("text panel after diff", async () => {
   const ui = await mount({ initialMessages: initial });
   await key(ui, `/diff ${old} | ${updated}`);
   await key(ui, "\r");
+  // /diff reads both files asynchronously; while it runs the app rejects a
+  // second command, so /history must wait until the diff panel is showing.
+  await until(
+    () => settled(ui) && !!ui.lastFrame()?.includes("new content"),
+    "Diff panel must render before /history",
+  );
   await key(ui, "/history");
   await key(ui, "\r");
-  assert.match(
-    ui.lastFrame()!,
-    /Original answer/,
+  await until(
+    () => settled(ui) && !!ui.lastFrame()?.includes("Original answer"),
     "History must replace a previous diff",
   );
+  assert.doesNotMatch(ui.lastFrame()!, /new content/);
 });
 test("deleted branches cannot be selected", async () => {
   const calls: { url: string; method?: string; body?: unknown }[] = [];
@@ -781,4 +792,47 @@ test("cancelled thread pages never publish late results", async () => {
     "Cancelled thread pages must not publish into the next command",
   );
   assert.ok(error instanceof Error);
+});
+
+test("a saved thread that answers 404 is unselected with an accurate notice", async () => {
+  const { openSavedThread } = await import("./session");
+  mock.method(globalThis, "fetch", async () =>
+    Response.json(
+      { detail: "Thread not found or access denied" },
+      { status: 404 },
+    ),
+  );
+  const opened = await openSavedThread("thread-1");
+  assert.equal(loadConfig()?.thread_id, null);
+  assert.deepEqual(opened.messages, []);
+  assert.deepEqual(opened.history, { headId: null, nodes: [] });
+  assert.match(opened.notice, /no longer available/);
+  assert.doesNotMatch(opened.notice, /connection/);
+});
+
+test("a failed thread refresh keeps the saved thread and local history", async () => {
+  const { openSavedThread } = await import("./session");
+  const saved: BranchHistory = {
+    headId: "local-1",
+    nodes: [
+      {
+        parentId: null,
+        message: {
+          runtimeId: "local-1",
+          threadId: "thread-1",
+          role: "user",
+          content: "Saved prompt",
+          timestamp: 1,
+        },
+      },
+    ],
+  };
+  await saveBranches(saved);
+  mock.method(globalThis, "fetch", async () =>
+    Response.json({ detail: "Internal Server Error" }, { status: 500 }),
+  );
+  const opened = await openSavedThread("thread-1");
+  assert.equal(loadConfig()?.thread_id, "thread-1");
+  assert.equal(opened.history.headId, "local-1");
+  assert.match(opened.notice, /check your connection/);
 });

@@ -98,6 +98,12 @@ should become `Running` and external-dns should manage only
 `goodwiinz.tech` because its deployment uses
 `--domain-filter=goodwiinz.tech` and `--provider=cloudflare`.
 
+The Ingresses carry no `external-dns.alpha.kubernetes.io/*` annotations. The
+controller derives `dev-api` and `dev-ws` from the Ingress rule hosts instead,
+so after the restart confirm both records exist in the Cloudflare zone and
+point at the current ALB. If they do not, check the controller's `--source`
+and `--ignore-ingress-rules-spec` flags before adding annotations back.
+
 ## Fallback: keep DNS hosted at Namify
 
 If the nameserver migration is cancelled, do not supply the Cloudflare token.

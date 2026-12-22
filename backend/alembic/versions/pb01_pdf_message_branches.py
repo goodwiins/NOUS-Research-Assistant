@@ -26,6 +26,8 @@ Index lookups use ``to_regclass`` so they follow ``search_path``.
 
 import alembic.op as op
 
+from src.core.migration_indexes import require_valid_index
+
 revision = "pb01_pdf_message_branches"
 down_revision = "ax01_arxiv_paper_cache"
 branch_labels = None
@@ -109,6 +111,7 @@ def upgrade() -> None:
         for name, create in INDEXES:
             _drop_index_if_invalid(name)
             op.execute(create)
+            require_valid_index("chat_messages", name)
 
 
 def downgrade() -> None:

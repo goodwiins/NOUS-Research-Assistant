@@ -280,7 +280,8 @@ export interface paths {
         };
         /**
          * Get Thread Messages
-         * @description Get messages for a specific agent thread, verifying user ownership.
+         * @description Get messages for an agent thread the caller can read through the
+         *     workspace access funnel (owner, member, or public workspace).
          *
          *     With no query params this returns the full history (ascending) — unchanged.
          *     Pass ``limit`` to fetch the most recent N (and ``before`` to page older),
@@ -289,6 +290,26 @@ export interface paths {
         get: operations["get_thread_messages_api_v1_agent_threads__thread_id__messages_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/trigger-admission": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Admit Trigger Agent Run
+         * @description Validate the agent request and reserve one external enqueue slot.
+         */
+        post: operations["admit_trigger_agent_run_api_v1_agent_trigger_admission_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -526,7 +547,7 @@ export interface paths {
         put?: never;
         /**
          * Create Search Session
-         * @description Create a new search session for tracking
+         * @description Create a search session; use the returned ID for later events.
          */
         post: operations["create_search_session_api_v1_analytics_behavior_sessions_post"];
         delete?: never;
@@ -744,7 +765,7 @@ export interface paths {
         };
         /**
          * Get Search Performance Metrics
-         * @description Get search performance metrics
+         * @description Get search aggregates; include raw top queries only for analytics roles.
          */
         get: operations["get_search_performance_metrics_api_v1_analytics_performance_search_performance_get"];
         put?: never;
@@ -2571,7 +2592,7 @@ export interface paths {
         put?: never;
         /**
          * Clear LLM cache
-         * @description Clears all cached LLM responses. **Requires ADMIN role.** This is a destructive operation.
+         * @description Clears all cached LLM responses. Requires platform operator access; limited to one global clear per 60-second window.
          */
         post: operations["clear_cache_api_v1_chat_cache_clear_post"];
         delete?: never;
@@ -2589,7 +2610,7 @@ export interface paths {
         };
         /**
          * Get LLM cache statistics
-         * @description Returns cache hit/miss rates and entry counts. Requires authentication.
+         * @description Returns global cache hit/miss rates and entry counts. Requires platform operator access.
          */
         get: operations["get_cache_stats_api_v1_chat_cache_stats_get"];
         put?: never;
@@ -5154,7 +5175,7 @@ export interface paths {
         post?: never;
         /**
          * Cleanup Old Jobs
-         * @description Clean up old processing jobs (admin only)
+         * @description Clean up terminal jobs while preserving live Trigger bindings.
          */
         delete: operations["cleanup_old_jobs_api_v1_processing_jobs_cleanup_delete"];
         options?: never;
@@ -5233,9 +5254,89 @@ export interface paths {
         put?: never;
         /**
          * Retry Failed Jobs
-         * @description Retry failed processing jobs
+         * @description Retry at most one reserved batch of failed processing jobs.
          */
         post: operations["retry_failed_jobs_api_v1_processing_retry_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/processing/trigger-batch-admission": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Admit Trigger Document Batch
+         * @description Authorize every document and reserve shared work before Trigger enqueue.
+         */
+        post: operations["admit_trigger_document_batch_api_v1_processing_trigger_batch_admission_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/processing/trigger-batch-completion": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Complete Trigger Document Batch
+         * @description Record the Trigger run so a repeated key returns its original run ID.
+         */
+        post: operations["complete_trigger_document_batch_api_v1_processing_trigger_batch_completion_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/processing/trigger-batch/documents/{document_id}/process": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Trigger Batch Document
+         * @description One-use start for an approved ID; the capability is never a user JWT.
+         */
+        post: operations["start_trigger_batch_document_api_v1_processing_trigger_batch_documents__document_id__process_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/processing/trigger-batch/jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Trigger Batch Job Status
+         * @description Poll only a job started for one document by this capability.
+         */
+        get: operations["get_trigger_batch_job_status_api_v1_processing_trigger_batch_jobs__job_id__get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -10200,7 +10301,7 @@ export interface paths {
         };
         /**
          * Get Realtime System Metrics
-         * @description Get real-time system-wide processing metrics
+         * @description Get real-time processing metrics for the current organization.
          *
          *     Returns comprehensive system status including WebSocket connections,
          *     processing statistics, and performance metrics.
@@ -10378,6 +10479,8 @@ export interface paths {
         /**
          * List Threads
          * @description List threads in a conversation.
+         *
+         *     Returns 404 when the conversation is missing or not accessible.
          */
         get: operations["list_threads_api_v2_threads_get"];
         put?: never;
@@ -10469,7 +10572,13 @@ export interface paths {
         put?: never;
         /**
          * Bulk Summarize Threads
-         * @description Bulk trigger AI summarization for multiple threads.
+         * @description Bulk queue AI summarization for multiple threads.
+         *
+         *     Summarization runs asynchronously, so nothing is summarized when this
+         *     returns: each enqueued thread is reported with ``queued: true`` and
+         *     ``success: false``, ``succeeded`` is always 0, and ``queued`` counts the
+         *     enqueued threads. A ``threads_bulk_updated`` event with action
+         *     ``"summarize_queued"`` is broadcast for the enqueued threads only.
          *
          *     Rate limited to 5 operations per minute per user (heavy AI operations).
          */
@@ -12769,6 +12878,52 @@ export interface components {
              */
             priority: string | null;
         };
+        /** BatchTriggerAdmissionRequest */
+        BatchTriggerAdmissionRequest: {
+            /** Document Ids */
+            document_ids: string[];
+            /**
+             * Idempotency Key
+             * Format: uuid
+             */
+            idempotency_key: string;
+            /**
+             * Priority
+             * @default normal
+             * @enum {string}
+             */
+            priority: "low" | "normal" | "high";
+        };
+        /** BatchTriggerAdmissionResponse */
+        BatchTriggerAdmissionResponse: {
+            /** Capability */
+            capability?: string | null;
+            /** Run Id */
+            run_id?: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "new" | "resume" | "existing";
+        };
+        /** BatchTriggerCompletionRequest */
+        BatchTriggerCompletionRequest: {
+            /** Document Ids */
+            document_ids: string[];
+            /**
+             * Idempotency Key
+             * Format: uuid
+             */
+            idempotency_key: string;
+            /**
+             * Priority
+             * @default normal
+             * @enum {string}
+             */
+            priority: "low" | "normal" | "high";
+            /** Run Id */
+            run_id: string;
+        };
         /**
          * BehaviorReportRequest
          * @description Body for POST /api/v1/analytics/behavior/reports/generate.
@@ -13032,6 +13187,110 @@ export interface components {
             title: string;
         };
         /**
+         * BoundedEvaluationResponse
+         * @description Limit result objects before they reach synchronous evaluation work.
+         */
+        BoundedEvaluationResponse: {
+            /**
+             * Answer Type
+             * @description Deterministic answer strategy used
+             */
+            answer_type?: string | null;
+            /**
+             * Claims
+             * @description Deterministic extracted claims
+             */
+            claims?: string[];
+            /**
+             * Confidence
+             * @description Deterministic answer confidence
+             */
+            confidence?: number | null;
+            /**
+             * Coverage
+             * @description Deterministic evidence coverage
+             */
+            coverage?: number | null;
+            /**
+             * Decision Trace Id
+             * @description Deterministic decision trace identifier
+             */
+            decision_trace_id?: string | null;
+            /**
+             * Deterministic Message
+             * @description Deterministic gate explanation
+             */
+            deterministic_message?: string | null;
+            /**
+             * Deterministic Status
+             * @description Deterministic gate status (SUPPORTED, INSUFFICIENT_EVIDENCE, CONFLICTING_EVIDENCE, NO_MATCH)
+             */
+            deterministic_status?: string | null;
+            /**
+             * Filters Applied
+             * @description Applied filters
+             */
+            filters_applied?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Has More
+             * @description Whether more results are available
+             */
+            has_more: boolean;
+            /**
+             * Limit
+             * @description Results limit used
+             */
+            limit: number;
+            /**
+             * Offset
+             * @description Results offset used
+             */
+            offset: number;
+            /**
+             * Query
+             * @description Original search query
+             */
+            query: string;
+            /** Results */
+            results: components["schemas"]["SearchResult"][];
+            /**
+             * Returned Results
+             * @description Number of results returned
+             */
+            returned_results: number;
+            /**
+             * Search Id
+             * @description Unique identifier for this search
+             */
+            search_id: string;
+            /**
+             * Search Time Ms
+             * @description Search time in milliseconds
+             */
+            search_time_ms: number;
+            /** @description Type of search performed */
+            search_type: components["schemas"]["SearchType"];
+            /**
+             * Suggestions
+             * @description Search suggestions
+             */
+            suggestions?: string[] | null;
+            /**
+             * Synthesized Answer
+             * @description LLM-synthesized answer from retrieved context
+             */
+            synthesized_answer?: string | null;
+            /**
+             * Total Results
+             * @description Total number of results
+             */
+            total_results: number;
+            /** @description Deterministic trace object */
+            trace?: components["schemas"]["DeterministicTrace"] | null;
+        };
+        /**
          * BroadcastRequest
          * @description Broadcast message request
          */
@@ -13142,11 +13401,19 @@ export interface components {
         };
         /**
          * BulkThreadResponse
-         * @description Bulk thread operation response
+         * @description Bulk thread operation response.
+         *
+         *     ``failed`` is ``total - succeeded - queued``. ``queued`` counts threads
+         *     whose work was only enqueued (bulk summarize) and is 0 for the others.
          */
         BulkThreadResponse: {
             /** Failed */
             failed: number;
+            /**
+             * Queued
+             * @default 0
+             */
+            queued: number;
             /** Results */
             results: components["schemas"]["BulkThreadResult"][];
             /** Succeeded */
@@ -13156,11 +13423,19 @@ export interface components {
         };
         /**
          * BulkThreadResult
-         * @description Result for a single thread in bulk operation
+         * @description Result for a single thread in bulk operation.
+         *
+         *     ``queued`` is true when the work was only enqueued (bulk summarize); such
+         *     a result has ``success`` false because nothing completed in the request.
          */
         BulkThreadResult: {
             /** Error */
             error?: string | null;
+            /**
+             * Queued
+             * @default false
+             */
+            queued: boolean;
             /** Success */
             success: boolean;
             thread?: components["schemas"]["ThreadResponse"] | null;
@@ -15138,6 +15413,26 @@ export interface components {
             columns: components["schemas"]["ExtractionColumn"][];
             /** Name */
             name: string;
+        };
+        /**
+         * CreateMatrixResult
+         * @description Matrix creation and whether its automatic paid work was admitted.
+         */
+        CreateMatrixResult: {
+            /** Columns */
+            columns: components["schemas"]["ExtractionColumn"][];
+            /** Created At */
+            created_at: string | null;
+            /** Extraction Skipped Reason */
+            extraction_skipped_reason: ("paid_work_budget" | "already_pending" | "document_unavailable") | null;
+            /** Extraction Task Id */
+            extraction_task_id: string | null;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Project Id */
+            project_id: string;
         };
         /** CreateMergeJobRequest */
         CreateMergeJobRequest: {
@@ -17414,6 +17709,17 @@ export interface components {
             grants?: components["schemas"]["GrantIn"][] | null;
             /** Text */
             text?: string | null;
+        };
+        /** GenerateRecommendationsRequest */
+        GenerateRecommendationsRequest: {
+            /**
+             * Days Back
+             * @default 30
+             */
+            days_back: number;
+            /** Focus Areas */
+            focus_areas?: components["schemas"]["RecommendationCategory"][];
+            priority_filter?: components["schemas"]["RecommendationPriority"] | null;
         };
         /** GrantDecision */
         GrantDecision: {
@@ -20311,6 +20617,18 @@ export interface components {
             /** Task Id */
             task_id: string;
         };
+        /**
+         * RecommendationCategory
+         * @description Categories of quality improvement recommendations
+         * @enum {string}
+         */
+        RecommendationCategory: "content" | "search_algorithm" | "indexing" | "user_experience" | "infrastructure" | "monitoring";
+        /**
+         * RecommendationPriority
+         * @description Priority levels for recommendations
+         * @enum {string}
+         */
+        RecommendationPriority: "critical" | "high" | "medium" | "low";
         /** ReferenceMapping */
         ReferenceMapping: {
             /** Entry Sha256 */
@@ -22353,9 +22671,9 @@ export interface components {
             average_results_per_search: number;
             /**
              * Average Search Time Ms
-             * @description Average search time
+             * @description Average search time; null when no search was timed
              */
-            average_search_time_ms: number;
+            average_search_time_ms: number | null;
             /**
              * Most Common Queries
              * @description Most common search queries
@@ -22535,7 +22853,7 @@ export interface components {
              */
             ground_truth_docs?: string[] | null;
             search_query: components["schemas"]["SearchQuery"];
-            search_response: components["schemas"]["SearchResponse-Input"];
+            search_response: components["schemas"]["BoundedEvaluationResponse"];
         };
         /**
          * SearchEvaluationResponse
@@ -22787,7 +23105,7 @@ export interface components {
         SearchRequest: {
             /**
              * Connectors
-             * @description Connector names to search. None = all available.
+             * @description Connector names to search. None = all available; repeats are searched once.
              */
             connectors?: string[] | null;
             /**
@@ -22806,113 +23124,6 @@ export interface components {
             max_results: number;
             /** Query */
             query: string;
-        };
-        /**
-         * SearchResponse
-         * @description Search response with results and metadata
-         */
-        "SearchResponse-Input": {
-            /**
-             * Answer Type
-             * @description Deterministic answer strategy used
-             */
-            answer_type?: string | null;
-            /**
-             * Claims
-             * @description Deterministic extracted claims
-             */
-            claims?: string[];
-            /**
-             * Confidence
-             * @description Deterministic answer confidence
-             */
-            confidence?: number | null;
-            /**
-             * Coverage
-             * @description Deterministic evidence coverage
-             */
-            coverage?: number | null;
-            /**
-             * Decision Trace Id
-             * @description Deterministic decision trace identifier
-             */
-            decision_trace_id?: string | null;
-            /**
-             * Deterministic Message
-             * @description Deterministic gate explanation
-             */
-            deterministic_message?: string | null;
-            /**
-             * Deterministic Status
-             * @description Deterministic gate status (SUPPORTED, INSUFFICIENT_EVIDENCE, CONFLICTING_EVIDENCE, NO_MATCH)
-             */
-            deterministic_status?: string | null;
-            /**
-             * Filters Applied
-             * @description Applied filters
-             */
-            filters_applied?: {
-                [key: string]: unknown;
-            } | null;
-            /**
-             * Has More
-             * @description Whether more results are available
-             */
-            has_more: boolean;
-            /**
-             * Limit
-             * @description Results limit used
-             */
-            limit: number;
-            /**
-             * Offset
-             * @description Results offset used
-             */
-            offset: number;
-            /**
-             * Query
-             * @description Original search query
-             */
-            query: string;
-            /**
-             * Results
-             * @description Search results
-             */
-            results: components["schemas"]["SearchResult"][];
-            /**
-             * Returned Results
-             * @description Number of results returned
-             */
-            returned_results: number;
-            /**
-             * Search Id
-             * @description Unique identifier for this search
-             */
-            search_id: string;
-            /**
-             * Search Time Ms
-             * @description Search time in milliseconds
-             */
-            search_time_ms: number;
-            /** @description Type of search performed */
-            search_type: components["schemas"]["SearchType"];
-            /**
-             * Suggestions
-             * @description Search suggestions
-             */
-            suggestions?: string[] | null;
-            /**
-             * Synthesized Answer
-             * @description LLM-synthesized answer from retrieved context
-             */
-            synthesized_answer?: string | null;
-            /**
-             * Total Results
-             * @description Total number of results
-             */
-            total_results: number;
-            /** @description Deterministic trace object */
-            trace?: components["schemas"]["DeterministicTrace"] | null;
         };
         /**
          * SearchResult
@@ -24215,6 +24426,11 @@ export interface components {
             /** Created By Id */
             created_by_id?: string | null;
             /**
+             * Has More Messages
+             * @default false
+             */
+            has_more_messages: boolean;
+            /**
              * Id
              * Format: uuid
              */
@@ -25052,11 +25268,8 @@ export interface components {
             name: string;
             /** Organization Id */
             organization_id?: string | null;
-            /**
-             * Owner Id
-             * Format: uuid
-             */
-            owner_id: string;
+            /** Owner Id */
+            owner_id: string | null;
             /**
              * Updated At
              * Format: date-time
@@ -25164,11 +25377,8 @@ export interface components {
             name: string;
             /** Organization Id */
             organization_id?: string | null;
-            /**
-             * Owner Id
-             * Format: uuid
-             */
-            owner_id: string;
+            /** Owner Id */
+            owner_id: string | null;
             /**
              * Updated At
              * Format: date-time
@@ -26351,6 +26561,37 @@ export interface operations {
             };
         };
     };
+    admit_trigger_agent_run_api_v1_agent_trigger_admission_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentExecuteRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_content_usage_analytics_api_v1_analytics_behavior_content_usage_get: {
         parameters: {
             query?: {
@@ -27156,6 +27397,20 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            /** @description Analytics role required for top query widgets */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Widget request body too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -27549,9 +27804,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["GenerateRecommendationsRequest"];
             };
         };
         responses: {
@@ -27563,6 +27816,13 @@ export interface operations {
                 content: {
                     "application/json": unknown;
                 };
+            };
+            /** @description Recommendation request body too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -29855,8 +30115,22 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Insufficient permissions (requires ADMIN role) */
+            /** @description Platform operator access required */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Global cache clear rate limit exceeded */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Shared cache clear admission unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -29884,6 +30158,13 @@ export interface operations {
             };
             /** @description Not authenticated */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Platform operator access required */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -30481,10 +30762,7 @@ export interface operations {
     };
     get_cli_auth_status_api_v1_cli_auth_status__session_id__get: {
         parameters: {
-            query?: {
-                /** @description Deprecated: send the X-CLI-Poll-Token header instead. */
-                poll_token?: string | null;
-            };
+            query?: never;
             header?: {
                 "X-CLI-Poll-Token"?: string | null;
             };
@@ -31205,6 +31483,13 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            /** @description Document exceeds integrity analysis input limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -31216,6 +31501,13 @@ export interface operations {
             };
             /** @description Rate limit exceeded */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Integrity analysis is at capacity or timed out */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -34354,6 +34646,13 @@ export interface operations {
                     };
                 };
             };
+            /** @description Processing request body too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -34596,6 +34895,157 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Processing request body too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    admit_trigger_document_batch_api_v1_processing_trigger_batch_admission_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BatchTriggerAdmissionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchTriggerAdmissionResponse"];
+                };
+            };
+            /** @description Processing request body too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    complete_trigger_document_batch_api_v1_processing_trigger_batch_completion_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BatchTriggerCompletionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Processing request body too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_trigger_batch_document_api_v1_processing_trigger_batch_documents__document_id__process_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-trigger-batch-capability": string;
+            };
+            path: {
+                document_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_trigger_batch_job_status_api_v1_processing_trigger_batch_jobs__job_id__get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-trigger-batch-capability": string;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProcessingJobResponse"];
                 };
             };
             /** @description Validation Error */
@@ -41793,7 +42243,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["CreateMatrixResult"];
                 };
             };
             /** @description Validation Error */

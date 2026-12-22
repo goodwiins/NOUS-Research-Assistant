@@ -23,6 +23,12 @@ from src.models.user import User
 logger = logging.getLogger(__name__)
 
 
+def _measured(value: Any) -> Optional[float]:
+    """An SQL average as a float, or None when nothing was measured: no data
+    is not 0 seconds (GOO-761)."""
+    return None if value is None else float(value)
+
+
 def analytics_window(
     days_back: int,
     start_date: Optional[datetime],
@@ -540,7 +546,7 @@ class UserBehaviorService:
                     {
                         "period": str(row.period),
                         "search_count": row.search_count,
-                        "avg_response_time": float(row.avg_response_time or 0),
+                        "avg_response_time": _measured(row.avg_response_time),
                         "avg_results": float(row.avg_results or 0),
                         "total_clicks": row.total_clicks,
                     }
@@ -617,7 +623,9 @@ class UserBehaviorService:
                 SELECT
                     e.search_type,
                     COUNT(*) as count,
-                    AVG(e.response_time) as avg_response_time
+                    AVG(e.response_time) as avg_response_time,
+                    AVG(CASE WHEN e.clicked_results > 0 THEN 1.0 ELSE 0.0 END)
+                        as click_through_rate
                 FROM search_events e
                 JOIN search_sessions s ON e.session_id = s.id
                 WHERE s.organization_id = :org_id
@@ -813,7 +821,7 @@ class UserBehaviorService:
                 "search_types_distribution": {
                     st.search_type: {
                         "count": st.count,
-                        "avg_response_time": float(st.avg_response_time or 0),
+                        "avg_response_time": _measured(st.avg_response_time),
                     }
                     for st in search_types
                 },
@@ -834,7 +842,7 @@ class UserBehaviorService:
                         else 0
                     ),
                     "by_search_type": {
-                        st.search_type: float(st.avg_response_time or 0)  # Placeholder
+                        st.search_type: _measured(st.click_through_rate)
                         for st in search_types
                     },
                 },

@@ -23,7 +23,7 @@ def require_valid_index(table_name: str, index_name: str) -> None:
                 RAISE EXCEPTION 'Expected valid index {index_name} on {table_name}';
             END IF;
         END
-        $$;
+        $$
         """)
 
 
@@ -45,7 +45,7 @@ def ensure_user_message_index() -> None:
                 EXECUTE 'DROP INDEX ' || invalid_index;
             END IF;
         END
-        $$;
+        $$
         """)
 
     with op.get_context().autocommit_block():

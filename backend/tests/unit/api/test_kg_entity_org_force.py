@@ -21,10 +21,17 @@ import pytest
 pytestmark = pytest.mark.unit
 
 from src.api.search import knowledge_graph as kg
+from src.models.user import UserRole
 
 
 def _caller(org="org-A"):
-    return SimpleNamespace(id="u1", organization_id=org)
+    return SimpleNamespace(
+        id="u1",
+        organization_id=org,
+        is_active=True,
+        is_deleted=False,
+        role=UserRole.ADMIN,
+    )
 
 
 def test_create_entity_overwrites_client_org(monkeypatch):
@@ -32,7 +39,7 @@ def test_create_entity_overwrites_client_org(monkeypatch):
     monkeypatch.setattr(
         kg.knowledge_graph_service,
         "create_entity",
-        lambda req: captured.setdefault("req", req) or SimpleNamespace(),
+        lambda req, **kwargs: captured.setdefault("req", req) or SimpleNamespace(),
     )
     # no source_document_id -> skips that guard; hostile client org
     req = SimpleNamespace(organization_id="org-B", source_document_id=None)
@@ -46,8 +53,7 @@ def test_batch_overwrites_client_org_on_all_items(monkeypatch):
     monkeypatch.setattr(
         kg.knowledge_graph_service,
         "create_entities_batch",
-        lambda req, source_document_ids: captured.setdefault("req", req)
-        or SimpleNamespace(),
+        lambda req, **kwargs: captured.setdefault("req", req) or SimpleNamespace(),
     )
     ents = [
         SimpleNamespace(organization_id="org-B", source_document_id=None),
@@ -85,7 +91,7 @@ def test_create_entity_with_real_model_instance(monkeypatch):
     monkeypatch.setattr(
         kg.knowledge_graph_service,
         "create_entity",
-        lambda req: captured.setdefault("req", req) or SimpleNamespace(),
+        lambda req, **kwargs: captured.setdefault("req", req) or SimpleNamespace(),
     )
     req = CreateEntityRequest(
         name="INJECTED", entity_type="PERSON", organization_id="org-B"

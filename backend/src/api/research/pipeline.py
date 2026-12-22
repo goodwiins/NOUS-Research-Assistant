@@ -17,7 +17,11 @@ from src.core.database import get_db
 from src.core.dependencies import get_current_user
 from src.models import User
 from src.models.workspace import WorkspaceRole
-from src.services.research.pipeline_service import PipelineService
+from src.services.research.pipeline_service import (
+    TOTAL_STEPS,
+    PipelineService,
+    PipelineStateLimitError,
+)
 from src.services.research_engine.project_access import ResearchAction, resolve_project
 
 logger = get_logger()
@@ -44,10 +48,10 @@ class PipelineResponse(BaseModel):
 
 class UpdatePipelineRequest(BaseModel):
     current_step: Optional[int] = Field(None, ge=0, le=4)
-    completed_steps: Optional[List[int]] = None
-    skipped_steps: Optional[List[int]] = None
-    step_data: Optional[Dict[str, Any]] = None
-    invalidated_steps: Optional[List[int]] = None
+    completed_steps: Optional[List[int]] = Field(None, max_length=TOTAL_STEPS)
+    skipped_steps: Optional[List[int]] = Field(None, max_length=TOTAL_STEPS)
+    step_data: Optional[Dict[str, Any]] = Field(None, max_length=TOTAL_STEPS)
+    invalidated_steps: Optional[List[int]] = Field(None, max_length=TOTAL_STEPS)
 
 
 # --- Helpers ---
@@ -101,6 +105,11 @@ async def get_pipeline(
         pipeline = await PipelineService.get_or_create(
             db, project_id, create_if_missing=can_create
         )
+    except PipelineStateLimitError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="Stored pipeline state is invalid or too large; ask an editor to reset it",
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail="Pipeline not found") from exc
     await db.commit()
@@ -131,6 +140,11 @@ async def update_pipeline(
         )
         await db.commit()
         return _pipeline_to_response(pipeline)
+    except PipelineStateLimitError:
+        raise HTTPException(
+            status_code=422,
+            detail="Pipeline state is invalid or exceeds the size limit",
+        ) from None
     except ValueError:
         logger.warning("Pipeline not found", exc_info=True)
         raise HTTPException(status_code=404, detail="Pipeline not found")

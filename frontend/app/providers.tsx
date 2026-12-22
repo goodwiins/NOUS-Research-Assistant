@@ -6,11 +6,18 @@ import '@/utils/artifactNavigation';
 // import { AnalyticsProvider } from '@/components/analytics/AnalyticsProvider';
 import { AuthProvider } from '@/hooks/useAuth';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { LazyMotion } from 'framer-motion';
+import { loadMotionFeatures, preloadFeatures } from '@/lib/motion-loader';
 import { setAppQueryClient } from '@/lib/query-client';
 import { ThemeProvider } from 'next-themes';
 import React, { useState } from 'react';
 import { Toaster } from 'react-hot-toast';
 import { StatsigClientProvider } from './statsig-provider';
+
+// Components render `m.*`. The animation features load asynchronously, so
+// they stay out of every route's first-load chunk, and the download starts
+// when this module loads rather than after hydration.
+preloadFeatures(loadMotionFeatures);
 
 interface ProvidersProps {
   children: React.ReactNode;
@@ -47,7 +54,10 @@ export function Providers({ children }: ProvidersProps) {
       <QueryClientProvider client={queryClient}>
         <AuthProvider>
           <StatsigClientProvider>
-            {children}
+            {/* `strict` throws in dev and tests if a full `motion.*` renders. */}
+            <LazyMotion features={loadMotionFeatures} strict>
+              {children}
+            </LazyMotion>
             <Toaster
               position="top-right"
               toastOptions={{

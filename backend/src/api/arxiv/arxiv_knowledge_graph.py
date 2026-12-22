@@ -11,7 +11,7 @@ wired up in `__aenter__`, and three of them called `get_entity_details` /
 """
 
 import logging
-from typing import List, Optional
+from typing import AsyncIterator, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -21,6 +21,8 @@ from src.services.arxiv.arxiv_kg_integration import ArXivKnowledgeGraphIntegrati
 from src.services.arxiv.arxiv_service import ArXivIngestionService
 from src.services.arxiv.persistence import persist_arxiv_documents
 from src.services.expensive_work_admission import metered_expensive_work
+
+from .search_budget import bounded_arxiv_search
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -62,13 +64,18 @@ async def get_kg_integration():
         await integration.__aexit__(None, None, None)
 
 
-async def get_arxiv_service():
-    """Get ArXiv service"""
+async def get_arxiv_service() -> AsyncIterator[ArXivIngestionService]:
+    """Keep the upstream session open through search and ingestion."""
     try:
-        return ArXivIngestionService()
-    except Exception as e:
-        logger.error(f"Failed to initialize ArXiv service: {e}")
+        service = ArXivIngestionService()
+        await service.__aenter__()
+    except Exception:
+        logger.exception("Failed to initialize ArXiv service")
         raise HTTPException(status_code=503, detail="ArXiv service unavailable")
+    try:
+        yield service
+    finally:
+        await service.__aexit__(None, None, None)
 
 
 @router.post("/bulk-ingest")
@@ -91,7 +98,8 @@ async def bulk_ingest_with_kg(
         logger.info(f"Bulk ingesting papers for query: {request.query}")
 
         # Search for papers
-        papers = await arxiv_service.search_papers(
+        papers = await bounded_arxiv_search(
+            arxiv_service,
             query=request.query,
             max_results=request.max_results,
             categories=request.categories,

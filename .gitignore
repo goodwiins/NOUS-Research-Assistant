@@ -62,10 +62,13 @@ Thumbs.db
 # Root-level per-environment files (scripts/deploy.sh loads .env.$ENVIRONMENT)
 /.env.*
 !/.env.example
+!/.env.nous-home.example
 
 # Generated secrets and local backups (scripts/setup-secrets.sh, scripts/deploy.sh)
 /scripts/seed-secrets.env
 /backups/
+# Prometheus scrape token for the backend /metrics route (GOO-451)
+/monitoring/secrets/
 
 # Terraform and IaC secret material
 *.tfstate
@@ -242,6 +245,7 @@ browser-data/
 browser-temp/
 
 # Playwright and E2E test artifacts
+/.playwright-mcp/
 playwright/.brv/
 playwright-report/
 playwright-*-report/
@@ -289,6 +293,7 @@ backend/.langgraph_api/
 
 # Arxiv downloaded PDFs
 backend/data/arxiv/
+/scripts/data/arxiv/
 
 # Backend build/test artifacts
 backend/.build-timestamp

@@ -73,6 +73,8 @@ from .extraction_matrix import (
     ExtractionFormVersion,
     ExtractionMatrix,
     ExtractionObservation,
+    MatrixExtractionPair,
+    MatrixExtractionRun,
 )
 from .integrity_score import IntegrityScore
 from .research_pipeline import ResearchPipeline

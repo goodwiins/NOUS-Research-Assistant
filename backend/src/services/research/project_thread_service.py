@@ -21,14 +21,30 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models import CollectionDocument, ProjectThread
 
+# Upper bound on the document ids copied into ``thread.rag_document_scope``.
+# The stored list is informational: run-time RAG scoping resolves the project
+# from ``thread.source_project_id``, not from these ids.
+PROJECT_DOCUMENT_SCOPE_MAX_IDS = 100
+
 
 async def get_project_document_scope(project_id: UUID, db: AsyncSession) -> list[str]:
-    """Return non-deleted document IDs linked to a project (RAG scope)."""
+    """Return up to ``PROJECT_DOCUMENT_SCOPE_MAX_IDS`` live document IDs of a project.
+
+    Ordered by the project's ``sort_order``, then ``created_at``, then id, so
+    the truncation is deterministic.
+    """
     from src.models.document import Document
     from src.services.research_engine.project_access import project_documents_query
 
     rows = await db.execute(
-        project_documents_query(project_id).with_only_columns(Document.id)
+        project_documents_query(project_id)
+        .with_only_columns(Document.id)
+        .order_by(
+            CollectionDocument.sort_order,
+            CollectionDocument.created_at,
+            Document.id,
+        )
+        .limit(PROJECT_DOCUMENT_SCOPE_MAX_IDS)
     )
     return [str(r[0]) for r in rows.all()]
 

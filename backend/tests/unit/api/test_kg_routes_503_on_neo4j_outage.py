@@ -21,11 +21,18 @@ from neo4j.exceptions import ServiceUnavailable
 from src.api.search import knowledge_graph as kg
 from src.core.circuit_breaker import ServiceUnavailableError as CircuitBreakerError
 from src.models.graph import GraphSearchRequest, UpdateEntityRequest
+from src.models.user import UserRole
 
 pytestmark = pytest.mark.unit
 
 SECRET = "bolt://neo4j:hunter2@10.0.0.7:7687 pool exhausted"
-USER = SimpleNamespace(id="u", organization_id="org-1")
+USER = SimpleNamespace(
+    id="u",
+    organization_id="org-1",
+    is_active=True,
+    is_deleted=False,
+    role=UserRole.ADMIN,
+)
 
 
 def _raiser(exc: Exception) -> Any:
