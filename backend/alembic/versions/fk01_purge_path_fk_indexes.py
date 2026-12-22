@@ -52,6 +52,8 @@ import alembic.op as op
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from src.core.migration_indexes import require_valid_index
+
 revision = "fk01_purge_path_fk_indexes"
 down_revision = "ws02_realtime_status_hardening"
 branch_labels = None
@@ -118,6 +120,7 @@ def _build(table: str, column: str, offline: bool) -> None:
         op.execute(
             f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {name} ON {table} ({column})"
         )
+        require_valid_index(table, name)
     except DBAPIError as exc:
         if _sqlstate(exc) != _LOCK_NOT_AVAILABLE:
             raise
