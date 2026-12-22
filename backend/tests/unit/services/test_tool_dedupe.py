@@ -87,6 +87,23 @@ def test_find_cached_in_same_turn():
 
 
 @pytest.mark.unit
+def test_partial_external_search_is_not_replayed_as_complete():
+    args = {"query": "attention"}
+    name = "search_external_database"
+    messages = [
+        HumanMessage(content="Find papers"),
+        ToolMessage(content="partial", tool_call_id="first"),
+    ]
+    calls = [{"id": "retry", "name": name, "args": args}]
+    prior = _execution("first", name, args)
+    prior["result"] = {"partial": True, "unfinished_connectors": ["slow"]}
+    assert find_cached_tool_results(calls, messages, [prior]) == {}
+
+    prior["result"] = {"results": []}
+    assert find_cached_tool_results(calls, messages, [prior]) == {"retry": prior}
+
+
+@pytest.mark.unit
 def test_no_cache_across_turn_boundary():
     """A new HumanMessage resets the turn — prior executions don't count."""
     messages = [
@@ -272,11 +289,20 @@ def test_validated_read_defaults_match_in_both_directions() -> None:
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("count", [None, "invalid", "5"])
+def test_read_key_uses_model_count_defaults(count: str | None) -> None:
+    query = {"query": "solar flares"}
+    assert dedupe_key("search_arxiv", query) == dedupe_key(
+        "search_arxiv", {**query, "max_results": count}
+    )
+
+
+@pytest.mark.unit
 def test_read_key_respects_nondefaults_and_invalid_input() -> None:
     query = {"query": "solar flares"}
     for override in (
         {"max_results": 3},
-        {"max_results": None},
+        {"recency_days": None},
         {"recency_days": 0},
         {"chronological": True},
         {"categories": ["cs.LG"]},

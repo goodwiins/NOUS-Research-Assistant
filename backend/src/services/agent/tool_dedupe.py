@@ -55,7 +55,7 @@ def dedupe_key(tool_name: str, args: dict) -> str:
     try:
         effective = _validated_tool_arguments(tool_name, args)
     except (TypeError, ValueError):
-        # Keep invalid attempts distinct from valid defaults (e.g. limit=None).
+        # Keep rejected arguments (e.g. recency_days=None) distinct from defaults.
         # Identical failures still count together toward the retry limit.
         key = {"tool": tool_name, "invalid_args": args}
     else:
@@ -156,6 +156,17 @@ def _read_cache_boundary(
     return eligible, positions
 
 
+def is_partial_external_search(execution: object) -> bool:
+    """A successful tool call can still leave databases unsearched."""
+    if (
+        not isinstance(execution, dict)
+        or execution.get("tool_name") != "search_external_database"
+    ):
+        return False
+    result = execution.get("result")
+    return isinstance(result, dict) and result.get("partial") is True
+
+
 def find_cached_tool_results(
     tool_calls: list[dict],
     messages: list,
@@ -196,7 +207,9 @@ def find_cached_tool_results(
     candidates = [
         te
         for te in tool_executions
-        if te.get("status") == "completed" and te.get("id") in in_turn_ids
+        if te.get("status") == "completed"
+        and te.get("id") in in_turn_ids
+        and not is_partial_external_search(te)
     ]
     if not candidates:
         return {}
