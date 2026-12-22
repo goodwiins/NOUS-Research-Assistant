@@ -185,6 +185,53 @@ async def test_single_read_goes_straight_to_tool_then_synthesis(
 
 
 @pytest.mark.parametrize(
+    ("query", "topic"),
+    [
+        ("Search arXiv for transformers EXCLUDING surveys", "transformers"),
+        ("Search arXiv for transformers exclude surveys", "transformers"),
+        ("Search arXiv for transformers omitting tutorials", "transformers"),
+        ("Search arXiv for transformers skipping reviews", "transformers"),
+        ("Search arXiv for graph networks avoiding surveys", "graph networks"),
+        ("Please search arXiv for graph networks without surveys.", "graph networks"),
+        (
+            "Find papers on arXiv about vision-transformers -surveys",
+            "vision-transformers",
+        ),
+    ],
+)
+async def test_single_exclusion_reaches_synthesis_but_not_search(
+    monkeypatch: pytest.MonkeyPatch, query: str, topic: str
+) -> None:
+    from src.services.agent import graph
+
+    project_id = str(uuid4())
+    model = _CapturingModel([AIMessage(content="One experiment qualified.")])
+    compiled, plans = _wire_compiled_graph(
+        monkeypatch, "research", model, project_id=project_id
+    )
+    state = _compiled_driver_state()
+    state.update(
+        messages=[HumanMessage(content=query)],
+        page_context={"type": "project", "project_id": project_id},
+    )
+    papers = [{"title": "A survey"}, {"title": "An experiment"}]
+    execute = AsyncMock(return_value={"papers": papers, "total": len(papers)})
+    monkeypatch.setattr(graph, "_get_execute_tool", lambda: execute)
+
+    await compiled.ainvoke(state, {"recursion_limit": 40})
+
+    assert plans == []
+    execute.assert_awaited_once()
+    assert execute.await_args.kwargs["tool_name"] == "search_arxiv"
+    assert execute.await_args.kwargs["args"]["query"] == topic
+    assert len(model.calls) == 1
+    messages = model.calls[0]["messages"]
+    assert [m.content for m in messages if isinstance(m, HumanMessage)] == [query]
+    assert isinstance(messages[-1], ToolMessage)
+    assert all(paper["title"] in messages[-1].content for paper in papers)
+
+
+@pytest.mark.parametrize(
     ("query", "extra"),
     [
         ("List my projects and create a note", {}),
@@ -198,7 +245,13 @@ async def test_single_read_goes_straight_to_tool_then_synthesis(
             {"page_context": {"type": "project", "project_id": "other"}},
         ),
         ("Search arXiv for recent graph papers", {}),
-        ("Search arXiv for transformers excluding surveys", {}),
+        ("Search arXiv for transformers excluding case studies", {}),
+        ("Search arXiv for recent transformers excluding surveys", {}),
+        ("Search arXiv for transformers excluding surveys then save them", {}),
+        (
+            "Search arXiv for transformers excluding surveys",
+            {"project_skill_catalog": [{"name": "surveys"}]},
+        ),
         ("Search arXiv for graph neural networks sorted by date", {}),
         ("Search arXiv for transformers plus save a note", {}),
         ("Search arXiv for transformers then ingest them", {}),

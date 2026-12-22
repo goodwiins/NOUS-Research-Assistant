@@ -48,6 +48,13 @@ _DIRECT_ARXIV_SEARCH_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Only a single trailing publication type can be left to answer synthesis.
+_DIRECT_ARXIV_EXCLUSION_RE = re.compile(
+    r" (?:(?:exclude|excluding|without|omitting|avoiding|skipping)[ ]+|-)"
+    r"(?:surveys|reviews|tutorials)\Z",
+    re.IGNORECASE | re.ASCII,
+)
+
 _DIRECT_ARXIV_BLOCKED_WORDS = frozenset(
     {
         "and",
@@ -220,9 +227,9 @@ def _has_arxiv_count_modifier(parts_by_word: list[list[str]]) -> bool:
 def _direct_arxiv_search_query(content: str) -> str | None:
     """Match only a short standalone affirmative arXiv search command.
 
-    This is an optimization for one read-only operation. Any punctuation,
-    modifier, compound request, reference to prior context, or non-default
-    time/count constraint falls through to normal planning.
+    The tool gets only the positive topic. The original human message retains
+    any publication exclusion for the model that reviews the results. Other
+    constraints and compound requests fall through to normal planning.
     """
     if not isinstance(content, str) or len(content) > 512 or not content.strip():
         return None
@@ -238,6 +245,9 @@ def _direct_arxiv_search_query(content: str) -> str | None:
     topic = match.group("topic").strip()
     if topic.endswith("."):
         topic = topic[:-1].rstrip()
+    exclusion = _DIRECT_ARXIV_EXCLUSION_RE.search(topic)
+    if exclusion:
+        topic = topic[: exclusion.start()].rstrip(" ")
     if not topic:
         return None
 
@@ -263,6 +273,11 @@ def _direct_arxiv_search_query(content: str) -> str | None:
         for word in words
     ]
     normalized_words = {part for parts in parts_by_word for part in parts if part}
+    # "The papers excluding surveys" needs context to resolve the topic.
+    if exclusion and not normalized_words.difference(
+        _DIRECT_ARXIV_RESULT_WORDS, {"a", "an", "the"}
+    ):
+        return None
     if normalized_words & _DIRECT_ARXIV_BLOCKED_WORDS:
         return None
     if _has_arxiv_count_modifier(parts_by_word):
