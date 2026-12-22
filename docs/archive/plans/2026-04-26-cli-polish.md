@@ -12,7 +12,7 @@
 
 ## Conventions for every task
 
-- **Run from:** `/Users/goodwiinz/development/RAG_system/frontend`
+- **Run from:** `<repo-root>/frontend`
 - **TDD order is non-negotiable:** failing test first, run it, see RED, then minimal code, run again, see GREEN, then commit.
 - **One commit per task.** Commit message format: `<type>(cli): <subject>`. Types: `feat`, `fix`, `refactor`, `test`, `docs`.
 - **Co-author trailer:** every commit ends with `Co-Authored-By: Claude Opus 4.7 <noreply@anthropic.com>` (per repo convention).

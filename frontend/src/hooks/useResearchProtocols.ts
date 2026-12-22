@@ -2,6 +2,7 @@
 
 import { useCallback, useRef } from 'react';
 import {
+  hashKey,
   useMutation,
   useQuery,
   useQueryClient,
@@ -230,6 +231,16 @@ export function useDailyBriefProtocolSync(
   // pressing Save again does not create a duplicate question record. The
   // reuse holds only while the same hook instance stays mounted.
   const unboundQuestion = useRef<{ text: string; versionId: string }>();
+  // An amendment can commit even if its response is lost. The selected draft
+  // then moves to the new blueprint, leaving other legacy matches behind.
+  const pendingAmendment = useRef<{
+    projectId: string;
+    previousBlueprintId?: string;
+    blueprintId: string;
+    protocolId: string;
+    parentId: string;
+    questionVersionId: string;
+  }>();
 
   return useCallback(
     async (blueprintId, parameters, previousBlueprintId) => {
@@ -255,9 +266,19 @@ export function useDailyBriefProtocolSync(
       try {
         const protocols =
           await researchProtocolService.listProtocols(projectId);
-        let brief =
-          findDailyBriefProtocol(protocols, previousBlueprintId) ??
-          findDailyBriefProtocol(protocols, blueprintId);
+        const attempt = pendingAmendment.current;
+        const pending =
+          attempt?.projectId === projectId &&
+          attempt.previousBlueprintId === previousBlueprintId
+            ? attempt
+            : undefined;
+        let brief = pending
+          ? protocols.find((protocol) => protocol.id === pending.protocolId)
+          : (findDailyBriefProtocol(protocols, previousBlueprintId) ??
+            findDailyBriefProtocol(protocols, blueprintId));
+        if (pending && !brief) {
+          throw new Error('The selected brief protocol was not found.');
+        }
         // Only a save can use history to recover identity. Older versions
         // never provide approval or controls for the current blueprint.
         if (!brief && previousBlueprintId) {
@@ -305,6 +326,23 @@ export function useDailyBriefProtocolSync(
         if (!draftId || !draft) {
           throw new Error('The brief protocol has no draft version.');
         }
+        if (
+          pending?.blueprintId === blueprintId &&
+          draft.blueprint_id === blueprintId &&
+          draft.parent_version_id === pending.parentId &&
+          draft.question_version_id === pending.questionVersionId
+        ) {
+          if (await isStale()) return 'stale';
+          // IDs alone can also describe a competing amendment. Compare JSON
+          // with stable object key order, preserving the order of arrays.
+          if (hashKey([draft.snapshot]) !== hashKey([snapshot])) {
+            throw new Error(
+              'The brief protocol settings changed. Review the draft before saving again.'
+            );
+          }
+          pendingAmendment.current = undefined;
+          return 'synced';
+        }
         const questions =
           await researchProtocolService.listQuestions(projectId);
         const question = questions.find(
@@ -317,8 +355,17 @@ export function useDailyBriefProtocolSync(
         if (!question) {
           throw new Error('The brief protocol question was not found.');
         }
-        let questionVersionId = question.current_version_id;
-        if (question.current_version.question !== questionText) {
+        // Prefer the latest version when its text matches. A collaborator
+        // may also have edited the question since the selected draft.
+        const draftQuestion = question.versions?.find(
+          (version) => version.id === draft.question_version_id
+        );
+        let questionVersionId: string;
+        if (question.current_version.question === questionText) {
+          questionVersionId = question.current_version_id;
+        } else if (draftQuestion?.question === questionText) {
+          questionVersionId = draftQuestion.id;
+        } else {
           if (await isStale()) return 'stale';
           const updated = await researchProtocolService.createQuestionVersion(
             question.id,
@@ -333,6 +380,14 @@ export function useDailyBriefProtocolSync(
         // Check again right before the amendment, after the slower calls
         // above; amending for this older blueprint would displace the draft.
         if (await isStale()) return 'stale';
+        pendingAmendment.current = {
+          projectId,
+          previousBlueprintId,
+          blueprintId,
+          protocolId: brief.id,
+          parentId: draftId,
+          questionVersionId,
+        };
         await researchProtocolService.createProtocolVersion(brief.id, {
           question_version_id: questionVersionId,
           blueprint_id: blueprintId,
@@ -340,6 +395,7 @@ export function useDailyBriefProtocolSync(
           parent_version_id: draftId,
           amendment_reason: DAILY_BRIEF_AMENDMENT_REASON,
         });
+        pendingAmendment.current = undefined;
         return 'synced';
       } finally {
         await queryClient.invalidateQueries({

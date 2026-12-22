@@ -66,7 +66,7 @@ Why the three "NO"s, mechanically: `route_by_intent` (`_nodes_classify.py:239-24
 
 ### Task 0: Branch — DONE
 
-Worktree `/Users/goodwiinz/development/rag-wt-plan4`, branch `feat/tool-coverage-bench-plan4` off develop. Backend venv `/Users/goodwiinz/development/RAG_system/backend/.venv/bin` for any local checks.
+Worktree `~/development/rag-wt-plan4`, branch `feat/tool-coverage-bench-plan4` off develop. Backend venv `<repo-root>/backend/.venv/bin` for any local checks.
 
 ---
 
@@ -178,6 +178,6 @@ For each task: `harbor run --path evals/<task> --agent-import-path evals.harbor_
 
 Two options — this plan is built for either:
 1. **Subagent-Driven (same session)** — fresh Sonnet implementer per task, Opus spec-then-quality review between tasks, Fable whole-branch final verify before PR.
-2. **Parallel Session** — new session in the `/Users/goodwiinz/development/rag-wt-plan4` worktree with `superpowers:executing-plans`.
+2. **Parallel Session** — new session in the `~/development/rag-wt-plan4` worktree with `superpowers:executing-plans`.
 
 This is the final plan of the tool-coverage train (plans 1-4 cover 22 of 23 registry tools; `load_project_skill` stays deferred per the design doc).

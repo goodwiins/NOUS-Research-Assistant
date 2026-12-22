@@ -4,7 +4,7 @@
 
 **Goal:** Fix the three highest-impact findings from the 2026-08-13 agent-architecture audit: confirm-error runs stuck forever (H1), synthetic traffic polluting real users' memories (M2), and Redis-down double-confirm of destructive tools (H4).
 
-**Architecture:** Three independent surgical fixes, one branch (`fix/hitl-confirm-lifecycle-critical`, off `origin/develop`), one commit per task. All backend Python. Repo worktree: `/Users/goodwiinz/development/RAG_system/.claude/worktrees/bridge-cse_01JdEJkzQhon6kHTQ8De977a`. Test venv: `/Users/goodwiinz/development/RAG_system/backend/.venv/bin` (run pytest from `backend/`). Style: Black 88 + isort on every touched file before committing.
+**Architecture:** Three independent surgical fixes, one branch (`fix/hitl-confirm-lifecycle-critical`, off `origin/develop`), one commit per task. All backend Python. Repo worktree: `<repo-root>/.claude/worktrees/bridge-cse_01JdEJkzQhon6kHTQ8De977a`. Test venv: `<repo-root>/backend/.venv/bin` (run pytest from `backend/`). Style: Black 88 + isort on every touched file before committing.
 
 **Tech Stack:** FastAPI SSE generator, SQLAlchemy async, Redis locks, pytest + AsyncMock.
 
