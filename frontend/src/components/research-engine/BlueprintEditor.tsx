@@ -71,6 +71,7 @@ function failureMessage(err: unknown, fallback: string): string {
 const PROTOCOL_SYNC_REASONS = new Set([
   'The brief protocol has no draft version.',
   'The brief protocol question was not found.',
+  'The brief protocol settings changed. Review the draft before saving again.',
 ]);
 
 function protocolSyncFailureMessage(err: unknown): string {

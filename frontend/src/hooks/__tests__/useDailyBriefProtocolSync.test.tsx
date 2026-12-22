@@ -224,6 +224,41 @@ describe('useDailyBriefProtocolSync', () => {
     ).not.toHaveBeenCalled();
   });
 
+  it('does not replace a missing protocol after losing its amendment response', async () => {
+    const legacy = {
+      id: 'selected',
+      name: 'Research protocol',
+      current_draft_version_id: 'draft',
+      versions: [
+        { id: 'draft', blueprint_id: 'previous', question_version_id: 'q1' },
+      ],
+    };
+    vi.mocked(researchProtocolService.listProtocols)
+      .mockResolvedValueOnce([legacy] as never)
+      .mockResolvedValue([{ ...legacy, id: 'other' }] as never);
+    vi.mocked(researchProtocolService.listQuestions).mockResolvedValue([
+      {
+        current_version_id: 'q1',
+        current_version: questionVersion('q1', 1, 'What changed?'),
+      } as never,
+    ]);
+    vi.mocked(
+      researchProtocolService.createProtocolVersion
+    ).mockRejectedValueOnce(new Error('Lost response'));
+    const { sync } = renderSync();
+    await expect(
+      sync('blueprint-1', BRIEF_PARAMETERS, 'previous')
+    ).rejects.toThrow('Lost response');
+    await expect(
+      sync('blueprint-1', BRIEF_PARAMETERS, 'previous')
+    ).rejects.toThrow('The selected brief protocol was not found.');
+    expect(researchProtocolService.createProtocolVersion).toHaveBeenCalledTimes(
+      1
+    );
+    expect(researchProtocolService.createQuestion).not.toHaveBeenCalled();
+    expect(researchProtocolService.createProtocol).not.toHaveBeenCalled();
+  });
+
   it('does not guess between protocols sharing a historical binding', async () => {
     vi.mocked(researchProtocolService.listProtocols).mockResolvedValue(
       ['first', 'second'].map((id) => ({
@@ -247,7 +282,7 @@ describe('useDailyBriefProtocolSync', () => {
     ).not.toHaveBeenCalled();
   });
 
-  // Mutation check for useResearchProtocols.ts:263. Disable the history lookup.
+  // Mutation check: disable the history lookup in useDailyBriefProtocolSync.
   // pnpm --dir frontend exec vitest run useDailyBriefProtocolSync.test.tsx -t 'after another tab moved the draft'
   it.each([
     ['after a lost response', 'blueprint-unknown', 'blueprint-1'],
