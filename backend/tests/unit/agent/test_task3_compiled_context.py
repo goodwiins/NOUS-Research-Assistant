@@ -1839,7 +1839,7 @@ async def test_compiled_pdf_identifier_skips_regeneration(
 
 
 @pytest.mark.parametrize(
-    "match", ["exact", "missing", "ambiguous", "bad_date", "archive"]
+    "match", ["exact", "missing", "ambiguous", "bad_date", "archive", "q-alg"]
 )
 async def test_exact_arxiv_metadata_uses_only_matching_search_record(
     monkeypatch: pytest.MonkeyPatch, match: str
@@ -1874,6 +1874,8 @@ async def test_exact_arxiv_metadata_uses_only_matching_search_record(
             papers.append({**papers[-1], "id": "1901.12346v1"})
         if match == "archive":
             papers[-1].update(id="hep-th/9901001v2", published="1999-01-08")
+        if match == "q-alg":
+            papers[-1].update(id="q-alg/9508001v1", published="1995-08-01")
         if match == "bad_date":
             papers[-1]["published"] = "2019-01-32"
     execute = AsyncMock(return_value={"papers": papers, "total": len(papers)})
@@ -1891,6 +1893,8 @@ async def test_exact_arxiv_metadata_uses_only_matching_search_record(
     assert "2511.00001" not in answer
     if match == "archive":
         assert "hep-th/9901001v2" in answer and "1999-01-08" in answer
+    elif match == "q-alg":
+        assert "q-alg/9508001v1" in answer and "1995-08-01" in answer
     elif match == "exact":
         assert all(
             s in answer for s in ("A Study of Graphs", "1901.12345", "2019-01-12")

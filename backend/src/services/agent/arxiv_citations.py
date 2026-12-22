@@ -30,7 +30,8 @@ _FIELD = re.compile(
 # Archive-style IDs are valid for reading and citing older papers. Keep
 # write-tool and identity-ledger validation separate.
 _ARCHIVE_ID = (
-    r"[a-z]{2,12}(?:-[a-z]{1,10})?(?:\.[a-z]{2})?/[0-9]{2}(?:0[1-9]|1[0-2])[0-9]{3}"
+    r"(?:[a-z]{2,12}|[a-z]{1,12}-[a-z]{1,10})(?:\.[a-z]{2})?"
+    r"/[0-9]{2}(?:0[1-9]|1[0-2])[0-9]{3}"
 )
 _PAPER_ID = re.compile(
     r"\b(?:arxiv\s*:\s*|arxiv\.org/(?:abs|pdf|html)/)?"

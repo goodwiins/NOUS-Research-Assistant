@@ -2187,6 +2187,7 @@ async def stream_event_generator(
     # Set once an assistant row for this turn has been persisted/scheduled —
     # the error-path partial persist must never double-write the turn.
     assistant_persisted = False
+    completion_write_started = False
     # Set just before a terminal frame (DONE/CONFIRMATION) is yielded — the
     # generic exception handler must never emit ERROR after a terminal
     # (audit S2-M3).
@@ -3401,15 +3402,18 @@ async def stream_event_generator(
                 ):
                     if not client_disconnected:
                         yield frame
+                    if acceptance is not None and await durable_stop_requested():
+                        await cancel_current_stream(reason="user_requested")
+                        return
+            elif acceptance is not None and await durable_stop_requested():
+                await cancel_current_stream(reason="user_requested")
+                return
 
             tool_executions_out = [
                 ToolExecutionResponse(**te)
                 for te in final_values.get("tool_executions", [])
             ] or None
 
-            if acceptance is not None and await durable_stop_requested():
-                await cancel_current_stream(reason="user_requested")
-                return
             frame = await emitter.emit(
                 AgentStreamEvent.STATUS,
                 {"phase": "finalizing", "detail": "Saving the response"},
@@ -3468,6 +3472,7 @@ async def stream_event_generator(
                 # server-canonical row first in every rollout mode. This runs
                 # after all answer tokens, so it does not delay TTFT or token
                 # cadence; only the terminal acknowledgement waits for commit.
+                completion_write_started = True
                 persisted_assistant_id = (
                     await _jobs_mod._persist_assistant_message_safe(
                         **persist_kwargs, required=True
@@ -3714,8 +3719,9 @@ async def stream_event_generator(
         # dying (e.g. the 300s timeout) and an error while the client is still
         # connected — in server-canonical mode the frontend saves nothing, so
         # without this an errored turn leaves a user row and no assistant row.
-        # Idempotent: no-ops if nothing streamed or the row was already saved.
-        if persist_partial_stop is not None:
+        # Never retry a failed required write as a stopped partial. Explicit
+        # cancellation still runs its own inline cleanup, including mid-write.
+        if persist_partial_stop is not None and not completion_write_started:
             with contextlib.suppress(Exception):
                 await persist_partial_stop()
         category = _stream_failure_category(e)
@@ -3865,6 +3871,7 @@ async def stream_confirm_event_generator(
     # Set once an assistant row for this turn has been persisted/scheduled —
     # the error-path partial persist must never double-write the turn.
     assistant_persisted = False
+    completion_write_started = False
     persist_partial_stop = None  # bound inside try once its inputs exist
     # Set before a terminal CONFIRMATION/DONE is yielded (audit S2-M3).
     terminal_frame_sent = False
@@ -4947,6 +4954,17 @@ async def stream_confirm_event_generator(
             )
             if not client_disconnected:
                 yield frame
+            # Persist the full answer only after publication. A Stop or close
+            # between frames must save just the prefix already delivered.
+            tokens_emitted = True
+            async for frame in _deferred_answer_frames(
+                emitter, assistant_content, streamed_parts
+            ):
+                if not client_disconnected:
+                    yield frame
+                if await durable_stop_requested():
+                    await cancel_confirm_stream(reason="user_requested")
+                    return
         frame = await emitter.emit(
             AgentStreamEvent.STATUS,
             {"phase": "finalizing", "detail": "Saving the response"},
@@ -4985,6 +5003,7 @@ async def stream_confirm_event_generator(
                 )
                 # ``done`` is emitted only after the server-canonical row exists;
                 # rollout mode controls reconciliation ids, not durability.
+                completion_write_started = True
                 persisted_assistant_id = (
                     await _jobs_mod._persist_assistant_message_safe(
                         **persist_kwargs, required=True
@@ -5020,17 +5039,6 @@ async def stream_confirm_event_generator(
             )
             if not client_disconnected:
                 yield frame
-
-        if send_final and assistant_content:
-            # Resume produced a final answer without streaming (templated /
-            # degraded / non-streamed node) — surface it so the client isn't
-            # left with an empty response.
-            tokens_emitted = True
-            async for frame in _deferred_answer_frames(
-                emitter, assistant_content, streamed_parts
-            ):
-                if not client_disconnected:
-                    yield frame
 
         if not tokens_emitted and tool_executions_out:
             names = ", ".join(
@@ -5190,8 +5198,9 @@ async def stream_confirm_event_generator(
         # dying (e.g. the 300s timeout) and an error while the client is still
         # connected — in server-canonical mode the frontend saves nothing, so
         # without this an errored turn leaves a user row and no assistant row.
-        # Idempotent: no-ops if nothing streamed or the row was already saved.
-        if persist_partial_stop is not None:
+        # Never retry a failed required write as a stopped partial. Explicit
+        # cancellation still runs its own inline cleanup, including mid-write.
+        if persist_partial_stop is not None and not completion_write_started:
             with contextlib.suppress(Exception):
                 await persist_partial_stop()
         # R2-H1: an error at confirm time previously left the durable run

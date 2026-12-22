@@ -413,6 +413,7 @@ async def test_search_evidence_survives_real_compaction_without_trusting_summary
                     "abstract": "See 2401.99999",
                 },
                 {"id": "solv-int/9801001v2", "title": "Older paper"},
+                {"id": "q-alg/9508001v1", "title": "Archive paper"},
                 {"id": "2401.33333", "title": ""},
             ]
         }
@@ -452,6 +453,8 @@ async def test_search_evidence_survives_real_compaction_without_trusting_summary
         "2302.00002",
         "solv-int/9801001v2",
         "solv-int/9801001",
+        "q-alg/9508001",
+        "q-alg/9508001v1",
     }
     llm = AsyncMock()
     llm.ainvoke.return_value = AIMessage(content="The best result is 2401.22222.")
@@ -476,6 +479,8 @@ async def test_search_evidence_survives_real_compaction_without_trusting_summary
         "2401.99999",
         "solv-int/9801001v3",
         "hep-th/9201001",
+        "q-alg/9508001v2",
+        "alg/9508001",
     ]:
         assert "verify" in check_citations(AIMessage(content=citation), ids).content
     assert (

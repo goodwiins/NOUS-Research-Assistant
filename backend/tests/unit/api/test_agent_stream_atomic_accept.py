@@ -422,6 +422,53 @@ async def test_stream_failure_closes_the_durable_run(
 
 
 @pytest.mark.asyncio
+async def test_deferred_stop_during_main_answer(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from src.api.agent import streaming
+
+    answer = "🔬" * 5000
+    stop = AsyncMock(return_value=False)
+    persist = AsyncMock(return_value=str(uuid.uuid4()))
+    emit = streaming._SeqEmitter.emit
+
+    class CheckedGraph(_FakeGraph):
+        async def aget_state(self, _config: Any) -> Any:
+            msg = SimpleNamespace(
+                type="ai", content=answer, response_metadata={"arxiv_checked": True}
+            )
+            return SimpleNamespace(values={"messages": [msg]}, tasks=())
+
+    async def stop_after_chunk(self, event, payload, **kwargs):
+        frame = await emit(self, event, payload, **kwargs)
+        if event.value == "token" and payload.get("content", "").startswith("🔬"):
+            stop.return_value = True
+        return frame
+
+    frames = await _drive_stream(
+        session_factory,
+        graph=CheckedGraph(),
+        extra_patches=(
+            patch.object(streaming, "_durable_stop_poller", return_value=stop),
+            patch.object(streaming._SeqEmitter, "emit", new=stop_after_chunk),
+            patch.object(
+                streaming._jobs_mod, "_persist_assistant_message_safe", persist
+            ),
+        ),
+    )
+    assert not frames_of_type(frames, "done") and not frames_of_type(frames, "error")
+    chunks = [sse_data(f)["content"] for f in frames_of_type(frames, "token")]
+    assert len(chunks) == 2 and chunks[0] == "hi"
+    assert 0 < len(chunks[1]) < len(answer)
+    persist.assert_awaited_once()
+    assert persist.await_args.kwargs["content"] == chunks[1]
+    assert persist.await_args.kwargs["stopped"] is True
+    async with session_factory() as verify:
+        run = (await verify.execute(select(AgentRun))).scalar_one()
+        assert run.status == JobStatus.CANCELLED.value
+
+
+@pytest.mark.asyncio
 async def test_unsaved_interrupt_closes_the_durable_run(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
