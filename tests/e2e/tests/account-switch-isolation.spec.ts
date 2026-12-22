@@ -182,7 +182,7 @@ test.describe("Account switch isolation @smoke @regression", () => {
   });
 
   // Guard: clearUserScopedClientState resets useProjectStore at sign-out
-  // (frontend/src/stores/authStore.ts:125). B's project fetch fails here, so
+  // (frontend/src/store/authStore.ts:211). B's project fetch fails here, so
   // ProjectsPage keeps whatever the store held: without the reset that is A's
   // project, shown to B next to the error. Mutation: delete that reset and
   // this test fails on the "A's project is absent" check. A successful B fetch
@@ -340,7 +340,7 @@ test.describe("Account switch isolation @smoke @regression", () => {
   });
 
   // Guard: observeIdentity discards a chat recovery draft owned by another
-  // account (frontend/src/stores/authStore.ts:173). The chat route only
+  // account (frontend/src/store/authStore.ts:277). The chat route only
   // consumes a draft after it reopens the owner's thread, which B never can,
   // so without the guard A's prompt stays in B's sessionStorage for up to
   // 15 minutes. Mutation: delete that call and this test fails on the

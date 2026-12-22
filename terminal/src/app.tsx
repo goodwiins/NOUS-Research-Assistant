@@ -100,7 +100,7 @@ Edits and retries create server branches. Original conversations stay available.
 function ArchivedThreads({
   renderItem,
 }: {
-  renderItem: (id: string, archived: boolean) => import("react").ReactNode;
+  renderItem: (id: string, archived: boolean) => import("react").JSX.Element;
 }) {
   const ids = useAuiState((s) => s.threads.archivedThreadIds);
   return (

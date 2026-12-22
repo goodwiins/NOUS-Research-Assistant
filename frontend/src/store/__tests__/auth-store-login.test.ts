@@ -28,15 +28,15 @@ describe('useAuthStore signIn configuration handling', () => {
   it('does not throw while importing the auth store when browser Supabase config is missing', async () => {
     vi.resetModules();
     await expect(
-      vi.importActual<typeof import('@/stores/authStore')>('@/stores/authStore')
+      vi.importActual<typeof import('@/store/authStore')>('@/store/authStore')
     ).resolves.toBeDefined();
   });
 
   it('rejects signIn with a build-time config error when browser Supabase config is missing', async () => {
     vi.resetModules();
     const { useAuthStore } =
-      await vi.importActual<typeof import('@/stores/authStore')>(
-        '@/stores/authStore'
+      await vi.importActual<typeof import('@/store/authStore')>(
+        '@/store/authStore'
       );
 
     await expect(

@@ -1,5 +1,5 @@
 import { onChatSessionReset, useChatStore } from '@/store/chat-store';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import type { PdfPageRange } from '@/types/pdf-chat';
 
 // One transient navigation receipt, never a persisted entity or browser URL value.

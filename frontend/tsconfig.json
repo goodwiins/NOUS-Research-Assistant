@@ -50,9 +50,6 @@
       "@/utils/*": [
         "./src/utils/*"
       ],
-      "@/stores/*": [
-        "./src/stores/*"
-      ],
       "@/styles/*": [
         "./src/styles/*"
       ],

@@ -1,7 +1,7 @@
 'use client';
 
 import { NousAgentStatusCard, type AgentStep } from '@/nous';
-import { useAgentActivityStore, type Step } from '@/stores/agentActivityStore';
+import { useAgentActivityStore, type Step } from '@/store/agentActivityStore';
 import { toolStatusLabel } from './toolLabels';
 import { CollapsibleCard } from './CollapsibleCard';
 
