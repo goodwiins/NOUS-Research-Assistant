@@ -37,6 +37,26 @@ features:
       - "backend/src/api/threads/**"
       - "backend/src/services/agent/agent_submission_service.py"
       - "backend/src/services/agent/run_event_store.py"
+  - id: agent-follow-up
+    status: covered
+    surfaces:
+      web: ["/chat"]
+      api: ["POST /api/v1/agent/stream", "GET /api/v2/threads/{id}/messages"]
+      cli: []
+    states: [streaming, done, error]
+    pass_criteria:
+      - "A second turn recalls a fresh label omitted from the follow-up question."
+      - "Both streamed answers persist and separate threads retain only their own markers."
+    scenarios: [workflow.q-and-a-memory, workflow.q-and-a-thread-isolation]
+    owns:
+      - "backend/src/services/agent/_nodes_classify.py"
+      - "backend/src/services/agent/_nodes_llm.py"
+      - "backend/src/services/agent/_sanitize.py"
+      - "backend/src/services/agent/identity_ledger.py"
+      - "backend/src/services/agent/planner.py"
+      - "backend/src/services/agent/runtime_context.py"
+      - "backend/src/services/agent/state.py"
+      - "backend/src/services/agent/subgraphs/research_agent.py"
   - id: hitl-approve-deny
     status: covered
     surfaces:
@@ -75,6 +95,9 @@ features:
       - "backend/src/schemas/alphaxiv*.py"
       - "backend/src/services/threads/message_branches.py"
       - "backend/src/services/agent/branch_history.py"
+      - "backend/src/services/agent/pdf_identifier.py"
+      - "backend/src/services/agent/_nodes_rag.py"
+      - "backend/src/services/search/page_filter.py"
       - "frontend/app/visual-test/pdf-selection/**"
   - id: document-upload
     status: covered
@@ -149,7 +172,7 @@ features:
     pass_criteria:
       - "A production backend hides /openapi.json while reporting the draft features it serves."
       - "An older backend or failed feature probe leaves the frontend draft controls disabled."
-    scenarios: []
+    scenarios: [workflow.capability-discovery]
     owns:
       - "backend/src/api/backend_capabilities.py"
       - "frontend/app/api/backend-capabilities/route.ts"

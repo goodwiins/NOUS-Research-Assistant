@@ -139,6 +139,11 @@ _MIDDLEWARE_EXEMPT_PATH_REGEXES = (
     # GET /api/v1/search/authenticated/health — same endpoint-level API-key
     # auth contract as /authenticated/hybrid.
     re.compile(r"^/api/v1/search/authenticated/health$"),
+    # GET /metrics — Prometheus scrape (GOO-451). The handler authenticates
+    # its own METRICS_BEARER_TOKEN in constant time and answers 404 when that
+    # token is unset (src/observability/metrics_endpoint.py). The scrape token
+    # is not a user JWT, so the middleware's JWT check would 401 every scrape.
+    re.compile(r"^/metrics$"),
     # Trigger batch workers authenticate with an opaque, Redis-backed header
     # capability scoped to the admitted user, org, and document IDs. The
     # process route claims each document once; poll requires its bound job.

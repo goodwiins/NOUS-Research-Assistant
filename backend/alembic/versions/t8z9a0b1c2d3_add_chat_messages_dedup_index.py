@@ -15,6 +15,7 @@ CONCURRENTLY so prod traffic isn't blocked on long tables.
 
 from alembic import op
 
+from src.core.migration_indexes import require_valid_index
 
 revision = "t8z9a0b1c2d3"
 down_revision = "s7y8z9a0b1c2"
@@ -30,6 +31,7 @@ def upgrade() -> None:
             "ix_chat_messages_thread_user_role_created "
             "ON chat_messages (thread_id, user_id, role, created_at DESC)"
         )
+    require_valid_index("chat_messages", "ix_chat_messages_thread_user_role_created")
 
 
 def downgrade() -> None:

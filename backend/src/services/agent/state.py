@@ -2,6 +2,7 @@
 
 from typing import Annotated, Any, Literal
 
+from langgraph.channels import UntrackedValue
 from langgraph.graph import add_messages
 from typing_extensions import NotRequired, TypedDict
 
@@ -114,3 +115,8 @@ class AgentState(TypedDict):
     # bounded, checkpoint-safe observed identity evidence, never authorization.
     identity_ledger: NotRequired[dict[str, Any]]
     identity_current_references: NotRequired[list[str]]
+    # Relevant excerpts from turns leaving the checkpoint on this request.
+    # Never retain an additional copy in the thread's checkpoint channels.
+    pruned_papers: NotRequired[
+        Annotated[list[dict[str, str]] | None, UntrackedValue(list)]
+    ]

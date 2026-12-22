@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from src.services.agent._sanitize import _sanitize_prompt_field, wrap_untrusted
 from src.services.agent.llm_factory import build_lightweight_llm
+from src.services.agent.tool_dedupe import is_partial_external_search
 from src.services.agent.trace_metadata import internal_llm_config
 
 logger = logging.getLogger(__name__)
@@ -818,13 +819,16 @@ def _should_skip_reflection(state: dict) -> tuple[bool, str]:
     content = last_ai.content or ""
     content_len = len(content) if isinstance(content, str) else 0
 
+    tool_executions = state.get("tool_executions", []) or []
+    if any(is_partial_external_search(te) for te in tool_executions):
+        return (False, "partial external search")
+
     if not has_tool_calls and content_len < _REFLECTION_MIN_CONTENT_CHARS:
         return (
             True,
             f"short-output ({content_len} < {_REFLECTION_MIN_CONTENT_CHARS} chars, no tool_calls)",
         )
 
-    tool_executions = state.get("tool_executions", []) or []
     if not has_tool_calls and not tool_executions:
         return (True, "no-tools (tool_executions empty, no tool_calls)")
 
@@ -924,6 +928,7 @@ async def reflect_on_response(
     original_user_message: str,
     plan: Optional[list] = None,
     intent: str = "research",
+    partial_external_search: bool = False,
 ) -> ReflectionResult:
     """Evaluate the quality of the agent's last response.
 
@@ -932,6 +937,7 @@ async def reflect_on_response(
         original_user_message: The user's original request.
         plan: Optional advisory plan steps (for plan-aware evaluation).
         intent: The classified intent (research, writing, etc.).
+        partial_external_search: Whether a connector search timed out with partial results.
 
     Returns:
         A ``ReflectionResult`` with pass/fail, issues, and severity.
@@ -940,6 +946,12 @@ async def reflect_on_response(
     structured_llm = llm.with_structured_output(ReflectionResult)
 
     criteria = _criteria_for_intent(intent)
+    if partial_external_search:
+        criteria += (
+            "\nAn external search returned partial results. Check that the answer "
+            "discloses any remaining incomplete database coverage and does not "
+            "claim exhaustive results."
+        )
     system_text = _REFLECTION_SYSTEM_PROMPT.format(criteria=criteria)
 
     plan_text = ""
@@ -1238,6 +1250,10 @@ def make_reflection_gate(
                     original_user_message=original_user_message,
                     plan=plan,
                     intent=intent,
+                    partial_external_search=any(
+                        is_partial_external_search(te)
+                        for te in state.get("tool_executions") or []
+                    ),
                 ),
                 timeout=_REFLECTION_LLM_TIMEOUT_SECONDS,
             )
