@@ -490,6 +490,7 @@ async def llm_node(state: AgentState, config: RunnableConfig) -> dict:
         return {
             "messages": [
                 AIMessage(
+                    response_metadata={"deferred_final": True},
                     content=(
                         "The model took too long to respond. Please try again "
                         "or rephrase your request."
@@ -612,6 +613,7 @@ async def force_synthesis_node(state: AgentState, config: RunnableConfig) -> dic
         # (the phantom-search failure mode).
         tool_count = state.get("tool_loop_count", 0)
         response = AIMessage(
+            response_metadata={"deferred_final": True},
             content=(
                 "I ran my tool calls but the final summary step timed out "
                 f"({AGENT_LLM_TIMEOUT_SECONDS}s) before producing an answer. "

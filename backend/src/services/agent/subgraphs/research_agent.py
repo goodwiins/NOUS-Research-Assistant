@@ -553,6 +553,7 @@ async def research_llm_node(state: AgentState, config: RunnableConfig) -> dict:
         return {
             "messages": [
                 AIMessage(
+                    response_metadata={"deferred_final": True},
                     content=(
                         "The research model took too long to respond. Please "
                         "try again or narrow the query."

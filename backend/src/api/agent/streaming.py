@@ -13,7 +13,17 @@ import threading
 import time
 import uuid as _uuid
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, cast
+from typing import (
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Mapping,
+    Optional,
+    cast,
+)
 
 from anyio import CancelScope
 from langgraph.errors import GraphInterrupt
@@ -985,10 +995,11 @@ def _needs_final_token(streamed: bool, messages: Any) -> bool:
     if not streamed:
         return True
     last = messages[-1] if messages else None
+    metadata = getattr(last, "response_metadata", None) or {}
     return bool(
         getattr(last, "type", None) == "ai"
         and not getattr(last, "tool_calls", None)
-        and (getattr(last, "response_metadata", None) or {}).get("arxiv_checked")
+        and (metadata.get("arxiv_checked") or metadata.get("deferred_final"))
     )
 
 
@@ -1715,6 +1726,35 @@ class _SeqEmitter:
         except Exception:
             logger.debug("stream_buffer.finish_stream failed", exc_info=True)
         self.sid = None
+
+
+async def _deferred_answer_frames(
+    emitter: _SeqEmitter, content: str, streamed_parts: list[str]
+) -> AsyncIterator[str]:
+    """Publish a complete answer, replacing any pre-tool progress on both clients."""
+    if streamed_parts:
+        # Both normal and confirmation streams use revising to reset text.
+        frame = await emitter.emit(
+            AgentStreamEvent.REFLECTION,
+            {"passed": False, "issues": [], "round": 0, "revising": True},
+        )
+        streamed_parts.clear()
+        yield frame
+
+    # JSON can escape one Unicode code point as a pair of six-byte escapes.
+    # Keep small answers in one frame and split oversized text before emit()
+    # clamps it. Record each chunk after buffering and before a possible Stop.
+    width = (MAX_PAYLOAD_BYTES - _json_size_bytes({"content": ""})) // 12
+    if (
+        len(content) < MAX_PAYLOAD_BYTES
+        and _json_size_bytes({"content": content}) <= MAX_PAYLOAD_BYTES
+    ):
+        width = max(len(content), 1)
+    for start in range(0, len(content), width):
+        chunk = content[start : start + width]
+        frame = await emitter.emit(AgentStreamEvent.TOKEN, {"content": chunk})
+        streamed_parts.append(chunk)
+        yield frame
 
 
 async def replay_buffered_stream(
@@ -3356,11 +3396,11 @@ async def stream_event_generator(
                 )
                 if not client_disconnected:
                     yield frame
-                frame = await emitter.emit(
-                    AgentStreamEvent.TOKEN, {"content": assistant_content}
-                )
-                if not client_disconnected:
-                    yield frame
+                async for frame in _deferred_answer_frames(
+                    emitter, assistant_content, streamed_parts
+                ):
+                    if not client_disconnected:
+                        yield frame
 
             tool_executions_out = [
                 ToolExecutionResponse(**te)
@@ -4986,11 +5026,11 @@ async def stream_confirm_event_generator(
             # degraded / non-streamed node) — surface it so the client isn't
             # left with an empty response.
             tokens_emitted = True
-            frame = await emitter.emit(
-                AgentStreamEvent.TOKEN, {"content": assistant_content}
-            )
-            if not client_disconnected:
-                yield frame
+            async for frame in _deferred_answer_frames(
+                emitter, assistant_content, streamed_parts
+            ):
+                if not client_disconnected:
+                    yield frame
 
         if not tokens_emitted and tool_executions_out:
             names = ", ".join(

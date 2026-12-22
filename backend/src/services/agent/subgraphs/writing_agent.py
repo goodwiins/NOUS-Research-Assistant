@@ -278,6 +278,7 @@ async def writing_llm_node(state: AgentState, config: RunnableConfig) -> dict:
         return {
             "messages": [
                 AIMessage(
+                    response_metadata={"deferred_final": True},
                     content=(
                         "The writing model took too long to respond. Please "
                         "try again with a shorter or more specific request."

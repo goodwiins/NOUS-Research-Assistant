@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from tests.utils.agent_stream import frames_of_type, make_stream_request
+from tests.utils.agent_stream import frames_of_type, make_stream_request, sse_data
 
 
 @pytest.mark.parametrize(
@@ -256,6 +256,9 @@ async def test_completed_stream_reuses_root_output_without_final_checkpoint_read
     assert len(tokens) == (2 if deferred else 1)
     if deferred:
         assert "Searching" in tokens[0]
+        (reset,) = frames_of_type(events, "reflection")
+        assert sse_data(reset)["revising"]
+        assert events.index(tokens[0]) < events.index(reset) < events.index(tokens[1])
     assert "2502.12345" not in "".join(events)
     assert "Root output answer" in tokens[-1]
     assert any("event: done\n" in event for event in events)
@@ -318,3 +321,30 @@ def test_arxiv_candidates_stay_private_until_checked_even_after_progress() -> No
     assert _needs_final_token(True, [checked])
     assert not _needs_final_token(True, [checked, SimpleNamespace(type="human")])
     assert not _needs_final_token(True, [SimpleNamespace(type="ai")])
+
+
+@pytest.mark.asyncio
+async def test_deferred_text_survives_frame_limit_and_stop_after_each_yield() -> None:
+    from src.api.agent.streaming import _deferred_answer_frames, _SeqEmitter
+
+    emitter = _SeqEmitter()
+    answer = "🔬" * 4000 + " checked arXiv:2403.00001"
+    stopped = ["Searching…"]
+    visible = ""
+    async for frame in _deferred_answer_frames(emitter, answer, stopped):
+        payload = sse_data(frame)
+        if payload.get("revising"):
+            assert not stopped
+            continue
+        assert not payload.get("payload_truncated")
+        visible += payload["content"]
+        assert "".join(stopped) == visible
+    assert visible == answer
+    assert len(stopped) > 1
+
+
+def test_timeout_fallback_is_visible_after_progress() -> None:
+    from src.api.agent.streaming import _needs_final_token
+
+    fallback = SimpleNamespace(type="ai", response_metadata={"deferred_final": True})
+    assert _needs_final_token(True, [fallback])

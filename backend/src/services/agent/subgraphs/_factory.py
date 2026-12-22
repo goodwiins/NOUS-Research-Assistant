@@ -360,6 +360,7 @@ def make_specialist_subgraph(
                 state.get("tool_loop_count", 0),
             )
             response = AIMessage(
+                response_metadata={"deferred_final": True},
                 content=synthesis_timeout_message.format(
                     timeout=AGENT_LLM_TIMEOUT_SECONDS
                 ),
