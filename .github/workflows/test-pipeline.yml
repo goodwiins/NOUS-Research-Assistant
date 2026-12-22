@@ -907,7 +907,9 @@ jobs:
       - name: Check NOUS QA runner (node:test)
         # tests/e2e/qa (pnpm qa:nous) and its nous-verify selection/evidence
         # code have no other CI coverage; the suites need no browser.
-        run: node --test ../tests/unit/scripts/nous-qa.test.mjs ../tests/unit/scripts/nous-verify.test.mjs
+        run: |
+          node --test ../tests/unit/scripts/nous-qa.test.mjs ../tests/unit/scripts/nous-verify.test.mjs
+          node --test ../tests/unit/scripts/nous-qa-pdf-chat.test.mjs ../tests/unit/scripts/nous-post-deploy.test.mjs
       - name: Run credential-free chat, artifact and accessibility browser checks
         if: github.event_name == 'pull_request'
         run: |

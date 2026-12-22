@@ -92,12 +92,30 @@ function citedPositions(answer) {
   return [...answer.matchAll(/\[(?:Doc )?(\d+)\]/g)].map((match) => Number(match[1]));
 }
 
-export function assertPdfStream(events, { documentId, threadId, tokens }) {
+function acceptedPdfRun(events, threadId) {
   requireThat(!events.some((item) => ['error', 'confirmation'].includes(item.event)), 'PDF stream failed or requested approval');
   requireThat(events.some((item) => item.event === 'done'), 'PDF stream ended without done');
   const accepted = events.filter((item) => item.event === 'status' && item.data?.phase === 'accepted');
   requireThat(accepted.length === 1 && UUID.test(String(accepted[0].data.run_id)), 'PDF stream needs one exact accepted run');
   requireThat(accepted[0].data.thread_id === threadId, 'Accepted PDF run belongs to another thread');
+  return accepted[0].data.run_id;
+}
+
+// Settle only the ledger-owned run after an independent durable check. A bad
+// answer must fail grading without asking the backend to cancel a finished job.
+export async function verifyPdfResult(session, events, expected, waitForCondition) {
+  const runId = acceptedPdfRun(events, expected.threadId);
+  session.ledger.requireOwned('thread', expected.threadId);
+  await waitForCondition(async () => {
+    const job = await session.request(`/api/v1/agent/jobs/${runId}`, { target: 'backend' });
+    return job.data?.status === 'completed' && job.data.thread_id === expected.threadId;
+  }, session.config.timeoutMs, 'PDF accepted run did not complete on the owned thread');
+  session.markRunTerminal(runId);
+  return assertPdfStream(events, expected);
+}
+
+export function assertPdfStream(events, { documentId, threadId, tokens }) {
+  const runId = acceptedPdfRun(events, threadId);
   const answer = events.filter((item) => item.event === 'token').map((item) => item.data.content ?? '').join('');
   assertSelectedAnswer(answer, tokens);
   // rag_context is a replacement snapshot; an empty later snapshot clears it.
@@ -109,7 +127,7 @@ export function assertPdfStream(events, { documentId, threadId, tokens }) {
   requireThat(contexts.every((item) => !String(item.content ?? '').includes(tokens[0]) && !String(item.content ?? '').includes(tokens[2])), 'PDF retrieval leaked off-page text');
   const positions = citedPositions(answer);
   requireThat(positions.length > 0 && positions.every((position) => contexts.some((item) => item.source_position === position)), 'PDF answer did not cite only emitted physical-page sources');
-  return { answer, runId: accepted[0].data.run_id, sourcePosition: positions.find((position) => contexts.some((item) => item.source_position === position)) };
+  return { answer, runId, sourcePosition: positions.find((position) => contexts.some((item) => item.source_position === position)) };
 }
 
 export function assertPdfPersistence(messages, { documentId, threadId, tokens, prompt, answer, sourcePosition }) {

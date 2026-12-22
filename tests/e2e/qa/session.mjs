@@ -247,6 +247,7 @@ export class QASession {
     this.browser = null;
     this.context = null;
     this.page = null;
+    this.signedInPage = null;
     this.closed = false;
     this.quarantined = false;
     this.quarantinePromise = null;
@@ -431,11 +432,28 @@ export class QASession {
       throw new QASessionError('Authenticated scenario requires credentials or --storage-state');
     }
     const page = await this.openBrowser();
-    if (this.hasStorageState) {
-      await this.goto('/dashboard');
-      if (/\/login(?:$|[?#])/.test(new URL(page.url()).pathname)) {
-        throw new QASessionError('Storage state did not reach a protected route');
+    // The server layout guards /dashboard. Recheck it in the same browser
+    // context without loading dashboard widgets or following a login redirect.
+    if (this.signedInPage === page) {
+      this.assertTrustedBrowserUrl(page.url());
+      const target = new URL('/dashboard', this.config.baseUrl).href;
+      this.assertTrustedBrowserUrl(target);
+      const response = await page.request.get(target, { maxRedirects: 0, timeout: this.config.timeoutMs });
+      try {
+        if (response.status() !== 200) {
+          throw new QASessionError('Browser session did not reach a protected route');
+        }
+      } finally {
+        await response.dispose();
       }
+      return page;
+    }
+    if (this.hasStorageState) {
+      const response = await this.goto('/dashboard');
+      if (response?.status() !== 200 || !/^\/dashboard\/?$/.test(new URL(page.url()).pathname)) {
+        throw new QASessionError('Browser session did not reach a protected route');
+      }
+      this.signedInPage = page;
       await this.startTracing();
       return page;
     }
@@ -461,6 +479,7 @@ export class QASession {
     if (/\/login(?:$|[?#])/.test(new URL(page.url()).pathname)) {
       throw new QASessionError('Login did not complete on the configured target');
     }
+    this.signedInPage = page;
     await this.startTracing();
     return page;
   }

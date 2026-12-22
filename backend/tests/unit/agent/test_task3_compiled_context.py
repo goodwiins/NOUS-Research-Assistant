@@ -1687,3 +1687,42 @@ async def test_specialist_forced_synthesis_reason_selects_guidance_and_metric(
         assert "per-turn search budget" in prompt
         assert "execution limit" in prompt
         exhausted.assert_called_once()
+
+
+@pytest.mark.parametrize("separator", [" ", "\n"])
+async def test_compiled_pdf_identifier_skips_regeneration(
+    monkeypatch: pytest.MonkeyPatch, separator: str
+) -> None:
+    """Both ingestion paths preserve the same answer, with or without line breaks."""
+    model = _CapturingModel([])
+    compiled, plans = _wire_compiled_graph(monkeypatch, "research", model)
+    identifier = f"Study{uuid4().hex}"
+    document_id = str(uuid4())
+    prompt = (
+        "> Page\n\nWhat is the exact study code on the selected page? "
+        "Reply with only the code and its citation."
+    )
+    content = separator.join(["Page 7", "Study code:", identifier])
+    state = _compiled_driver_state()
+    state.update(
+        messages=[HumanMessage(content=prompt)],
+        page_context={"type": "chat"},
+        document_only=True,
+        selection_page_range=(6, 6),
+        attachment_ids=[document_id],
+        use_rag=True,
+        attachment_status=[{"document_id": document_id, "status": "ready"}],
+        retrieved_contexts=[
+            {
+                "document_id": document_id,
+                "page_number": 7,
+                "truncated": False,
+                "context_origin": "attachment",
+                "content": content,
+            }
+        ],
+    )
+    result = await compiled.ainvoke(state, {"recursion_limit": 40})
+    assert _final_ai_text(result) == f"{identifier} [Doc 1]"
+    assert result["retrieved_contexts"] == state["retrieved_contexts"]
+    assert not model.calls and not plans
