@@ -2,9 +2,9 @@
   "tsconfigProductionExclusions": [],
   "eslint": {
     "errors": 26,
-    "warnings": 1481,
+    "warnings": 1409,
     "rules": {
-      "noExplicitAny": 415,
+      "noExplicitAny": 393,
       "asUnknownAs": 258,
       "eslintDisable": 38
     },
@@ -170,10 +170,6 @@
         "warnings": 1
       },
       "app/(public)/layout.tsx": {
-        "errors": 0,
-        "warnings": 1
-      },
-      "app/api/trigger/agent/execute/route.ts": {
         "errors": 0,
         "warnings": 1
       },
@@ -1093,10 +1089,6 @@
         "errors": 2,
         "warnings": 7
       },
-      "src/integration/__tests__/monitoring-store.test.ts": {
-        "errors": 0,
-        "warnings": 5
-      },
       "src/lib/analytics.ts": {
         "errors": 0,
         "warnings": 27
@@ -1176,10 +1168,6 @@
       "src/services/loggingService.ts": {
         "errors": 0,
         "warnings": 39
-      },
-      "src/services/monitoringWebsocketService.ts": {
-        "errors": 0,
-        "warnings": 7
       },
       "src/services/projectService.ts": {
         "errors": 0,
@@ -1269,10 +1257,6 @@
         "errors": 0,
         "warnings": 6
       },
-      "src/stores/monitoringStore.ts": {
-        "errors": 0,
-        "warnings": 46
-      },
       "src/test/a11y.ts": {
         "errors": 0,
         "warnings": 1
@@ -1324,10 +1308,6 @@
       "src/types/knowledge-graph.ts": {
         "errors": 0,
         "warnings": 2
-      },
-      "src/types/monitoring.ts": {
-        "errors": 0,
-        "warnings": 13
       },
       "src/types/research.ts": {
         "errors": 0,
