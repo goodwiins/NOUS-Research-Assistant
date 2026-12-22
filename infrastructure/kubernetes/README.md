@@ -23,10 +23,9 @@ and the [AWS overview](../../docs/deployment/aws-overview.md)).
 | `infisical-bootstrap.md`, `secrets/` | Secret bootstrap and policy. See [infisical-bootstrap.md](infisical-bootstrap.md) and [secrets/README.md](secrets/README.md). |
 | `cloudflared-argocd.yaml` | Cloudflare tunnel Deployment for the Argo CD dashboard (namespace `argocd`). No Argo CD application references it; how it is applied is not verified. |
 | `overlays/production/` | Legacy blue-green manifests, no kustomization, no consumer. |
-| `base/`, `manifests/`, `helm/rag-system/`, `services/`, `configmaps/`, `jobs/`, `monitoring/`, `namespace.yaml`, `secrets.yaml` | **Legacy, unconsumed.** No Argo CD application or workflow references them. They carry dead references (for example Qdrant, which is removed) and pre-AWS namespaces. Do not apply them to a cluster and do not copy them into the live chart. |
+| `base/`, `helm/rag-system/`, `services/`, `configmaps/`, `jobs/`, `monitoring/`, `namespace.yaml`, `secrets.yaml` | **Legacy, unconsumed.** No Argo CD application or workflow references them. They carry dead references (for example Qdrant, which is removed) and pre-AWS namespaces. Do not apply them to a cluster and do not copy them into the live chart. |
 
-The legacy chart in `helm/rag-system/` is separate from
-`../../deployment/helm/rag-system/`; neither is deployed.
+The legacy chart in `helm/rag-system/` is not deployed.
 
 ## Rules
 

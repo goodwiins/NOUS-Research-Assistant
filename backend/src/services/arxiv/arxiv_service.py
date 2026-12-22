@@ -6,6 +6,7 @@ for testing and evaluating the multimodal RAG system.
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import multiprocessing
@@ -25,6 +26,7 @@ import httpx
 from defusedxml import ElementTree as ET
 from pypdf import PdfReader
 from pypdf.generic import NullObject
+from yarl import URL
 
 from src.models.document import DocumentType, ProcessingStatus
 from src.services.infrastructure.azure_openai_service import azure_openai_service
@@ -43,6 +45,37 @@ except ImportError:
 
 
 logger = logging.getLogger(__name__)
+
+
+def _valid_arxiv_paper_id(paper_id: str) -> bool:
+    """Check the two arXiv ID formats without applying a regex to feed data."""
+    if not paper_id or len(paper_id) > 64 or not paper_id.isascii():
+        return False
+    base, marker, version = paper_id.lower().rpartition("v")
+    if marker and version.isdigit():
+        if version[0] == "0":
+            return False
+        paper_id = base
+    if "/" not in paper_id:
+        month, dot, serial = paper_id.partition(".")
+        return bool(
+            dot
+            and len(month) == 4
+            and month.isdigit()
+            and len(serial) in (4, 5)
+            and serial.isdigit()
+        )
+    archive, slash, serial = paper_id.partition("/")
+    if not slash or len(serial) != 7 or not serial.isdigit():
+        return False
+    name, dot, category = archive.partition(".")
+    return bool(
+        name
+        and name[0].isalpha()
+        and all(char.isalnum() or char == "-" for char in name)
+        and (not dot or (len(category) == 2 and category.isalpha()))
+    )
+
 
 # --- Query fielding ----------------------------------------------------------
 # Marks a query as already using arXiv search syntax: a field prefix (all:,
@@ -104,14 +137,21 @@ _arxiv_gate_disabled = False
 class ArxivRateGated(Exception):
     """The rate gate would make a budgeted caller wait longer than its budget.
 
-    Raised only for a caller that passed ``max_gate_wait_s`` (``discover_papers``
-    does; every other caller keeps the unbudgeted behaviour). Nothing was
+    Raised only for a caller that passed ``max_gate_wait_s``. Nothing was
     reserved and nothing was sent to arXiv, so the caller may retry later.
     """
 
     def __init__(self, budget_s: float) -> None:
         super().__init__(f"arXiv rate gate wait exceeds the {budget_s:g}s budget")
         self.budget_s = budget_s
+
+
+class ArxivSearchBudgetExceeded(Exception):
+    """A capped search could not finish without returning incomplete results."""
+
+
+class ArxivSearchIncomplete(Exception):
+    """The upstream feed remained incomplete after its empty-page retry."""
 
 
 async def _acquire_arxiv_rate_slot(
@@ -423,7 +463,13 @@ class ArXivIngestionService:
     _last_request_time: float = 0.0
 
     async def _make_async_request(
-        self, url: str, params: Dict, *, max_gate_wait_s: Optional[float] = None
+        self,
+        url: str,
+        params: Dict,
+        *,
+        max_gate_wait_s: Optional[float] = None,
+        max_attempts: int = 2,
+        allow_redirects: bool = True,
     ) -> str:
         """Make asynchronous request using httpx with rate limiting and 429 retry
 
@@ -460,11 +506,12 @@ class ArXivIngestionService:
         # cancelled state with no usable error. Fail fast on rate limit: at
         # most one short retry, surface clean IngestionError, let the agent
         # tell the user "rate-limited, try again shortly" instead of hanging.
-        max_attempts = 2
         saw_rate_limit = False
         for attempt in range(max_attempts):
             try:
-                async with httpx.AsyncClient(follow_redirects=True) as client:
+                async with httpx.AsyncClient(
+                    follow_redirects=allow_redirects
+                ) as client:
                     response = await client.get(url, params=params, timeout=20.0)
 
                     if response.status_code == 429:
@@ -539,6 +586,7 @@ class ArXivIngestionService:
         sort_order: str = "descending",
         *,
         max_gate_wait_s: Optional[float] = None,
+        max_pages: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
         """
         Search for papers on arXiv using the API
@@ -552,9 +600,14 @@ class ArXivIngestionService:
             sort_by: Field to sort by (submittedDate, lastUpdatedDate, relevance)
             sort_order: Sort order (ascending, descending)
             max_gate_wait_s: Longest the caller will wait for the arXiv rate
-                gate, per request. Over that, ``ArxivRateGated`` is raised (or,
-                when an earlier page was already read, those papers are
-                returned). ``None`` waits as long as the gate says.
+                gate, per request. Over that, ``ArxivRateGated`` is raised;
+                uncapped callers keep previously read pages. ``None`` waits
+                as long as the gate says.
+            max_pages: Maximum upstream page attempts, including empty-page
+                retries. A capped search disables HTTP retries and redirects
+                so each page attempt spends one upstream request, and raises
+                rather than silently returning incomplete results. ``None``
+                keeps existing service behavior.
 
         Returns:
             List of paper metadata dictionaries
@@ -587,14 +640,27 @@ class ArXivIngestionService:
 
         papers = []
         api_offset = 0  # Tracks pagination offset for API calls
+        page_attempts = 0
+        exhausted_upstream = False
+        known_total_available: Optional[int] = None
+        # The date window is filtered client-side. When results come sorted by
+        # submission date (``published``), the first paper past the window in
+        # the sort direction proves every later result is outside it too, so
+        # the in-window papers already read are complete.
+        passed_date_window = False
         empty_page_retries = 0  # arXiv sporadically returns empty mid-scan pages
         max_api_results = (
             max_results * 5
         )  # Limit total API fetches to prevent infinite loop
 
-        while len(papers) < max_results and api_offset < max_api_results:
+        while (
+            len(papers) < max_results
+            and api_offset < max_api_results
+            and (max_pages is None or page_attempts < max_pages)
+        ):
             params["start"] = api_offset
             params["max_results"] = min(self.BATCH_SIZE, max_results - len(papers))
+            page_attempts += 1
 
             try:
                 logger.info(
@@ -604,13 +670,13 @@ class ArXivIngestionService:
                 # Use async httpx directly. The budget is passed only when one
                 # was asked for, so a replaced ``_make_async_request`` that
                 # predates it keeps working.
-                gate = (
-                    {}
-                    if max_gate_wait_s is None
-                    else {"max_gate_wait_s": max_gate_wait_s}
-                )
+                request_options: Dict[str, Any] = {}
+                if max_gate_wait_s is not None:
+                    request_options["max_gate_wait_s"] = max_gate_wait_s
+                if max_pages is not None:
+                    request_options.update(max_attempts=1, allow_redirects=False)
                 response_text = await self._make_async_request(
-                    self.ARXIV_API_BASE, params, **gate
+                    self.ARXIV_API_BASE, params, **request_options
                 )
 
                 if not response_text:
@@ -654,8 +720,15 @@ class ArXivIngestionService:
                             date_to = date_to.replace(tzinfo=timezone.utc)
 
                         if date_from and pub_date < date_from:
+                            if (
+                                sort_by == "submittedDate"
+                                and sort_order == "descending"
+                            ):
+                                passed_date_window = True
                             continue
                         if date_to and pub_date > date_to:
+                            if sort_by == "submittedDate" and sort_order == "ascending":
+                                passed_date_window = True
                             continue
 
                     papers.append(paper_data)
@@ -678,21 +751,41 @@ class ArXivIngestionService:
                 )
                 if total_results_elem is not None:
                     total_available = int(total_results_elem.text)
+                    if max_pages is not None and (
+                        total_available < api_offset
+                        or (
+                            known_total_available is not None
+                            and total_available < known_total_available
+                        )
+                    ):
+                        raise ArxivSearchIncomplete()
+                    known_total_available = total_available
                     logger.info(
                         f"ArXiv reports {total_available} total results, fetched {api_offset} so far"
                     )
                     if api_offset >= total_available:
                         logger.info(f"Reached end of available results")
+                        exhausted_upstream = True
                         break
+
+                if passed_date_window and max_pages is not None:
+                    # A capped search stops here: later pages cannot hold
+                    # in-window papers, so reading them only spends budget.
+                    logger.info("Passed the requested date window; scan complete")
+                    break
 
                 if entries_in_batch == 0:
                     # arXiv sporadically returns an empty page mid-pagination
                     # even when totalResults says more remain (known server
-                    # quirk). Retry the same offset once before concluding the
-                    # scan is done, else results are silently truncated.
+                    # quirk). A capped search also remembers the last known
+                    # total when this page omits it, so missing metadata cannot
+                    # turn a partial result into a successful response.
+                    effective_total = total_available
+                    if max_pages is not None and effective_total is None:
+                        effective_total = known_total_available
                     if (
-                        total_available is not None
-                        and api_offset < total_available
+                        effective_total is not None
+                        and api_offset < effective_total
                         and empty_page_retries < 1
                     ):
                         empty_page_retries += 1
@@ -700,23 +793,42 @@ class ArXivIngestionService:
                             "Empty page at offset %d with %d total available; "
                             "retrying once",
                             api_offset,
-                            total_available,
+                            effective_total,
                         )
                         continue
+                    if max_pages is not None:
+                        if (
+                            effective_total is not None
+                            and api_offset >= effective_total
+                        ):
+                            exhausted_upstream = True
+                            break
+                        raise ArxivSearchIncomplete()
                     logger.info(f"No entries in batch, stopping")
+                    exhausted_upstream = True
                     break
 
             except ArxivRateGated:
-                # Not a failure of the search: the gate is busy. A later page
-                # that cannot get a slot in budget must not throw away the
-                # pages already read.
-                if not papers:
+                # Preserve prior pages for legacy uncapped callers. A capped
+                # REST search must not report those pages as complete.
+                if max_pages is not None or not papers:
                     raise
                 logger.info("arXiv rate gate busy; returning %d papers", len(papers))
                 break
+            except ArxivSearchIncomplete:
+                raise
             except Exception as e:
                 logger.error(f"Error fetching arXiv papers: {e}")
                 raise IngestionError(f"Failed to fetch papers from arXiv: {e}")
+
+        if (
+            max_pages is not None
+            and not exhausted_upstream
+            and not passed_date_window
+            and len(papers) < max_results
+            and (page_attempts >= max_pages or api_offset >= max_api_results)
+        ):
+            raise ArxivSearchBudgetExceeded()
 
         logger.info(f"Fetched {len(papers)} papers from arXiv")
         return papers[:max_results]
@@ -855,9 +967,10 @@ class ArXivIngestionService:
         }
 
     def _pdf_cache_path(self, paper_id: str) -> Path:
-        # Old-style IDs ("math/0309136v1") contain a slash; flatten so the
-        # cache stays a single directory.
-        return self.download_dir / f"{paper_id.replace('/', '_')}.pdf"
+        # Use a fixed hex filename so no part of a feed-provided ID can become
+        # a path component (including pre-2007 IDs with an archive slash).
+        digest = hashlib.sha256(paper_id.encode("utf-8")).hexdigest()
+        return self.download_dir / f"{digest}.pdf"
 
     async def download_paper_pdf(
         self, paper_id: str, pdf_url: Optional[str] = None
@@ -867,7 +980,7 @@ class ArXivIngestionService:
 
         Args:
             paper_id: arXiv paper ID
-            pdf_url: Direct PDF URL (if known)
+            pdf_url: Feed PDF URL (ignored; feed links are untrusted)
 
         Returns:
             PDF content as bytes
@@ -875,8 +988,11 @@ class ArXivIngestionService:
         if not self.session:
             raise IngestionError("Session not initialized. Use async context manager.")
 
-        if not pdf_url:
-            pdf_url = f"{self.ARXIV_PDF_BASE}/{paper_id}.pdf"
+        if not _valid_arxiv_paper_id(paper_id):
+            raise IngestionError("Invalid arXiv paper ID")
+        # Build the destination from the validated identifier, never from the
+        # Atom href. A feed-controlled href could target an internal service.
+        pdf_url = f"{self.ARXIV_PDF_BASE}/{paper_id}"
 
         pdf_path = self._pdf_cache_path(paper_id)
 
@@ -891,33 +1007,49 @@ class ArXivIngestionService:
         # cache hit above and the disk write below hold no slot.
         for attempt in range(self.MAX_RETRIES):
             try:
-                async with (
-                    _pdf_download_semaphore(),
-                    self.session.get(pdf_url) as response,
-                ):
-                    response.raise_for_status()
+                async with _pdf_download_semaphore():
+                    url = URL(pdf_url)
+                    for redirect_count in range(6):
+                        async with self.session.get(
+                            str(url), allow_redirects=False
+                        ) as response:
+                            if response.status in (301, 302, 303, 307, 308):
+                                location = response.headers.get("Location")
+                                if not location or redirect_count == 5:
+                                    raise IngestionError("Unsafe arXiv PDF redirect")
+                                url = url.join(URL(location))
+                                if (
+                                    url.scheme != "https"
+                                    or url.host != "arxiv.org"
+                                    or url.port != 443
+                                    or url.user is not None
+                                    or url.password is not None
+                                ):
+                                    raise IngestionError("Unsafe arXiv PDF redirect")
+                                continue
 
-                    # Bounded streaming read. A single .read(n) on a streamed
-                    # response returns only what has arrived so far, so the
-                    # cache used to get a truncated PDF; drain the stream and
-                    # bail the moment the running total passes the cap.
-                    chunks: List[bytes] = []
-                    downloaded = 0
-                    async for chunk in response.content.iter_chunked(64 * 1024):
-                        downloaded += len(chunk)
-                        if downloaded > _MAX_PDF_BYTES:
-                            raise IngestionError(
-                                f"PDF for {paper_id} exceeds "
-                                f"{_MAX_PDF_BYTES} bytes; refusing to buffer it."
-                            )
-                        chunks.append(chunk)
-                    content = b"".join(chunks)
+                            response.raise_for_status()
 
-                    async with aiofiles.open(pdf_path, "wb") as f:
-                        await f.write(content)
+                            # A streamed .read(n) may return partial data;
+                            # drain chunks while enforcing the size cap.
+                            chunks: List[bytes] = []
+                            downloaded = 0
+                            async for chunk in response.content.iter_chunked(64 * 1024):
+                                downloaded += len(chunk)
+                                if downloaded > _MAX_PDF_BYTES:
+                                    raise IngestionError(
+                                        f"PDF for {paper_id} exceeds "
+                                        f"{_MAX_PDF_BYTES} bytes; refusing to buffer it."
+                                    )
+                                chunks.append(chunk)
+                            content = b"".join(chunks)
+                            break
 
-                    logger.info(f"Downloaded PDF: {paper_id}")
-                    return content
+                async with aiofiles.open(pdf_path, "wb") as f:
+                    await f.write(content)
+
+                logger.info(f"Downloaded PDF: {paper_id}")
+                return content
 
             except IngestionError:
                 # Oversized/malformed is not transient — don't burn retries.
@@ -1157,25 +1289,27 @@ class ArXivIngestionService:
         """
         import random
 
+        # Keep the established dataset size, while limiting paid question
+        # generation to the first ten sampled papers. Remaining papers use the
+        # existing template fallback and still appear in the dataset.
+        sample_papers = random.sample(papers, min(50, len(papers)))
         evaluation_data = {
             "dataset_info": {
                 "name": "ArXiv RAG Evaluation Dataset",
                 "created_at": datetime.now().isoformat(),
-                "num_papers": len(papers),
+                "num_papers": len(sample_papers),
                 "questions_per_paper": num_questions,
             },
             "test_cases": [],
         }
 
-        # Sample papers (limit to reasonable number for demo)
-        sample_papers = random.sample(papers, min(50, len(papers)))
-
-        for paper in sample_papers:
+        for index, paper in enumerate(sample_papers):
             # Generate questions based on paper content
             questions = await self._generate_questions_for_paper(
                 paper,
                 num_questions,
                 deadline=deadline,
+                allow_paid_model=index < 10,
             )
 
             test_case = {
@@ -1209,6 +1343,7 @@ class ArXivIngestionService:
         paper: Dict[str, Any],
         num_questions: int,
         deadline: Optional[float] = None,
+        allow_paid_model: bool = True,
     ) -> List[Dict[str, Any]]:
         """
         Generate questions for a specific paper using Azure OpenAI
@@ -1216,7 +1351,7 @@ class ArXivIngestionService:
         questions = []
 
         # Try to use LLM first
-        if azure_openai_service.is_chat_available():
+        if allow_paid_model and azure_openai_service.is_chat_available():
             try:
                 system_prompt = """
                 You are an expert research evaluator. Generate evaluation questions for a research paper based on its title and abstract.

@@ -22,7 +22,7 @@ import pytest
 pytestmark = pytest.mark.unit
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1].parent
-PARENT = "fk01_purge_path_fk_indexes"
+PARENT = "tr02_tenant_rls_chat_runs"
 REVISION = "fk02_document_delete_fk_indexes"
 # Mirrors the revision.
 FK_COLUMNS = (

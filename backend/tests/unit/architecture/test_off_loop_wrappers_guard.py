@@ -43,7 +43,7 @@ pytestmark = pytest.mark.unit
 _SRC = Path(__file__).resolve().parents[3] / "src"
 
 _ANY_OFFLOAD = frozenset(
-    {"to_thread", "run_in_threadpool", "to_thread_finish_on_cancel"}
+    {"to_thread", "run_in_threadpool", "to_thread_finish_on_cancel", "submit"}
 )
 _FINISH = frozenset({"to_thread_finish_on_cancel"})
 
@@ -69,21 +69,47 @@ SITES: List[Site] = [
     Site(
         "services/documents/file_service.py",
         "_upload_off_loop",
-        "_upload_spool",
+        "_transfer",
         _FINISH,
     ),
     # Celery broker publishes (GOO-643)
-    Site("api/infrastructure/evaluation.py", "create_evaluation_job", "delay"),
+    Site(
+        "api/infrastructure/evaluation.py",
+        "create_evaluation_job",
+        "_accept_and_dispatch_dataset",
+        _FINISH,
+        True,
+    ),
+    Site(
+        "api/infrastructure/evaluation.py",
+        "create_batch_evaluation_job",
+        "_accept_and_dispatch_job",
+        _FINISH,
+        True,
+    ),
+    Site(
+        "api/infrastructure/evaluation.py",
+        "evaluate_real_time",
+        "_accept_and_dispatch_job",
+        _FINISH,
+        True,
+    ),
     Site("api/documents/processing.py", "cancel_processing_job", "revoke"),
-    Site("api/research/projects.py", "add_document_to_project", "apply_async"),
+    # dispatch catches post-commit failures; the broker call lives here.
+    Site(
+        "services/research/matrix_extraction_admission.py",
+        "_dispatch_once",
+        "apply_async",
+    ),
     # Sync search / DB in async handlers (GOO-643)
     Site("api/search/search.py", "search_health_check", "search"),
     Site("api/search/search.py", "search_health_check", "lambda:execute"),
     # PDF parsing (GOO-642)
     Site(
         "api/arxiv/arxiv_local.py",
-        "_extract_features_from_local_pdfs",
+        "_read_pdf_with_admission",
         "_read_pdf_text_and_metadata",
+        frozenset({"submit"}),
     ),
     Site(
         "api/arxiv/arxiv_local.py",
@@ -123,13 +149,6 @@ SITES: List[Site] = [
         "api/evidence/router.py",
         "classify_sources_for_claim",
         "rollback",
-        _FINISH,
-        True,
-    ),
-    Site(
-        "api/infrastructure/evaluation.py",
-        "create_evaluation_job",
-        "_fail_job_quietly",
         _FINISH,
         True,
     ),
@@ -282,6 +301,46 @@ def test_blocking_call_stays_off_the_loop(site: Site) -> None:
             and id(n) not in lambdas
         ]
     assert not direct, f"{site.target} called directly on the loop at lines {direct}"
+
+
+def test_upload_spool_stays_inside_offloaded_transfer() -> None:
+    """The permit-aware wrapper must contain the blocking spool upload."""
+    fn = _function(_tree("services/documents/file_service.py"), "_upload_off_loop")
+    transfers = [
+        node
+        for node in fn.body
+        if isinstance(node, ast.FunctionDef) and node.name == "_transfer"
+    ]
+    assert len(transfers) == 1
+    assert any(
+        name == "to_thread_finish_on_cancel" and _matches(arg, "_transfer")
+        for name, arg, _ in _offload_calls(fn)
+    )
+    transfer_nodes = {id(node) for node in ast.walk(transfers[0])}
+    spool_calls = [
+        node
+        for node in ast.walk(fn)
+        if isinstance(node, ast.Call) and _tail(node.func) == "_upload_spool"
+    ]
+    assert len(spool_calls) == 1
+    assert id(spool_calls[0]) in transfer_nodes
+
+
+def test_dataset_evaluation_broker_calls_stay_in_offloaded_sync_helper() -> None:
+    tree = _tree("api/infrastructure/evaluation.py")
+    route = _function(tree, "create_evaluation_job")
+    helpers = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "_accept_and_dispatch_dataset"
+    ]
+    assert len(helpers) == 1
+    helper = helpers[0]
+    assert _calls_attr(helper, "delay")
+    assert _calls_attr(helper, "_fail_job_quietly")
+    assert not _calls_attr(route, "delay")
+    assert not _calls_attr(route, "_fail_job_quietly")
 
 
 # ---- GOO-766: every offload that takes a sync Session, not just the list ----

@@ -71,7 +71,9 @@ def test_find_cached_in_same_turn():
         HumanMessage(content="Find transformer papers"),
         AIMessage(
             content="",
-            tool_calls=[{"id": "call_1", "name": "search_arxiv", "args": {"query": "t"}}],
+            tool_calls=[
+                {"id": "call_1", "name": "search_arxiv", "args": {"query": "t"}}
+            ],
         ),
         ToolMessage(content="result1", tool_call_id="call_1"),
     ]
@@ -82,6 +84,23 @@ def test_find_cached_in_same_turn():
     cached = find_cached_tool_results(new_calls, messages, tool_executions)
     assert "call_2" in cached
     assert cached["call_2"]["id"] == "call_1"
+
+
+@pytest.mark.unit
+def test_partial_external_search_is_not_replayed_as_complete():
+    args = {"query": "attention"}
+    name = "search_external_database"
+    messages = [
+        HumanMessage(content="Find papers"),
+        ToolMessage(content="partial", tool_call_id="first"),
+    ]
+    calls = [{"id": "retry", "name": name, "args": args}]
+    prior = _execution("first", name, args)
+    prior["result"] = {"partial": True, "unfinished_connectors": ["slow"]}
+    assert find_cached_tool_results(calls, messages, [prior]) == {}
+
+    prior["result"] = {"results": []}
+    assert find_cached_tool_results(calls, messages, [prior]) == {"retry": prior}
 
 
 @pytest.mark.unit

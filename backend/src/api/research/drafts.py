@@ -184,6 +184,12 @@ async def generate_draft(
             detail="A draft generation is already active for this project.",
         )
 
+    if result.get("error_category") == "draft_generation_rate_limited":
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Draft generation budget reached; retry later.",
+        )
+
     return result
 
 

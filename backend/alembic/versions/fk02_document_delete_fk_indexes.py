@@ -1,7 +1,7 @@
 """Index the foreign keys a document hard-delete has to check (GOO-737).
 
 Revision ID: fk02_document_delete_fk_indexes
-Revises: fk01_purge_path_fk_indexes
+Revises: tr02_tenant_rls_chat_runs
 Create Date: 2026-11-24 00:00:00
 
 The remainder of fk01_purge_path_fk_indexes (GOO-655), which indexed the
@@ -60,7 +60,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 revision = "fk02_document_delete_fk_indexes"
-down_revision = "fk01_purge_path_fk_indexes"
+down_revision = "tr02_tenant_rls_chat_runs"
 branch_labels = None
 depends_on = None
 

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { m, AnimatePresence } from 'framer-motion';
 import { ChevronDown, ChevronUp, AlertTriangle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -136,7 +136,7 @@ function MeterBar({
       <div className="flex h-full">
         <AnimatePresence mode="wait">
           {segments.map((segment, index) => (
-            <motion.div
+            <m.div
               key={segment.stance}
               initial={{ width: 0 }}
               animate={{ width: `${segment.percentage}%` }}
@@ -289,7 +289,7 @@ export function EvidenceMeter({
       {/* Expandable breakdown panel */}
       <AnimatePresence>
         {isExpanded && (
-          <motion.div
+          <m.div
             id="evidence-breakdown"
             initial={{ opacity: 0, height: 0 }}
             animate={{ opacity: 1, height: 'auto' }}
@@ -303,7 +303,7 @@ export function EvidenceMeter({
               onSourceClick={onSourceClick}
               className="mt-3 border-t pt-3"
             />
-          </motion.div>
+          </m.div>
         )}
       </AnimatePresence>
       

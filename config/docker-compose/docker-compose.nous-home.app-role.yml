@@ -1,0 +1,34 @@
+# nous-home: opt-in overlay that runs the application services as the
+# non-owner application role (GOO-454). See docs/runbooks/app-database-role.md.
+#
+# deployment/nous-home/deploy.sh adds this file on top of
+# docker-compose.nous-home.yml only when the env file sets APP_DATABASE_URL,
+# and only for the commands that start or scan the application services.
+# Migrations (`compose run ... --entrypoint alembic backend`) and the LangGraph
+# schema setup never load it, so they keep the owner login from the base file.
+# Without APP_DATABASE_URL the stack is exactly the base file.
+#
+# Compose merges `environment` by key, and `environment` beats `env_file`:
+# - DATABASE_URL: the application role's URL replaces the owner URL;
+# - POSTGRES_USER and POSTGRES_PASSWORD: the env file also hands the owner
+#   login to every container; blank them so the application cannot read it.
+#   The application never reads them (it uses DATABASE_URL only).
+#
+# Validate from the repo root (the same command as the base file, plus -f):
+#   NOUS_ENV_FILE=~/nous/.env.nous-home docker --context colima-nous-home compose \
+#     -f config/docker-compose/docker-compose.nous-home.yml \
+#     -f config/docker-compose/docker-compose.nous-home.app-role.yml \
+#     --project-directory . --env-file ~/nous/.env.nous-home config --quiet
+
+x-app-database: &app-database
+  DATABASE_URL: ${APP_DATABASE_URL:?Set APP_DATABASE_URL in env file}
+  POSTGRES_USER: ""
+  POSTGRES_PASSWORD: ""
+
+services:
+  backend:
+    environment: *app-database
+  celery-worker:
+    environment: *app-database
+  celery-beat:
+    environment: *app-database

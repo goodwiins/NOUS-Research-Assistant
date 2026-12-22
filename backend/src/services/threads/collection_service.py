@@ -32,11 +32,12 @@ from datetime import datetime
 from typing import List, Optional, Tuple
 from uuid import UUID
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, false, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from src.models.collection import Collection, CollectionDocument
+from src.models.document import Document
 from src.models.user import User
 from src.schemas.chat import CollectionCreate, CollectionUpdate
 from src.services.threads import workspace_access
@@ -127,6 +128,10 @@ async def list_collections(
     if not workspace:
         return None
 
+    organization_id = await db.scalar(
+        select(User.organization_id).where(User.id == user_id)
+    )
+
     base_conditions = [
         Collection.workspace_id == workspace_id,
         Collection.is_deleted == False,  # noqa: E712
@@ -136,12 +141,24 @@ async def list_collections(
     ).scalar() or 0
 
     stmt = (
-        select(Collection, func.count(CollectionDocument.id))
+        select(Collection, func.count(Document.id))
         .outerjoin(
             CollectionDocument,
             and_(
                 CollectionDocument.collection_id == Collection.id,
                 CollectionDocument.is_deleted == False,  # noqa: E712
+            ),
+        )
+        .outerjoin(
+            Document,
+            and_(
+                Document.id == CollectionDocument.document_id,
+                Document.is_deleted.is_(False),
+                (
+                    Document.organization_id == organization_id
+                    if organization_id is not None
+                    else false()
+                ),
             ),
         )
         .where(*base_conditions)
@@ -156,6 +173,26 @@ async def list_collections(
         setattr(collection, "_document_count", document_count)
         collections.append(collection)
     return collections, total
+
+
+async def count_visible_collection_documents(
+    db: AsyncSession, collection_id: UUID, organization_id: Optional[UUID]
+) -> int:
+    """Count live collection documents visible to the viewer's organization."""
+    if organization_id is None:
+        return 0
+
+    count = await db.scalar(
+        select(func.count(CollectionDocument.id))
+        .join(Document, Document.id == CollectionDocument.document_id)
+        .where(
+            CollectionDocument.collection_id == collection_id,
+            CollectionDocument.is_deleted.is_(False),
+            Document.organization_id == organization_id,
+            Document.is_deleted.is_(False),
+        )
+    )
+    return int(count or 0)
 
 
 async def update_collection(

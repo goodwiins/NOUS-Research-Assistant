@@ -190,7 +190,6 @@ REDIS_URL=redis://localhost:6379/0
 
 # External Services
 NEO4J_URI=bolt://localhost:7687
-QDRANT_URL=http://localhost:6333
 ```
 
 ### Metric Thresholds

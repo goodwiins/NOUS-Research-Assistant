@@ -1,16 +1,17 @@
 """Native branch reads use canonical rows, authorization and selected ancestry."""
 
 from collections.abc import AsyncIterator
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, cast
 from uuid import UUID, uuid4
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.api.agent.execute import get_thread_messages
 from src.api.threads import threads as legacy_routes
 from src.api.threads.workspace_routes import messages as message_routes
 from src.api.threads.workspace_routes import threads as thread_routes
@@ -18,6 +19,7 @@ from src.api.threads.workspace_routes.presenters import _thread_to_detail_respon
 from src.core.database import get_db
 from src.core.dependencies import get_current_user
 from src.models.chat_message import ChatMessage
+from src.models.citation import Citation
 from src.models.document import Document
 from src.models.organization import Organization
 from src.models.thread import Thread
@@ -33,6 +35,7 @@ from tests.unit.services.test_alphaxiv_history import (
     CHAT,
     CONVERSATION,
     ORG,
+    OTHER,
     PAPER,
     START,
     U1,
@@ -85,12 +88,17 @@ async def test_selected_ancestry_precedes_paging_and_exposes_canonical_variants(
 async def test_native_detail_projects_only_selected_path(db: AsyncSession) -> None:
     thread = await thread_service.get_thread_detail(db, CHAT, ACTOR)
     assert thread is not None
-    response = _thread_to_detail_response(thread, trusted=True)
+    response = _thread_to_detail_response(
+        thread, trusted=True, visible_document_ids=frozenset({PAPER})
+    )
     assert response.message_branching
     assert response.branch_document_id == PAPER
     assert response.selected_message_id == A3
     assert [row.id for row in response.messages] == [U1, A1, U3, A3]
     assert response.messages[2].sibling_user_message_ids == [U2, U3]
+    assert {
+        citation.source_position for citation in response.messages[-1].citations
+    } == {3, 10}
     assert not db.dirty
 
 
@@ -198,6 +206,70 @@ async def test_bound_reads_refresh_document_and_actor_authority(
     assert await thread_service.get_thread_detail(db, CHAT, ACTOR) is None
     assert await message_service.list_messages(db, CHAT, ACTOR) is None
     assert await message_service.get_message(db, A3, ACTOR) is None
+
+
+@pytest.mark.parametrize(
+    ("limit", "before", "expected", "total", "has_more"),
+    [
+        (None, None, [U1, A1, U3, A3], 4, False),
+        (3, None, [A1, U3, A3], 4, True),
+        (2, START + timedelta(seconds=5), [A1, U3], 3, True),
+    ],
+    ids=["full", "paged", "older-page"],
+)
+async def test_agent_history_authorizes_pdf_and_projects_selected_path(
+    db: AsyncSession,
+    limit: int | None,
+    before: datetime | None,
+    expected: list[UUID],
+    total: int,
+    has_more: bool,
+) -> None:
+    actor = await db.get(User, ACTOR)
+    assert actor is not None
+    await db.execute(
+        update(Citation)
+        .where(Citation.document_id == OTHER)
+        .values(snippet="FOREIGN-CITATION-SNIPPET")
+    )
+    await db.execute(
+        update(Citation)
+        .where(Citation.message_id == A3, Citation.source_position == 2)
+        .values(snippet="SOFT-DELETED-CITATION-SNIPPET")
+    )
+    await db.commit()
+
+    response = await get_thread_messages(
+        CHAT, limit=limit, before=before, current_user=actor, db=db
+    )
+    assert [message.id for message in response.messages] == list(map(str, expected))
+    assert response.total == total
+    assert response.has_more is has_more
+    citations = [
+        citation
+        for message in response.messages
+        for citation in message.citations or []
+    ]
+    assert all(citation["document_id"] != str(OTHER) for citation in citations)
+    assert all(
+        citation["snippet"] != "FOREIGN-CITATION-SNIPPET" for citation in citations
+    )
+    assert all(citation["source_position"] != 2 for citation in citations)
+    assert all(
+        citation["snippet"] != "SOFT-DELETED-CITATION-SNIPPET" for citation in citations
+    )
+    if before is None:
+        assert any(citation["document_id"] == str(PAPER) for citation in citations)
+
+    await db.execute(
+        update(Document).where(Document.id == PAPER).values(is_deleted=True)
+    )
+    await db.commit()
+    with pytest.raises(HTTPException) as raised:
+        await get_thread_messages(
+            CHAT, limit=limit, before=before, current_user=actor, db=db
+        )
+    assert raised.value.status_code == 404
 
 
 async def test_legacy_linear_page_semantics_do_not_require_branch_pin(

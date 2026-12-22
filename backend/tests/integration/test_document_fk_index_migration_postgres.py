@@ -107,7 +107,12 @@ async def _indexes(engine: AsyncEngine) -> Dict[str, bool]:
                 "WHERE n.nspname = current_schema() AND c.relname LIKE 'ix_%'"
             )
         )
-        return {name: valid for name, valid in rows}
+        indexes: Dict[str, bool] = {}
+        for name, valid in rows:
+            assert isinstance(name, str)
+            assert isinstance(valid, bool)
+            indexes[name] = valid
+        return indexes
 
 
 def _expected() -> Dict[str, bool]:
