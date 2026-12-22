@@ -45,7 +45,7 @@ backend owns; each entity has exactly **one** client-side cache, never two.
   server-canonical owner of the chat transcript
   (workspaces/conversations/threads/messages); the backend is still the
   writer, the store is the client cache. `authStore`
-  (`stores/authStore.ts`) owns the session and the `/auth/me` profile
+  (`store/authStore.ts`) owns the session and the `/auth/me` profile
   (`user`, `organization`). `agentChatStore` shares the chat store's status
   for the global agent widget's transcript (see its verdict below). Going
   forward no other store may add a server entity outside Query. Other
@@ -65,7 +65,7 @@ backend owns; each entity has exactly **one** client-side cache, never two.
   `ownerUserId` and be checked against the verified user before it is read
   (`chat-storage` via `store/chat/persistedSelection.ts`,
   `default-workspace-object` in `services/workspaceService.ts`), or be
-  removed in `clearUserScopedClientState` (`stores/authStore.ts`). The
+  removed in `clearUserScopedClientState` (`store/authStore.ts`). The
   origin-level stamp (`lib/client-owner.ts`) only decides whether a load
   clears everything; it cannot vouch for a payload another tab wrote later.
   Storage access in that path is best-effort: a refused write or removal
@@ -92,11 +92,28 @@ backend owns; each entity has exactly **one** client-side cache, never two.
 
 ## Legacy server-state stores — audit verdicts & contracts
 
-Five Zustand stores hold server entities outside TanStack Query (see
-"Server-state ownership"). Four predate the one-cache-owner rule; audited
-2026-07: exactly one live dual-cache existed; the rest are single-owner.
-The fifth, `authStore`, is a sanctioned owner, not a grandfathered one
-(recorded 2026-12). Verdicts:
+All Zustand stores now live in `frontend/src/store/`. The GOO-566 inventory
+below reflects the 2026-12-22 integration. It omits the retired graph,
+monitoring and analytics chains. The chat and research entries reflect the
+ownership changes since the initial audit. The contracts below govern how
+writers reconcile cached data.
+
+| Store file | Server data | Entity and source | Dual cache | Follow-up |
+|---|---|---|---|---|
+| `chat-store.ts` (+ `chat/`) | yes | Chat workspaces, conversations, threads and messages from the workspace API and chat SSE | Search, widget and project link copies follow the reconciliation contract below | none |
+| `agentChatStore.ts` | yes | Widget threads and messages from the agent API | The thread slice reconciles the widget copy | none |
+| `agentActivityStore.ts` | yes | Live run progress (plan, tool steps, stream cursor, AgentRun id) derived from the chat SSE stream; ephemeral, never fetched | in-flight only: the same SSE `plan` event also fills chat-store `streamingPlan` (the inline transcript), while this store feeds the progress rail; the persisted plan lives on the chat-store message | none |
+| `projectStore.ts` | yes | Projects, current project, documents, notes and bibliography from the projects API | Query also caches documents and notes under the project id | projectStore: move project documents and notes reads to Query |
+| `projectChatStore.ts` | yes | Project links from `/projects/{id}/chat/threads` | Thread titles and counts follow the reconciliation contract below | none |
+| `pipelineStore.ts` | yes | Research pipeline state (`/research/projects/{id}/pipeline`) | none | none |
+| `research-engine-store.ts` | selection only | `activeProject` and `activeRunId` | Query owns project and run reads through `useResearchEngine` | none |
+| `authStore.ts` | yes | Signed-in user and organization profile (`/auth/me`) plus the Supabase session flags; the sanctioned owner of the profile (see its verdict below) | none | none |
+| `citationStore.ts` | yes | Citations per chat message (`/citations?message_id=`) | yes, in effect: chat-store messages carry the same citations in `message.citations` (message payload and SSE); the store itself has no reader (only `authStore` clears it) | citationStore: remove the unused citation cache |
+| `analyticsStore.ts` | no | Analytics dashboard UI state: time range, filters, selected metrics, chart view and refresh settings (client only). The RAG triad real-time metrics live only in Query `['real-time-metrics']` (`useRealTimeMetrics`) | — | none |
+| `notificationStore.ts` | no | In-app notifications built client-side from `agentChatStore` events (`useNotificationBridge`) | — | none |
+| `artifactPanelStore.ts` | no | Which artifact the chat panel shows; content is fetched by Query keyed on artifact identity | — | none |
+| `sidebar-store.ts` | no | Sidebar layout (persisted to localStorage) | — | none |
+| `llm-chat-store.ts` | no | Legacy chat UI chrome (shortcuts dialog, copied message id) | — | none |
 
 - **`projectStore`** — *the* dual-cache: `projectDocuments`/`projectNotes`
   are also Query-cached by `useProjectWorkingFolders` under
@@ -130,7 +147,7 @@ The fifth, `authStore`, is a sanctioned owner, not a grandfathered one
 - **`pipelineStore`** — exemption: `PipelineState` has a single consumer
   (`ResearchPipeline`), no Query duplicate, and per-project supersession
   tokens; migrating it to Query would fix no live hazard.
-- **`authStore`** (`stores/authStore.ts`) — sanctioned session and profile
+- **`authStore`** (`store/authStore.ts`) — sanctioned session and profile
   owner: the server-canonical cache of the `GET /auth/me` profile (`user`,
   `organization`) plus the session flags. It also runs sign-in, sign-up,
   sign-out, rejected-session invalidation (`invalidateRejectedSession`) and

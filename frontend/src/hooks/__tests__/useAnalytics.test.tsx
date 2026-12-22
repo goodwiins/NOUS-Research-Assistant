@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock, Mocked } from 'vitest';
 import { renderHook } from '@testing-library/react';
-import { useAnalyticsStore, useTimeRange, useAnalyticsFilters } from '@/stores/analyticsStore';
+import { useAnalyticsStore, useTimeRange, useAnalyticsFilters } from '@/store/analyticsStore';
 import analyticsService from '@/services/analyticsService';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRAGTriadMetrics, usePerformanceAnalytics, useAnalyticsActions } from '../useAnalytics';
@@ -20,7 +20,7 @@ vi.mock('@/services/analyticsService', () => ({
   },
 }));
 
-vi.mock('@/stores/analyticsStore', () => ({
+vi.mock('@/store/analyticsStore', () => ({
   useAnalyticsStore: vi.fn(),
   useTimeRange: vi.fn(),
   useAnalyticsFilters: vi.fn(),

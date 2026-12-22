@@ -1,7 +1,7 @@
 {
   "tsconfigProductionExclusions": [],
   "eslint": {
-    "errors": 26,
+    "errors": 25,
     "warnings": 1381,
     "rules": {
       "noExplicitAny": 379,
@@ -702,7 +702,7 @@
         "warnings": 1
       },
       "src/components/layout/GlobalJobCenter.tsx": {
-        "errors": 1,
+        "errors": 0,
         "warnings": 3
       },
       "src/components/layout/PageHeader.tsx": {
@@ -1217,6 +1217,10 @@
         "errors": 0,
         "warnings": 1
       },
+      "src/store/analyticsStore.ts": {
+        "errors": 0,
+        "warnings": 6
+      },
       "src/store/citationStore.ts": {
         "errors": 0,
         "warnings": 2
@@ -1232,10 +1236,6 @@
       "src/store/sidebar-store.ts": {
         "errors": 0,
         "warnings": 3
-      },
-      "src/stores/analyticsStore.ts": {
-        "errors": 0,
-        "warnings": 6
       },
       "src/test/a11y.ts": {
         "errors": 0,
