@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from datetime import datetime
+from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 
@@ -26,12 +27,27 @@ _FIELD = re.compile(
     r"(?:original +)?(?:submission +)?date",
     re.IGNORECASE,
 )
+# Archive-style IDs are valid for reading and citing older papers. Keep
+# write-tool and identity-ledger validation separate.
+_ARCHIVE_ID = (
+    r"[a-z]{2,12}(?:-[a-z]{1,10})?(?:\.[a-z]{2})?/[0-9]{2}(?:0[1-9]|1[0-2])[0-9]{3}"
+)
 _PAPER_ID = re.compile(
     r"\b(?:arxiv\s*:\s*|arxiv\.org/(?:abs|pdf|html)/)?"
-    r"(?P<id>\d{4}\.\d{4,5}(?:v\d+)?)\b",
+    rf"(?P<id>(?:\d{{4}}\.\d{{4,5}}|{_ARCHIVE_ID})(?:v\d+)?)\b",
     re.IGNORECASE,
 )
 VERIFY_TAG = "arxiv:verify"
+
+
+def _paper_id(value: object) -> str | None:
+    if (
+        isinstance(value, str)
+        and len(value) <= 128
+        and re.fullmatch(rf"{_ARCHIVE_ID}(?:v[0-9]+)?", value, re.IGNORECASE | re.ASCII)
+    ):
+        return value
+    return _valid_identifier("arxiv", value)
 
 
 def requested_title(text: object) -> str | None:
@@ -88,7 +104,7 @@ def exact_title_answer(messages: list[BaseMessage]) -> AIMessage | None:
             content="I couldn’t verify a unique exact title in the arXiv results."
         )
     record = matches[0]
-    paper_id = _valid_identifier("arxiv", record.get("id"))
+    paper_id = _paper_id(record.get("id"))
     try:
         submitted = datetime.fromisoformat(str(record.get("published"))).date()
     except ValueError:
@@ -106,6 +122,32 @@ def exact_title_answer(messages: list[BaseMessage]) -> AIMessage | None:
     )
 
 
+def _record_ids(papers: list[dict[str, Any]]) -> list[str]:
+    return [
+        identifier
+        for paper in papers
+        if isinstance(paper.get("title"), str)
+        and paper["title"].strip()
+        and (identifier := _paper_id(paper.get("id")))
+    ]
+
+
+def retain_search_evidence(
+    messages: list[BaseMessage], replacements: list[ToolMessage]
+) -> None:
+    """Keep only validated IDs on the matched replacement, outside model text."""
+    from src.services.agent.runtime_context import iter_arxiv_batches
+
+    turn = messages[_current_turn_message_boundary(messages) + 1 :]
+    by_id = {(m.id, m.tool_call_id): m for m in replacements if m.id}
+    for original, papers in iter_arxiv_batches(turn):
+        if not original.id:
+            continue
+        target = by_id.get((original.id, original.tool_call_id))
+        if target is not None and (ids := _record_ids(papers)):
+            target.artifact = {"verified_arxiv_ids": ids}
+
+
 def search_ids(messages: list[BaseMessage]) -> set[str] | None:
     """None means this turn has no arXiv search. Empty means no usable hits."""
     turn = messages[_current_turn_message_boundary(messages) + 1 :]
@@ -115,13 +157,20 @@ def search_ids(messages: list[BaseMessage]) -> set[str] | None:
         for m in turn
     ):
         return None
-    from src.services.agent.runtime_context import iter_arxiv_papers
+    from src.services.agent.runtime_context import iter_arxiv_batches
 
     ids: set[str] = set()
-    for paper in iter_arxiv_papers(turn):
-        paper_id = _valid_identifier("arxiv", paper.get("id"))
-        if paper_id and isinstance(paper.get("title"), str) and paper["title"].strip():
-            ids.update((paper_id, paper_id.partition("v")[0]))
+    for result, papers in iter_arxiv_batches(turn):
+        records = _record_ids(papers)
+        if result.additional_kwargs.get("compacted") and isinstance(
+            result.artifact, dict
+        ):
+            stored = result.artifact.get("verified_arxiv_ids")
+            if isinstance(stored, list):
+                records = [valid for item in stored[:20] if (valid := _paper_id(item))]
+        for record in records:
+            identifier = record.lower()
+            ids.update((identifier, re.sub(r"v\d+$", "", identifier)))
     return ids
 
 
@@ -131,7 +180,11 @@ def check_citations(response: AIMessage, ids: set[str]) -> AIMessage:
     for match in _PAPER_ID.finditer(text):
         paper_id = match["id"].lower()
         # A bare decimal with no possible YYMM prefix is not a citation.
-        if match[0] == match["id"] and not 1 <= int(paper_id[2:4]) <= 12:
+        if (
+            "/" not in paper_id
+            and match[0] == match["id"]
+            and not 1 <= int(paper_id[2:4]) <= 12
+        ):
             continue
         if paper_id not in ids:
             text = (

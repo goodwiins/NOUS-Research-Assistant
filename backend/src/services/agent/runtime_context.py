@@ -385,7 +385,10 @@ def _topic_terms(text: str) -> set[str]:
     }
 
 
-def iter_arxiv_papers(clipped: Sequence[BaseMessage]) -> Iterator[dict[str, Any]]:
+def iter_arxiv_batches(
+    clipped: Sequence[BaseMessage],
+) -> Iterator[tuple[ToolMessage, list[dict[str, Any]]]]:
+    """Pair each successful search with its own rows. Never parse summary text."""
     # Bound both individual parses and total work on the request path. Only
     # complete, successful arXiv result rows paired to their own call qualify.
     remaining = 256_000
@@ -403,13 +406,12 @@ def iter_arxiv_papers(clipped: Sequence[BaseMessage]) -> Iterator[dict[str, Any]
             continue
         calls.remove(message.tool_call_id)
         body = message.content
-        if (
-            message.status != "success"
-            or message.name not in (None, "search_arxiv")
-            or message.additional_kwargs.get("compacted")
-            or not isinstance(body, str)
-            or len(body) > min(remaining, 32_768)
-        ):
+        if message.status != "success" or message.name not in (None, "search_arxiv"):
+            continue
+        if message.additional_kwargs.get("compacted"):
+            yield message, []
+            continue
+        if not isinstance(body, str) or len(body) > min(remaining, 32_768):
             continue
         remaining -= len(body)
         try:
@@ -420,7 +422,12 @@ def iter_arxiv_papers(clipped: Sequence[BaseMessage]) -> Iterator[dict[str, Any]
             continue
         papers = result.get("papers")
         if isinstance(papers, list):
-            yield from (paper for paper in papers[:20] if isinstance(paper, dict))
+            yield message, [paper for paper in papers[:20] if isinstance(paper, dict)]
+
+
+def iter_arxiv_papers(clipped: Sequence[BaseMessage]) -> Iterator[dict[str, Any]]:
+    for _, papers in iter_arxiv_batches(clipped):
+        yield from papers
 
 
 def select_prior_papers(
