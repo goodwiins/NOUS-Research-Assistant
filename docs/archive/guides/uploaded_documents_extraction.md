@@ -116,7 +116,7 @@
 
 ## ArXiv Downloaded Papers (153 papers)
 
-The system has downloaded 153 ArXiv papers in the `/Users/goodwiinz/development/RAG_system/data/arxiv` directory. These papers appear to be from recent submissions (December 2024) and include IDs like:
+The system has downloaded 153 ArXiv papers in the `<repo-root>/data/arxiv` directory. These papers appear to be from recent submissions (December 2024) and include IDs like:
 - 2511.xxxxx (various papers from CS, math, physics categories)
 - 2512.xxxxx (recent papers across multiple categories)
 

@@ -4,7 +4,9 @@ services:
   # Frontend Service
   frontend:
     build:
-      context: .
+      # Run with -f config/docker-compose/docker-compose.yml so relative
+      # paths use this directory, including the workspace COPY inputs.
+      context: ../../
       dockerfile: frontend/Dockerfile.prod
       args:
         BACKEND_URL: ${BACKEND_URL:-http://backend:8000}

@@ -1,0 +1,3 @@
+# Resolve the base stack from its canonical directory for default Compose and Make calls.
+include:
+  - config/docker-compose/docker-compose.yml

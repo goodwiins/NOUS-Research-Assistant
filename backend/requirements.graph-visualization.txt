@@ -2,9 +2,9 @@
 
 # Core FastAPI and web framework
 fastapi==0.143.3
-starlette>=1.10.0
-uvicorn[standard]==0.54.0
-python-multipart==0.0.32
+starlette>=1.11.1
+uvicorn[standard]==0.58.0
+python-multipart==0.0.37
 
 # Database and graph databases
 neo4j==6.4.1
@@ -20,8 +20,8 @@ PyJWT>=2.13.0  # JWT verification; replaced python-jose (GOO-474, GHSA-3qf3-8w2g
 cryptography>=51.0.1
 
 # Data validation and serialization
-pydantic==2.14.1
-pydantic-settings==2.16.0
+pydantic==2.14.4
+pydantic-settings==2.16.4
 
 # Async HTTP client
 httpx==0.28.1
@@ -40,11 +40,11 @@ matplotlib==3.11.2  # For layout debugging if needed
 # Logging and monitoring
 structlog==26.1.0
 python-json-logger==4.2.0
-prometheus-client==0.26.0
+prometheus-client==0.27.0
 
 # Development and testing
 pytest>=9.2.0
-pytest-asyncio==1.4.0
+pytest-asyncio==1.5.0
 pytest-cov==7.1.0
 pytest-mock==3.17.0
 
@@ -58,5 +58,5 @@ psutil==7.2.2
 memory-profiler==0.61.0
 
 # Data processing
-pandas==3.0.6
+pandas==3.1.2
 jsonschema==4.26.0

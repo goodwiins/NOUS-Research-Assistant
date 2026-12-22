@@ -1,0 +1,18 @@
+# Keep the frontend image context narrow even though the build runs from repo
+# root: send only what Dockerfile.prod copies, never local worktrees or venvs.
+# BuildKit reads this file instead of the root .dockerignore, so the root
+# exclusions are repeated below for the re-included trees.
+**
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!frontend/package.json
+!packages/chat-runtime/package.json
+!tests/e2e/package.json
+!frontend/
+!packages/chat-runtime/
+**/node_modules
+**/.next
+**/.git
+**/.env*
+**/dist

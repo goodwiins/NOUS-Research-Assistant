@@ -157,7 +157,7 @@ curl -X GET "http://localhost:6333/collections" \
 
 Run the comprehensive test:
 ```bash
-cd /Users/goodwiinz/development/RAG_system/rag
+cd "$(git rev-parse --show-toplevel)"
 python test_database_connections.py
 ```
 
