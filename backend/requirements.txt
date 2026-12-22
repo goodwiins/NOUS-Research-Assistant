@@ -48,7 +48,7 @@ torch>=2.1.0,<3.0.0
 neo4j==6.4.1
 
 # Multimodal Processing
-pypdf>=6.20.0
+pypdf>=7.2.0
 openpyxl==3.1.5  # bounded read-only XLSX ingestion
 PyMuPDF==2.3
 weasyprint==70.0
