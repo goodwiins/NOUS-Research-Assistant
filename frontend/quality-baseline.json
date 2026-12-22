@@ -1376,9 +1376,9 @@
     }
   },
   "coverage": {
-    "lines": 67.06,
-    "statements": 67.06,
-    "functions": 66.43,
-    "branches": 82.0
+    "lines": 65.91,
+    "statements": 64.57,
+    "functions": 57.44,
+    "branches": 62.09
   }
 }

@@ -48,13 +48,13 @@ def test_policy_is_restrictive_for_all_with_separate_using_and_check() -> None:
         "AS RESTRICTIVE FOR ALL TO PUBLIC USING "
     )
     using, check = policy.split(" USING ", 1)[1].split(" WITH CHECK ")
-    predicate = sql.policy_predicate("documents", "organization_id")
+    predicate = sql.policy_predicate("documents")
     assert using == predicate and check == predicate
     assert "PERMISSIVE" not in policy
 
 
 def test_predicate_is_switch_or_exemption_or_own_organization() -> None:
-    assert sql.policy_predicate("documents", "organization_id") == (
+    assert sql.policy_predicate("documents") == (
         "(NOT public.app_tenant_rls_enforced('documents')"
         " OR (SELECT public.app_tenant_exempt())"
         " OR organization_id = (SELECT public.app_tenant_org_id()))"
@@ -80,7 +80,7 @@ def test_switch_lists_exactly_the_enforced_tables() -> None:
     assert "ARRAY[]::text[]" in sql.switch_function_sql(())
     assert "ARRAY['documents']::text[]" in sql.switch_function_sql(["documents"])
     with pytest.raises(ValueError):
-        sql.switch_function_sql(["threads"])
+        sql.switch_function_sql(["users"])
     with pytest.raises(ValueError):
         sql.switch_function_sql(["documents; DROP TABLE users"])
 
@@ -99,13 +99,83 @@ def test_initial_switch_never_replaces_an_existing_one() -> None:
     )
 
 
-def test_only_documents_has_a_tenant_policy() -> None:
-    # threads / chat_messages are membership-scoped across organizations by
-    # design and agent_runs is read thread-wide; see the runbook.
-    assert dict(sql.TENANT_POLICY_TABLES) == {"documents": "organization_id"}
-    for table in ("threads", "chat_messages", "agent_runs"):
+CHAT_TABLES = ("threads", "chat_messages", "agent_runs")
+
+
+def test_policy_tables_are_documents_and_the_chat_tables() -> None:
+    assert sorted(sql.TENANT_POLICY_TABLES) == sorted(("documents", *CHAT_TABLES))
+    for table in ("users", "workspaces", "agent_run_events"):
         with pytest.raises(ValueError):
             sql.policy_sql(table)
+        with pytest.raises(ValueError):
+            sql.tenant_clause(table)
+
+
+@pytest.mark.parametrize("table", CHAT_TABLES)
+def test_chat_policy_is_restrictive_switch_first_and_ties_the_workspace(
+    table: str,
+) -> None:
+    drop, create = sql.policy_sql(table)
+    assert drop == f"DROP POLICY IF EXISTS tenant_org_isolation ON public.{table}"
+    assert create.startswith(
+        f"CREATE POLICY tenant_org_isolation ON public.{table} "
+        "AS RESTRICTIVE FOR ALL TO PUBLIC USING "
+    )
+    using, check = create.split(" USING ", 1)[1].split(" WITH CHECK ")
+    predicate = sql.policy_predicate(table)
+    assert using == predicate and check == predicate
+    # Switch first, so that off folds the predicate, subqueries and all.
+    assert predicate.startswith(
+        f"(NOT public.app_tenant_rls_enforced('{table}')"
+        " OR (SELECT public.app_tenant_exempt()) OR "
+    )
+    clause = sql.tenant_clause(table)
+    # The outer row's columns are qualified with the policy table's name, so a
+    # subquery alias cannot capture them.
+    outer = {
+        "threads": "threads.conversation_id",
+        "chat_messages": "chat_messages.thread_id",
+        "agent_runs": "agent_runs.thread_id",
+    }[table]
+    assert f"= {outer}" in clause
+    org = "(SELECT public.app_tenant_org_id())"
+    # Public admits an organization, never none, and never to a run; a member
+    # must be active.
+    public = f"(({org} IS NOT NULL AND tenant_workspace.is_public) OR " in clause
+    assert public == (table != "agent_runs")
+    assert "is_public" not in clause or table != "agent_runs"
+    assert f"tenant_workspace.organization_id = {org}" in clause
+    assert f"tenant_owner.organization_id = {org}" in clause
+    assert "AND NOT tenant_member.is_deleted" in clause
+    assert f"tenant_member_user.organization_id = {org}" in clause
+
+
+def test_agent_run_policy_admits_its_own_organization_or_its_thread() -> None:
+    clause = sql.tenant_clause("agent_runs")
+    org = "(SELECT public.app_tenant_org_id())"
+    assert clause.startswith(f"(agent_runs.organization_id = {org} OR EXISTS (")
+    assert "WHERE tenant_thread.id = agent_runs.thread_id" in clause
+
+
+def test_chat_message_and_run_policies_tie_through_the_same_thread_lookup() -> None:
+    """The run's thread arm is the message policy less its public arm."""
+    org = "(SELECT public.app_tenant_org_id())"
+    message = sql.tenant_clause("chat_messages")
+    run = sql.tenant_clause("agent_runs")
+    public_arm = f"({org} IS NOT NULL AND tenant_workspace.is_public) OR "
+    assert public_arm in message
+    assert message.replace("chat_messages.thread_id", "X").replace(
+        public_arm, ""
+    ) in run.replace("agent_runs.thread_id", "X")
+
+
+def test_enforce_sql_accepts_the_chat_tables() -> None:
+    out = sql.enforce_sql("nous_app", list(CHAT_TABLES))
+    for table in CHAT_TABLES:
+        assert f"ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY;" in out
+        assert f"'public.{table}'::regclass" in out
+    assert "ARRAY['agent_runs', 'chat_messages', 'threads']::text[]" in out
+    assert "documents" not in out.split("$tenant_check$")[-1]
 
 
 def test_enforce_sql_order() -> None:
@@ -129,7 +199,7 @@ def test_enforce_sql_validates_inputs() -> None:
     with pytest.raises(ValueError):
         sql.enforce_sql("postgres", ["documents"])
     with pytest.raises(ValueError):
-        sql.enforce_sql("nous_app", ["agent_runs"])
+        sql.enforce_sql("nous_app", ["users"])
 
 
 def test_disable_sql_enforces_nothing_and_touches_nothing_else() -> None:
@@ -175,7 +245,7 @@ def test_cli_runs_standalone() -> None:
         assert done.returncode == 0, done.stderr
         assert expect in done.stdout
     bad = subprocess.run(
-        [sys.executable, "-I", str(script), "on", "nous_app", "threads"],
+        [sys.executable, "-I", str(script), "on", "nous_app", "users"],
         capture_output=True,
         text=True,
         timeout=60,
@@ -220,7 +290,6 @@ def test_frozen_revision_matches_the_builder() -> None:
         f"DROP FUNCTION IF EXISTS public.{sql.EXEMPT_FUNCTION}()",
         f"DROP FUNCTION IF EXISTS public.{sql.ORG_FUNCTION}()",
     ]
-    assert dict(sql.TENANT_POLICY_TABLES) == {"documents": "organization_id"}
 
 
 def test_migration_offline_sql() -> None:
@@ -256,3 +325,83 @@ def test_migration_offline_sql() -> None:
     # The policy swap waits at most lock_timeout for documents, then gives up.
     assert out.index("SET LOCAL lock_timeout = '30s'") < out.index("DROP POLICY")
     assert out.index("CREATE POLICY") < out.index("RESET lock_timeout")
+
+
+# --- tr02_tenant_rls_chat_runs: threads, chat_messages, agent_runs ----------
+
+MIGRATION_TR02 = BACKEND_ROOT / "alembic" / "versions" / "tr02_tenant_rls_chat_runs.py"
+
+
+def _frozen_tr02() -> ModuleType:
+    spec = importlib.util.spec_from_file_location(
+        "tr02_frozen_under_test", MIGRATION_TR02
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_tr02_identity_and_no_application_imports() -> None:
+    source = MIGRATION_TR02.read_text()
+    assert re.search(r'^revision = "tr02_tenant_rls_chat_runs"$', source, re.M)
+    assert re.search(r'^down_revision = "tr01_tenant_org_rls"$', source, re.M)
+    assert len("tr02_tenant_rls_chat_runs") <= 32
+    assert not re.search(r"^\s*(from|import)\s+src\b", source, re.M)
+
+
+def test_tr02_frozen_revision_matches_the_builder() -> None:
+    """Fails when ``tenant_rls_sql`` drifts from ``tr02_tenant_rls_chat_runs``.
+
+    Add a new revision for a policy change; never edit tr02.
+    """
+    revision = _frozen_tr02()
+    built = [s for table in CHAT_TABLES for s in sql.policy_sql(table)]
+    assert list(revision.UPGRADE_STATEMENTS) == built
+    assert list(revision.DOWNGRADE_STATEMENTS) == [
+        f"DROP POLICY IF EXISTS {sql.POLICY_NAME} ON public.{table}"
+        for table in reversed(CHAT_TABLES)
+    ]
+
+
+def test_tr02_touches_no_switch_function_or_rls_flag() -> None:
+    revision = _frozen_tr02()
+    for statement in revision.UPGRADE_STATEMENTS + revision.DOWNGRADE_STATEMENTS:
+        assert "ROW LEVEL SECURITY" not in statement
+        assert "FUNCTION" not in statement
+        assert "GRANT" not in statement
+        assert text(statement)._bindparams == {}
+
+
+def test_tr02_offline_sql() -> None:
+    """``alembic upgrade --sql`` for tr02 alone, in a child process."""
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("SUPABASE_DB_URL", "APP_DB_ROLE")
+    }
+    env["DATABASE_URL"] = "postgresql://offline.invalid/nous"
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "alembic",
+            "upgrade",
+            "tr01_tenant_org_rls:tr02_tenant_rls_chat_runs",
+            "--sql",
+        ],
+        cwd=BACKEND_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    out = done.stdout
+    for table in CHAT_TABLES:
+        assert f"CREATE POLICY tenant_org_isolation ON public.{table}" in out
+    assert "ENABLE ROW LEVEL SECURITY" not in out
+    assert "app_tenant_rls_enforced(tbl text)" not in out  # tr01 owns the switch
+    assert out.index("SET LOCAL lock_timeout = '5s'") < out.index("DROP POLICY")
+    assert out.rindex("CREATE POLICY") < out.index("RESET lock_timeout")

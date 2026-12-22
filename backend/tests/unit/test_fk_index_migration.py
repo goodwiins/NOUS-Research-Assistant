@@ -97,7 +97,9 @@ def test_upgrade_is_bounded_by_lock_timeout(upgrade_sql: str) -> None:
 
 
 def test_offline_render_skips_the_invalid_index_probe(upgrade_sql: str) -> None:
-    assert "pg_index" not in upgrade_sql
+    # Skip the pre-build repair probe, but emit the post-build guard.
+    assert "NOT indisvalid" not in upgrade_sql
+    assert upgrade_sql.count("AND i.indisvalid") == len(FK_COLUMNS)
     assert "DROP INDEX" not in upgrade_sql
 
 

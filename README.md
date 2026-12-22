@@ -8,6 +8,8 @@
 
 [Showcase & screenshots](https://goodwiins.github.io/nous/) · [Source code](https://github.com/Goodwiinz/NOUS-Research-Assistant) · [Terminal client](terminal/README.md) · [Evaluation evidence](evals/README.md)
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
+
 </div>
 
 ## What NOUS does

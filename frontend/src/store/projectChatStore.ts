@@ -13,7 +13,7 @@ import { create } from 'zustand';
 import { captureAccountSession } from '@/lib/account-session';
 import { immer } from 'zustand/middleware/immer';
 import { projectChatService } from '@/services/projectChatService';
-import { useChatStore } from '@/store/chat-store';
+import { reconcileThreadCopies, useChatStore } from '@/store/chat-store';
 import type {
   ProjectThread,
   StartChatFromProjectRequest,
@@ -22,6 +22,7 @@ import type {
   StartChatFromProjectResponse,
 } from '@/types/project-chat';
 import type { NoteResponse } from '@/types/research';
+import type { Thread } from '@/types/workspace';
 
 // ============================================================================
 // State Interface
@@ -60,6 +61,14 @@ interface ProjectChatState {
     projectId: string,
     request: SaveThreadToNoteRequest
   ) => Promise<NoteResponse | null>;
+  /** Applies a chat-store thread change to every matching link. Called only
+   * by chat-store's reconcileThreadCopies; it never writes back to
+   * chat-store. */
+  reconcileThreadLinks: (
+    change:
+      | { type: 'updated'; thread: Thread }
+      | { type: 'deleted'; threadId: string }
+  ) => void;
   clearError: (projectId: string) => void;
   reset: () => void;
 }
@@ -189,6 +198,11 @@ export const useProjectChatStore = create<ProjectChatState>()(
           request
         );
         if (!isCurrentAccount()) return null;
+        // The new thread belongs to chat-store's lists and search too.
+        reconcileThreadCopies({
+          type: 'created',
+          conversationId: response.conversation_id,
+        });
 
         if (startingChatTokens.get(projectId) === requestToken) {
           set((state) => {
@@ -450,6 +464,33 @@ export const useProjectChatStore = create<ProjectChatState>()(
           savingToNoteTokens.delete(projectId);
         }
       }
+    },
+
+    /**
+     * Patch or remove the links of one chat thread in every project
+     */
+    reconcileThreadLinks: (change) => {
+      set((state) => {
+        for (const projectId of Object.keys(state.linkedThreads)) {
+          const links = state.linkedThreads[projectId];
+          if (change.type === 'deleted') {
+            if (links.some((t) => t.thread_id === change.threadId)) {
+              state.linkedThreads[projectId] = links.filter(
+                (t) => t.thread_id !== change.threadId
+              );
+            }
+            continue;
+          }
+          const { thread } = change;
+          for (const link of links) {
+            if (link.thread_id !== thread.id) continue;
+            // A null title keeps the link's backend-generated title.
+            link.thread_title = thread.title ?? link.thread_title;
+            link.message_count = thread.message_count;
+            link.last_message_at = thread.last_message_at;
+          }
+        }
+      });
     },
 
     /**

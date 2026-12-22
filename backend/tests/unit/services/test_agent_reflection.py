@@ -129,6 +129,30 @@ class TestReflectOnResponse:
 @pytest.mark.unit
 class TestMakeReflectionGate:
     @pytest.mark.asyncio
+    async def test_partial_external_search_requires_coverage_review(self):
+        state = _make_state(
+            intent="writing",
+            tool_executions=[
+                {
+                    "tool_name": "search_external_database",
+                    "status": "completed",
+                    "result": {"partial": True, "unfinished_connectors": ["slow"]},
+                }
+            ],
+        )
+        node, _ = make_reflection_gate()
+        critique = AsyncMock(
+            return_value=ReflectionResult(passed=True, issues=[], severity="none")
+        )
+        with patch("src.services.agent.reflection._build_reflection_llm") as build:
+            build.return_value.with_structured_output.return_value.ainvoke = critique
+            await node(state, {"configurable": {}})
+        critique.assert_awaited_once()
+        assert (
+            "incomplete database coverage" in critique.await_args.args[0][0]["content"]
+        )
+
+    @pytest.mark.asyncio
     async def test_good_response_passes(self):
         """A passing reflection should route to 'proceed'."""
         good_result = ReflectionResult(passed=True, issues=[], severity="none")

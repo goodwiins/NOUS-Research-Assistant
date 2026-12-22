@@ -13,6 +13,7 @@ from typing import Any, Dict, Optional
 from src.core.tenant_rls import run_in_current_context
 from src.models.user import User
 
+from ._tool_limits import coerce_int
 from .error_recovery import tool_error_payload
 
 # Keep the tools_impl logger name so log routing and log-capturing tests do not change.
@@ -29,7 +30,7 @@ async def _tool_search_knowledge_graph(
 
     query = args.get("query", "")
     entity_types = args.get("entity_types")
-    limit = min(args.get("limit", 20), 50)
+    limit = coerce_int(args.get("limit"), 20, 1, 50)
 
     if not query:
         return {"error": "query is required"}
@@ -94,8 +95,8 @@ async def _tool_explore_entity_neighborhood(
         return {"error": "Authentication required"}
 
     entity_id = args.get("entity_id", "")
-    max_depth = max(1, min(args.get("max_depth", 2), 3))
-    limit = max(1, min(args.get("limit", 30), 50))
+    max_depth = coerce_int(args.get("max_depth"), 2, 1, 3)
+    limit = coerce_int(args.get("limit"), 30, 1, 50)
 
     if not entity_id:
         return {"error": "entity_id is required"}
@@ -176,7 +177,7 @@ async def _tool_find_entity_paths(
 
     source_id = args.get("source_entity_id", "")
     target_id = args.get("target_entity_id", "")
-    max_depth = max(1, min(args.get("max_depth", 3), 5))
+    max_depth = coerce_int(args.get("max_depth"), 3, 1, 5)
 
     if not source_id or not target_id:
         return {"error": "source_entity_id and target_entity_id are required"}

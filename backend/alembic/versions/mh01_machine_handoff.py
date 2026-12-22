@@ -47,6 +47,8 @@ from typing import Optional
 import alembic.op as op
 from sqlalchemy import text
 
+from src.core.migration_indexes import require_valid_index
+
 revision = "mh01_machine_handoff"
 down_revision = "pb01_pdf_message_branches"
 branch_labels = None
@@ -138,6 +140,7 @@ def _swap_active_thread_index(predicate: str) -> None:
         f"CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS {new} "
         f"ON agent_runs (thread_id) WHERE {predicate}"
     )
+    require_valid_index("agent_runs", new)
     # One statement: the slot always has exactly one enforcing index, and only
     # a valid build is promoted.
     swap = _exclusive(
@@ -190,12 +193,14 @@ def upgrade() -> None:
             "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_agent_runs_parent "
             "ON agent_runs (parent_run_id)"
         )
+        require_valid_index("agent_runs", "idx_agent_runs_parent")
         _drop_index_if_invalid("uq_agent_runs_handoff_call")
         op.execute(
             "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS uq_agent_runs_handoff_call "
             "ON agent_runs (parent_run_id, handoff_tool_call_id) "
             f"WHERE {_HANDOFF_CALL_PREDICATE}"
         )
+        require_valid_index("agent_runs", "uq_agent_runs_handoff_call")
         if "parent_run_id IS NULL" not in (_active_index_def() or ""):
             _swap_active_thread_index(_ACTIVE_PREDICATE)
         _drop_index_if_invalid("uq_agent_outbox_run_kind")
@@ -203,6 +208,7 @@ def upgrade() -> None:
             "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS uq_agent_outbox_run_kind "
             "ON agent_outbox (run_id, kind)"
         )
+        require_valid_index("agent_outbox", "uq_agent_outbox_run_kind")
         op.execute("DROP INDEX CONCURRENTLY IF EXISTS uq_agent_outbox_run")
 
 
@@ -232,6 +238,7 @@ def downgrade() -> None:
             "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS uq_agent_outbox_run "
             "ON agent_outbox (run_id)"
         )
+        require_valid_index("agent_outbox", "uq_agent_outbox_run")
         op.execute("DROP INDEX CONCURRENTLY IF EXISTS uq_agent_outbox_run_kind")
         index = _active_index_def()
         if index is None or "parent_run_id" in index:

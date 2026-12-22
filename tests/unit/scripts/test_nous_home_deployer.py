@@ -4,6 +4,12 @@ The scripts drive docker, gh, curl and launchctl. Stub versions of those four
 commands come first on PATH. The stubs share one JSON state file that models
 the image tags, the live backend and GitHub. git is real: each test gets a
 throwaway origin repository with a develop branch.
+
+``ps`` is stubbed too (GOO-1110). lib.sh's ``is_deploy_pid`` asks
+``ps -ww -p <pid> -o command=`` for a lock holder's command line, and on macOS
+``/bin/ps`` is setuid, which sandboxes refuse to run. The stub reads the
+process's real arguments without it, so a lock held by a live deploy.sh
+still reads as one and any other process does not.
 """
 
 from __future__ import annotations
@@ -216,6 +222,54 @@ elif argv[:1] == ["api"]:
     save(state)
 """
 
+# Answers only lib.sh's question, `ps -ww -p <pid> -o command=`, like ps:
+# the live pid's command line (its argv joined by spaces) and exit 0; for a
+# dead pid nothing and exit 1. A zombie has no arguments left to read and
+# prints "<defunct>", which no deploy pattern matches. Reads /proc on Linux
+# and the KERN_PROCARGS2 sysctl on macOS: neither needs a setuid binary.
+PS_STUB = r"""
+import ctypes, ctypes.util, os, sys
+
+argv = sys.argv[1:]
+if argv[:2] != ["-ww", "-p"] or argv[3:] != ["-o", "command="]:
+    sys.stderr.write("ps stub: unexpected arguments: %r\n" % (argv,))
+    sys.exit(2)
+try:
+    pid = int(argv[2])
+    os.kill(pid, 0)
+except PermissionError:
+    pass  # alive, another user's
+except (ValueError, ProcessLookupError):
+    sys.exit(1)
+
+
+def linux_args(pid):
+    with open("/proc/%d/cmdline" % pid, "rb") as fh:
+        raw = fh.read()
+    return [a.decode(errors="replace") for a in raw.split(b"\0") if a]
+
+
+def darwin_args(pid):
+    libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+    mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
+    size = ctypes.c_size_t(1 << 18)
+    buf = ctypes.create_string_buffer(size.value)
+    if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
+        return []
+    raw = buf.raw[: size.value]
+    argc = int.from_bytes(raw[:4], sys.byteorder)
+    rest = raw[4:]
+    rest = rest[rest.index(b"\0"):].lstrip(b"\0")  # skip the exec path
+    return [a.decode(errors="replace") for a in rest.split(b"\0")[:argc]]
+
+
+try:
+    args = linux_args(pid) if sys.platform.startswith("linux") else darwin_args(pid)
+except OSError:
+    args = []
+print(" ".join(args) if args else "<defunct>")
+"""
+
 LAUNCHCTL_STUB = r"""
 # print_after_bootout: how many `print` calls still find the job after a
 # bootout. bootstrap_failures: how many bootstraps fail before one works.
@@ -266,6 +320,7 @@ class Rig:
             "gh": GH_STUB,
             "curl": CURL_STUB,
             "launchctl": LAUNCHCTL_STUB,
+            "ps": PS_STUB,
         }
         for name, body in stubs.items():
             path = bin_dir / name

@@ -9,11 +9,11 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from datetime import timezone as dt_timezone
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, TypedDict
 
 from sqlalchemy import and_, delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only, selectinload
 
 from src.core.database import get_async_session
 from src.core.processing_error_policy import public_processing_error
@@ -33,6 +33,26 @@ from src.services.websocket.websocket_manager import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+class _NotificationTargets(TypedDict):
+    target_users: Optional[List[str]]
+    target_organizations: Optional[List[str]]
+
+
+def _notification_targets(document: Document) -> _NotificationTargets:
+    """Notify the uploader, falling back to the owning organization (GOO-740)."""
+    if document.uploaded_by_user_id:
+        return {
+            "target_users": [str(document.uploaded_by_user_id)],
+            "target_organizations": None,
+        }
+    return {
+        "target_users": None,
+        "target_organizations": (
+            [str(document.organization_id)] if document.organization_id else None
+        ),
+    }
 
 
 @dataclass
@@ -415,7 +435,7 @@ class ProcessingIntegrationService(BaseService):
                 result = await session.execute(
                     select(Document)
                     .options(selectinload(Document.uploaded_by_user))
-                    .where(Document.id == document_id)
+                    .where(Document.id == document_id, Document.is_deleted.is_(False))
                 )
                 document = result.scalar_one_or_none()
 
@@ -446,7 +466,7 @@ class ProcessingIntegrationService(BaseService):
                 title=f"Document Uploaded: {document.title}",
                 message=f"Your document '{document.title}' has been uploaded and is ready for processing.",
                 notification_type="info",
-                target_users=[str(document.uploaded_by_user_id)],
+                **_notification_targets(document),
             )
 
             # Queue job for processing
@@ -521,7 +541,7 @@ class ProcessingIntegrationService(BaseService):
         except Exception as e:
             logger.error(f"Error queuing job for processing: {e}")
 
-    async def _notify_document_organization(
+    async def _notify_document_recipient(
         self,
         document_id: str,
         *,
@@ -530,31 +550,28 @@ class ProcessingIntegrationService(BaseService):
         notification_type: str,
         action_url: str = None,
     ) -> None:
-        """Resolve the owning tenant before sending a processing notification.
-
-        The system notification service sends to every subscriber when no
-        target is supplied. A missing or deleted document must therefore
-        suppress the notification rather than fall back to a global channel.
-        """
+        """Recheck the current owner and skip missing or deleted documents."""
         try:
             async with get_async_session() as session:
                 result = await session.execute(
-                    select(Document.organization_id).where(
+                    select(Document)
+                    .options(
+                        load_only(
+                            Document.organization_id, Document.uploaded_by_user_id
+                        )
+                    )
+                    .where(
                         Document.id == document_id,
                         Document.is_deleted.is_(False),
                     )
                 )
-                organization_id = result.scalar_one_or_none()
+                document = result.scalar_one_or_none()
+                if document is None or not document.organization_id:
+                    return
+                targets = _notification_targets(document)
         except Exception:
             logger.exception(
                 "Could not resolve notification organization for document %s",
-                document_id,
-            )
-            return
-
-        if not organization_id:
-            logger.warning(
-                "Skipping processing notification without an owning organization: %s",
                 document_id,
             )
             return
@@ -563,7 +580,7 @@ class ProcessingIntegrationService(BaseService):
             title=title,
             message=message,
             notification_type=notification_type,
-            target_organizations=[str(organization_id)],
+            **targets,
             action_url=action_url,
         )
 
@@ -601,7 +618,7 @@ class ProcessingIntegrationService(BaseService):
         )
 
         # Broadcast system notification
-        await self._notify_document_organization(
+        await self._notify_document_recipient(
             document_id,
             title="Processing Started",
             message=f"Document processing has started for document ID: {document_id}",
@@ -635,7 +652,7 @@ class ProcessingIntegrationService(BaseService):
         self, document_id: str, completion_data: Dict[str, Any]
     ):
         """Broadcast step completion notification"""
-        await self._notify_document_organization(
+        await self._notify_document_recipient(
             document_id,
             title=f"Step Completed: {completion_data['completed_step']}",
             message=f"Processing step '{completion_data['step_description']}' has been completed.",
@@ -646,7 +663,7 @@ class ProcessingIntegrationService(BaseService):
         self, document_id: str, warning: str, details: Dict[str, Any]
     ):
         """Broadcast processing warning"""
-        await self._notify_document_organization(
+        await self._notify_document_recipient(
             document_id,
             title="Processing Warning",
             message="Document processing encountered a warning.",
@@ -663,7 +680,7 @@ class ProcessingIntegrationService(BaseService):
             error=public_processing_error(error),
         )
 
-        await self._notify_document_organization(
+        await self._notify_document_recipient(
             document_id,
             title="Processing Failed",
             message=public_processing_error(error) or "Document processing failed.",
@@ -678,7 +695,7 @@ class ProcessingIntegrationService(BaseService):
             document_id=document_id, status=ProcessingStatus.COMPLETED
         )
 
-        await self._notify_document_organization(
+        await self._notify_document_recipient(
             document_id,
             title="Processing Completed",
             message=f"Document processing has completed successfully for document ID: {document_id}",

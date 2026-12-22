@@ -1,0 +1,21 @@
+# Optional overlay (GOO-451): joins the monitoring stack's Prometheus to the
+# nous-home Compose network, so the `rag-backend` job in prometheus.yml can
+# reach the API at backend:8000. It starts no new service. Use it only with
+# the monitoring stack, in the same Docker context as nous-home:
+#
+#   docker --context colima-nous-home compose \
+#     -f monitoring/docker-compose.monitoring.yml \
+#     -f monitoring/docker-compose.nous-home-scrape.yml up -d prometheus
+#
+# See monitoring/README.md, "Scraping the NOUS backend".
+
+services:
+  prometheus:
+    networks:
+      - monitoring
+      - nous-home
+
+networks:
+  nous-home:
+    external: true
+    name: nous-home_default

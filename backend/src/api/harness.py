@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from contextlib import ExitStack
 from datetime import timezone
 from typing import Any
 from uuid import UUID
@@ -15,9 +16,11 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from pydantic import ValidationError
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.integrations.auth import require_interactive_user
+from src.core import tenant_rls
 from src.core.config import settings
 from src.core.database import AsyncSessionLocal, get_db
 from src.core.dependencies import get_current_user
@@ -117,8 +120,31 @@ async def _grant_context(
     return context
 
 
+async def _bridge_organization(identity: dict[str, Any]) -> str | None:
+    """The bridge user's organization, for the socket's tenant DB scope.
+
+    Tenant row-level security (GOO-455): a WebSocket gets no scope from the
+    tenancy middleware, and this socket reads and writes the user's runs,
+    threads and messages. Read from ``users``, which has no tenant policy.
+    Only looked up while the tenant DB context is on; off, nothing changes.
+    """
+    if not tenant_rls.is_installed():
+        return None
+    try:
+        user_id = UUID(str(identity.get("sub")))
+    except (TypeError, ValueError):
+        return None
+    async with AsyncSessionLocal() as db:
+        organization_id = await db.scalar(
+            select(User.organization_id).where(User.id == user_id)
+        )
+    return tenant_rls.org_id_or_none(organization_id)
+
+
 @router.websocket("/connect")
 async def connect(websocket: WebSocket) -> None:
+    # Holds the socket's tenant DB scope, entered once the user is known.
+    tenant_scope = ExitStack()
     try:
         # Loopback-only exception for a local dev backend (no TLS); mirrors the
         # bridge CLI, which also allows plain ws only to localhost.
@@ -132,6 +158,12 @@ async def connect(websocket: WebSocket) -> None:
             raise IntegrationAccessDenied()
         identity = await WebSocketAuthenticator.authenticate(websocket)
         token = websocket.headers.get("x-nous-integration-grant", "")
+        # Every session below acts for the bridge user's organization. The
+        # per-frame re-authentication checks the same user (sub), and the
+        # grant check rejects a token of another user.
+        tenant_scope.enter_context(
+            tenant_rls.db_tenant_scope(await _bridge_organization(identity))
+        )
         async with AsyncSessionLocal() as db:
             await _grant_context(db, token, identity)
         await websocket.accept(
@@ -250,3 +282,5 @@ async def connect(websocket: WebSocket) -> None:
         await websocket.close(
             code=4400, reason="Invalid bridge frame or expired connection"
         )
+    finally:
+        tenant_scope.close()

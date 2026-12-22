@@ -8,7 +8,8 @@ module sets them, on every transaction, from a ContextVar:
   HTTP tenancy middleware enters it for every authenticated request
   (``tenant_context_manager``); a few non-request entry points enter it
   themselves (the Celery agent run, the API-key search route, the
-  Trigger.dev batch routes, two WebSockets).
+  Trigger.dev batch routes, the alphaXiv ``/live`` and harness bridge
+  WebSockets, and the realtime WebSocket's channel-subscribe check).
 * :func:`tenant_rls_exempt` marks a block that legitimately spans
   organizations (a Celery sweep over every tenant's documents). It needs a
   reason, and every use is greppable: ``tenant_rls_exempt(`` in ``src`` and
