@@ -224,7 +224,7 @@ export function Message({
           </ActionBarPrimitive.Copy>
           <Button
             onPress={() =>
-              aui.composer().setQuote({
+              aui.thread().composer().setQuote({
                 messageId: message.id,
                 text: message.content
                   .filter((p) => p.type === "text")
