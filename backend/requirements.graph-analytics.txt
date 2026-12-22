@@ -13,7 +13,7 @@ sqlalchemy[asyncio]==2.1.5
 alembic==1.20.0
 
 # Caching and session management
-redis[asyncio]==8.2.1
+redis[asyncio]==7.2.0
 aioredis==2.0.1
 
 # Background job processing
@@ -35,8 +35,10 @@ aiofiles==25.1.0
 
 # Graph algorithms and analytics
 numpy==2.4.6
-scipy==1.18.1
-networkx==3.7
+scipy==1.17.1; python_version < "3.12"
+scipy==1.18.1; python_version >= "3.12"
+networkx==3.6.1; python_version < "3.12"
+networkx==3.7; python_version >= "3.12"
 pandas==3.0.6
 
 # Mathematical computations
@@ -56,7 +58,7 @@ pytest-cov==7.1.0
 pytest-mock==3.17.0
 
 # Utility libraries
-python-dateutil==4.0.0
+python-dateutil==2.9.0.post0
 pytz==2026.6
 typing-extensions==4.16.0
 asyncio-mqtt==0.16.2

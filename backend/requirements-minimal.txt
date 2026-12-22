@@ -25,9 +25,9 @@ PyJWT>=2.13.0  # CVE-2026-48526 (GHSA-xgmm-8j9v-c9wx); replaced python-jose (GOO
 
 # Background Processing
 celery==5.6.3
-redis==8.2.1
+redis==7.4.1
 
-numpy<3
+numpy<2
 
 # Knowledge Graph
 neo4j==6.4.1

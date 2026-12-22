@@ -1,0 +1,41 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=$(jq -r '.tool_input.file_path // empty') || { echo 'Blocked: could not read the edited path, so the protected-file check (.env and lockfiles) cannot run. Install jq (brew install jq) and retry.' >&2; exit 2; }; b=$(basename \"$f\"); case \"$b\" in *.example) exit 0;; .env|.env.*|pnpm-lock.yaml|package-lock.json) echo \"Blocked: $f is protected (secrets file or lockfile). Ask the user to edit it, or regenerate the lockfile with pnpm/npm.\" >&2; exit 2;; esac; exit 0",
+            "timeout": 5,
+            "statusMessage": "Checking protected files"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=$(jq -r '.tool_input.file_path // empty'); case \"$f\" in \"$CLAUDE_PROJECT_DIR\"/backend/*.py) v=\"$CLAUDE_PROJECT_DIR/backend/.venv/bin\"; if [ -x \"$v/isort\" ] && [ -x \"$v/black\" ]; then out=$(\"$v/isort\" -q --settings-path \"$CLAUDE_PROJECT_DIR\" \"$f\" 2>&1) || { printf 'isort failed on %s:\\n%s\\n' \"$f\" \"$out\" >&2; exit 2; }; out=$(\"$v/black\" -q \"$f\" 2>&1) || { printf 'black failed on %s:\\n%s\\n' \"$f\" \"$out\" >&2; exit 2; }; fi; if [ -x \"$v/ruff\" ]; then out=$(cd \"$CLAUDE_PROJECT_DIR\" && \"$v/ruff\" check --output-format concise \"$f\" 2>&1) || { printf 'ruff check failed on %s (CI Lint Backend blocks this):\\n%s\\n' \"$f\" \"$out\" >&2; exit 2; }; fi;; esac; exit 0",
+            "timeout": 60,
+            "statusMessage": "Formatting and linting Python (isort, black, ruff)"
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=$(jq -r '.tool_input.file_path // empty'); case \"$f\" in \"$CLAUDE_PROJECT_DIR\"/frontend/app/*.ts|\"$CLAUDE_PROJECT_DIR\"/frontend/app/*.tsx|\"$CLAUDE_PROJECT_DIR\"/frontend/src/*.ts|\"$CLAUDE_PROJECT_DIR\"/frontend/src/*.tsx) e=\"$CLAUDE_PROJECT_DIR/node_modules/.bin/eslint\"; [ -x \"$e\" ] || exit 0; out=$(cd \"$CLAUDE_PROJECT_DIR/frontend\" && \"$e\" --quiet \"$f\" 2>&1) && exit 0; jq -n --arg f \"$f\" --arg o \"$out\" '{hookSpecificOutput:{hookEventName:\"PostToolUse\",additionalContext:(\"ESLint errors in \" + $f + \". Some may predate this edit; CI blocks only new ones (pnpm --dir frontend lint:changed). Fix any this edit introduced:\\n\" + $o)}}';; esac; exit 0",
+            "timeout": 60,
+            "statusMessage": "Linting TypeScript (eslint)"
+          }
+        ]
+      }
+    ]
+  }
+}

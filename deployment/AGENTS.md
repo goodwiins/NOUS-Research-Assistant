@@ -10,11 +10,11 @@ what is deployed. The AWS EKS path (Argo CD `nous-dev-aws`, `values-aws.yaml`)
 is retired too, because the account was suspended (GOO-1044, GOO-1048). Qdrant
 is removed; any Qdrant reference left in this tree is dead.
 
-Changing `nous-home/` changes how the live backend is deployed. Run its tests
-(`tests/unit/scripts/test_nous_home_deployer.py`) and
+Changing `nous-home/` changes how the live backend is deployed and backed up.
+Run its tests (`tests/unit/scripts/test_nous_home_*.py`) and
 `shellcheck -x -P SCRIPTDIR deployment/nous-home/*.sh`. Never run
-`deploy.sh`, `poll.sh` or `install.sh` against the Mac mini without the
-owner's approval; the tests run them only against stubbed `docker`, `gh`,
+`deploy.sh`, `poll.sh`, `install.sh` or `backup.sh` (it stops Neo4j) against
+the Mac mini without the owner's approval; the tests run them only against stubbed `docker`, `gh`,
 `curl`, `launchctl` and `ps`. The `ps` stub reads a process's arguments
 itself, because sandboxes refuse to run the setuid `/bin/ps` on macOS.
 
