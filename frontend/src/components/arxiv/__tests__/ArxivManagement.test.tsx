@@ -28,7 +28,7 @@ vi.mock('@/services/api-client', () => ({
   },
 }));
 
-vi.mock('@/stores/authStore', () => ({
+vi.mock('@/store/authStore', () => ({
   useAuthStore: (selector: (state: typeof mockAuthStoreState) => unknown) =>
     selector(mockAuthStoreState),
 }));
@@ -438,6 +438,84 @@ describe('ArxivManagement', () => {
     fireEvent.keyDown(ingestTab, { key: 'End' });
     expect(statsTab).toHaveAttribute('aria-selected', 'true');
     expect(ingestTab).toHaveAttribute('aria-selected', 'false');
+  });
+
+  it('loads statistics on mount and shows them on the Statistics tab', async () => {
+    render(<ArxivManagement />);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Statistics' }));
+
+    expect(await screen.findByText('149')).toBeInTheDocument();
+    expect(mockApi.get).toHaveBeenCalledTimes(1);
+    expect(mockApi.get).toHaveBeenCalledWith('/arxiv/tracking/stats');
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
+  });
+
+  it('shows the stats error when the mount load fails', async () => {
+    const consoleError = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => {});
+    mockApi.get.mockRejectedValueOnce(new Error('Stats backend down'));
+
+    render(<ArxivManagement />);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Statistics' }));
+
+    expect(
+      await screen.findByText(/Could not refresh statistics\. Stats backend down/)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('Statistics are unavailable right now.')
+    ).toBeInTheDocument();
+    // The mount load gives no status-line feedback.
+    expect(
+      screen.queryByText('Tracking metrics refreshed.')
+    ).not.toBeInTheDocument();
+    consoleError.mockRestore();
+  });
+
+  it('refreshes statistics and reports success', async () => {
+    render(<ArxivManagement />);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Statistics' }));
+    expect(await screen.findByText('149')).toBeInTheDocument();
+
+    mockApi.get.mockResolvedValueOnce({
+      ...statsResponse,
+      statistics: { ...statsResponse.statistics, total_papers_tracked: 151 },
+    } as never);
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+
+    expect(await screen.findByText('151')).toBeInTheDocument();
+    expect(
+      await screen.findByText('Tracking metrics refreshed.')
+    ).toBeInTheDocument();
+    expect(mockApi.get).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the last statistics and reports the error when Refresh fails', async () => {
+    const consoleError = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => {});
+    render(<ArxivManagement />);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Statistics' }));
+    expect(await screen.findByText('149')).toBeInTheDocument();
+
+    mockApi.get.mockRejectedValueOnce(new Error('Refresh exploded'));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+
+    expect(
+      await screen.findByText(/Could not refresh statistics\. Refresh exploded/)
+    ).toBeInTheDocument();
+    // The status line shows the same error, without its ERROR: prefix.
+    const statusErrors = await screen.findAllByText('Refresh exploded');
+    expect(statusErrors.length).toBeGreaterThan(0);
+    expect(screen.getByText('149')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
+    });
+    consoleError.mockRestore();
   });
 
   it('has no accessibility violations on initial render', async () => {

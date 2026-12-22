@@ -1,10 +1,10 @@
 {
   "tsconfigProductionExclusions": [],
   "eslint": {
-    "errors": 26,
-    "warnings": 1481,
+    "errors": 25,
+    "warnings": 1381,
     "rules": {
-      "noExplicitAny": 415,
+      "noExplicitAny": 379,
       "asUnknownAs": 258,
       "eslintDisable": 38
     },
@@ -170,10 +170,6 @@
         "warnings": 1
       },
       "app/(public)/layout.tsx": {
-        "errors": 0,
-        "warnings": 1
-      },
-      "app/api/trigger/agent/execute/route.ts": {
         "errors": 0,
         "warnings": 1
       },
@@ -706,7 +702,7 @@
         "warnings": 1
       },
       "src/components/layout/GlobalJobCenter.tsx": {
-        "errors": 1,
+        "errors": 0,
         "warnings": 3
       },
       "src/components/layout/PageHeader.tsx": {
@@ -1093,10 +1089,6 @@
         "errors": 2,
         "warnings": 7
       },
-      "src/integration/__tests__/monitoring-store.test.ts": {
-        "errors": 0,
-        "warnings": 5
-      },
       "src/lib/analytics.ts": {
         "errors": 0,
         "warnings": 27
@@ -1139,11 +1131,7 @@
       },
       "src/services/analytics/index.ts": {
         "errors": 0,
-        "warnings": 13
-      },
-      "src/services/analytics/websocketService.ts": {
-        "errors": 0,
-        "warnings": 4
+        "warnings": 11
       },
       "src/services/analyticsService.ts": {
         "errors": 0,
@@ -1176,10 +1164,6 @@
       "src/services/loggingService.ts": {
         "errors": 0,
         "warnings": 39
-      },
-      "src/services/monitoringWebsocketService.ts": {
-        "errors": 0,
-        "warnings": 7
       },
       "src/services/projectService.ts": {
         "errors": 0,
@@ -1233,6 +1217,10 @@
         "errors": 0,
         "warnings": 1
       },
+      "src/store/analyticsStore.ts": {
+        "errors": 0,
+        "warnings": 6
+      },
       "src/store/citationStore.ts": {
         "errors": 0,
         "warnings": 2
@@ -1248,30 +1236,6 @@
       "src/store/sidebar-store.ts": {
         "errors": 0,
         "warnings": 3
-      },
-      "src/stores/analytics/analyticsStore.ts": {
-        "errors": 0,
-        "warnings": 10
-      },
-      "src/stores/analytics/graphStore.ts": {
-        "errors": 0,
-        "warnings": 2
-      },
-      "src/stores/analytics/index.ts": {
-        "errors": 0,
-        "warnings": 6
-      },
-      "src/stores/analytics/realtimeStore.ts": {
-        "errors": 0,
-        "warnings": 4
-      },
-      "src/stores/analyticsStore.ts": {
-        "errors": 0,
-        "warnings": 6
-      },
-      "src/stores/monitoringStore.ts": {
-        "errors": 0,
-        "warnings": 46
       },
       "src/test/a11y.ts": {
         "errors": 0,
@@ -1324,10 +1288,6 @@
       "src/types/knowledge-graph.ts": {
         "errors": 0,
         "warnings": 2
-      },
-      "src/types/monitoring.ts": {
-        "errors": 0,
-        "warnings": 13
       },
       "src/types/research.ts": {
         "errors": 0,

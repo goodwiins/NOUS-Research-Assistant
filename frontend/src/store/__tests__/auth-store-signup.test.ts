@@ -26,7 +26,7 @@ vi.mock('@/services/apiClient', () => ({
   },
 }));
 
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import type { RegisterResult } from '@/types';
 import { AUTH_SERVICE_UNAVAILABLE } from '@/utils/supabaseAuthError';
 

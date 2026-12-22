@@ -3,7 +3,7 @@ import type { Mock } from 'vitest';
 import { renderHook } from '@testing-library/react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import analyticsService from '@/services/analyticsService';
-import { useTimeRange } from '@/stores/analyticsStore';
+import { useTimeRange } from '@/store/analyticsStore';
 import {
   useComparisonData,
   useExportAnalytics,
@@ -27,7 +27,7 @@ vi.mock('@/services/analyticsService', () => ({
   },
 }));
 
-vi.mock('@/stores/analyticsStore', () => ({
+vi.mock('@/store/analyticsStore', () => ({
   useAnalyticsStore: vi.fn(),
   useTimeRange: vi.fn(),
   useAnalyticsFilters: vi.fn(),

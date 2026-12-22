@@ -9,7 +9,7 @@ import type { ChatPageMessage } from '@/components/chat/shared/cloudMessageView'
 import type { UseChatStreamingParams } from '@/hooks/chat/useChatStreaming';
 import type { AgentStreamCallbacks } from '@/services/agentChatService';
 import { useChatStore } from '@/store/chat-store';
-import { useAgentActivityStore } from '@/stores/agentActivityStore';
+import { useAgentActivityStore } from '@/store/agentActivityStore';
 
 function wrapper({ children }: { children: ReactNode }): ReactElement {
   const client = new QueryClient({

@@ -16,7 +16,7 @@ import type {
   ResearchProtocolVersionResponse,
   ResearchQuestionResponse,
 } from '@/services/researchProtocolService';
-import { useAuthStore } from '@/stores/authStore';
+import { useAuthStore } from '@/store/authStore';
 import { findDailyBriefProtocol } from '@/utils/dailyBriefProtocol';
 
 const SNAPSHOT_SECTIONS = [

@@ -41,7 +41,7 @@ The status pill keeps its 3×3 activity matrix while narrating real stream progr
 ## State sources
 
 - `useChatStore` (`@/store/chat-store`): streaming state, `streamingCitations`, active thread.
-- `useAgentActivityStore` (`@/stores/agentActivityStore`): agent run steps, consumed by `InlineAgentSummary`.
+- `useAgentActivityStore` (`@/store/agentActivityStore`): agent run steps, consumed by `InlineAgentSummary`.
 - `shared/cloudMessageView.ts`: `selectDisplayedMessages` reconciles optimistic local messages with the store's authoritative `ChatMessage[]` (prefers store when at least as long as local).
 - `shared/messageViewModel.ts`: maps search-result payloads to `ChatMessageViewModel[]` (used by search-page chat mode).
 - `shared/threadConversationState.ts`: `upsertConversationFromThread` — upserts thread metadata plus an explicit bounded message page into the conversation list.

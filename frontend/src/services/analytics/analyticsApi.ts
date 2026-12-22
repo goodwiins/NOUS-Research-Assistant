@@ -1,13 +1,13 @@
 import { api } from '@/services/api-client';
-import {
+import type {
   AnalyticsMetric,
   TimeSeriesData,
-  GraphData,
+  AnalyticsGraphData,
   Dashboard,
   Widget,
   Report,
   AlertRule,
-} from '@/stores/analytics';
+} from '@/types/analytics';
 import type { GraphNode, GraphEdge } from '@/types/graph-api';
 
 // API Response Types
@@ -163,9 +163,9 @@ export class GraphApiService {
     timeRange?: { start: string; end: string };
     searchQuery?: string;
     limit?: number;
-  }): Promise<GraphData> {
+  }): Promise<AnalyticsGraphData> {
     const params = filters || {};
-    return analyticsGet<GraphData>('/graph', params);
+    return analyticsGet<AnalyticsGraphData>('/graph', params);
   }
 
   async getNode(nodeId: string): Promise<GraphNode> {
@@ -181,9 +181,9 @@ export class GraphApiService {
     return analyticsGet<GraphNode[]>('/graph/nodes/search', params);
   }
 
-  async getNodeNeighbors(nodeId: string, depth?: number): Promise<GraphData> {
+  async getNodeNeighbors(nodeId: string, depth?: number): Promise<AnalyticsGraphData> {
     const params = { depth };
-    return analyticsGet<GraphData>(`/graph/nodes/${nodeId}/neighbors`, params);
+    return analyticsGet<AnalyticsGraphData>(`/graph/nodes/${nodeId}/neighbors`, params);
   }
 
   async getGraphStatistics(): Promise<{
