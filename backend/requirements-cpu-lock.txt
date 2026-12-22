@@ -190,7 +190,7 @@ python-multipart==0.0.34
 pytz==2026.6
 pyyaml==6.0.4
 realtime==2.34.1
-redis==5.0.1
+redis==7.4.1
 referencing==0.37.0
 regex==2026.11.19
 requests==2.34.2
