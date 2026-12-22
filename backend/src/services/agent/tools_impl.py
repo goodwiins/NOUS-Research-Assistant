@@ -97,6 +97,7 @@ from src.services.research_engine.report_rendering import publication_year
 if TYPE_CHECKING:
     from src.services.agent.tool_operations import ToolOperationKey
 
+from ._tool_limits import coerce_int
 from ._tools_external_db import (
     _tool_list_external_databases,
     _tool_search_external_database,
@@ -477,6 +478,10 @@ AGENT_TOOLS = [
                     "query": {
                         "type": "string",
                         "description": "Search query for knowledge graph entities",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum entities to return (1 to 50, default 20).",
                     },
                     "entity_types": {
                         "type": "array",
@@ -1860,7 +1865,7 @@ def _validated_tool_arguments(tool_name: str, args: Dict[str, Any]) -> Dict[str,
         return args
     validate = getattr(schema, "model_validate", None)
     if callable(validate):
-        parsed = validate(args)
+        parsed = validate(args, context={"coerce_model_counts": True})
         dump = getattr(parsed, "model_dump", None)
         if not callable(dump):
             raise TypeError("registered tool argument schema cannot be serialized")
@@ -2974,7 +2979,7 @@ async def _search_arxiv_once(
     # Hard cap at 5 papers + 250-char abstracts. Trace showed 10×500-char
     # results = 8087 chars feeding into the synthesis LLM call and triggering
     # 1536 reasoning tokens (~46s). Smaller payload = faster synthesis.
-    max_results = max(1, min(args.get("max_results", 5), max_results_cap))
+    max_results = coerce_int(args.get("max_results"), 5, 1, max_results_cap)
     categories = args.get("categories")
 
     # Recency window: default to last 12 months so "find recent X" actually
@@ -3437,7 +3442,7 @@ async def _tool_search_documents(
         return {"error": "Authentication required"}
 
     query = args.get("query", "")
-    max_results = max(1, min(args.get("max_results", 10), 50))
+    max_results = coerce_int(args.get("max_results"), 10, 1, 50)
 
     if not query:
         return {"error": "Query is required"}
@@ -3756,7 +3761,7 @@ async def _tool_do_kb_retrieve(
 
     from src.core.config import settings as _kb_settings
 
-    top_k = max(1, min(int(args.get("top_k", _kb_settings.DO_KB_DEFAULT_TOP_K)), 20))
+    top_k = coerce_int(args.get("top_k"), _kb_settings.DO_KB_DEFAULT_TOP_K, 1, 20)
 
     scoped_intent = args.get("document_ids") is not None
     requested_document_ids: list[UUID] = []

@@ -345,7 +345,15 @@ async def test_processing_notifications_are_tenant_scoped_and_safe() -> None:
     steps = [pis.ProcessingStep("text_extraction", "Extracting text", 1.0, 1.0)]
 
     with (
-        patch.object(pis, "get_async_session", _session_for(organization_id)),
+        patch.object(
+            pis,
+            "get_async_session",
+            _session_for(
+                SimpleNamespace(
+                    organization_id=organization_id, uploaded_by_user_id=None
+                )
+            ),
+        ),
         patch.object(sus, "connection_manager") as manager,
         patch.object(
             pis.status_update_service,
