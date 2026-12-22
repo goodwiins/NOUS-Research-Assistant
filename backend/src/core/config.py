@@ -429,6 +429,11 @@ class Settings(BaseSettings):
 
     # JWT Configuration
     JWT_SECRET_KEY: str = ""
+    # Server-only keys for short-lived, narrowly scoped Trigger credentials.
+    TRIGGER_AGENT_SIGNING_KEY: str = ""
+    TRIGGER_SERVICE_SIGNING_KEY: str = ""
+    # An existing active user whose tenancy and permissions bound service jobs.
+    TRIGGER_SERVICE_USER_ID: str = ""
     JWT_ALGORITHM: str = "HS256"
     JWT_EXPIRE_HOURS: int = 24
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
@@ -444,6 +449,38 @@ class Settings(BaseSettings):
     # flag. Default False preserves current behavior — flip to True to harden;
     # rollback is a flag flip, no logic redeploy. (audit D7)
     CLI_TOKEN_REVOCATION_FAIL_CLOSED: bool = False
+
+    @model_validator(mode="after")
+    def _trigger_keys_valid(self):
+        """Refuse a short Trigger key, or one shared with any other signer.
+
+        The frontend holds the agent key and Trigger.dev holds the service
+        key. If either equals ``SUPABASE_JWT_SECRET`` or ``JWT_SECRET_KEY``,
+        that holder can sign an ordinary session or CLI token for any user,
+        and ``verify_token`` accepts it before any Trigger check runs. If the
+        two Trigger keys are equal, each holder can mint the other's
+        credential. A key shorter than 32 bytes is too weak for HS256, and
+        ``verify_trigger_token`` would ignore it anyway. Refusing at load
+        makes each mistake visible at deploy instead of as a silent 401.
+        Unset keys stay supported.
+        """
+        auth_secrets = {self.JWT_SECRET_KEY, self.SUPABASE_JWT_SECRET} - {""}
+        names = ("TRIGGER_AGENT_SIGNING_KEY", "TRIGGER_SERVICE_SIGNING_KEY")
+        for name in names:
+            key = getattr(self, name)
+            if key in auth_secrets:
+                raise ValueError(
+                    f"{name} must differ from JWT_SECRET_KEY and SUPABASE_JWT_SECRET"
+                )
+            if key and len(key.encode("utf-8")) < 32:
+                raise ValueError(f"{name} must be at least 32 bytes")
+        if self.TRIGGER_AGENT_SIGNING_KEY and (
+            self.TRIGGER_AGENT_SIGNING_KEY == self.TRIGGER_SERVICE_SIGNING_KEY
+        ):
+            raise ValueError(
+                "TRIGGER_AGENT_SIGNING_KEY must differ from TRIGGER_SERVICE_SIGNING_KEY"
+            )
+        return self
 
     @model_validator(mode="after")
     def _zenodo_sandbox_only(self):
@@ -1057,6 +1094,10 @@ class Settings(BaseSettings):
 
     # Monitoring
     ENABLE_METRICS: bool = True
+    # GOO-451: bearer token a Prometheus scraper sends to GET /metrics. Unset,
+    # shorter than 32 characters, or ENABLE_METRICS=false: /metrics answers
+    # 404. See src/observability/metrics_endpoint.py.
+    METRICS_BEARER_TOKEN: Optional[SecretStr] = None
     LOG_LEVEL: str = "INFO"
 
     @field_validator("NEO4J_URI")

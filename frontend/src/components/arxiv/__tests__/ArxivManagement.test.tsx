@@ -55,10 +55,8 @@ vi.mock('framer-motion', () => {
   };
 
   return {
-    motion: {
-      div: MotionDiv,
-      section: MotionSection,
-    },
+    motion: { div: MotionDiv, section: MotionSection },
+    m: { div: MotionDiv, section: MotionSection },
     AnimatePresence: ({ children }: any) => <>{children}</>,
     // ArxivManagement calls useReducedMotion() to decide whether to animate
     useReducedMotion: () => false,

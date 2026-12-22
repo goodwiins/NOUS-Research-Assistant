@@ -1,0 +1,68 @@
+name: NOUS post-deploy QA
+
+on:
+  status:
+  workflow_dispatch:
+    inputs:
+      backend_sha:
+        description: Full commit currently served by dev-api.goodwiinz.tech
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  live-qa:
+    if: >-
+      (github.event_name == 'status' && github.event.context == 'nous-home/deploy' && github.event.state == 'success') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop')
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    concurrency:
+      group: nous-home-live-qa
+      cancel-in-progress: false
+    env:
+      EXPECTED_SHA: ${{ inputs.backend_sha || github.event.sha }}
+    steps:
+      # A status payload selects the backend to verify, never the code run with QA credentials.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: develop
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the deployed revision is on develop
+        run: |
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$EXPECTED_SHA" HEAD
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
+        with:
+          node-version: "24"
+      - name: Install the locked QA browser and dependencies
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts --filter ./tests/e2e
+          pnpm --dir tests/e2e exec playwright install --with-deps chromium
+      - name: Verify the public backend and exercise owned fixtures
+        env:
+          NOUS_QA_EMAIL: ${{ secrets.NOUS_QA_EMAIL }}
+          NOUS_QA_PASSWORD: ${{ secrets.NOUS_QA_PASSWORD }}
+        run: |
+          umask 077
+          bash tests/e2e/qa/post-deploy.sh "$EXPECTED_SHA" --allow-writes
+      - name: Summarize outcomes without publishing browser data
+        if: always()
+        run: |
+          node --input-type=module <<'JS' >> "$GITHUB_STEP_SUMMARY"
+          import { existsSync, readFileSync } from 'node:fs';
+          const path = '.verify-artifacts/post-deploy/nous-qa-report.json';
+          if (!existsSync(path)) {
+            console.log('No completed campaign report. Check prerequisites and the public backend revision.');
+            process.exit(0);
+          }
+          const { cases, summary, cleanup } = JSON.parse(readFileSync(path, 'utf8'));
+          console.log('## NOUS post-deploy checks');
+          console.log(summary.passed + ' / ' + summary.selected + ' passed. Cleanup ' + cleanup.status + '.');
+          console.log('| Scenario | Result | Duration (ms) |\n| --- | --- | ---: |');
+          for (const c of cases) console.log('| ' + c.id + ' | ' + c.status + ' | ' + c.durationMs + ' |');
+          JS

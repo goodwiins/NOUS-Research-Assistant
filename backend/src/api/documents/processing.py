@@ -19,9 +19,8 @@ from fastapi import (
     status,
 )
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +30,7 @@ from src.core.dependencies import (
     get_current_user,
     require_admin,
 )
+from src.core.tenant_rls import db_tenant_scope
 from src.models.document import Document, ProcessingStatus
 from src.models.organization import Organization
 from src.models.processing import JobStatus, JobType, ProcessingJob
@@ -44,6 +44,11 @@ from src.services.processing.batch_trigger_admission import (
     batch_fingerprint,
     batch_trigger_admission,
     lock_live_processing_actor,
+)
+from src.services.processing.job_retry_service import (
+    JobRetryRejected,
+    RetryRollbackFailed,
+    retry_failed_processing_jobs,
 )
 from src.services.processing.processing_service import (
     ProcessingPipeline,
@@ -237,18 +242,21 @@ async def start_trigger_batch_document(
         capability = await batch_trigger_admission.claim_document(
             x_trigger_batch_capability, document_id
         )
-        user = await _load_trigger_batch_user(
-            db, capability.user_id, capability.organization_id
-        )
-        job = await processing_service.process_document(
-            document_id=str(document_id),
-            user_id=str(user.id),
-            organization_id=str(capability.organization_id),
-            is_admin=user.has_permission(UserRole.ADMIN),
-            trigger_batch_capability_hash=hashlib.sha256(
-                x_trigger_batch_capability.encode()
-            ).hexdigest(),
-        )
+        # No tenancy middleware on this route: act for the capability's
+        # organization before the first transaction begins (GOO-455).
+        with db_tenant_scope(capability.organization_id):
+            user = await _load_trigger_batch_user(
+                db, capability.user_id, capability.organization_id
+            )
+            job = await processing_service.process_document(
+                document_id=str(document_id),
+                user_id=str(user.id),
+                organization_id=str(capability.organization_id),
+                is_admin=user.has_permission(UserRole.ADMIN),
+                trigger_batch_capability_hash=hashlib.sha256(
+                    x_trigger_batch_capability.encode()
+                ).hexdigest(),
+            )
         await batch_trigger_admission.bind_job(
             x_trigger_batch_capability, document_id, job.id
         )
@@ -280,28 +288,31 @@ async def get_trigger_batch_job_status(
         )
     except BatchAdmissionError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-    user = await _load_trigger_batch_user(
-        db, capability.user_id, capability.organization_id
-    )
-    conditions = [
-        ProcessingJob.id == job_id,
-        ProcessingJob.document_id == document_id,
-        ProcessingJob.organization_id == capability.organization_id,
-        ProcessingJob.is_deleted.is_(False),
-        Document.organization_id == capability.organization_id,
-        Document.is_deleted.is_(False),
-    ]
-    if not user.has_permission(UserRole.ADMIN):
-        conditions.append(Document.uploaded_by_user_id == user.id)
-    result = await db.execute(
-        select(ProcessingJob)
-        .join(Document, ProcessingJob.document_id == Document.id)
-        .where(*conditions)
-    )
-    job = result.scalar_one_or_none()
-    if job is None:
-        raise HTTPException(status_code=404, detail="Batch work not found")
-    return ProcessingJobResponse(**job.to_dict())
+    # No tenancy middleware on this route: act for the capability's
+    # organization before the first transaction begins (GOO-455).
+    with db_tenant_scope(capability.organization_id):
+        user = await _load_trigger_batch_user(
+            db, capability.user_id, capability.organization_id
+        )
+        conditions = [
+            ProcessingJob.id == job_id,
+            ProcessingJob.document_id == document_id,
+            ProcessingJob.organization_id == capability.organization_id,
+            ProcessingJob.is_deleted.is_(False),
+            Document.organization_id == capability.organization_id,
+            Document.is_deleted.is_(False),
+        ]
+        if not user.has_permission(UserRole.ADMIN):
+            conditions.append(Document.uploaded_by_user_id == user.id)
+        result = await db.execute(
+            select(ProcessingJob)
+            .join(Document, ProcessingJob.document_id == Document.id)
+            .where(*conditions)
+        )
+        job = result.scalar_one_or_none()
+        if job is None:
+            raise HTTPException(status_code=404, detail="Batch work not found")
+        return ProcessingJobResponse(**job.to_dict())
 
 
 @router.post("/documents/{document_id}/process")
@@ -669,232 +680,44 @@ async def retry_failed_jobs(
     db: AsyncSession = Depends(get_db),
 ):
     """Retry at most one reserved batch of failed processing jobs."""
-    try:
-        if not request.organization_wide and not request.job_ids:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Either job_ids or organization_wide must be specified",
-            )
+    if not request.organization_wide and not request.job_ids:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Either job_ids or organization_wide must be specified",
+        )
 
+    # GOO-1087: job_retry_service owns selection, the shared reservation, the
+    # actor -> Document -> ProcessingJob locks and every commit/rollback.
+    try:
         # A skipped job rolls back this session and expires ORM attributes,
         # including primary keys on the request's actor and organization.
         actor_id = cast(UUID, current_user.id)
         organization_id = cast(UUID, organization.id)
-        actor = await lock_live_processing_actor(
+        retried_count = await retry_failed_processing_jobs(
             db,
-            user_id=actor_id,
+            processing_service=processing_service,
+            actor_id=actor_id,
             organization_id=organization_id,
+            job_ids=request.job_ids,
+            organization_wide=request.organization_wide,
         )
-        if not actor.has_permission(UserRole.ADMIN):
-            raise HTTPException(status_code=403, detail="Admin access required")
-
-        sibling = aliased(ProcessingJob)
-        active_sibling = (
-            select(sibling.id)
-            .where(
-                sibling.organization_id == ProcessingJob.organization_id,
-                sibling.document_id == ProcessingJob.document_id,
-                sibling.id != ProcessingJob.id,
-                sibling.job_type == JobType.DOCUMENT_INGESTION,
-                sibling.is_deleted.is_(False),
-                sibling.status.in_(
-                    [
-                        JobStatus.PENDING,
-                        JobStatus.QUEUED,
-                        JobStatus.RUNNING,
-                        JobStatus.RETRYING,
-                    ]
-                ),
-            )
-            .correlate(ProcessingJob)
-            .exists()
-        )
-        earlier = aliased(ProcessingJob)
-        earlier_candidates = select(earlier.id).where(
-            earlier.organization_id == ProcessingJob.organization_id,
-            earlier.document_id == ProcessingJob.document_id,
-            earlier.id != ProcessingJob.id,
-            earlier.job_type == JobType.DOCUMENT_INGESTION,
-            earlier.is_deleted.is_(False),
-            earlier.status == JobStatus.FAILED,
-            earlier.retry_count < earlier.max_retries,
-            or_(
-                earlier.created_at < ProcessingJob.created_at,
-                and_(
-                    earlier.created_at == ProcessingJob.created_at,
-                    earlier.id < ProcessingJob.id,
-                ),
-            ),
-        )
-        if not request.organization_wide:
-            # An unrequested old failure must not hide an explicitly chosen
-            # newer failure for the same document.
-            earlier_candidates = earlier_candidates.where(
-                earlier.id.in_(request.job_ids or [])
-            )
-        earlier_retryable_sibling = earlier_candidates.correlate(ProcessingJob).exists()
-        retryable_document = (
-            select(Document.id)
-            .where(
-                Document.id == ProcessingJob.document_id,
-                Document.organization_id == ProcessingJob.organization_id,
-                Document.is_deleted.is_(False),
-                Document.processing_status.in_(
-                    [ProcessingStatus.PENDING, ProcessingStatus.FAILED]
-                ),
-            )
-            .correlate(ProcessingJob)
-            .exists()
-        )
-        candidates = select(
-            ProcessingJob.id, ProcessingJob.document_id, ProcessingJob.job_type
-        ).where(
-            ProcessingJob.organization_id == organization_id,
-            ProcessingJob.is_deleted.is_(False),
-            ProcessingJob.status == JobStatus.FAILED,
-            ProcessingJob.retry_count < ProcessingJob.max_retries,
-            or_(
-                ProcessingJob.job_type != JobType.DOCUMENT_INGESTION,
-                and_(
-                    ProcessingJob.document_id.is_not(None),
-                    retryable_document,
-                    ~active_sibling,
-                    ~earlier_retryable_sibling,
-                ),
-            ),
-        )
-        if not request.organization_wide:
-            candidates = candidates.where(ProcessingJob.id.in_(request.job_ids or []))
-        selected = (
-            await db.execute(
-                candidates.order_by(ProcessingJob.created_at, ProcessingJob.id).limit(
-                    MAX_USER_DOCUMENTS_PER_MINUTE + 1
-                )
-            )
-        ).all()
-        if len(selected) > MAX_USER_DOCUMENTS_PER_MINUTE:
-            raise HTTPException(
-                status_code=429, detail="Retry batch exceeds work limit"
-            )
-        if selected:
-            admitted = await batch_trigger_admission.reserve_direct(
-                user_id=cast(UUID, actor.id),
-                organization_id=organization_id,
-                document_count=len(selected),
-            )
-            if not admitted:
-                raise HTTPException(
-                    status_code=429, detail="Processing work limit exceeded"
-                )
-
-        retried_count = 0
-        for job_id, document_id, job_type in selected:
-            # A prior queue call commits this session, so renew the actor and
-            # tenant SHARE locks before every later job mutation.
-            try:
-                actor = await lock_live_processing_actor(
-                    db,
-                    user_id=actor_id,
-                    organization_id=organization_id,
-                )
-            except BatchAdmissionError:
-                break
-            if not actor.has_permission(UserRole.ADMIN):
-                break
-            if job_type == JobType.DOCUMENT_INGESTION:
-                if document_id is None:
-                    await db.rollback()
-                    continue
-                # Worker claim and new-job creation also lock Document first.
-                # That order serializes sibling admission with this retry.
-                document = (
-                    await db.execute(
-                        select(Document)
-                        .where(
-                            Document.id == document_id,
-                            Document.organization_id == organization_id,
-                            Document.is_deleted.is_(False),
-                        )
-                        .with_for_update(of=Document)
-                        .execution_options(populate_existing=True)
-                    )
-                ).scalar_one_or_none()
-                if document is None or document.processing_status not in (
-                    ProcessingStatus.PENDING,
-                    ProcessingStatus.FAILED,
-                ):
-                    await db.rollback()
-                    continue
-            job = (
-                await db.execute(
-                    select(ProcessingJob)
-                    .where(
-                        ProcessingJob.id == job_id,
-                        ProcessingJob.organization_id == organization_id,
-                        ProcessingJob.is_deleted.is_(False),
-                    )
-                    .with_for_update(of=ProcessingJob)
-                    .execution_options(populate_existing=True)
-                )
-            ).scalar_one_or_none()
-            if (
-                job is None
-                or not job.can_retry
-                or job.document_id != document_id
-                or job.job_type != job_type
-            ):
-                await db.rollback()
-                continue
-            if job_type == JobType.DOCUMENT_INGESTION:
-                active_sibling_id = (
-                    await db.execute(
-                        select(ProcessingJob.id)
-                        .where(
-                            ProcessingJob.organization_id == organization_id,
-                            ProcessingJob.document_id == document_id,
-                            ProcessingJob.id != job_id,
-                            ProcessingJob.job_type == JobType.DOCUMENT_INGESTION,
-                            ProcessingJob.is_deleted.is_(False),
-                            ProcessingJob.status.in_(
-                                [
-                                    JobStatus.PENDING,
-                                    JobStatus.QUEUED,
-                                    JobStatus.RUNNING,
-                                    JobStatus.RETRYING,
-                                ]
-                            ),
-                        )
-                        .limit(1)
-                    )
-                ).scalar_one_or_none()
-                if active_sibling_id is not None:
-                    await db.rollback()
-                    continue
-            job.retry_job()
-            await db.commit()
-            if await processing_service.queue_processing_job(job_id):
-                retried_count += 1
-
-        scope = "organization-wide" if request.organization_wide else "specified"
-        message = f"Retried {retried_count} {scope} failed jobs"
-
-        return {"message": message, "retried_count": retried_count}
-
-    except BatchAdmissionError as exc:
-        await db.rollback()
+    except (JobRetryRejected, BatchAdmissionError) as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-    except HTTPException:
-        raise
+    except RetryRollbackFailed as exc:
+        # As before GOO-1087: a failed rollback reaches the app's database
+        # error handler rather than the generic retry-failure response.
+        raise exc.error
     except Exception:
-        # get_db hands back the request-scoped session shared with the rest
-        # of this request (multi_tenancy middleware) -- leaving it dirty
-        # after a mid-loop failure poisons whatever runs next on it.
-        await db.rollback()
         logger.error("Failed to retry jobs", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to retry jobs",
         )
+
+    scope = "organization-wide" if request.organization_wide else "specified"
+    message = f"Retried {retried_count} {scope} failed jobs"
+
+    return {"message": message, "retried_count": retried_count}
 
 
 @router.post("/jobs/{job_id}/cancel")

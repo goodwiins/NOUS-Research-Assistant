@@ -28,7 +28,6 @@ src/
   auth/, security/, privacy/, storage/, cache/, health/, middleware/, exceptions/, utils/
   tasks/              Celery tasks (see tasks/README.md)
   observability/      Metrics, tracing, logging, Sentry (see observability/README.md)
-  websocket/          WebSocket connection manager
   cli/                CLI helpers
   shared/             Enums and constants (enums.py has SQL-safe sort/filter values)
 ```

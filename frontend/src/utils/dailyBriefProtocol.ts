@@ -1,4 +1,7 @@
-import type { ProtocolSnapshot } from '@/services/researchProtocolService';
+import type {
+  ProtocolSnapshot,
+  ResearchProtocolResponse,
+} from '@/services/researchProtocolService';
 
 export const DAILY_BRIEF_TEMPLATE_SOURCE = 'daily_research_brief';
 
@@ -7,6 +10,39 @@ export const DAILY_BRIEF_PROTOCOL_NAME = 'Daily Research Brief protocol';
 
 export const DAILY_BRIEF_AMENDMENT_REASON =
   'Daily Research Brief setup changed and was saved again.';
+
+/**
+ * Find the brief's protocol: the one with the fixed name, else the first
+ * protocol whose current approved version, else whose current draft, is bound
+ * to `blueprintId`. A brief saved before the fixed name existed keeps its
+ * protocol that way. With no `blueprintId`, only the name matches.
+ */
+export function findDailyBriefProtocol(
+  protocols: readonly ResearchProtocolResponse[],
+  blueprintId?: string
+): ResearchProtocolResponse | undefined {
+  const named = protocols.find(
+    (protocol) => protocol.name === DAILY_BRIEF_PROTOCOL_NAME
+  );
+  if (named || !blueprintId) return named;
+  const isBound = (
+    protocol: ResearchProtocolResponse,
+    versionId?: string | null
+  ): boolean =>
+    Boolean(versionId) &&
+    (protocol.versions ?? []).some(
+      (version) =>
+        version.id === versionId && version.blueprint_id === blueprintId
+    );
+  return (
+    protocols.find((protocol) =>
+      isBound(protocol, protocol.current_approved_version_id)
+    ) ??
+    protocols.find((protocol) =>
+      isBound(protocol, protocol.current_draft_version_id)
+    )
+  );
+}
 
 function stringList(value: unknown): string[] {
   return Array.isArray(value)

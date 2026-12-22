@@ -3,7 +3,7 @@
 import { cn } from '@/lib/utils';
 import { api } from '@/services/api-client';
 import { useAuthStore } from '@/store/authStore';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { AnimatePresence, m, useReducedMotion } from 'framer-motion';
 import {
   AlertCircle,
   ArrowRight,
@@ -50,7 +50,7 @@ export default function ArxivManagement() {
   const [isTracking, setIsTracking] = useState(false);
   const [isIngesting, setIsIngesting] = useState(false);
   const [isExtracting, setIsExtracting] = useState(false);
-  // True from the first render: the mount effect below starts the stats load.
+  // True until the stats load that starts on mount settles.
   const [isStatsLoading, setIsStatsLoading] = useState(true);
   const [statsError, setStatsError] = useState('');
   const [trackingResult, setTrackingResult] = useState<TrackResult | null>(
@@ -114,31 +114,32 @@ export default function ArxivManagement() {
     extractCitations ||
     extractSummaries;
 
-  // The request half of fetchStats. Every state update runs in a promise
-  // callback, so the mount effect can start the load directly.
-  const requestStats = (showFeedback: boolean): Promise<void> =>
-    api
-      .get<StatsResult>('/arxiv/tracking/stats')
-      .then(
-        (result) => {
-          setStats(result);
+  // Applies a stats request's outcome and settles isStatsLoading. The caller
+  // sets the loading state first; this sets state only once the request
+  // settles, so the mount effect can call it.
+  const settleStats = (
+    request: Promise<StatsResult>,
+    showFeedback: boolean,
+  ): Promise<void> =>
+    request
+      .then((result) => {
+        setStats(result);
 
-          if (showFeedback) {
-            setProgress(100);
-            setMessage('Tracking metrics refreshed.');
-          }
-        },
-        (error: unknown) => {
-          console.error('Failed to fetch stats:', error);
-          const errorMessage = getErrorMessage(error);
-          setStatsError(errorMessage);
-
-          if (showFeedback) {
-            setProgress(0);
-            setMessage(`ERROR: ${errorMessage}`);
-          }
+        if (showFeedback) {
+          setProgress(100);
+          setMessage('Tracking metrics refreshed.');
         }
-      )
+      })
+      .catch((error: any) => {
+        console.error('Failed to fetch stats:', error);
+        const errorMessage = getErrorMessage(error);
+        setStatsError(errorMessage);
+
+        if (showFeedback) {
+          setProgress(0);
+          setMessage(`ERROR: ${errorMessage}`);
+        }
+      })
       .finally(() => {
         setIsStatsLoading(false);
       });
@@ -152,11 +153,15 @@ export default function ArxivManagement() {
       setProgress(15);
     }
 
-    await requestStats(showFeedback);
+    await settleStats(
+      api.get<StatsResult>('/arxiv/tracking/stats'),
+      showFeedback,
+    );
   };
 
   useEffect(() => {
-    requestStats(false);
+    // isStatsLoading starts true, so the first load sets no state up front.
+    void settleStats(api.get<StatsResult>('/arxiv/tracking/stats'), false);
   }, []);
 
   const toggleCategory = (category: string) => {
@@ -576,7 +581,7 @@ export default function ArxivManagement() {
 
         <div className="p-4 sm:p-6 lg:p-7">
           <AnimatePresence>
-            <motion.section
+            <m.section
               key={activeTab}
               id={`panel-${activeTab}`}
               role="tabpanel"
@@ -687,7 +692,7 @@ export default function ArxivManagement() {
                   onRefresh={() => fetchStats({ showFeedback: true })}
                 />
               )}
-            </motion.section>
+            </m.section>
           </AnimatePresence>
         </div>
       </div>

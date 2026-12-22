@@ -66,7 +66,7 @@ spec:
           # but ArgoCD's strategic-merge-patch rejects (env list is keyed by
           # `name`) — breaking sync for the whole app. See mergedEnv helper.
           env:
-            {{- include "knowledge-graph-analytics.mergedEnv" (dict "base" .Values.backend.env "override" .Values.celeryBeat.env) | nindent 12 }}
+            {{- include "knowledge-graph-analytics.appMergedEnv" (dict "root" . "base" .Values.backend.env "override" .Values.celeryBeat.env) | nindent 12 }}
           resources:
             {{- if .Values.celeryBeat.resources }}
             {{- toYaml .Values.celeryBeat.resources | nindent 12 }}

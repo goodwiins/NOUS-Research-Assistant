@@ -525,6 +525,13 @@ app = FastAPI(
 # Instrument application with observability
 instrument_app(app)
 
+# GET /metrics for Prometheus (GOO-451): bearer-token gated, 404 while
+# METRICS_BEARER_TOKEN is unset. See src/observability/metrics_endpoint.py.
+if OBSERVABILITY_ENABLED:
+    from src.observability.metrics_endpoint import router as prometheus_metrics_router
+
+    app.include_router(prometheus_metrics_router)
+
 # Instrument additional services
 if OBSERVABILITY_ENABLED:
     try:
@@ -685,8 +692,8 @@ app.include_router(
 )  # Retrieval diagnostics endpoints
 app.include_router(websocket_v2_router)  # Enhanced WebSocket v2 routes
 app.include_router(realtime_status_router)  # Real-time document status API
-# The realtime quality-metrics route (/api/v2/realtime/quality) is not
-# mounted: it streamed simulated scores and no client calls it (GOO-653).
+# The realtime quality-metrics route (/api/v2/realtime/quality) streamed
+# simulated scores; unmounted in GOO-653 and deleted in GOO-740.
 app.include_router(arxiv_router)  # ArXiv integration endpoints
 app.include_router(arxiv_papers_router)
 app.include_router(

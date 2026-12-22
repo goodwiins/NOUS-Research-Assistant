@@ -1,16 +1,12 @@
 {
-  "tsconfigProductionExclusions": [
-    "src/components/ui/enhanced-new-chat-dialog.tsx",
-    "src/utils/analytics/formatUtils.ts",
-    "src/utils/analytics/index.ts"
-  ],
+  "tsconfigProductionExclusions": [],
   "eslint": {
-    "errors": 32,
-    "warnings": 1528,
+    "errors": 25,
+    "warnings": 1381,
     "rules": {
-      "noExplicitAny": 438,
+      "noExplicitAny": 379,
       "asUnknownAs": 258,
-      "eslintDisable": 39
+      "eslintDisable": 38
     },
     "byFile": {
       "app/(auth)/layout.tsx": {
@@ -22,7 +18,7 @@
         "warnings": 5
       },
       "app/(auth)/reset-password/page.tsx": {
-        "errors": 1,
+        "errors": 0,
         "warnings": 3
       },
       "app/(dashboard)/analytics/layout.tsx": {
@@ -158,7 +154,7 @@
         "warnings": 1
       },
       "app/(dashboard)/search/page.tsx": {
-        "errors": 4,
+        "errors": 0,
         "warnings": 7
       },
       "app/(dashboard)/settings/layout.tsx": {
@@ -174,10 +170,6 @@
         "warnings": 1
       },
       "app/(public)/layout.tsx": {
-        "errors": 0,
-        "warnings": 1
-      },
-      "app/api/trigger/agent/execute/route.ts": {
         "errors": 0,
         "warnings": 1
       },
@@ -227,7 +219,7 @@
       },
       "app/documents/components/DocumentList.tsx": {
         "errors": 0,
-        "warnings": 4
+        "warnings": 3
       },
       "app/global-error.tsx": {
         "errors": 0,
@@ -913,14 +905,6 @@
         "errors": 0,
         "warnings": 15
       },
-      "src/components/ui/__tests__/enhanced-new-chat-dialog.test.tsx": {
-        "errors": 0,
-        "warnings": 1
-      },
-      "src/components/ui/agent-plan.tsx": {
-        "errors": 1,
-        "warnings": 0
-      },
       "src/components/ui/alert-dialog.tsx": {
         "errors": 0,
         "warnings": 2
@@ -951,10 +935,6 @@
       },
       "src/components/ui/EmptyState.tsx": {
         "errors": 0,
-        "warnings": 1
-      },
-      "src/components/ui/enhanced-new-chat-dialog.tsx": {
-        "errors": 1,
         "warnings": 1
       },
       "src/components/ui/form-field.tsx": {
@@ -1109,10 +1089,6 @@
         "errors": 2,
         "warnings": 7
       },
-      "src/integration/__tests__/monitoring-store.test.ts": {
-        "errors": 0,
-        "warnings": 5
-      },
       "src/lib/analytics.ts": {
         "errors": 0,
         "warnings": 27
@@ -1155,11 +1131,7 @@
       },
       "src/services/analytics/index.ts": {
         "errors": 0,
-        "warnings": 13
-      },
-      "src/services/analytics/websocketService.ts": {
-        "errors": 0,
-        "warnings": 4
+        "warnings": 11
       },
       "src/services/analyticsService.ts": {
         "errors": 0,
@@ -1192,10 +1164,6 @@
       "src/services/loggingService.ts": {
         "errors": 0,
         "warnings": 39
-      },
-      "src/services/monitoringWebsocketService.ts": {
-        "errors": 0,
-        "warnings": 7
       },
       "src/services/projectService.ts": {
         "errors": 0,
@@ -1249,22 +1217,6 @@
         "errors": 0,
         "warnings": 1
       },
-      "src/store/analytics/analyticsStore.ts": {
-        "errors": 0,
-        "warnings": 10
-      },
-      "src/store/analytics/graphStore.ts": {
-        "errors": 0,
-        "warnings": 2
-      },
-      "src/store/analytics/index.ts": {
-        "errors": 0,
-        "warnings": 6
-      },
-      "src/store/analytics/realtimeStore.ts": {
-        "errors": 0,
-        "warnings": 4
-      },
       "src/store/analyticsStore.ts": {
         "errors": 0,
         "warnings": 6
@@ -1272,10 +1224,6 @@
       "src/store/citationStore.ts": {
         "errors": 0,
         "warnings": 2
-      },
-      "src/store/monitoringStore.ts": {
-        "errors": 0,
-        "warnings": 46
       },
       "src/store/notificationStore.ts": {
         "errors": 0,
@@ -1341,10 +1289,6 @@
         "errors": 0,
         "warnings": 2
       },
-      "src/types/monitoring.ts": {
-        "errors": 0,
-        "warnings": 13
-      },
       "src/types/research.ts": {
         "errors": 0,
         "warnings": 1
@@ -1373,18 +1317,6 @@
         "errors": 0,
         "warnings": 2
       },
-      "src/utils/analytics/dataTransformers.ts": {
-        "errors": 0,
-        "warnings": 10
-      },
-      "src/utils/analytics/formatUtils.ts": {
-        "errors": 0,
-        "warnings": 9
-      },
-      "src/utils/analytics/index.ts": {
-        "errors": 0,
-        "warnings": 25
-      },
       "src/utils/errorTracking.ts": {
         "errors": 0,
         "warnings": 34
@@ -1404,9 +1336,9 @@
     }
   },
   "coverage": {
-    "lines": 67.06,
-    "statements": 67.06,
-    "functions": 66.43,
-    "branches": 82.40
+    "lines": 65.91,
+    "statements": 64.57,
+    "functions": 57.44,
+    "branches": 62.09
   }
 }

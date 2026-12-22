@@ -907,7 +907,9 @@ jobs:
       - name: Check NOUS QA runner (node:test)
         # tests/e2e/qa (pnpm qa:nous) and its nous-verify selection/evidence
         # code have no other CI coverage; the suites need no browser.
-        run: node --test ../tests/unit/scripts/nous-qa.test.mjs ../tests/unit/scripts/nous-verify.test.mjs
+        run: |
+          node --test ../tests/unit/scripts/nous-qa.test.mjs ../tests/unit/scripts/nous-verify.test.mjs
+          node --test ../tests/unit/scripts/nous-qa-pdf-chat.test.mjs ../tests/unit/scripts/nous-post-deploy.test.mjs
       - name: Run credential-free chat, artifact and accessibility browser checks
         if: github.event_name == 'pull_request'
         run: |
@@ -1184,11 +1186,17 @@ jobs:
         # objects and /api/v2/search/health on a migration-built schema.
         # GOO-423 also replays handoff-key migration/rollback on a disposable
         # database; it needs PostgreSQL but deliberately does not need pgvector.
+        # GOO-455's tenant row-level security proof creates a throwaway role
+        # (CREATE ROLE needs the same superuser) and drops it again.
+        # GOO-454 runs the application role's privilege sync SQL (scratch
+        # database and roles; CREATE ROLE needs the service's superuser).
         run: |
           mkdir -p test-results
           pytest backend/tests/integration/two_account/test_search_isolation_postgres.py \
+            backend/tests/integration/two_account/test_tenant_rls_postgres.py \
             backend/tests/integration/test_search_vector_repair_postgres.py \
             backend/tests/integration/test_handoff_org_slots_postgres.py \
+            backend/tests/integration/test_app_db_role_postgres.py \
             -c backend/pytest.ini -m integration \
             --junitxml=test-results/two-account-pg-search.xml -q -ra
           python - <<'PY'

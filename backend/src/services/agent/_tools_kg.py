@@ -10,8 +10,10 @@ import asyncio
 import logging
 from typing import Any, Dict, Optional
 
+from src.core.tenant_rls import run_in_current_context
 from src.models.user import User
 
+from ._tool_limits import coerce_int
 from .error_recovery import tool_error_payload
 
 # Keep the tools_impl logger name so log routing and log-capturing tests do not change.
@@ -28,7 +30,7 @@ async def _tool_search_knowledge_graph(
 
     query = args.get("query", "")
     entity_types = args.get("entity_types")
-    limit = min(args.get("limit", 20), 50)
+    limit = coerce_int(args.get("limit"), 20, 1, 50)
 
     if not query:
         return {"error": "query is required"}
@@ -53,11 +55,14 @@ async def _tool_search_knowledge_graph(
         entities = await asyncio.wait_for(
             loop.run_in_executor(
                 None,
-                lambda: knowledge_graph_service.search_entities(
-                    query=query,
-                    entity_types=type_filters,
-                    limit=limit,
-                    organization_id=org_id,
+                # Tenant DB scope into the executor thread (GOO-455).
+                run_in_current_context(
+                    lambda: knowledge_graph_service.search_entities(
+                        query=query,
+                        entity_types=type_filters,
+                        limit=limit,
+                        organization_id=org_id,
+                    )
                 ),
             ),
             timeout=15.0,
@@ -90,8 +95,8 @@ async def _tool_explore_entity_neighborhood(
         return {"error": "Authentication required"}
 
     entity_id = args.get("entity_id", "")
-    max_depth = max(1, min(args.get("max_depth", 2), 3))
-    limit = max(1, min(args.get("limit", 30), 50))
+    max_depth = coerce_int(args.get("max_depth"), 2, 1, 3)
+    limit = coerce_int(args.get("limit"), 30, 1, 50)
 
     if not entity_id:
         return {"error": "entity_id is required"}
@@ -106,11 +111,14 @@ async def _tool_explore_entity_neighborhood(
         neighborhood = await asyncio.wait_for(
             loop.run_in_executor(
                 None,
-                lambda: knowledge_graph_service.get_neighborhood(
-                    entity_id=entity_id,
-                    max_depth=max_depth,
-                    limit=limit,
-                    organization_id=org_id,
+                # Tenant DB scope into the executor thread (GOO-455).
+                run_in_current_context(
+                    lambda: knowledge_graph_service.get_neighborhood(
+                        entity_id=entity_id,
+                        max_depth=max_depth,
+                        limit=limit,
+                        organization_id=org_id,
+                    )
                 ),
             ),
             timeout=15.0,
@@ -169,7 +177,7 @@ async def _tool_find_entity_paths(
 
     source_id = args.get("source_entity_id", "")
     target_id = args.get("target_entity_id", "")
-    max_depth = max(1, min(args.get("max_depth", 3), 5))
+    max_depth = coerce_int(args.get("max_depth"), 3, 1, 5)
 
     if not source_id or not target_id:
         return {"error": "source_entity_id and target_entity_id are required"}
@@ -184,11 +192,14 @@ async def _tool_find_entity_paths(
         paths = await asyncio.wait_for(
             loop.run_in_executor(
                 None,
-                lambda: knowledge_graph_service.find_paths(
-                    source_id=source_id,
-                    target_id=target_id,
-                    max_depth=max_depth,
-                    organization_id=org_id,
+                # Tenant DB scope into the executor thread (GOO-455).
+                run_in_current_context(
+                    lambda: knowledge_graph_service.find_paths(
+                        source_id=source_id,
+                        target_id=target_id,
+                        max_depth=max_depth,
+                        organization_id=org_id,
+                    )
                 ),
             ),
             timeout=15.0,
@@ -250,8 +261,11 @@ async def _tool_get_graph_stats(
         analytics = await asyncio.wait_for(
             loop.run_in_executor(
                 None,
-                lambda: knowledge_graph_service.get_graph_analytics(
-                    organization_id=org_id,
+                # Tenant DB scope into the executor thread (GOO-455).
+                run_in_current_context(
+                    lambda: knowledge_graph_service.get_graph_analytics(
+                        organization_id=org_id,
+                    )
                 ),
             ),
             timeout=15.0,

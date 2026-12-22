@@ -67,6 +67,8 @@ Thumbs.db
 # Generated secrets and local backups (scripts/setup-secrets.sh, scripts/deploy.sh)
 /scripts/seed-secrets.env
 /backups/
+# Prometheus scrape token for the backend /metrics route (GOO-451)
+/monitoring/secrets/
 
 # Terraform and IaC secret material
 *.tfstate

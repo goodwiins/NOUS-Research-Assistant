@@ -33,6 +33,9 @@ NOUS_KEEP_IMAGES="${NOUS_KEEP_IMAGES:-3}"
 NOUS_LOG_MAX_BYTES="${NOUS_LOG_MAX_BYTES:-20971520}"  # poll.sh rotates the log past this
 NOUS_STATUS_CONTEXT="nous-home/deploy"
 NOUS_COMPOSE_FILE="config/docker-compose/docker-compose.nous-home.yml"
+# Opt-in overlay (GOO-454): the app services log in as the application role.
+# deploy.sh adds it only when the env file sets APP_DATABASE_URL.
+NOUS_APP_ROLE_COMPOSE_FILE="config/docker-compose/docker-compose.nous-home.app-role.yml"
 # The compose file reads NOUS_ENV_FILE for its env_file entries.
 export NOUS_ENV_FILE
 # Scripts redirect command output into the log before their first log() call.

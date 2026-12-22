@@ -90,11 +90,10 @@ backend:
       # (Task 3) with DNS validation — the validation CNAME is managed manually
       # in Namify, the current authoritative DNS provider.
       alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:us-east-1:267685730035:certificate/5e716108-f6cc-464a-9616-14f9d71754dd # Task 3 terraform aws_acm_certificate output; DNS validation CNAME added manually in Namify
-      # external-dns remains configured for the planned Cloudflare cutover.
-      # Until then, add the ALB records manually in Namify.
-      external-dns.alpha.kubernetes.io/hostname: dev-api.goodwiinz.tech
-      external-dns.alpha.kubernetes.io/ttl: "300"
-      external-dns.alpha.kubernetes.io/provider: cloudflare
+      # DNS for this host is hand-managed at Namify, the authoritative provider:
+      # after an ALB replacement, update the record by hand (see the Fallback section
+      # of docs/runbooks/cloudflare-dns-migration.md). external-dns can write only
+      # the Cloudflare zone, which is not authoritative, so it gets no annotations.
       # Helm deep-merges this map over the chart defaults, so the chart's
       # nginx ingress annotations survive unless explicitly pruned. Null
       # values delete the keys from the rendered ALB ingress.

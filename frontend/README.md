@@ -59,8 +59,7 @@ no business logic.
 in `types/generated/api.d.ts`, never hand-edited), `contexts/`, `page-components/`,
 `theme/`, `utils/` and one client-state directory, `src/store/`: chat, agent
 chat, project, pipeline, research-engine, citation, notification, sidebar,
-artifact-panel, auth, agent activity, analytics and monitoring stores, plus the
-`analytics/` subfolder.
+artifact-panel, auth, agent activity and analytics stores.
 
 Which store owns what, and the import rules for the chat store, are in
 [`src/store/README.md`](src/store/README.md).

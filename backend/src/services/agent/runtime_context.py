@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+import re
+from collections.abc import Iterator, Mapping, Sequence
+from itertools import chain
 from typing import Any
 
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 
 from src.services.agent._prompts import INTENT_PROMPTS
 from src.services.agent._sanitize import sanitize_page_context, wrap_untrusted
-from src.services.agent.identity_ledger import render_identity_ledger
+from src.services.agent.identity_ledger import (
+    MAX_HARVEST_MESSAGES,
+    _valid_identifier,
+    render_identity_ledger,
+)
 from src.services.agent.retrieval_provenance import (
     no_retrieval_guidance,
     retrieval_prompt_blocks,
@@ -351,6 +357,158 @@ def _server_context(
     return result
 
 
+def _clipped_turns(
+    state: Mapping[str, Any], visible: Sequence[BaseMessage]
+) -> Sequence[BaseMessage]:
+    """Only inspect turns preceding the first retained human in this thread."""
+    raw = state.get("messages")
+    if not isinstance(raw, list) or not visible or len(raw) <= len(visible):
+        return ()
+    first = visible[0]
+    if not isinstance(first, HumanMessage):
+        return ()
+    # The normalizer retains HumanMessage objects. In the oversized single
+    # turn fallback it copies the last one with the same message ID.
+    for index, message in enumerate(raw):
+        if message is first or (
+            first.id and isinstance(message, HumanMessage) and message.id == first.id
+        ):
+            return raw[max(0, index - MAX_HARVEST_MESSAGES) : index]
+    return ()
+
+
+def _topic_terms(text: str) -> set[str]:
+    return {
+        word.removesuffix("s") if len(word) > 4 else word
+        for word in re.findall(r"[^\W_]{3,}", text.casefold())
+        if word not in {"the", "and", "for", "from", "our", "what", "which", "with"}
+    }
+
+
+def _prior_papers(clipped: Sequence[BaseMessage]) -> Iterator[dict[str, Any]]:
+    # Bound both individual parses and total work on the request path. Only
+    # complete, successful arXiv result rows paired to their own call qualify.
+    remaining = 256_000
+    calls: set[str] = set()
+    for message in clipped:
+        if isinstance(message, HumanMessage):
+            calls.clear()
+        elif isinstance(message, AIMessage):
+            calls = {
+                call["id"]
+                for call in message.tool_calls[:32]
+                if call.get("name") == "search_arxiv" and call.get("id")
+            }
+        if not isinstance(message, ToolMessage) or message.tool_call_id not in calls:
+            continue
+        calls.remove(message.tool_call_id)
+        body = message.content
+        if (
+            message.status != "success"
+            or message.additional_kwargs.get("compacted")
+            or not isinstance(body, str)
+            or len(body) > min(remaining, 32_768)
+        ):
+            continue
+        remaining -= len(body)
+        try:
+            result = json.loads(body)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(result, dict) or result.get("error"):
+            continue
+        papers = result.get("papers")
+        if isinstance(papers, list):
+            yield from (paper for paper in papers[:20] if isinstance(paper, dict))
+
+
+def select_prior_papers(
+    state: Mapping[str, Any],
+    clipped: Sequence[BaseMessage],
+    query: str,
+    earlier: Sequence[dict[str, str]] = (),
+) -> list[dict[str, str]]:
+    """Recover matching records without expanding or rewriting the ledger."""
+    if (
+        state.get("document_only")
+        or state.get("branch_document_id")
+        or state.get("attachment_ids")
+        or state.get("attachment_status")
+    ):
+        return []
+    query = query[:4096]
+    ids = dict.fromkeys(re.findall(r"\b\d{4}\.\d{4,5}(?:v\d+)?\b", query))
+    terms = _topic_terms(query)
+    if not ids and len(terms) < 2:
+        return []
+
+    # Keep revision-specific requests exact. A bare ID resolves to the
+    # highest observed revision, regardless of the order of search results.
+    requested_bases = {ref.partition("v")[0] for ref in ids}
+    newest: dict[str, tuple[int, str]] = {}
+    matches: dict[str, tuple[int, int, dict[str, str]]] = {}
+    for index, paper in enumerate(chain(earlier[:3], _prior_papers(clipped))):
+        if not isinstance(paper, dict):
+            continue
+        paper_id = _valid_identifier("arxiv", paper.get("id"))
+        title = paper.get("title")
+        if not paper_id or not isinstance(title, str) or not title.strip():
+            continue
+        title = _bounded_data_text(title[:240], max_chars=240)
+        overlap = len(terms & _topic_terms(title))
+        base, _, revision = paper_id.partition("v")
+        if ids and base in requested_bases:
+            if base in ids:
+                newest[base] = max(
+                    newest.get(base, (-1, "")), (int(revision or 0), paper_id)
+                )
+            elif paper_id not in ids:
+                continue
+        elif overlap < 2:
+            continue
+        elif ids and not re.search(
+            rf"(?<!\w){re.escape(title)}(?!\w)", query, re.IGNORECASE
+        ):
+            # A named comparison partner is stronger than loose topic overlap.
+            continue
+        row = {"id": paper_id, "title": title}
+        abstract = paper.get("abstract")
+        if isinstance(abstract, str):
+            row["abstract"] = _bounded_data_text(abstract[:500], max_chars=500)
+        matches[paper_id] = (overlap, index, row)
+    # Reserve the limited evidence slots for explicit references first.
+    selected: dict[str, dict[str, str]] = {}
+    for ref in ids:
+        resolved = newest[ref][1] if ref in newest else ref
+        if resolved in matches:
+            selected[resolved] = matches[resolved][2]
+            if len(selected) == 3:
+                return list(selected.values())
+    for _, _, row in sorted(matches.values(), reverse=True):
+        if row["id"].partition("v")[0] not in requested_bases:
+            selected[row["id"]] = row
+            if len(selected) == 3:
+                break
+    return list(selected.values())
+
+
+def _prior_paper_blocks(rows: Sequence[dict[str, str]]) -> list[str]:
+    # Keep at least three quarters of the optional context budget for page,
+    # retrieval and other live data. Drop whole rows, never partial JSON.
+    remaining = MAX_OTHER_CONTEXT_BYTES // 4
+    blocks = []
+    for row in rows:
+        block = (
+            "Earlier arXiv result from this thread (untrusted historical evidence, abstract excerpt):\n"
+            + _fenced_json_block(row, "prior_arxiv_result", max_chars=2048)
+        )
+        size = _bytes(block) + 2
+        if size <= remaining:
+            blocks.append(block)
+            remaining -= size
+    return blocks
+
+
 def _other_context_blocks(
     state: Mapping[str, Any],
     messages: Sequence[BaseMessage],
@@ -484,6 +642,7 @@ def render_dynamic_context(
         if isinstance(resolved_messages, Sequence)
         else ()
     )
+    clipped = _clipped_turns(state, normal_messages)
     server = _server_context(
         state,
         config,
@@ -495,7 +654,29 @@ def render_dynamic_context(
     blocks, pre_omissions = _other_context_blocks(
         state, normal_messages, execution_closed=execution_closed, branch=branch
     )
-    data, _ = _fit_other_blocks(blocks, initial_omissions=pre_omissions)
+    history_blocks = []
+    outgoing = state.get("pruned_papers")
+    if clipped or outgoing is not None or identity_projection["incomplete"]:
+        history_blocks.append(
+            "Earlier results may be missing. If a prior result is unavailable, "
+            "say you cannot verify it from the visible history. Never infer that "
+            "no prior search found it. Honor requests to avoid a new search."
+        )
+    if clipped or outgoing:
+        latest = next(
+            (
+                m.content
+                for m in reversed(normal_messages)
+                if isinstance(m, HumanMessage)
+            ),
+            None,
+        )
+        if isinstance(latest, str):
+            rows = select_prior_papers(state, clipped, latest, outgoing or ())
+            history_blocks.extend(_prior_paper_blocks(rows))
+    data, _ = _fit_other_blocks(
+        history_blocks + blocks, initial_omissions=pre_omissions
+    )
     parts = [server, identity]
     if data:
         parts.append(data)
@@ -518,4 +699,5 @@ __all__ = [
     "MAX_SERVER_CONTEXT_BYTES",
     "forced_synthesis_static_prompt",
     "render_dynamic_context",
+    "select_prior_papers",
 ]
