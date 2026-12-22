@@ -33,7 +33,7 @@ From the checkout root, using the project's Python environment:
 PYTHONPATH=backend python backend/tests/eval/replay_intent_routing.py
 ```
 
-This validates 20 synthetic regression cases with **zero network calls**. They
+This validates 22 synthetic regression cases with **zero network calls**. They
 derive from previously seen experiments, not an independent holdout. Multiple
 routes can be acceptable; tool coverage is not task completion. The unsupported
 Python-plus-bibliography case is reported separately.

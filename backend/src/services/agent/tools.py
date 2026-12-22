@@ -15,10 +15,11 @@ through that path.
 
 import functools
 import inspect
+from datetime import date
 from typing import Any, Dict, List, Literal, NoReturn, Optional
 
 from langchain_core.runnables import RunnableConfig
-from pydantic import Field
+from pydantic import AfterValidator, Field, ValidationInfo
 from typing_extensions import Annotated
 
 from src.services.agent._tool_limits import ModelCount
@@ -77,6 +78,21 @@ def _schema_only() -> NoReturn:
 # ---------------------------------------------------------------------------
 
 
+def _arxiv_day(value: str, info: ValidationInfo) -> str:
+    """Keep ISO strings for strict read-tool callers and reject invalid windows."""
+    if date.fromisoformat(value).isoformat() != value:
+        raise ValueError("Expected a date in YYYY-MM-DD format")
+    # Fields validate in declaration order, so the lower bound is available
+    # when validating the upper bound, regardless of the input key order.
+    after = info.data.get("published_after")
+    if after and value < after:
+        raise ValueError("published_before must be on or after published_after")
+    return value
+
+
+_ArxivDay = Annotated[str, AfterValidator(_arxiv_day)]
+
+
 @tool
 async def search_arxiv(
     query: str,
@@ -85,6 +101,9 @@ async def search_arxiv(
     recency_days: int = 365,
     chronological: bool = False,
     config: RunnableConfig = None,  # type: ignore[assignment]
+    *,
+    published_after: Optional[_ArxivDay] = None,
+    published_before: Optional[_ArxivDay] = None,
 ) -> Dict[str, Any]:
     """Search arXiv for academic papers.
 
@@ -94,10 +113,11 @@ async def search_arxiv(
     put conference names (NeurIPS, ICML, ICLR, ACL, etc.) in query — they
     match almost nothing and empty the whole result. Do not repeat a term
     (quoted or not) more than once. By default only papers from the
-    last 365 days are returned. Pass recency_days=0 to disable the date
-    filter for historical or all-time searches (e.g. papers from 2022-2024),
-    or a larger N to widen the window. Set chronological=true to sort
-    newest-first instead of by relevance.
+    last 365 days are returned. For a specific month, year or range, set
+    published_after and published_before to the first and last submission
+    days (YYYY-MM-DD, inclusive). Either bound overrides recency_days.
+    Keep dates out of query. Pass recency_days=0 for an all-time search.
+    Set chronological=true only for newest-first ordering.
     """
     _schema_only()
 

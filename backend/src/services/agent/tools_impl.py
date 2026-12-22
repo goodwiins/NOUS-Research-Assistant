@@ -158,7 +158,7 @@ AGENT_TOOLS = [
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "Topic keywords for arXiv search (e.g., 'retrieval-augmented generation'). Omit filler words like 'recent', 'papers', 'latest' — use recency_days for time-bounding.",
+                        "description": "Topic keywords only. Use published_after and published_before for calendar windows or recency_days for relative lookback.",
                     },
                     "max_results": {
                         "type": "integer",
@@ -174,6 +174,16 @@ AGENT_TOOLS = [
                         "type": "integer",
                         "description": "Only return papers submitted within the last N days. Default 365. Pass 0 to disable the date filter and search all-time.",
                         "default": 365,
+                    },
+                    "published_after": {
+                        "type": "string",
+                        "format": "date",
+                        "description": "First submission day (YYYY-MM-DD, inclusive). Overrides recency_days.",
+                    },
+                    "published_before": {
+                        "type": "string",
+                        "format": "date",
+                        "description": "Last submission day (YYYY-MM-DD, inclusive). Overrides recency_days.",
                     },
                     "chronological": {
                         "type": "boolean",
