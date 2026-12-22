@@ -14,8 +14,9 @@
 #                              holds the lock
 #
 # Exit codes: 0 ok (or skipped by --from-poll), 1 failed (rolled back where
-# possible), 2 usage, 75 another deploy is running. An unexpected command
-# failure exits with that command's code.
+# possible), 2 usage, 75 another deploy or a backup is running. An unexpected
+# command failure exits with that command's code. A running backup.sh blocks
+# <sha>, --dry-run and --from-poll, but not --rollback, --pause or --resume.
 set -Eeuo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib.sh
@@ -95,6 +96,18 @@ acquire_lock() {
   fi
   printf '%s\n' "$$" >"$LOCK_DIR/pid"
   LOCK_HELD=1
+}
+
+refuse_during_backup() {  # call it with the lock held
+  # Lock first, then this check. backup.sh writes its marker first and then
+  # checks for the lock, so of two that start together at least one backs off.
+  # A dry run is refused too: it checks out another commit in the release
+  # clone, whose compose file backup.sh reads at every step.
+  local pid
+  if pid="$(backup_pid)"; then
+    log "a backup (pid $pid) is running; try again later"
+    exit 75
+  fi
 }
 
 release_lock() {
@@ -649,6 +662,7 @@ main() {
   esac
   is_sha "$SHA" || usage
   acquire_lock
+  refuse_during_backup
   if [[ "$FROM_POLL" == 1 ]]; then
     # A --rollback or --pause may have landed since poll.sh checked.
     local failures
