@@ -50,9 +50,6 @@
       "@/utils/*": [
         "./src/utils/*"
       ],
-      "@/stores/*": [
-        "./src/stores/*"
-      ],
       "@/styles/*": [
         "./src/styles/*"
       ],
@@ -81,8 +78,6 @@
     "**/*.stories.ts",
     "**/*.stories.tsx",
     "playwright.config.ts",
-    "src/utils/analytics/**/*",
-    "src/stores/graphStore.ts",
     "src/test/setup.ts",
     "trigger.config.ts"
   ]
