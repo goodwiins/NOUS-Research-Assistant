@@ -313,8 +313,8 @@ defaults are exempt. Endpoint and caller regression tests live in
 - A feature beyond `domAnimation` (`layout`, `layoutId`, drag) needs `domMax`.
   Wrap that subtree in `<LazyMotion features={loadMaxMotionFeatures} strict>`
   and call `preloadFeatures(loadMaxMotionFeatures)` in its module, as
-  `src/components/ui/agent-plan.tsx`, `new-chat-dialog.tsx` and
-  `enhanced-new-chat-dialog.tsx` do for their `layout` animations. That loads
+  `src/components/ui/agent-plan.tsx` and `new-chat-dialog.tsx` do for
+  their `layout` animations. That loads
   `src/lib/motion-features-max.ts` asynchronously, after the app-wide
   features. If the app-wide load fell back to `staticFeatures`, the subtree
   uses it too; if only the `domMax` chunk fails, the subtree keeps
