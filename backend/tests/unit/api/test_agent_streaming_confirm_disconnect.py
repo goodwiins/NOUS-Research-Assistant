@@ -81,6 +81,10 @@ def _allow_durable_confirm():
             "src.services.threads.workspace_access.get_thread",
             new=editable_thread_getter(),
         ),
+        patch(
+            "src.services.agent.agent_execution_service.confirmation_history_is_current",
+            new=AsyncMock(return_value=True),
+        ),
     ):
         yield
 

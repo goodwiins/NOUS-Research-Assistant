@@ -19,6 +19,10 @@ from sqlalchemy.orm import selectinload
 
 from src.core.config import settings
 from src.core.database import get_async_session
+from src.core.processing_error_policy import (
+    public_processing_error,
+    public_processing_event_data,
+)
 from src.models.document import Document, ProcessingStatus
 from src.models.organization import Organization
 from src.models.processing import JobStatus, JobType, ProcessingJob
@@ -215,7 +219,9 @@ class StatusUpdateService(BaseService):
                         if document.processing_completed_at
                         else None
                     ),
-                    "processing_error": error or document.processing_error,
+                    "processing_error": public_processing_error(
+                        error or document.processing_error
+                    ),
                     "processing_retry_count": document.processing_retry_count,
                     "updated_at": datetime.now(dt_timezone.utc).isoformat(),
                 }
@@ -230,9 +236,16 @@ class StatusUpdateService(BaseService):
                             "completed_steps": progress.completed_steps,
                             "current_operation": progress.current_operation,
                             "estimated_remaining_seconds": progress.estimated_remaining_seconds,
-                            "step_details": progress.step_details,
-                            "warnings": progress.warnings,
-                            "errors": progress.errors,
+                            "step_details": public_processing_event_data(
+                                progress.step_details or {}
+                            ),
+                            "warnings": public_processing_event_data(
+                                {"warnings": progress.warnings or []}
+                            )["warnings"],
+                            "errors": [
+                                public_processing_error(item)
+                                for item in (progress.errors or [])
+                            ],
                         }
                     )
 
@@ -331,7 +344,9 @@ class StatusUpdateService(BaseService):
                         job.completed_at.isoformat() if job.completed_at else None
                     ),
                     "duration_seconds": job.duration_seconds,
-                    "error_message": error or job.error_message,
+                    "error_message": public_processing_error(
+                        error or job.error_message
+                    ),
                     "retry_count": job.retry_count,
                     "updated_at": datetime.now(dt_timezone.utc).isoformat(),
                 }
@@ -398,11 +413,19 @@ class StatusUpdateService(BaseService):
         title: str,
         message: str,
         notification_type: str = "info",
-        target_users: List[str] = None,
-        target_organizations: List[str] = None,
+        target_users: Optional[List[str]] = None,
+        target_organizations: Optional[List[str]] = None,
         action_url: str = None,
+        broadcast_to_all: bool = False,
     ):
-        """Broadcast system notification"""
+        """Broadcast system notification.
+
+        Delivered to ``target_users`` and ``target_organizations``. With
+        neither, it goes to every ``user_notifications`` subscriber in every
+        organization only when ``broadcast_to_all`` is set; use that only for
+        text that carries no user or organization data (GOO-740). Otherwise an
+        untargeted notification is logged and not sent.
+        """
         try:
             # Prepare notification data
             notification_data = {
@@ -438,11 +461,19 @@ class StatusUpdateService(BaseService):
                         org_id, ws_message
                     )
 
-            # If no specific targets, broadcast to all
+            # No targets: reach everyone only on explicit opt-in. A missing
+            # target is never read as "everyone" (fail closed, GOO-740).
             if not target_users and not target_organizations:
-                await connection_manager.broadcast_to_channel(
-                    Channel.USER_NOTIFICATIONS.value, ws_message
-                )
+                if broadcast_to_all:
+                    await connection_manager.broadcast_to_channel(
+                        Channel.USER_NOTIFICATIONS.value, ws_message
+                    )
+                else:
+                    logger.warning(
+                        "status_update.untargeted_notification: not broadcast "
+                        "(type=%s)",
+                        notification_type,
+                    )
 
             # Log to database
             await self._log_status_update(
@@ -457,8 +488,10 @@ class StatusUpdateService(BaseService):
         except Exception as e:
             logger.error(f"Error broadcasting system notification: {e}")
 
-    async def get_system_status(self) -> SystemStatus:
-        """Get current system status"""
+    async def get_system_status(
+        self, organization_id: Optional[uuid.UUID] = None
+    ) -> SystemStatus:
+        """Get global or organization-scoped system status."""
         try:
             async with get_async_session() as session:
                 # Get job statistics
@@ -468,9 +501,15 @@ class StatusUpdateService(BaseService):
                 )
 
                 # Active jobs
+                org_filter = (
+                    (ProcessingJob.organization_id == organization_id,)
+                    if organization_id is not None
+                    else ()
+                )
                 active_jobs_result = await session.execute(
                     select(func.count(ProcessingJob.id)).where(
-                        ProcessingJob.status.in_([JobStatus.RUNNING, JobStatus.QUEUED])
+                        ProcessingJob.status.in_([JobStatus.RUNNING, JobStatus.QUEUED]),
+                        *org_filter,
                     )
                 )
                 active_jobs = active_jobs_result.scalar() or 0
@@ -478,7 +517,8 @@ class StatusUpdateService(BaseService):
                 # Queued jobs
                 queued_jobs_result = await session.execute(
                     select(func.count(ProcessingJob.id)).where(
-                        ProcessingJob.status == JobStatus.QUEUED
+                        ProcessingJob.status == JobStatus.QUEUED,
+                        *org_filter,
                     )
                 )
                 queued_jobs = queued_jobs_result.scalar() or 0
@@ -489,6 +529,7 @@ class StatusUpdateService(BaseService):
                         and_(
                             ProcessingJob.status == JobStatus.COMPLETED,
                             ProcessingJob.completed_at >= today_start,
+                            *org_filter,
                         )
                     )
                 )
@@ -500,6 +541,7 @@ class StatusUpdateService(BaseService):
                         and_(
                             ProcessingJob.status == JobStatus.FAILED,
                             ProcessingJob.completed_at >= today_start,
+                            *org_filter,
                         )
                     )
                 )
@@ -511,13 +553,18 @@ class StatusUpdateService(BaseService):
                         and_(
                             ProcessingJob.status == JobStatus.COMPLETED,
                             ProcessingJob.completed_at >= today_start,
+                            *org_filter,
                         )
                     )
                 )
                 avg_processing_time = avg_time_result.scalar() or 0.0
 
                 # Get WebSocket connection stats
-                ws_stats = connection_manager.get_connection_stats()
+                ws_stats = (
+                    connection_manager.get_connection_stats(str(organization_id))
+                    if organization_id is not None
+                    else connection_manager.get_connection_stats()
+                )
 
                 return SystemStatus(
                     active_jobs=active_jobs,

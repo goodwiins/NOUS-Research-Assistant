@@ -374,9 +374,7 @@ def _doc_member(alias: str) -> str:
 
 @pytest.mark.unit
 class TestEntityScopePredicate:
-    """`_entity_scope_predicate` prefers the indexed organization_id but OR's the
-    legacy source_document_id IN-list, so the same query stays correct on
-    environments whose backfill has not run yet."""
+    """Document fallback admits unstamped legacy nodes, never foreign stamps."""
 
     def _fn(self):
         from src.services.knowledge_graph.knowledge_graph_service import (
@@ -403,13 +401,29 @@ class TestEntityScopePredicate:
         assert pred == "(" + _doc_member("e") + ")"
         assert params == {"source_document_ids": ["d1", "d2"]}
 
-    def test_both_ors_org_and_docs_for_cross_env_safety(self):
+    def test_both_scopes_guard_document_fallback_by_null_org(self):
         params = {}
         pred = self._fn()("e", ["d1"], "org-1", params)
         assert pred == (
-            "(e.organization_id = $organization_id OR " + _doc_member("e") + ")"
+            "(e.organization_id = $organization_id OR "
+            "(e.organization_id IS NULL AND " + _doc_member("e") + "))"
         )
         assert params == {"organization_id": "org-1", "source_document_ids": ["d1"]}
+
+    def test_project_scope_requires_org_and_document_membership(self):
+        params = {}
+        pred = self._fn()("e", ["d1"], "org-1", params, document_scope=True)
+        assert pred == (
+            "((e.organization_id = $organization_id OR e.organization_id IS NULL)"
+            " AND " + _doc_member("e") + ")"
+        )
+        assert params == {"organization_id": "org-1", "source_document_ids": ["d1"]}
+
+    @pytest.mark.parametrize("org,docs", [(None, ["d1"]), ("org-1", None)])
+    def test_project_scope_fails_closed_when_a_scope_is_missing(self, org, docs):
+        params = {}
+        assert self._fn()("e", docs, org, params, document_scope=True) == "false"
+        assert params == {}
 
     def test_alias_is_respected(self):
         params = {}
@@ -419,9 +433,7 @@ class TestEntityScopePredicate:
 
 @pytest.mark.unit
 class TestTwoEndpointScope:
-    """`_two_endpoint_scope` scopes relationship/traversal queries by BOTH endpoint
-    aliases — same OR semantics as `_entity_scope_predicate`, so legacy NULL-org
-    relationships stay deletable/traversable, not just listable."""
+    """Both endpoints must pass the same tenant guard."""
 
     def _fn(self):
         from src.services.knowledge_graph.knowledge_graph_service import (
@@ -451,16 +463,25 @@ class TestTwoEndpointScope:
         )
         assert params == {"source_document_ids": ["d1", "d2"]}
 
-    def test_org_ors_with_docs_when_both_supplied(self):
-        """Org-exclusive precedence here (while the entity sibling OR'd) made
-        legacy NULL-org relationships listable but undeletable/untraversable."""
+    def test_org_and_docs_guard_legacy_fallback_on_both_endpoints(self):
         frag, params = self._fn()("start", "end", ["d1"], "org-1")
         assert frag == (
             "\n  AND (start.organization_id = $organization_id"
-            " OR " + _doc_member("start") + ")"
+            " OR (start.organization_id IS NULL AND " + _doc_member("start") + "))"
             "\n  AND (end.organization_id = $organization_id"
-            " OR " + _doc_member("end") + ")"
+            " OR (end.organization_id IS NULL AND " + _doc_member("end") + "))"
         )
+        assert params == {"organization_id": "org-1", "source_document_ids": ["d1"]}
+
+    def test_project_scope_requires_document_membership_on_both_endpoints(self):
+        frag, params = self._fn()(
+            "source", "target", ["d1"], "org-1", document_scope=True
+        )
+        for alias in ("source", "target"):
+            assert (
+                f"(({alias}.organization_id = $organization_id OR "
+                f"{alias}.organization_id IS NULL) AND {_doc_member(alias)})"
+            ) in frag
         assert params == {"organization_id": "org-1", "source_document_ids": ["d1"]}
 
 

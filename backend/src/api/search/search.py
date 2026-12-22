@@ -26,9 +26,11 @@ from src.api.research.chat import (
     build_context_prompt,
 )
 from src.api.search._tenancy import require_org_id as _require_org_id
+from src.core.analytics_privacy import can_read_raw_search_queries
 from src.core.api_key_auth import APIKeyData, APIKeyUsageLog, get_api_key_data
 from src.core.database import get_db_sync
 from src.core.dependencies import get_current_user
+from src.core.tenant_rls import db_tenant_scope
 from src.core.thread_offload import to_thread_finish_on_cancel
 from src.models.search_analytics import SearchAnalyticsEvent
 from src.models.search_schemas import (
@@ -42,7 +44,7 @@ from src.models.search_schemas import (
     SearchSuggestion,
     SearchType,
 )
-from src.models.user import User
+from src.models.user import User, UserRole
 from src.services.infrastructure.azure_openai_service import azure_openai_service
 from src.services.search.fulltext_search_service import fulltext_search_service
 from src.services.search.hybrid_search_service import (
@@ -495,6 +497,12 @@ async def get_search_analytics(
             org_id,
             days,
         )
+        if not can_read_raw_search_queries(current_user):
+            analytics_data = {
+                **analytics_data,
+                "most_common_queries": [],
+                "zero_result_queries": [],
+            }
         return SearchAnalytics(**analytics_data)
 
     except Exception as e:
@@ -625,18 +633,20 @@ def reindex_document(
     # 403 for an org-less caller (before any try), never a "None" tenant.
     org_id = _require_org_id(current_user)
     try:
-        # Verify user has access to the document
+        # Reindexing mutates the document's derived search state. Document
+        # reads are organization-shared, but mutations belong to the uploader
+        # or an administrator. Filter before loading the row so denial cannot
+        # reveal its title or trigger a search-vector write.
         from src.models.document import Document
 
-        document = (
-            db.query(Document)
-            .filter(
-                Document.id == document_id,
-                Document.organization_id == org_id,
-                Document.is_deleted == False,
-            )
-            .first()
-        )
+        conditions = [
+            Document.id == document_id,
+            Document.organization_id == org_id,
+            Document.is_deleted == False,
+        ]
+        if not current_user.has_permission(UserRole.ADMIN):
+            conditions.append(Document.uploaded_by_user_id == current_user.id)
+        document = db.query(Document).filter(*conditions).first()
 
         if not document:
             raise HTTPException(status_code=404, detail="Document not found")
@@ -913,13 +923,16 @@ async def authenticated_hybrid_search(
                 detail="API key is not scoped to an organization",
             )
 
-        # Perform hybrid search with API key context (R6-H1: off the loop)
-        result = await run_in_threadpool(
-            hybrid_search_service.search,
-            search_request=search_request,
-            user_id=f"api_key:{api_key.id}",
-            organization_id=api_key.organization_id,
-        )
+        # Perform hybrid search with API key context (R6-H1: off the loop).
+        # The tenancy middleware does not run for API-key routes, so the
+        # search acts for the key's organization explicitly (GOO-455).
+        with db_tenant_scope(api_key.organization_id):
+            result = await run_in_threadpool(
+                hybrid_search_service.search,
+                search_request=search_request,
+                user_id=f"api_key:{api_key.id}",
+                organization_id=api_key.organization_id,
+            )
 
         # Enhanced logging for API key usage
         await log_authenticated_search_query(

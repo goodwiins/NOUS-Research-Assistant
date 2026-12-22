@@ -26,9 +26,10 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from sqlalchemy import event, func, select
+from sqlalchemy import event, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from src.core.config import settings
 from src.models.agent_outbox import AgentOutbox
 from src.models.agent_run import AgentRun
 from src.models.agent_run_event import AgentRunEvent
@@ -38,7 +39,7 @@ from src.models.message_attachment import MessageAttachment
 from src.models.thread import Thread
 from src.models.workspace import Workspace, WorkspaceMember, WorkspaceRole
 from src.services.agent import agent_submission_service as submission_mod
-from src.services.agent.agent_run_service import ActiveRunConflict
+from src.services.agent.agent_run_service import ActiveRunConflict, ActiveUserRunLimit
 from src.services.agent.agent_submission_service import (
     abandon_awaiting_submission,
     accept_submission,
@@ -186,6 +187,56 @@ async def test_idempotent_retry_returns_existing_run(db: AsyncSession) -> None:
     assert await _count(db, AgentRun) == 1
     assert await _count(db, ChatMessage) == 1
     assert await _count(db, AgentOutbox) == 1
+
+
+async def test_distinct_stream_threads_share_user_active_run_limit(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "AGENT_MAX_ACTIVE_RUNS_PER_USER", 1)
+    second_thread = uuid.uuid4()
+    db.add(
+        Thread(
+            id=second_thread,
+            conversation_id=CONVERSATION_ID,
+            title="second",
+            created_by_id=USER_A,
+            message_count=0,
+        )
+    )
+    await db.commit()
+
+    first_message_id = uuid.uuid4()
+    first = await accept_submission(
+        db, current_user=_user(), request=_request(first_message_id), thread=_thread()
+    )
+    # Retrying the existing accepted stream consumes no new slot.
+    replay = await accept_submission(
+        db,
+        current_user=_user(),
+        request=_request(first_message_id),
+        thread=_thread(),
+    )
+    assert replay.run_id == first.run_id
+    assert replay.replayed
+
+    second = SimpleNamespace(id=second_thread, conversation_id=CONVERSATION_ID)
+    with pytest.raises(ActiveUserRunLimit):
+        await accept_submission(
+            db, current_user=_user(), request=_request(uuid.uuid4()), thread=second
+        )
+    assert await _count(db, AgentRun) == 1
+    assert await _count(db, ChatMessage) == 1
+
+    await db.execute(
+        update(AgentRun)
+        .where(AgentRun.job_id == first.run_id)
+        .values(status=JobStatus.COMPLETED.value)
+    )
+    await db.commit()
+    admitted = await accept_submission(
+        db, current_user=_user(), request=_request(uuid.uuid4()), thread=second
+    )
+    assert admitted.run_id != first.run_id
 
 
 # ---------------------------------------------------------------------------

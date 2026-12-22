@@ -16,6 +16,8 @@ cascades).
 import sqlalchemy as sa
 from alembic import context, op
 
+from src.core.migration_indexes import require_valid_index
+
 revision = "uq_documents_org_checksum"
 down_revision = "z8a9b0c1d2e3"
 branch_labels = None
@@ -56,6 +58,7 @@ def upgrade() -> None:
             "ON documents (organization_id, checksum_sha256) "
             "WHERE is_deleted = false AND checksum_sha256 IS NOT NULL"
         )
+    require_valid_index("documents", INDEX_NAME)
 
 
 def downgrade() -> None:

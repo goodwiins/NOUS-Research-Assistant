@@ -164,7 +164,7 @@ def _build_connectors(organization_id: Optional[str] = None) -> dict:
 
     ``organization_id`` (the run owner's) is bound into the rag_store search so
     the local-index connector only ever returns this tenant's documents —
-    mirrors ``api/research_engine/runs.py::_build_connectors``.
+    mirrors ``services/research_engine/run_connectors.py::build_run_connectors``.
     """
     rag_search = functools.partial(_search_rag_store, organization_id=organization_id)
     return build_connectors(rag_search)
@@ -212,26 +212,39 @@ def run_extraction_matrix(
     form_version_id: Optional[str] = None,
     initiated_by_user_id: Optional[str] = None,
     source_hashes: Optional[Dict[str, str]] = None,
+    text_hashes: Optional[Dict[str, str]] = None,
 ) -> None:
     """Run matrix extraction in a durable Celery worker.
 
     GOO-304: the enqueuer pins the form version, source hashes and initiating
-    user; a task queued before that (no pins) fails without writing.
+    user; a task queued before that (no pins) fails without writing. New
+    ledger tasks also pin extracted-text hashes; older messages omit them.
     """
-    from src.services.research.extraction_matrix_service import ExtractionMatrixService
+    from src.services.research.matrix_extraction_admission import (
+        execute_reserved_extraction,
+    )
 
     # Shared per-process loop: AsyncSessionLocal's pooled engine must not
     # hand out connections created on a loop asyncio.run already closed.
     run_async(
-        ExtractionMatrixService().run_background_extraction(
-            matrix_id=UUID(matrix_id),
-            document_ids=[UUID(document_id) for document_id in document_ids],
-            columns=columns,
-            task_id=task_id,
-            form_version_id=UUID(form_version_id) if form_version_id else None,
-            initiated_by_user_id=(
-                UUID(initiated_by_user_id) if initiated_by_user_id else None
-            ),
-            source_hashes=source_hashes,
+        execute_reserved_extraction(
+            task_id,
+            {
+                "matrix_id": matrix_id,
+                "document_ids": document_ids,
+                "columns": columns,
+                "form_version_id": form_version_id,
+                "initiated_by_user_id": initiated_by_user_id,
+                "source_hashes": source_hashes,
+                "text_hashes": text_hashes,
+            },
         )
     )
+
+
+@current_app.task(name="src.tasks.research_tasks.reconcile_matrix_extractions")
+def reconcile_matrix_extractions() -> int:
+    """Relay committed extraction intents and recover expired worker leases."""
+    from src.services.research.matrix_extraction_admission import reconcile
+
+    return run_async(reconcile())

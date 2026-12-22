@@ -128,7 +128,15 @@ from src.exceptions.error_handlers import (
 )
 from src.health.endpoints import router as health_router
 from src.middleware.disconnect_signal import AgentDisconnectSignalMiddleware
+from src.middleware.evidence_body_limit import EvidenceClassifyBodyLimitMiddleware
 from src.middleware.multi_tenancy import MultiTenancyMiddleware
+from src.middleware.path_body_limit import (
+    DASHBOARD_WIDGETS_PATH,
+    MAX_DASHBOARD_WIDGET_BODY_BYTES,
+    PROCESSING_BODY_LIMITS,
+    RECOMMENDATION_BODY_LIMITS,
+    PathBodyLimitMiddleware,
+)
 from src.middleware.rate_limiting import ApiRateLimitMiddleware
 from src.middleware.security_headers import SecurityHeadersMiddleware
 
@@ -407,11 +415,27 @@ async def lifespan(app: FastAPI):
         # Drain their durable cancellation before closing classifier/DB pools.
         from src.api.compat.alphaxiv_live import shutdown_live_producers
 
-        await shutdown_live_producers()
+        try:
+            await shutdown_live_producers()
+        except Exception as exc:
+            logger.warning("Live producer shutdown failed (%s)", type(exc).__name__)
+        # Producers above can dispatch background memory writes; drain them
+        # (bounded) before the memory store and LangGraph pools close below.
+        try:
+            from src.services.agent._nodes_memory import drain_memory_persist_tasks
+
+            await drain_memory_persist_tasks()
+        except Exception as exc:
+            logger.warning("Memory persist drain failed (%s)", type(exc).__name__)
         try:
             await close_typesafe_client()
         except Exception as exc:
             logger.warning("TypeSafe client shutdown failed (%s)", type(exc).__name__)
+
+    # Stop cached classifier children before the API worker closes its pools.
+    from src.api.documents.integrity import _service as integrity_service
+
+    integrity_service.close()
 
     # Shutdown
     logger.info("Shutting down Multimodal RAG System...")
@@ -501,6 +525,13 @@ app = FastAPI(
 # Instrument application with observability
 instrument_app(app)
 
+# GET /metrics for Prometheus (GOO-451): bearer-token gated, 404 while
+# METRICS_BEARER_TOKEN is unset. See src/observability/metrics_endpoint.py.
+if OBSERVABILITY_ENABLED:
+    from src.observability.metrics_endpoint import router as prometheus_metrics_router
+
+    app.include_router(prometheus_metrics_router)
+
 # Instrument additional services
 if OBSERVABILITY_ENABLED:
     try:
@@ -513,6 +544,34 @@ if OBSERVABILITY_ENABLED:
 # Compress JSON/text responses (list_messages/list_threads/thread-detail/
 # search) — SSE + export routes are excluded so token streaming isn't buffered.
 app.add_middleware(SelectiveGZipMiddleware, minimum_size=1024)
+
+# Reject oversized evidence classification JSON before Pydantic builds an
+# unbounded UUID list. The API limiter and tenancy gate are registered after
+# this middleware, so they still run before its body read.
+app.add_middleware(EvidenceClassifyBodyLimitMiddleware)
+
+# Bound direct backend Trigger admission/completion JSON before parsing it.
+# Tenancy and rate limiting are registered outside this layer below.
+app.add_middleware(
+    PathBodyLimitMiddleware,
+    limits=PROCESSING_BODY_LIMITS,
+    detail="Processing request body too large",
+)
+# Keep the widget body budget independent of processing's smaller path caps.
+# Tenant and rate-limit middleware are registered outside both body readers.
+app.add_middleware(
+    PathBodyLimitMiddleware,
+    limits={DASHBOARD_WIDGETS_PATH: MAX_DASHBOARD_WIDGET_BODY_BYTES},
+    detail="Widget request body too large",
+)
+
+# Recommendation criteria are tiny once bounded, but FastAPI otherwise parses
+# the full ingress body before the typed request and generation cap can run.
+app.add_middleware(
+    PathBodyLimitMiddleware,
+    limits=RECOMMENDATION_BODY_LIMITS,
+    detail="Recommendation request body too large",
+)
 
 # Add global API rate limiting middleware (audit I2/I3): every /api/ route is
 # limited — heavy prefixes via the bucket table, wide default bucket for the
@@ -633,8 +692,8 @@ app.include_router(
 )  # Retrieval diagnostics endpoints
 app.include_router(websocket_v2_router)  # Enhanced WebSocket v2 routes
 app.include_router(realtime_status_router)  # Real-time document status API
-# The realtime quality-metrics route (/api/v2/realtime/quality) is not
-# mounted: it streamed simulated scores and no client calls it (GOO-653).
+# The realtime quality-metrics route (/api/v2/realtime/quality) streamed
+# simulated scores; unmounted in GOO-653 and deleted in GOO-740.
 app.include_router(arxiv_router)  # ArXiv integration endpoints
 app.include_router(arxiv_papers_router)
 app.include_router(

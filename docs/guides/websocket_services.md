@@ -1,6 +1,6 @@
 # WebSocket Services Documentation
 
-> **Path check 2026-10-17: component file locations below were updated to the current tree, but the feature descriptions (Redis clustering, circuit breakers, batching) were not re-verified against the code. See `backend/src/websocket/websocket_api.py` and the services named below for the real behavior.**
+> **Path check 2026-10-17: component file locations below were updated to the current tree, but the feature descriptions (Redis clustering, circuit breakers, batching) were not re-verified against the code. See `backend/src/api/realtime/websocket_v2.py` (the WebSocket router mounted in `backend/src/main.py`) and the services named below for the real behavior.**
 
 ## Overview
 

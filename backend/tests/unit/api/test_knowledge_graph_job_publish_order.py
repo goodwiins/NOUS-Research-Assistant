@@ -16,6 +16,7 @@ import pytest
 from src.core.database import get_db_sync
 from src.core.dependencies import get_current_user
 from src.models.processing import JobStatus
+from src.models.user import UserRole
 
 pytestmark = pytest.mark.unit
 
@@ -58,6 +59,9 @@ def mock_sync_db(
 def _override_dependencies(
     test_app: Any, mock_user: Any, mock_sync_db: MagicMock
 ) -> Iterator[None]:
+    # Commit-order behavior is independent of document ownership. An admin
+    # can exercise both job endpoints without a synthetic owner-id query.
+    mock_user.role = UserRole.ADMIN
     test_app.dependency_overrides[get_current_user] = lambda: mock_user
 
     def override_get_db_sync() -> Iterator[MagicMock]:
@@ -92,9 +96,15 @@ MERGE_PAYLOAD = {
 def _post_merge(test_client: Any, mock_sync_db: MagicMock) -> Any:
     # No cross-org source documents.
     mock_sync_db.query.return_value.filter.return_value.all.return_value = []
-    with patch(
-        "src.api.search.knowledge_graph.knowledge_graph_service.get_entity",
-        return_value=MagicMock(source_document_id=None),
+    with (
+        patch(
+            "src.api.search.knowledge_graph.knowledge_graph_service.get_entity",
+            return_value=MagicMock(source_document_id=None),
+        ),
+        patch(
+            "src.api.search.knowledge_graph.knowledge_graph_service.can_mutate_entity",
+            return_value=True,
+        ),
     ):
         return test_client.post(
             "/api/v1/knowledge-graph/merge-jobs", json=MERGE_PAYLOAD

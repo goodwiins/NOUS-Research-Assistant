@@ -1,5 +1,9 @@
 import { logger, task, wait, metadata } from "@trigger.dev/sdk";
-import { backendClient, BackendApiError } from "../_lib/backend-client";
+import {
+  backendClient,
+  backendTokenHeaders,
+  BackendApiError,
+} from "../_lib/backend-client";
 import { deterministicUuid, withClientMessageId } from "../_lib/idempotency";
 import {
   JobStartResponseSchema,
@@ -11,28 +15,36 @@ import {
 const MAX_POLL_ATTEMPTS = 120;
 const POLL_INTERVAL_SECONDS = 3;
 const APPROVAL_ID_RE = /^[a-f0-9]{64}$/;
+const TICKET_EXPIRED = "agent ticket expired";
 
-function userAuth(accessToken: string): Record<string, string> {
-  return { Authorization: `Bearer ${accessToken}` };
+// The agent ticket lives 90 minutes. A 401 after the run has waited (polls, a
+// confirmation) means the ticket ran out, not that it was ever invalid.
+function ticketExpired(err: unknown, waited: boolean): boolean {
+  return waited && err instanceof BackendApiError && err.status === 401;
 }
 
 async function pollUntilDone(
   jobId: string,
-  accessToken: string,
+  backendToken: string,
   userId: string,
 ): Promise<{ status: string; result?: Record<string, unknown> }> {
+  let waited = false;
   for (let i = 0; i < MAX_POLL_ATTEMPTS; i++) {
     let job: JobStatusResponse;
     try {
       job = await backendClient.get(
         `/api/v1/agent/jobs/${jobId}`,
         JobStatusResponseSchema,
-        userAuth(accessToken),
+        backendTokenHeaders(backendToken),
       );
     } catch (err) {
       if (err instanceof BackendApiError && err.status === 404) {
         logger.error("Agent job not found", { jobId });
         return { status: "not_found" };
+      }
+      if (ticketExpired(err, waited)) {
+        logger.error(TICKET_EXPIRED, { jobId });
+        return { status: "failed", result: { error: TICKET_EXPIRED } };
       }
       throw err;
     }
@@ -76,22 +88,32 @@ async function pollUntilDone(
       const decision = await wait
         .forToken<{ confirmed: boolean }>(token)
         .unwrap();
+      waited = true;
 
       metadata.set("status", "running");
       metadata.del("confirmation");
       metadata.del("waitTokenId");
 
-      await backendClient.post(
-        `/api/v1/agent/confirm/${jobId}`,
-        { confirmed: decision.confirmed, approval_id: approvalId },
-        undefined,
-        userAuth(accessToken),
-      );
+      try {
+        await backendClient.post(
+          `/api/v1/agent/confirm/${jobId}`,
+          { confirmed: decision.confirmed, approval_id: approvalId },
+          undefined,
+          backendTokenHeaders(backendToken),
+        );
+      } catch (err) {
+        if (ticketExpired(err, waited)) {
+          logger.error(TICKET_EXPIRED, { jobId });
+          return { status: "failed", result: { error: TICKET_EXPIRED } };
+        }
+        throw err;
+      }
 
       continue;
     }
 
     await wait.for({ seconds: POLL_INTERVAL_SECONDS });
+    waited = true;
   }
 
   return { status: "timeout" };
@@ -107,7 +129,19 @@ export const executeAgent = task({
     factor: 2,
   },
   run: async (payload: AgentExecutePayload, { ctx }) => {
-    const { accessToken, userId, ...requestFields } = payload;
+    const { backendToken, userId, ...requestFields } = payload;
+    // Keep run metadata bound to the signed subject, not an independently
+    // editable payload field. The backend verifies the signature on the call.
+    let ticketUserId: unknown;
+    try {
+      ticketUserId = JSON.parse(
+        Buffer.from(backendToken.split(".")[1], "base64url").toString("utf8"),
+      ).sub;
+    } catch {
+      throw new Error("Invalid agent task ticket");
+    }
+    if (ticketUserId !== userId)
+      throw new Error("Agent task identity mismatch");
     // ctx.run.id is shared by every attempt of this run, so a task-level
     // retry re-sends the same key and the backend returns the job it already
     // created instead of starting a second agent run.
@@ -115,9 +149,9 @@ export const executeAgent = task({
       `trigger:execute-agent:${ctx.run.id}`,
     );
 
+    metadata.set("userId", userId);
     logger.info("Starting durable agent execution", { userId });
     metadata.set("status", "running");
-    metadata.set("userId", userId);
 
     const backendRequest = {
       messages: withClientMessageId(requestFields.messages, clientMessageId),
@@ -132,14 +166,14 @@ export const executeAgent = task({
       "/api/v1/agent/execute",
       backendRequest,
       JobStartResponseSchema,
-      userAuth(accessToken),
+      backendTokenHeaders(backendToken),
       { idempotent: true },
     );
 
     metadata.set("backendJobId", job_id);
     logger.info("Backend job created", { jobId: job_id });
 
-    const result = await pollUntilDone(job_id, accessToken, userId);
+    const result = await pollUntilDone(job_id, backendToken, userId);
 
     metadata.set("status", result.status);
     logger.info("Agent execution finished", {

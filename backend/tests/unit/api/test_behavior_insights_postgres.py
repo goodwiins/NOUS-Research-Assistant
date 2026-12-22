@@ -122,6 +122,8 @@ async def test_insights_count_only_the_orgs_own_events(seeded: None) -> None:
     # Averaged over the LEFT-joined rows: e-a clicked, s-empty has no event
     # (0). The forged unclicked event would make it 1/3.
     assert insights["click_through_rates"]["overall"] == pytest.approx(0.5)
+    # e-a, the only org-A fulltext search, was clicked; forged_type is org B's
+    assert insights["click_through_rates"]["by_search_type"] == {"fulltext": 1.0}
     assert [
         (d["document_id"], d["access_count"])
         for d in insights["most_accessed_documents"]

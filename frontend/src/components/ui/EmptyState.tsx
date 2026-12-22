@@ -1,7 +1,7 @@
 'use client';
 
 import { type LucideIcon } from 'lucide-react';
-import { motion } from 'framer-motion';
+import { m } from 'framer-motion';
 import Link from 'next/link';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -29,7 +29,7 @@ export function EmptyState({
   className,
 }: EmptyStateProps) {
   return (
-    <motion.div
+    <m.div
       initial={{ opacity: 0, scale: 0.95 }}
       animate={{ opacity: 1, scale: 1 }}
       transition={{ duration: 0.3, ease: 'easeOut' }}
@@ -38,32 +38,32 @@ export function EmptyState({
         className
       )}
     >
-      <motion.div
+      <m.div
         initial={{ opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ delay: 0.1, duration: 0.3 }}
         className="flex items-center justify-center w-12 h-12 rounded-lg bg-primary/10 border border-primary/20 mb-4"
       >
         <Icon className="w-5 h-5 text-primary" />
-      </motion.div>
-      <motion.h3
+      </m.div>
+      <m.h3
         initial={{ opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ delay: 0.15, duration: 0.3 }}
         className="mb-1.5 text-sm font-semibold text-foreground"
       >
         {title}
-      </motion.h3>
-      <motion.p
+      </m.h3>
+      <m.p
         initial={{ opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ delay: 0.2, duration: 0.3 }}
         className="max-w-xs text-sm leading-relaxed text-muted-foreground"
       >
         {description}
-      </motion.p>
+      </m.p>
       {action && (
-        <motion.div
+        <m.div
           initial={{ opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ delay: 0.25, duration: 0.3 }}
@@ -88,8 +88,8 @@ export function EmptyState({
               {action.label}
             </Button>
           )}
-        </motion.div>
+        </m.div>
       )}
-    </motion.div>
+    </m.div>
   );
 }

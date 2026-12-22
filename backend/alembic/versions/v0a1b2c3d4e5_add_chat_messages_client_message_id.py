@@ -11,6 +11,8 @@ INSERT ... ON CONFLICT DO NOTHING by adding a partial unique index on
 
 from alembic import op
 
+from src.core.migration_indexes import ensure_user_message_index
+
 revision = "v0a1b2c3d4e5"
 down_revision = "u9a0b1c2d3e4"
 branch_labels = None
@@ -25,13 +27,7 @@ def upgrade() -> None:
     op.execute(
         "ALTER TABLE chat_messages " "ADD COLUMN IF NOT EXISTS client_message_id UUID"
     )
-    with op.get_context().autocommit_block():
-        op.execute(
-            "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "
-            "uq_chat_messages_thread_client_msg_user "
-            "ON chat_messages (thread_id, client_message_id) "
-            "WHERE client_message_id IS NOT NULL AND role = 'user'"
-        )
+    ensure_user_message_index()
 
 
 def downgrade() -> None:

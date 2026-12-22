@@ -1960,6 +1960,15 @@ class StepExecutor:
         params = self._get_params(step_def)
         export_format = params.get("format", "json")
         report = build_report(context)
+        # New Daily Brief artifacts store the audited envelopes once. Keep
+        # reconstruction and previously attested v1 downloads byte-stable.
+        if report["template"]["source"] == "daily_research_brief":
+            stage_map = {
+                str(stage["step_index"]): stage["output"] for stage in report["stages"]
+            }
+            if stage_map == report["stage_results"]:
+                report["artifact_version"] = 2
+                del report["stage_results"]
         verification_output = immediate_stage_envelope(context, "verify")
         verification_output_hash = canonical_stage_output_hash(verification_output)
         report_hash = canonical_json_sha256(report)
