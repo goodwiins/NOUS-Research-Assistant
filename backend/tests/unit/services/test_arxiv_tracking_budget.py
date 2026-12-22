@@ -144,6 +144,56 @@ async def test_scan_applies_only_budgeted_papers_then_drains_deferred_work(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("update_db", [False, True], ids=["preview", "update"])
+@pytest.mark.parametrize(
+    ("candidates", "expected_detected", "expected_exhausted"),
+    [(9, 9, False), (10, 10, False), (11, 10, True)],
+    ids=["9-candidates", "10-candidates", "11-candidates"],
+)
+async def test_budget_exhausted_only_when_changes_are_deferred(
+    tracker: ArXivChangeTracker,
+    monkeypatch: pytest.MonkeyPatch,
+    update_db: bool,
+    candidates: int,
+    expected_detected: int,
+    expected_exhausted: bool,
+) -> None:
+    papers = [_paper(f"p{i}") for i in range(candidates)]
+
+    class FakeArxiv:
+        async def __aenter__(self) -> "FakeArxiv":
+            return self
+
+        async def __aexit__(self, *_args: Any) -> None:
+            return None
+
+        async def search_papers(self, **_kwargs: Any) -> list[dict[str, Any]]:
+            return papers
+
+    @asynccontextmanager
+    async def fake_session() -> AsyncIterator[MagicMock]:
+        yield MagicMock()
+
+    monkeypatch.setattr(tracker_module, "ArXivIngestionService", FakeArxiv)
+    monkeypatch.setattr(tracker_module, "get_async_session", fake_session)
+    monkeypatch.setattr(
+        tracker,
+        "_fetch_paper_details",
+        AsyncMock(side_effect=lambda paper_id: _paper(paper_id)),
+    )
+    monkeypatch.setattr(tracker, "_ingest_new_paper", AsyncMock())
+
+    result = await tracker.track_category_changes(
+        ["cs.AI"], organization_id=ORG, update_db=update_db
+    )
+
+    assert result["papers_found"] == candidates
+    assert result["changes_detected"] == expected_detected
+    assert result["change_budget"] == MAX_APPLIED_CHANGES_PER_SCAN
+    assert result["budget_exhausted"] is expected_exhausted
+
+
+@pytest.mark.asyncio
 async def test_dry_run_caps_deletion_confirmation_without_changing_state(
     tracker: ArXivChangeTracker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
