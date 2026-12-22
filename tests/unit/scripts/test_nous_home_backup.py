@@ -803,8 +803,9 @@ def test_recovery_removes_only_our_own_dump_container(
 
 
 @pytest.mark.parametrize("script", ["backup.sh", "deploy.sh"])
+@pytest.mark.parametrize("agent", ["poll.sh", "recover-neo4j.sh"])
 def test_recovery_stays_out_of_a_running_backup_or_deploy(
-    rig: Rig, script: str
+    rig: Rig, script: str, agent: str
 ) -> None:
     rig.stopped_neo4j()
     (rig.root / "state" / "paused").touch()
@@ -813,7 +814,7 @@ def test_recovery_stays_out_of_a_running_backup_or_deploy(
         marker = rig.root / "state" / "lock" / "pid"
         marker.parent.mkdir()
     marker.write_text(f"{rig.fake_script(script)}\n")
-    assert rig.run(script="poll.sh").returncode == 0
+    assert rig.run(script=agent).returncode == 0
     assert rig.log() == ""
     # The other one may also start just after poll.sh has looked. Waiting for it
     # would hold up poll.sh.
@@ -1248,3 +1249,13 @@ def test_no_secret_in_calls_log_output_or_snapshot(rig: Rig) -> None:
     text += "".join(p.read_text() for p in rig.snapshot().rglob("*") if p.is_file())
     assert LIVE_SECRET not in text
     assert OFFBOX_SECRET not in text
+
+
+def test_backup_recovery_agent_does_not_poll_or_take_a_snapshot(rig: Rig) -> None:
+    assert rig.run(script="recover-neo4j.sh").returncode == 0
+    assert rig.calls() == []
+    rig.stopped_neo4j()
+    assert rig.run(script="recover-neo4j.sh").returncode == 0, rig.log()
+    _assert_neo4j_up_and_clean(rig)
+    assert not any(call.startswith(("gh ", "git ")) for call in rig.calls())
+    assert not rig.names()

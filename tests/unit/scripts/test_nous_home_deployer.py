@@ -1243,13 +1243,20 @@ def test_poll_ignores_a_corrupt_failure_count(rig: Rig) -> None:
 # --- install.sh ----------------------------------------------------------
 
 
-def test_install_no_load_copies_scripts_and_writes_the_agent(rig: Rig) -> None:
+def test_install_no_load_copies_scripts_without_persisting_any_agent(rig: Rig) -> None:
     result = rig.run("install.sh", "--no-load")
     assert result.returncode == 0, result.stderr
     dest = rig.root / "deployer"
     for name in ("lib.sh", "deploy.sh", "poll.sh"):
         assert (dest / name).read_text() == (DEPLOYER / name).read_text()
         assert os.access(dest / name, os.X_OK)
+    assert not list((rig.tmp / "LaunchAgents").glob("*.plist"))
+    assert not any(c.startswith("launchctl") for c in rig.calls())
+
+
+def test_install_explicit_deployer_plist(rig: Rig) -> None:
+    dest = rig.root / "deployer"
+    assert rig.run("install.sh", "--with-deploy").returncode == 0
     agent = rig.tmp / "LaunchAgents" / "com.nous-home.deployer.plist"
     plist = plistlib.loads(agent.read_bytes())
     assert plist["Label"] == "com.nous-home.deployer"
@@ -1260,11 +1267,10 @@ def test_install_no_load_copies_scripts_and_writes_the_agent(rig: Rig) -> None:
     env = plist["EnvironmentVariables"]
     assert "/opt/homebrew/bin" in env["PATH"]
     assert env["NOUS_ROOT"] == str(rig.root)
-    assert not any(c.startswith("launchctl") for c in rig.calls())
 
 
 def test_install_loads_the_agent(rig: Rig) -> None:
-    assert rig.run("install.sh").returncode == 0
+    assert rig.run("install.sh", "--with-deploy").returncode == 0
     calls = rig.calls()
     bootout = next(
         i for i, c in enumerate(calls) if c.startswith("launchctl bootout gui/")
@@ -1275,10 +1281,11 @@ def test_install_loads_the_agent(rig: Rig) -> None:
     assert bootout < bootstrap
 
 
-def test_install_refuses_to_reload_during_a_deploy(rig: Rig) -> None:
+@pytest.mark.parametrize("mode", ["--with-deploy", "--with-backup"])
+def test_install_refuses_to_reload_during_a_deploy(rig: Rig, mode: str) -> None:
     pid = str(rig.fake_deploy())
     rig.write_state("lock/pid", pid)
-    result = rig.run("install.sh")
+    result = rig.run("install.sh", mode)
     assert result.returncode == 75
     assert "deploy" in result.stderr and pid in result.stderr
     assert not any(c.startswith("launchctl") for c in rig.calls())
@@ -1295,14 +1302,14 @@ def test_install_no_load_runs_during_a_deploy(rig: Rig) -> None:
 
 def test_install_force_reloads_during_a_deploy(rig: Rig) -> None:
     rig.write_state("lock/pid", str(rig.fake_deploy()))
-    assert rig.run("install.sh", "--force").returncode == 0
+    assert rig.run("install.sh", "--with-deploy", "--force").returncode == 0
     assert any(c.startswith("launchctl bootstrap gui/") for c in rig.calls())
     assert "--force" in rig.log()
 
 
 def test_install_ignores_a_stale_lock(rig: Rig) -> None:
     rig.write_state("lock/pid", "999999")
-    assert rig.run("install.sh").returncode == 0
+    assert rig.run("install.sh", "--with-deploy").returncode == 0
     assert any(c.startswith("launchctl bootstrap gui/") for c in rig.calls())
 
 
@@ -1321,7 +1328,7 @@ def test_poll_and_install_never_print_env_file_contents(rig: Rig) -> None:
     for script, args in (
         ("poll.sh", ()),
         ("install.sh", ("--no-load",)),
-        ("install.sh", ()),
+        ("install.sh", ("--with-deploy",)),
     ):
         result = rig.run(script, *args)
         assert result.returncode == 0, result.stderr
@@ -1377,7 +1384,7 @@ def _launchctl(rig: Rig, verb: str) -> list[int]:
 
 def test_install_waits_for_bootout_and_retries_bootstrap(rig: Rig) -> None:
     rig.update(print_after_bootout=2, bootstrap_failures=1)
-    result = rig.run("install.sh", NOUS_LAUNCHD_WAIT="5")
+    result = rig.run("install.sh", "--with-deploy", NOUS_LAUNCHD_WAIT="5")
     assert result.returncode == 0, result.stderr
     (bootout,) = _launchctl(rig, "bootout")
     prints = _launchctl(rig, "print")
@@ -1390,7 +1397,7 @@ def test_install_waits_for_bootout_and_retries_bootstrap(rig: Rig) -> None:
 
 def test_install_bootstrap_failing_twice_exits_1(rig: Rig) -> None:
     rig.update(bootstrap_failures=2)
-    result = rig.run("install.sh")
+    result = rig.run("install.sh", "--with-deploy")
     assert result.returncode == 1
     assert "launchctl bootstrap failed" in result.stderr
     assert len(_launchctl(rig, "bootstrap")) == 2
@@ -1398,7 +1405,9 @@ def test_install_bootstrap_failing_twice_exits_1(rig: Rig) -> None:
 
 def test_install_bootstraps_after_the_bootout_wait_runs_out(rig: Rig) -> None:
     rig.update(print_after_bootout=10_000)
-    assert rig.run("install.sh", NOUS_LAUNCHD_WAIT="0.2").returncode == 0
+    assert (
+        rig.run("install.sh", "--with-deploy", NOUS_LAUNCHD_WAIT="0.2").returncode == 0
+    )
     assert len(_launchctl(rig, "bootstrap")) == 1
     assert "still loaded" in rig.log()
 
@@ -1490,7 +1499,7 @@ def test_poll_and_install_ignore_a_lock_held_by_a_non_deploy_process(rig: Rig) -
     assert rig.run("poll.sh").returncode == 0
     assert rig.state()["live"] == rig.c2, rig.log()
     rig.write_state("lock/pid", str(os.getpid()))
-    assert rig.run("install.sh").returncode == 0
+    assert rig.run("install.sh", "--with-deploy").returncode == 0
     assert any(c.startswith("launchctl bootstrap gui/") for c in rig.calls())
 
 
@@ -1683,17 +1692,17 @@ def test_poll_ignores_a_stale_install_marker(rig: Rig) -> None:
 
 def test_install_removes_its_marker_on_success_and_refusal(rig: Rig) -> None:
     marker = rig.root / "state" / "installing"
-    assert rig.run("install.sh").returncode == 0
+    assert rig.run("install.sh", "--with-deploy").returncode == 0
     assert not marker.exists()
     rig.write_state("lock/pid", str(rig.fake_deploy()))
-    assert rig.run("install.sh").returncode == 75
+    assert rig.run("install.sh", "--with-deploy").returncode == 75
     assert not marker.exists()
 
 
 def test_install_marks_itself_before_checking_the_lock(rig: Rig) -> None:
     # The marker must exist while launchctl runs: a poll in between skips.
     rig.update(record_marker=True)
-    assert rig.run("install.sh").returncode == 0
+    assert rig.run("install.sh", "--with-deploy").returncode == 0
     assert rig.state()["marker_seen"] == ["bootout", "bootstrap"]
 
 
@@ -1789,7 +1798,7 @@ def test_a_stale_backup_marker_blocks_nothing(rig: Rig, holder: str) -> None:
     rig.update(green=rig.c2)
     assert rig.run("poll.sh").returncode == 0
     assert rig.state()["live"] == rig.c2, rig.log()
-    assert rig.run("install.sh").returncode == 0
+    assert rig.run("install.sh", "--with-deploy").returncode == 0
 
 
 def test_rollback_is_not_blocked_by_a_backup(rig: Rig) -> None:
@@ -1845,6 +1854,8 @@ def test_poll_never_rotates_the_log_during_a_backup(rig: Rig) -> None:
 # --- backups: install.sh ---------------------------------------------------
 
 BACKUP_LABEL = "com.nous-home.backup"
+RECOVERY_LABEL = "com.nous-home.backup-recovery"
+DEPLOY_LABEL = "com.nous-home.deployer"
 
 
 def _agents(rig: Rig, verb: str) -> list[str]:
@@ -1853,26 +1864,74 @@ def _agents(rig: Rig, verb: str) -> list[str]:
     return [line.rsplit("/", 1)[1].removesuffix(".plist") for line in lines]
 
 
-@pytest.mark.parametrize("args", [[], ["--no-load"], ["--force"]])
-def test_install_leaves_the_backup_agent_alone_by_default(
-    rig: Rig, args: list[str]
+@pytest.mark.parametrize(
+    "args", [[], ["--force"], ["--no-load", "--with-deploy"], ["--no-load", "--force"]]
+)
+def test_install_requires_an_explicit_mode(rig: Rig, args: list[str]) -> None:
+    assert rig.run("install.sh", *args).returncode == 2
+    assert not (rig.root / "deployer").exists()
+    assert not rig.calls()
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        (["--with-deploy"], [DEPLOY_LABEL]),
+        (["--with-backup"], [RECOVERY_LABEL, BACKUP_LABEL]),
+        (
+            ["--with-backup", "--with-deploy"],
+            [RECOVERY_LABEL, BACKUP_LABEL, DEPLOY_LABEL],
+        ),
+        (["--no-load"], []),
+    ],
+)
+def test_install_persists_and_reloads_only_selected_agents(
+    rig: Rig, args: list[str], expected: list[str]
 ) -> None:
-    assert rig.run("install.sh", *args).returncode == 0
-    for name in ("backup.sh", "restore-check.sh"):
+    result = rig.run("install.sh", *args)
+    assert result.returncode == 0, result.stderr
+    assert _agents(rig, "bootout") == _agents(rig, "bootstrap") == expected
+    agents = rig.tmp / "LaunchAgents"
+    assert {p.stem for p in agents.glob("*.plist")} == set(expected)
+
+
+@pytest.mark.parametrize(
+    ("mode", "untouched"),
+    [
+        ("--with-backup", DEPLOY_LABEL),
+        ("--with-deploy", BACKUP_LABEL),
+        ("--no-load", DEPLOY_LABEL),
+    ],
+)
+def test_install_preserves_unselected_plists(
+    rig: Rig, mode: str, untouched: str
+) -> None:
+    agent = rig.tmp / "LaunchAgents" / f"{untouched}.plist"
+    agent.parent.mkdir(exist_ok=True)
+    agent.write_text("existing")
+    assert rig.run("install.sh", mode).returncode == 0
+    assert agent.read_text() == "existing"
+    assert not any(untouched in c for c in rig.calls())
+
+
+def test_backup_only_does_not_install_the_deployer(rig: Rig) -> None:
+    assert rig.run("install.sh", "--with-backup").returncode == 0
+    for name in ("deploy.sh", "poll.sh"):
+        assert not (rig.root / "deployer" / name).exists()
+    for name in ("backup.sh", "restore-check.sh", "recover-neo4j.sh"):
         installed = rig.root / "deployer" / name
         assert installed.read_text() == (DEPLOYER / name).read_text()
         assert os.access(installed, os.X_OK)
     assert (rig.tmp / "LaunchAgents" / f"{BACKUP_LABEL}.plist").exists()
-    # Neither loaded nor, when it is already loaded, unloaded.
-    assert not any(BACKUP_LABEL in c for c in rig.calls())
 
 
-def test_install_with_backup_loads_both_agents(rig: Rig) -> None:
-    result = rig.run("install.sh", "--with-backup")
-    assert result.returncode == 0, result.stderr
-    both = [BACKUP_LABEL, "com.nous-home.deployer"]
-    assert _agents(rig, "bootout") == both
-    assert _agents(rig, "bootstrap") == both
+def test_install_requires_recovery_before_scheduling_dumps(rig: Rig) -> None:
+    rig.update(bootstrap_failures=2)
+    assert rig.run("install.sh", "--with-backup").returncode == 1
+    assert _agents(rig, "bootstrap") == [RECOVERY_LABEL, RECOVERY_LABEL]
+    agents = rig.tmp / "LaunchAgents"
+    assert not (agents / f"{BACKUP_LABEL}.plist").exists()
+    assert not (agents / f"{DEPLOY_LABEL}.plist").exists()
 
 
 def test_install_with_backup_reuses_the_bootstrap_retry(rig: Rig) -> None:
@@ -1880,9 +1939,9 @@ def test_install_with_backup_reuses_the_bootstrap_retry(rig: Rig) -> None:
     result = rig.run("install.sh", "--with-backup")
     assert result.returncode == 0, result.stderr
     assert _agents(rig, "bootstrap") == [
+        RECOVERY_LABEL,
+        RECOVERY_LABEL,
         BACKUP_LABEL,
-        BACKUP_LABEL,
-        "com.nous-home.deployer",
     ]
 
 
@@ -1898,6 +1957,7 @@ def test_install_waits_longer_for_the_backup_agent(rig: Rig, wait: str) -> None:
     result = rig.run(
         "install.sh",
         "--with-backup",
+        "--with-deploy",
         NOUS_LAUNCHD_WAIT="0.1",
         NOUS_LAUNCHD_BACKUP_WAIT=wait,
     )
@@ -1908,7 +1968,7 @@ def test_install_waits_longer_for_the_backup_agent(rig: Rig, wait: str) -> None:
 
 
 @pytest.mark.parametrize("marker", ["backing-up", "backup-pushing"])
-@pytest.mark.parametrize("args", [[], ["--with-backup"]])
+@pytest.mark.parametrize("args", [["--with-deploy"], ["--with-backup"]])
 def test_install_refuses_to_reload_during_a_backup(
     rig: Rig, args: list[str], marker: str
 ) -> None:
@@ -1937,7 +1997,7 @@ def test_install_force_reloads_during_a_backup(rig: Rig) -> None:
 
 
 def test_backup_agent_plist(rig: Rig) -> None:
-    assert rig.run("install.sh", "--no-load").returncode == 0
+    assert rig.run("install.sh", "--with-backup", "--with-deploy").returncode == 0
     agents = rig.tmp / "LaunchAgents"
     backup = plistlib.loads((agents / f"{BACKUP_LABEL}.plist").read_bytes())
     deployer = plistlib.loads((agents / "com.nous-home.deployer.plist").read_bytes())
@@ -1959,3 +2019,18 @@ def test_backup_agent_plist(rig: Rig) -> None:
         "LimitLoadToSessionType",
         "EnvironmentVariables",
     }
+
+
+def test_backup_recovery_agent_is_independent_of_deploy(rig: Rig) -> None:
+    assert rig.run("install.sh", "--with-backup").returncode == 0
+    agent = rig.tmp / "LaunchAgents" / f"{RECOVERY_LABEL}.plist"
+    recovery = plistlib.loads(agent.read_bytes())
+    assert recovery["Label"] == RECOVERY_LABEL
+    assert recovery["ProgramArguments"] == [
+        "/bin/bash",
+        str(rig.root / "deployer" / "recover-neo4j.sh"),
+    ]
+    assert recovery["RunAtLoad"] is True
+    assert recovery["StartInterval"] == 120
+    assert recovery["EnvironmentVariables"]["NOUS_ROOT"] == str(rig.root)
+    assert recovery["ExitTimeOut"] == 180

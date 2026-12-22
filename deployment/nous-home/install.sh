@@ -1,18 +1,12 @@
 #!/bin/bash
 # shellcheck source-path=SCRIPTDIR
-# Install the nous-home deployer and backup scripts into $NOUS_ROOT/deployer
-# (default ~/nous) and load the deployer's LaunchAgent. Run it again after
-# changing the scripts: the agents run the installed copy, never this checkout.
-#
-#   install.sh                install and (re)load the deployer agent
-#   install.sh --with-backup  also (re)load the nightly backup agent
-#   install.sh --no-load      install only; run deploy.sh by hand first
-#   install.sh --force        reload even while a deploy or a backup runs (it is
-#                             killed if its agent is one of those reloaded)
-#
-# The backup agent stops Neo4j for a short time every night, so it is loaded
-# only on request. Without --with-backup its plist is written, but the agent
-# is left as it is, loaded or not.
+# Install only the selected jobs into the user's LaunchAgents directory.
+#   install.sh --no-load                   copy scripts only, even across login
+#   install.sh --with-backup               nightly backups and Neo4j recovery
+#   install.sh --with-deploy               automatic deployment only
+#   install.sh --with-backup --with-deploy both sets of jobs
+# Add --force to reload during a running job. Reloading can kill that job.
+# Unselected agents and their plist files are always left alone.
 #
 # Reloading the deployer agent kills a running poll.sh and its deploy.sh,
 # possibly in the middle of the switch; reloading the backup agent kills its
@@ -29,6 +23,7 @@ NOUS_LOG_TAG=install
 
 LABEL=com.nous-home.deployer
 BACKUP_LABEL=com.nous-home.backup
+RECOVERY_LABEL=com.nous-home.backup-recovery
 AGENT_DIR="${NOUS_LAUNCH_AGENTS_DIR:-$HOME/Library/LaunchAgents}"
 DEST="$NOUS_ROOT/deployer"
 LAUNCHD_WAIT="${NOUS_LAUNCHD_WAIT:-10}"                  # seconds to wait for bootout
@@ -37,12 +32,13 @@ LAUNCHD_WAIT="${NOUS_LAUNCHD_WAIT:-10}"                  # seconds to wait for b
 LAUNCHD_BACKUP_WAIT="${NOUS_LAUNCHD_BACKUP_WAIT:-180}"
 LAUNCHD_INTERVAL="${NOUS_LAUNCHD_INTERVAL:-0.5}"         # seconds between checks
 BOOTSTRAP_RETRY_DELAY="${NOUS_BOOTSTRAP_RETRY_DELAY:-2}" # seconds before the one retry
-LOAD=1
+NO_LOAD=0
+WITH_DEPLOY=0
 WITH_BACKUP=0
 FORCE=0
 
 usage() {
-  printf 'usage: install.sh [--no-load | --with-backup] [--force]\n' >&2
+  printf 'usage: install.sh --no-load | (--with-backup | --with-deploy | --with-backup --with-deploy) [--force]\n' >&2
   exit 2
 }
 
@@ -64,7 +60,7 @@ refuse_during_backup() {
 
 reload_agent() {  # label
   local label="$1" wait="$LAUNCHD_WAIT" domain checks checked=0
-  if [[ "$label" == "$BACKUP_LABEL" ]]; then wait="$LAUNCHD_BACKUP_WAIT"; fi
+  if [[ "$label" != "$LABEL" ]]; then wait="$LAUNCHD_BACKUP_WAIT"; fi
   domain="gui/$(id -u)"
   launchctl bootout "$domain/$label" 2>/dev/null || true
   # A bootstrap straight after a bootout can fail with "Bootstrap failed: 5:
@@ -90,21 +86,26 @@ reload_agent() {  # label
 
 for arg in "$@"; do
   case "$arg" in
-    --no-load) LOAD=0 ;;
+    --no-load) NO_LOAD=1 ;;
+    --with-deploy) WITH_DEPLOY=1 ;;
     --with-backup) WITH_BACKUP=1 ;;
     --force) FORCE=1 ;;
     *) usage ;;
   esac
 done
-# --no-load loads nothing, so it cannot also load the backup agent.
-if ((WITH_BACKUP && !LOAD)); then usage; fi
+# Never infer permission to enable a job from an omitted mode or --force.
+if ((NO_LOAD)); then
+  if ((WITH_DEPLOY || WITH_BACKUP || FORCE)); then usage; fi
+elif ((!WITH_DEPLOY && !WITH_BACKUP)); then
+  usage
+fi
 
 # The path goes into a sed replacement and an XML plist unescaped.
 case "$NOUS_ROOT" in
   *[\&\<\>\|\\]*) die 1 "NOUS_ROOT must not contain & < > | or \\" ;;
 esac
 
-if ((LOAD)); then
+if ((WITH_DEPLOY)); then
   # Mark the reload before checking the lock: from here on, poll.sh skips,
   # and deploy.sh --from-poll re-checks the marker under the lock, so no new
   # deploy starts between the check below and the bootout.
@@ -113,34 +114,41 @@ if ((LOAD)); then
   trap 'rm -f "$NOUS_INSTALL_MARKER"' EXIT
 fi
 
-if ((LOAD)) && pid="$(deploy_lock_pid)"; then
+if ((!NO_LOAD)) && pid="$(deploy_lock_pid)"; then
   if ((FORCE)); then
-    log "WARNING: --force: reloading $LABEL while deploy pid $pid runs; it will be killed"
+    log "WARNING: --force: installing while deploy pid $pid runs; reloading $LABEL would kill it"
   else
     die 75 "a deploy (pid $pid) holds $NOUS_LOCK_DIR; reloading $LABEL would kill it. Wait for it to finish, or run with --no-load (copies only) or --force"
   fi
 fi
-if ((LOAD)); then refuse_during_backup; fi
+if ((!NO_LOAD)); then refuse_during_backup; fi
 
-mkdir -p "$DEST" "$NOUS_STATE_DIR" "$NOUS_BACKUP_DIR" "$AGENT_DIR" "$(dirname "$NOUS_LOG_FILE")"
+mkdir -p "$DEST" "$NOUS_STATE_DIR" "$NOUS_BACKUP_DIR" "$(dirname "$NOUS_LOG_FILE")"
 chmod 700 "$NOUS_BACKUP_DIR"
-for file in lib.sh deploy.sh poll.sh backup.sh restore-check.sh; do
+files=(lib.sh)
+if ((NO_LOAD || WITH_DEPLOY)); then files+=(deploy.sh poll.sh); fi
+if ((NO_LOAD || WITH_BACKUP)); then files+=(backup.sh restore-check.sh recover-neo4j.sh); fi
+for file in "${files[@]}"; do
   install -m 0755 "$SCRIPT_DIR/$file" "$DEST/$file"
 done
-for label in "$LABEL" "$BACKUP_LABEL"; do
+log "installed scripts in $DEST"
+
+# A plist in LaunchAgents persists across logins even without bootstrap.
+if ((NO_LOAD)); then exit 0; fi
+mkdir -p "$AGENT_DIR"
+install_agent() {
+  local label="$1"
   sed "s|__NOUS_ROOT__|$NOUS_ROOT|g" "$SCRIPT_DIR/$label.plist" >"$AGENT_DIR/$label.plist.tmp"
   mv "$AGENT_DIR/$label.plist.tmp" "$AGENT_DIR/$label.plist"
-done
-log "installed $DEST and wrote both LaunchAgents"
+  reload_agent "$label"
+}
 
 if ((WITH_BACKUP)); then
-  # Before the deployer agent, straight after another look: the nightly run
-  # does not check install.sh's marker and may have started meanwhile.
+  # Keep crash recovery available even on a host with no deployer installed.
+  # The nightly run could have started since our initial check.
   refuse_during_backup
-  reload_agent "$BACKUP_LABEL"
+  install_agent "$RECOVERY_LABEL"
+  refuse_during_backup
+  install_agent "$BACKUP_LABEL"
 fi
-if ((LOAD)); then
-  reload_agent "$LABEL"
-else
-  log "$LABEL and $BACKUP_LABEL written but not loaded"
-fi
+if ((WITH_DEPLOY)); then install_agent "$LABEL"; fi
