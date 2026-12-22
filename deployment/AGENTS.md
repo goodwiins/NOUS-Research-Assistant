@@ -15,7 +15,8 @@ Changing `nous-home/` changes how the live backend is deployed. Run its tests
 `shellcheck -x -P SCRIPTDIR deployment/nous-home/*.sh`. Never run
 `deploy.sh`, `poll.sh` or `install.sh` against the Mac mini without the
 owner's approval; the tests run them only against stubbed `docker`, `gh`,
-`curl` and `launchctl`.
+`curl`, `launchctl` and `ps`. The `ps` stub reads a process's arguments
+itself, because sandboxes refuse to run the setuid `/bin/ps` on macOS.
 
 The current CI ownership and retirement notes are in
 [`.github/workflows/README.md`](../.github/workflows/README.md).

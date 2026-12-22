@@ -6,12 +6,14 @@ a task that touches that table reads and writes none of its rows unless it
 either enters ``db_tenant_scope(org)`` itself or is listed here.
 
 Every entry names one task (its registered Celery name) and why it may span
-organizations. Each of them reads ``documents`` by an id taken from a trusted
-queue row, or sweeps every tenant on a beat schedule. A ``task_prerun``
+organizations. Each of them reads ``documents``, ``threads``,
+``chat_messages`` or ``agent_runs`` by an id taken from a trusted queue row,
+or sweeps every tenant on a beat schedule. A ``task_prerun``
 handler enters the exemption before the task body runs and a ``task_postrun``
 handler leaves it; ``run_async`` and ``asyncio.run`` carry it into the task's
 coroutine. Tasks not listed get no scope. ``run_agent_job`` is not listed:
-it scopes itself to the run owner's organization.
+it scopes itself to the run owner's organization, and exempts only its claim
+and fail writes (``_JOB_ID_EXEMPTION`` in ``agent_run_tasks.py``).
 
 Narrowing an entry to an organization scope is safe at any time; widening
 the list needs the same review as any other cross-tenant read.
@@ -96,6 +98,27 @@ CELERY_TENANT_RLS_EXEMPT_TASKS: Mapping[str, str] = {
     # src/tasks/arxiv_paper_tasks.py
     "src.tasks.arxiv_paper_tasks.import_recent": (
         "arXiv import: creates and reads documents for the payload organization"
+    ),
+    # Threads, chat messages and agent runs (tr02_tenant_rls_chat_runs).
+    # src/tasks/agent_run_tasks.py
+    "src.tasks.agent_run_tasks.sweep_stale_agent_runs": (
+        "beat sweep: reaps stale agent runs of every organization"
+    ),
+    # src/tasks/harness_dispatch.py
+    "src.tasks.harness_dispatch.dispatch_harness": (
+        "beat dispatch: claims and reconciles harness runs of every organization"
+    ),
+    # src/tasks/artifact_tasks.py
+    "src.tasks.artifact_tasks.drain_artifacts": (
+        "beat drain: artifact outbox rows of every organization, each names its run"
+    ),
+    # src/tasks/retention_tasks.py
+    "src.tasks.retention_tasks.purge_soft_deleted_threads": (
+        "retention purge: hard-deletes soft-deleted threads of every organization"
+    ),
+    # src/tasks/summarize_thread_task.py
+    "tasks.summarize_thread": (
+        "summarizes the one thread its payload names; threads cross organizations"
     ),
 }
 

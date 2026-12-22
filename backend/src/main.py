@@ -525,6 +525,13 @@ app = FastAPI(
 # Instrument application with observability
 instrument_app(app)
 
+# GET /metrics for Prometheus (GOO-451): bearer-token gated, 404 while
+# METRICS_BEARER_TOKEN is unset. See src/observability/metrics_endpoint.py.
+if OBSERVABILITY_ENABLED:
+    from src.observability.metrics_endpoint import router as prometheus_metrics_router
+
+    app.include_router(prometheus_metrics_router)
+
 # Instrument additional services
 if OBSERVABILITY_ENABLED:
     try:

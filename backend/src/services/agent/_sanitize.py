@@ -164,7 +164,8 @@ def current_turn_final_text(messages: list[BaseMessage]) -> str | None:
 
     Checkpointed graph output contains previous turns. Result extraction must
     never use an earlier turn as a fallback when the current turn produced no
-    answer.
+    answer. A message requesting tools can narrate the next step, but is
+    not itself an answer. Preserve separate partial findings in this turn.
     """
     last_human = max(
         (
@@ -175,7 +176,7 @@ def current_turn_final_text(messages: list[BaseMessage]) -> str | None:
         default=-1,
     )
     for message in reversed(messages[last_human + 1 :]):
-        if not isinstance(message, AIMessage):
+        if not isinstance(message, AIMessage) or message.tool_calls:
             continue
         text = _assistant_text(message.content)
         if text is not None:
@@ -193,7 +194,8 @@ def normalize_terminal_messages(
     so callers cannot mistake an older turn's answer for this turn's result.
     """
     normalized = _normalize_messages(messages, trim_history=False)
-    if current_turn_final_text(normalized) is None and reason.strip():
+    # Check before malformed calls with missing IDs lose their tool metadata.
+    if current_turn_final_text(messages) is None and reason.strip():
         normalized.append(AIMessage(content=reason))
     return normalized
 
@@ -209,7 +211,14 @@ def terminal_message_additions(
         if isinstance(message, AIMessage) and message.tool_calls
     ]
     additions: list[BaseMessage] = []
-    for message in normalized:
+    # Appending a placeholder for an older occurrence of a reused ID would
+    # overwrite the latest real result on the next normalization pass.
+    seen_results: set[str] = set()
+    for message in reversed(normalized):
+        if isinstance(message, ToolMessage):
+            if message.tool_call_id in seen_results:
+                continue
+            seen_results.add(message.tool_call_id)
         if id(message) in original_objects:
             continue
         if isinstance(message, ToolMessage):
@@ -218,7 +227,7 @@ def terminal_message_additions(
             original.content == message.content for original in original_tool_call_ai
         ):
             additions.append(message)
-    return additions
+    return additions[::-1]
 
 
 def sanitize_model_messages(messages: list[BaseMessage]) -> list[BaseMessage]:
@@ -253,33 +262,69 @@ def _normalize_messages(
     raw: list[BaseMessage], *, trim_history: bool
 ) -> list[BaseMessage]:
     """Rebuild tool-call answers and optionally apply the model history cap."""
-    tool_messages: dict[str, ToolMessage] = {}
-    for message in raw:
-        if isinstance(message, ToolMessage) and message.tool_call_id:
-            tool_messages[message.tool_call_id] = message
+    # Attach results to the nearest preceding request with that ID. A late
+    # result may cross a human message, but never a new use of the same ID.
+    parents: dict[str, int] = {}
+    replays: set[int] = set()
+    tool_messages: dict[tuple[int, str], ToolMessage] = {}
+    for index, message in enumerate(raw):
+        if isinstance(message, AIMessage) and message.tool_calls:
+            # An identical, consecutive request with no intervening result
+            # or user message is a checkpoint replay of the same batch.
+            previous = raw[index - 1] if index else None
+            if (
+                isinstance(previous, AIMessage)
+                and previous.tool_calls == message.tool_calls
+                and previous.content == message.content
+            ):
+                replays.add(index)
+                continue
+            for call in message.tool_calls:
+                if call_id := _tool_call_id(call):
+                    parents[call_id] = index
+        elif isinstance(message, ToolMessage) and message.tool_call_id in parents:
+            call_id = message.tool_call_id
+            tool_messages[parents[call_id], call_id] = message
 
     rebuilt: list[BaseMessage] = []
-    placed_ids: set[str] = set()
-    for message in raw:
+    alias_number = 0
+    for index, message in enumerate(raw):
         if isinstance(message, ToolMessage):
             continue
         if not (isinstance(message, AIMessage) and message.tool_calls):
             rebuilt.append(message)
             continue
 
+        if index in replays:
+            rebuilt.append(message.model_copy(update={"tool_calls": []}))
+            continue
+        placed_ids: set[str] = set()
         kept_calls: list[dict[str, Any]] = []
         answers: list[ToolMessage] = []
         for tool_call in message.tool_calls:
             call_id = _tool_call_id(tool_call)
             if not call_id or call_id in placed_ids:
                 continue
+            placed_ids.add(call_id)
+            answer = tool_messages.get((index, call_id))
+            # Keep the newest provider ID intact. Only model-facing copies
+            # need globally unique IDs, never rewrite checkpoint messages.
+            if trim_history and parents[call_id] != index:
+                while True:
+                    alias_number += 1
+                    alias = f"call_nous_{alias_number}"
+                    if alias not in parents:
+                        break
+                call_id = alias
+                tool_call = {**tool_call, "id": call_id}
+                if answer is not None:
+                    answer = answer.model_copy(update={"tool_call_id": call_id})
             kept_calls.append(tool_call)
             answers.append(
-                tool_messages.get(call_id)
+                answer
                 or ToolMessage(content=_TOOL_PLACEHOLDER_CONTENT, tool_call_id=call_id)
             )
-            placed_ids.add(call_id)
-        if len(kept_calls) != len(message.tool_calls):
+        if kept_calls != message.tool_calls:
             message = message.model_copy(update={"tool_calls": kept_calls})
         rebuilt.append(message)
         rebuilt.extend(answers)

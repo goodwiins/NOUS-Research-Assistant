@@ -28,15 +28,37 @@ overrides:
   brace-expansion@1: 1.1.21
   brace-expansion@2: 2.1.7
   cookie: 0.7.2
+  # Only consumer is critters 0.0.25 > css-select 5 (Next's optimizeCss
+  # inliner). css-what 8 is ESM-only; Node 24 loads it through require(esm).
+  # GOO-595: GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff.
+  css-what: 8.1.0
   dompurify: 3.5.0
   engine.io: 6.6.13
   form-data: 4.0.6
+  # glob <14.0.6 and minimatch <11.0.8 carry GHSA-c6wh-w8c3-cv3g,
+  # GHSA-qxr8-q827-836c, GHSA-3g3m-2fjr-6pw4, GHSA-c859-jr93-m5j4 and
+  # GHSA-g3hv-75wg-m249 (GOO-595); neither has a patched 10.x/13.x release.
+  # Consumers are @vitest/coverage-v8 3 > test-exclude 7 (glob.sync / glob /
+  # minimatch named exports) and @sentry/bundler-plugins 10 (glob.glob), whose
+  # calls are unchanged in glob 14 / minimatch 11.
+  glob@10: 14.0.6
+  glob@13: 14.0.6
+  minimatch@9: 11.0.10
+  minimatch@10: 11.0.10
   hono: 4.13.16
   js-yaml: 4.3.2
+  # rehype-katex 7 and micromark-extension-math 3 still declare katex ^0.16;
+  # the web app ships katex 0.19 (CSS + direct use), so render with the same
+  # release (GOO-595: GHSA-238p-pmpm-9mq7, patched in 0.18.2).
+  katex: 0.19.1
   jsonpath: '^1.2.0'
   nanoid: 3.3.18
   postcss: 8.5.23
   proxy-addr: 2.0.8
+  # In-major ReDoS fixes (GOO-595: GHSA-rfgr-cjwv-66j6); every parent declares
+  # ^6 or ^7, so these stay inside the declared ranges.
+  semver@6: 6.3.2
+  semver@7: 7.8.6
   protobufjs: 7.6.5
   sharp: 0.35.5
   socket.io-parser: 4.2.7
@@ -50,8 +72,9 @@ overrides:
   # vite 5.4.21 (range already satisfied) which still carries the high-sev
   # `server.fs.deny` advisory (only patched in >=6.4.3). Force vite 6 + the
   # esbuild patch so the vitest/vite/esbuild cluster is fully clear.
-  # vite 6.x only: 6.4.4 is the first release that clears the advisories
-  # (GOO-595). Pinned exactly, like the frontend's direct pin, so pnpm does not
-  # float to a later 6.x; stays inside vitest 3.2.6's peer range (^5 || ^6 || ^7).
-  vite: 6.4.4
+  # vite 6.x only: 6.4.6 is the first release that clears the advisories
+  # (GOO-595: GHSA-8g5g-mxqh-grgj, GHSA-p4f5-76q4-ffq7). Pinned exactly, like
+  # the frontend's direct pin, so pnpm does not float to a later 6.x; stays
+  # inside vitest's vite peer range.
+  vite: 6.4.6
   esbuild: '>=0.28.1'
