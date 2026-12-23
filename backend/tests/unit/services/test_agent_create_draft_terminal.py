@@ -286,3 +286,69 @@ async def test_create_draft_tool_rejects_invalid_themes_before_paid_work(
     db.execute.assert_not_awaited()
     db.commit.assert_not_awaited()
     dispatch.assert_not_called()
+
+
+@pytest.mark.parametrize("writing", [True, False])
+@pytest.mark.parametrize("status", ["failed", "reviewing"])
+async def test_draft_review_ends_turn_before_synthesis_or_reflection(
+    writing: bool,
+    status: str,
+) -> None:
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+    from src.services.agent._builders import route_after_tool_node
+    from src.services.agent._nodes_tools import make_filtered_tool_node, tool_node
+    from src.services.agent.subgraphs.writing_agent import route_after_writing_tool_node
+    from src.services.agent.tools_impl import _draft_status_result
+
+    project = str(uuid4())
+    result = _draft_status_result(
+        {"task_id": "123456abcdef", "project_id": project},
+        {
+            "status": status,
+            "current_step": "Error: Citation review blocked persistence: [Doc 1] major, private detail",
+        },
+    )
+    executor = AsyncMock(return_value=result)
+    state = {
+        "intent": "writing",
+        "messages": [
+            HumanMessage(content="Create a new draft"),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "create_draft",
+                        "id": "call-1",
+                        "args": {"project_id": project, "themes": ["review"]},
+                    }
+                ],
+            ),
+        ],
+        "tool_operation_protocol_version": 1,
+        "tool_operation_turn_id": str(uuid4()),
+    }
+    config = {
+        "configurable": {
+            key: str(uuid4()) for key in ("user_id", "organization_id", "thread_id")
+        }
+    }
+    node = make_filtered_tool_node(branch="writing") if writing else tool_node
+    with patch("src.services.agent.graph._get_execute_tool", return_value=executor):
+        update = await node(state, config)
+    executor.assert_awaited_once()
+    assert update["tool_executions"][-1]["status"] == (
+        "failed" if status == "failed" else "completed"
+    )
+    observation, reply = update["messages"]
+    assert isinstance(observation, ToolMessage)
+    assert observation.status == ("error" if status == "failed" else "success")
+    assert isinstance(reply, AIMessage) and not reply.tool_calls
+    assert reply.response_metadata["deferred_final"]
+    assert "citation review" in reply.content.lower()
+    assert ("pending" if status == "reviewing" else "failed") in reply.content
+    assert "123456abcdef" in reply.content and "private detail" not in reply.content
+    if writing:
+        assert route_after_writing_tool_node(update) == "draft_terminal"
+    else:
+        assert route_after_tool_node(update) == "memory_save_node"

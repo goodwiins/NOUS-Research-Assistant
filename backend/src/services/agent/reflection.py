@@ -897,10 +897,12 @@ def _should_skip_reflection(state: dict) -> tuple[bool, str]:
 # "## " section. Cap it and defang leading markdown headings — but keep the
 # newlines, because response formatting is part of what reflection critiques.
 _MAX_REFLECTION_RESPONSE_CHARS = 6000
+# A writing turn often includes the entire document, including references.
+_MAX_WRITING_RESPONSE_CHARS = 12000
 _LEADING_HEADING_RE = re.compile(r"(?m)^[ \t]*#+")
 
 
-def _render_response_for_reflection(raw_content: Any) -> str:
+def _reflection_view(raw_content: Any, limit: int) -> tuple[str, bool]:
     """Render an AIMessage content payload for the reflection prompt."""
     if isinstance(raw_content, list):
         # Multimodal content (list of content blocks). Render only the text
@@ -916,11 +918,22 @@ def _render_response_for_reflection(raw_content: Any) -> str:
     elif isinstance(raw_content, str) and raw_content:
         rendered = raw_content
     else:
-        return "(no content)"
+        return "(no content)", False
 
-    if len(rendered) > _MAX_REFLECTION_RESPONSE_CHARS:
-        rendered = rendered[:_MAX_REFLECTION_RESPONSE_CHARS] + "..."
-    return _LEADING_HEADING_RE.sub(lambda m: m.group(0).replace("#", r"\#"), rendered)
+    partial = len(rendered) > limit
+    if partial:
+        marker = "\n[Middle omitted for review]\n"
+        side = (limit - len(marker)) // 2
+        rendered = rendered[:side] + marker + rendered[-side:]
+    # Escape after slicing: the start of the tail can itself form a heading.
+    return (
+        _LEADING_HEADING_RE.sub(lambda m: m.group(0).replace("#", r"\#"), rendered),
+        partial,
+    )
+
+
+def _render_response_for_reflection(raw_content: Any) -> str:
+    return _reflection_view(raw_content, _MAX_REFLECTION_RESPONSE_CHARS)[0]
 
 
 async def reflect_on_response(
@@ -970,7 +983,20 @@ async def reflect_on_response(
             plan_lines
         )
 
-    rendered_content = _render_response_for_reflection(last_ai_message.content)
+    rendered_content, partial = _reflection_view(
+        last_ai_message.content,
+        (
+            _MAX_WRITING_RESPONSE_CHARS
+            if intent == "writing"
+            else _MAX_REFLECTION_RESPONSE_CHARS
+        ),
+    )
+    if partial:
+        system_text += (
+            "\nOnly the beginning and end of the answer are shown. The middle was "
+            "omitted by the reviewer. Judge only visible evidence. Do not infer "
+            "missing sections, broken formatting or an incomplete answer from the gap."
+        )
 
     user_prompt = (
         f"## User's original request\n{_sanitize_prompt_field(original_user_message)}\n\n"

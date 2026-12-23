@@ -36,6 +36,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, StateGraph
 from langgraph.types import interrupt
 
+from src.services.agent._nodes_tools import has_terminal_draft_response
 from src.services.agent._sanitize import (
     _TOOL_ERROR_DEGRADED_ANSWER,
     _TOOL_PLACEHOLDER_CONTENT,
@@ -504,6 +505,8 @@ def make_specialist_subgraph(
         """
         if state.get("capability_limitation"):
             return "capability_terminal"
+        if has_terminal_draft_response(state):
+            return "draft_terminal"
         if state.get("tools_all_deduped"):
             return force_synthesis
         return compactor_name
@@ -601,6 +604,7 @@ def make_specialist_subgraph(
                 compactor_name: compactor_name,
                 force_synthesis: force_synthesis,
                 "capability_terminal": END,
+                "draft_terminal": END,
             },
         )
         graph.add_edge(compactor_name, llm)

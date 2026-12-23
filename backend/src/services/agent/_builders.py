@@ -33,7 +33,11 @@ from langgraph.types import RetryPolicy
 from src.services.agent._nodes_classify import preprocessing_node, route_by_intent
 from src.services.agent._nodes_llm import llm_node
 from src.services.agent._nodes_memory import memory_save_node
-from src.services.agent._nodes_tools import interrupt_node, tool_node
+from src.services.agent._nodes_tools import (
+    has_terminal_draft_response,
+    interrupt_node,
+    tool_node,
+)
 from src.services.agent._sanitize import (
     _TOOL_ERROR_DEGRADED_ANSWER,
     normalize_terminal_messages,
@@ -141,7 +145,7 @@ def route_after_tool_node(state: AgentState) -> str:
     the main-graph tool_node.  Follow-up: apply the same optimisation to the
     research/writing/data filtered_tool_nodes (GOO-XXX).
     """
-    if state.get("capability_limitation"):
+    if state.get("capability_limitation") or has_terminal_draft_response(state):
         return "memory_save_node"
     if state.get("tools_all_deduped"):
         return "force_synthesis_node"
