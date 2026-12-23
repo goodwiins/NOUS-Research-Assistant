@@ -218,6 +218,8 @@ def main(argv):
         sys.stdout.write("DZV1-fake")
         sys.stdout.flush()
         sys.stderr.write("Files: 1/2\n")
+        sys.stderr.write("dump started on the local volume\n")
+        sys.stderr.flush()
         failed = step(state, "neo4j_dump")
         if failed:
             sys.stderr.write("dump stream interrupted\n")
@@ -578,6 +580,7 @@ def test_a_failed_neo4j_dump_starts_neo4j_again(rig: Rig) -> None:
     assert rig.run().returncode == 4
     _assert_neo4j_up_and_clean(rig)
     _assert_incomplete(rig, "neo4j")
+    assert rig.log().count("dump started on the local volume") == 1
     assert "dump stream interrupted" in rig.log()
     assert "Files: 1/2" not in rig.log()
     assert "the Neo4j dump failed" in rig.log()
@@ -588,6 +591,8 @@ def test_a_failed_neo4j_dump_starts_neo4j_again(rig: Rig) -> None:
 def test_neo4j_is_started_again_after_a_signal(rig: Rig, sig: signal.Signals) -> None:
     rig.update(hang="neo4j_dump")
     assert rig.signal_during("neo4j_dump", sig) == 1
+    assert rig.log().count("dump started on the local volume") == 1
+    assert "Files: 1/2" not in rig.log()
     _assert_neo4j_up_and_clean(rig)
     assert rig.names() == []
     # The dump container must be gone before Neo4j can open its store.
@@ -957,7 +962,7 @@ def test_unreadable_marker_is_a_failure_not_contention(rig: Rig) -> None:
     assert rig.calls() == []
 
 
-# Removing the comparison at backup.sh:182 lets each contender replace a live pid.
+# Removing the comparison at backup.sh:193 lets each contender replace a live pid.
 # pytest -q --confcutdir=tests/unit/scripts tests/unit/scripts/test_nous_home_backup.py \
 #   -k 'test_two_backups or test_busy'
 def test_two_backups_never_clear_the_same_stale_marker(rig: Rig) -> None:

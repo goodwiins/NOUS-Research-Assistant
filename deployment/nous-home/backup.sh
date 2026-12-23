@@ -52,6 +52,7 @@ PARTIAL=""        # snapshot directory while it is incomplete
 FAILED_STORES=""  # stores that should be in the snapshot and are not
 NEO4J_ALERT=0     # 1 if Neo4j did not come back as it should
 NEO4J_CID=""
+DUMP_STDERR=""    # pending Neo4j diagnostics until the dump finishes or is interrupted
 NEO4J_DOWN=0      # 1 from just before the stop until Neo4j runs again
 NEO4J_STOPPING=0  # 1 while the stop command has not returned
 
@@ -119,6 +120,15 @@ remove_helper() {
   HELPER=""
 }
 
+log_dump_stderr() {
+  # A signal can end run_child before the normal log step. Only read dump
+  # stderr here: .out also holds database results and object names.
+  local pending="$DUMP_STDERR"
+  DUMP_STDERR=""
+  [[ -n "$pending" && -s "$pending" ]] || return 0
+  grep -v '^Files: ' "$pending" >>"$NOUS_LOG_FILE" || true
+}
+
 on_signal() {  # name
   SIGNALLED=1
   if [[ "$PUSHING" == 1 ]]; then
@@ -139,6 +149,7 @@ on_exit() {
     rc=1
   fi
   stop_child
+  log_dump_stderr
   remove_helper
   # One more try. rc is not 0 here: main exits with 4 or 3 when Neo4j is still
   # down at its end, and any other way to this line is a failure or a signal.
@@ -556,15 +567,15 @@ dump_neo4j() {  # fails without a good dump; the caller then drops the file
     # Plain docker run on the same volume and image: it needs no secret and no
     # network. The image's entrypoint runs the server as neo4j and gives /data
     # to that user, so the dump runs as neo4j too and leaves no root files.
-    # The grep drops the progress lines.
+    # The builder cannot reopen process substitutions through /dev/fd.
     HELPER="$PROJECT-backup-neo4j-$$"
+    DUMP_STDERR="$PARTIAL/.neo4j-stderr"
     run_child "$STEP_LIMIT" dk run --rm --init --name "$HELPER" --label "$DUMP_LABEL=$PROJECT" \
       --pull never --network none --hostname localhost --memory 1g --user neo4j:neo4j \
       -v "$volume:/data" --entrypoint neo4j-admin "$image" \
       database dump neo4j --to-stdout \
-      >"$PARTIAL/neo4j.dump" 2>"$PARTIAL/.out" || rc=$?
-    # Reuse the private scratch file because the builder cannot reopen /dev/fd.
-    grep -v '^Files: ' "$PARTIAL/.out" >>"$NOUS_LOG_FILE" || true
+      >"$PARTIAL/neo4j.dump" 2>"$DUMP_STDERR" || rc=$?
+    log_dump_stderr
     remove_helper
     if ((rc != 0)); then
       log "ERROR: the Neo4j dump failed (exit $rc)"
@@ -815,7 +826,7 @@ main() {
     if [[ -n "$state" && "$state" != "running healthy" ]]; then NEO4J_ALERT=1; fi
   fi
 
-  rm -f "$PARTIAL/.out"
+  rm -f "$PARTIAL/.out" "$PARTIAL/.neo4j-stderr"
   write_manifest "$created" 2>>"$NOUS_LOG_FILE" || fail "could not write the manifest"
   # The container that copied the objects has its own umask.
   find "$PARTIAL" -type d -exec chmod 700 {} +
