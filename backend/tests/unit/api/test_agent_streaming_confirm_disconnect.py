@@ -5,6 +5,19 @@ astream_events loop on disconnect WITHOUT aclose()-ing the iterator, leaving
 the resumed graph run (which may execute destructive tools) running into a dead
 socket. It must aclose() the iterator and stop without emitting further events.
 
+Deferred answer mutation checks, from the repository root:
+    python -m pytest -p psycopg -o addopts= -o log_cli=false -q --disable-warnings --tb=short \
+        backend/tests/unit/api/test_agent_stream_atomic_accept.py \
+        backend/tests/unit/api/test_agent_streaming_confirm_disconnect.py \
+        backend/tests/unit/api/test_agent_streaming_confirm_persistence.py \
+        backend/tests/unit/api/test_agent_streaming_done_ids.py \
+        -k 'deferred_stop or canonical_completion_requires or completion_persists_before_terminal'
+
+Removing the Stop poll in streaming.py at 3405 or 4965 sends four answer
+chunks instead of one. Moving the confirmation write before delivery at
+4957 saves unseen text on close. Removing the completion_write_started
+guard at 3724 queues a second write, and removing it at 5203 writes twice.
+
 AA-1 mutation verification (2026-10-02), from backend/:
     python -m pytest tests/unit/api/test_agent_streaming_confirm_disconnect.py \
         -k 'unclaimed or preclaim' -q --no-cov
@@ -564,6 +577,43 @@ async def test_claimed_confirm_close_still_cancels_and_persists_partial(
         == "assistant-row-1"
     )
     ctx.db.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupt", ["stop", "close"])
+async def test_deferred_stop_keeps_only_delivered_confirmation_prefix(
+    confirm_lifecycle, monkeypatch, interrupt
+):
+    from src.api.agent import streaming
+    from src.shared.enums import JobStatus
+    from tests.utils.agent_stream import sse_data
+
+    ctx = confirm_lifecycle
+    stop = AsyncMock(return_value=False)
+    monkeypatch.setattr(streaming, "_durable_stop_poller", lambda *a, **kw: stop)
+    answer = "🔬" * 5000
+    ctx.snapshot.values["messages"] = [
+        SimpleNamespace(
+            type="ai", content=answer, response_metadata={"arxiv_checked": True}
+        )
+    ]
+    delivered = []
+    async for frame in ctx.stream:
+        assert "event: done" not in frame and "event: error" not in frame
+        if "event: token" in frame and "🔬" in sse_data(frame)["content"]:
+            delivered.append(sse_data(frame)["content"])
+            if interrupt == "close":
+                await ctx.stream.aclose()
+                break
+            stop.return_value = True
+
+    assert len(delivered) == 1
+    assert 0 < len(delivered[0]) < len(answer)
+    assert ctx.run.status == JobStatus.CANCELLED
+    ctx.persist.assert_awaited_once()
+    assert ctx.persist.await_args.kwargs["content"] == delivered[0]
+    assert ctx.persist.await_args.kwargs["stopped"] is True
+    ctx.mark_stopped.assert_not_awaited()
 
 
 @pytest.mark.asyncio

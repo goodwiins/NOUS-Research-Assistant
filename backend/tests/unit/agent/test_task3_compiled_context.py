@@ -247,6 +247,8 @@ async def test_single_exclusion_reaches_synthesis_but_not_search(
         ("Search arXiv for recent graph papers", {}),
         ("Search arXiv for transformers excluding case studies", {}),
         ("Search arXiv for recent transformers excluding surveys", {}),
+        ("Search arXiv for transformers in March excluding surveys", {}),
+        ("Search arXiv for transformers to compare -reviews", {}),
         ("Search arXiv for transformers excluding surveys then save them", {}),
         (
             "Search arXiv for transformers excluding surveys",
@@ -1834,3 +1836,166 @@ async def test_compiled_pdf_identifier_skips_regeneration(
     assert _final_ai_text(result) == f"{identifier} [Doc 1]"
     assert result["retrieved_contexts"] == state["retrieved_contexts"]
     assert not model.calls and not plans
+
+
+@pytest.mark.parametrize(
+    "match", ["exact", "missing", "ambiguous", "bad_date", "archive", "q-alg"]
+)
+async def test_exact_arxiv_metadata_uses_only_matching_search_record(
+    monkeypatch: pytest.MonkeyPatch, match: str
+) -> None:
+    from src.services.agent import graph
+
+    model = _CapturingModel([AIMessage(content="Wrong arXiv:2511.00001")])
+    compiled, plans = _wire_compiled_graph(monkeypatch, "research", model)
+    state = _compiled_driver_state()
+    state["messages"] = [
+        HumanMessage(
+            content="Search arXiv for the paper titled “A Study of Graphs”. "
+            "Give its exact title, arXiv ID and original submission date."
+        )
+    ]
+    papers = [
+        {
+            "id": "2511.00001v1",
+            "title": "A Study of Graphs Revisited",
+            "published": "2025-11-03",
+        }
+    ]
+    if match != "missing":
+        papers.append(
+            {
+                "id": "1901.12345v2",
+                "title": "A Study of Graphs",
+                "published": "2019-01-12T00:01:02Z",
+            }
+        )
+        if match == "ambiguous":
+            papers.append({**papers[-1], "id": "1901.12346v1"})
+        if match == "archive":
+            papers[-1].update(id="hep-th/9901001v2", published="1999-01-08")
+        if match == "q-alg":
+            papers[-1].update(id="q-alg/9508001v1", published="1995-08-01")
+        if match == "bad_date":
+            papers[-1]["published"] = "2019-01-32"
+    execute = AsyncMock(return_value={"papers": papers, "total": len(papers)})
+    monkeypatch.setattr(graph, "_get_execute_tool", lambda: execute)
+    result = await compiled.ainvoke(state, {"recursion_limit": 40})
+    execute.assert_awaited_once()
+    assert execute.await_args.kwargs["tool_name"] == "search_arxiv"
+    assert execute.await_args.kwargs["args"] == {
+        "query": 'ti:"A Study of Graphs"',
+        "max_results": 5,
+        "recency_days": 0,
+    }
+    assert not plans and not model.calls
+    answer = _final_ai_text(result)
+    assert "2511.00001" not in answer
+    if match == "archive":
+        assert "hep-th/9901001v2" in answer and "1999-01-08" in answer
+    elif match == "q-alg":
+        assert "q-alg/9508001v1" in answer and "1995-08-01" in answer
+    elif match == "exact":
+        assert all(
+            s in answer for s in ("A Study of Graphs", "1901.12345", "2019-01-12")
+        )
+    else:
+        assert "verify" in answer
+        assert "1901." not in answer
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        " submitted in 2025",
+        ". Import it.",
+        " and compare it to another paper",
+        ". Give me its authors.",
+    ],
+)
+def test_title_constraints_require_planning(suffix: str) -> None:
+    from src.services.agent.subgraphs.research_agent import direct_arxiv_topic
+
+    message = HumanMessage(
+        content='Search arXiv for the paper titled "Learning Models"' + suffix
+    )
+    assert direct_arxiv_topic([message], {}) is None
+
+
+@pytest.mark.parametrize("intent", ["general", "research", "writing"])
+@pytest.mark.parametrize(
+    "citation", ["2302.00001", "2302.00001v3", "2302.00001v1", "2302.00002"]
+)
+async def test_search_answer_checks_citations_before_publication(
+    monkeypatch: pytest.MonkeyPatch, intent: str, citation: str
+) -> None:
+    from src.services.agent import graph
+    from src.services.agent.arxiv_citations import VERIFY_TAG
+
+    reply = f"Paper [arXiv:{citation}](https://arxiv.org/abs/{citation})"
+    model = _CapturingModel(
+        [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "paper-1",
+                        "name": "search_arxiv",
+                        "args": {"query": "graph"},
+                    }
+                ],
+            ),
+            AIMessage(content=reply),
+        ]
+    )
+    compiled, _ = _wire_compiled_graph(monkeypatch, intent, model)
+    state = _compiled_driver_state()
+    state["messages"] = [
+        HumanMessage(content="Look up graph research on arXiv and cite the ID.")
+    ]
+    execute = AsyncMock(
+        return_value={"papers": [{"id": "2302.00001v3", "title": "Paper"}]}
+    )
+    monkeypatch.setattr(graph, "_get_execute_tool", lambda: execute)
+    result = await compiled.ainvoke(state, {"recursion_limit": 40})
+    assert VERIFY_TAG not in model.calls[0]["config"]["tags"]
+    assert VERIFY_TAG in model.calls[1]["config"]["tags"]
+    if citation in ("2302.00001", "2302.00001v3"):
+        assert _final_ai_text(result) == reply
+    else:
+        assert citation not in _final_ai_text(result)
+        assert "verify" in _final_ai_text(result)
+
+
+def test_search_verification_rejects_old_failed_or_unpaired_evidence() -> None:
+    from src.services.agent.arxiv_citations import search_ids
+
+    call = AIMessage(
+        content="", tool_calls=[{"id": "a", "name": "search_arxiv", "args": {}}]
+    )
+    payload = json.dumps({"papers": [{"id": "2302.00001v3", "title": "Paper"}]})
+    prior = [
+        HumanMessage(content="previous"),
+        call,
+        ToolMessage(content=payload, tool_call_id="a"),
+    ]
+    current = [*prior, HumanMessage(content="next")]
+    assert search_ids(current) is None
+    assert (
+        search_ids([*current, call, ToolMessage(content=payload, tool_call_id="b")])
+        == set()
+    )
+    assert (
+        search_ids(
+            [
+                *current,
+                call,
+                ToolMessage(content=payload, tool_call_id="a", status="error"),
+            ]
+        )
+        == set()
+    )
+    assert (
+        search_ids([*current, call, ToolMessage(content="{}", tool_call_id="a")])
+        == set()
+    )

@@ -23,6 +23,7 @@ from langchain_core.messages import (
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.runnables import RunnableConfig
 
+from src.services.agent.arxiv_citations import retain_search_evidence
 from src.services.agent.identity_ledger import harvest_legacy_tool_messages
 from src.services.agent.llm_factory import build_lightweight_llm
 from src.services.agent.state import AgentState
@@ -420,6 +421,8 @@ def make_compactor_node() -> Callable:
 
         if not compacted:
             return identity_update()
+
+        retain_search_evidence(messages, compacted)
 
         # The ``messages`` channel uses the ``add_messages`` reducer which
         # APPENDS new messages by default and only replaces existing ones

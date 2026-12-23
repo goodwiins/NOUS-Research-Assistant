@@ -373,3 +373,20 @@ async def test_tool_search_arxiv_pure_filler_query_stays_unfielded() -> None:
     sent_query = service.search_papers.call_args.kwargs["query"]
     assert "all:" not in sent_query
     assert "recent papers on the" in sent_query
+
+
+@pytest.mark.unit
+def test_title_field_and_cache_preserve_the_complete_phrase() -> None:
+    from src.services.agent.tools_impl import _arxiv_redis_key, _scope_arxiv_keywords
+
+    title = 'ti:"On the Edge of Learning"'
+    assert _scope_arxiv_keywords(title) == title
+    assert (
+        len(
+            {
+                _arxiv_redis_key(query, 5, None, 0, False)
+                for query in (title, 'ti:"Edge of Learning"', "ti Edge of Learning")
+            }
+        )
+        == 3
+    )

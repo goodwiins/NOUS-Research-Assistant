@@ -13,7 +13,17 @@ import threading
 import time
 import uuid as _uuid
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, cast
+from typing import (
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Mapping,
+    Optional,
+    cast,
+)
 
 from anyio import CancelScope
 from langgraph.errors import GraphInterrupt
@@ -67,6 +77,7 @@ from src.services.agent.agent_submission_service import (
     finalize_submission,
     mark_submission_dispatched,
 )
+from src.services.agent.arxiv_citations import VERIFY_TAG
 from src.services.agent.compactor import (
     MODEL_HISTORY_TOKEN_BUDGET,
     estimate_context_usage,
@@ -979,6 +990,19 @@ _USER_FACING_LLM_NODES = frozenset(
 )
 
 
+def _needs_final_token(streamed: bool, messages: Any) -> bool:
+    """Earlier progress text must not suppress a deferred, checked answer."""
+    if not streamed:
+        return True
+    last = messages[-1] if messages else None
+    metadata = getattr(last, "response_metadata", None) or {}
+    return bool(
+        getattr(last, "type", None) == "ai"
+        and not getattr(last, "tool_calls", None)
+        and (metadata.get("arxiv_checked") or metadata.get("deferred_final"))
+    )
+
+
 def _is_user_facing_token_event(event: Dict[str, Any]) -> bool:
     """Return True when this on_chat_model_stream event came from a node
     whose tokens we want to forward to the client.
@@ -991,7 +1015,9 @@ def _is_user_facing_token_event(event: Dict[str, Any]) -> bool:
     """
     metadata = event.get("metadata") or {}
     node = metadata.get("langgraph_node")
-    return node in _USER_FACING_LLM_NODES
+    return node in _USER_FACING_LLM_NODES and VERIFY_TAG not in (
+        event.get("tags") or ()
+    )
 
 
 def _context_usage_payload(event: Dict[str, Any]) -> Optional[Dict[str, int]]:
@@ -1003,7 +1029,9 @@ def _context_usage_payload(event: Dict[str, Any]) -> Optional[Dict[str, int]]:
     instead of ending the turn.
     """
     try:
-        if not _is_user_facing_token_event(event):
+        if (event.get("metadata") or {}).get(
+            "langgraph_node"
+        ) not in _USER_FACING_LLM_NODES:
             return None
         data = event.get("data")
         model_input = data.get("input") if isinstance(data, dict) else None
@@ -1700,6 +1728,35 @@ class _SeqEmitter:
         self.sid = None
 
 
+async def _deferred_answer_frames(
+    emitter: _SeqEmitter, content: str, streamed_parts: list[str]
+) -> AsyncIterator[str]:
+    """Publish a complete answer, replacing any pre-tool progress on both clients."""
+    if streamed_parts:
+        # Both normal and confirmation streams use revising to reset text.
+        frame = await emitter.emit(
+            AgentStreamEvent.REFLECTION,
+            {"passed": False, "issues": [], "round": 0, "revising": True},
+        )
+        streamed_parts.clear()
+        yield frame
+
+    # JSON can escape one Unicode code point as a pair of six-byte escapes.
+    # Keep small answers in one frame and split oversized text before emit()
+    # clamps it. Record each chunk after buffering and before a possible Stop.
+    width = (MAX_PAYLOAD_BYTES - _json_size_bytes({"content": ""})) // 12
+    if (
+        len(content) < MAX_PAYLOAD_BYTES
+        and _json_size_bytes({"content": content}) <= MAX_PAYLOAD_BYTES
+    ):
+        width = max(len(content), 1)
+    for start in range(0, len(content), width):
+        chunk = content[start : start + width]
+        frame = await emitter.emit(AgentStreamEvent.TOKEN, {"content": chunk})
+        streamed_parts.append(chunk)
+        yield frame
+
+
 async def replay_buffered_stream(
     request: Any,
     *,
@@ -2130,6 +2187,7 @@ async def stream_event_generator(
     # Set once an assistant row for this turn has been persisted/scheduled —
     # the error-path partial persist must never double-write the turn.
     assistant_persisted = False
+    completion_write_started = False
     # Set just before a terminal frame (DONE/CONFIRMATION) is yielded — the
     # generic exception handler must never emit ERROR after a terminal
     # (audit S2-M3).
@@ -3327,7 +3385,9 @@ async def stream_event_generator(
             # set the AIMessage directly and emit no on_chat_model_stream chunks.
             # Without this the client receives zero `token` events and renders an
             # empty response ("stream completed without any tokens").
-            if not streamed_token and assistant_content:
+            if assistant_content and _needs_final_token(
+                streamed_token, final_values.get("messages")
+            ):
                 if acceptance is not None and await durable_stop_requested():
                     await cancel_current_stream(reason="user_requested")
                     return
@@ -3337,20 +3397,23 @@ async def stream_event_generator(
                 )
                 if not client_disconnected:
                     yield frame
-                frame = await emitter.emit(
-                    AgentStreamEvent.TOKEN, {"content": assistant_content}
-                )
-                if not client_disconnected:
-                    yield frame
+                async for frame in _deferred_answer_frames(
+                    emitter, assistant_content, streamed_parts
+                ):
+                    if not client_disconnected:
+                        yield frame
+                    if acceptance is not None and await durable_stop_requested():
+                        await cancel_current_stream(reason="user_requested")
+                        return
+            elif acceptance is not None and await durable_stop_requested():
+                await cancel_current_stream(reason="user_requested")
+                return
 
             tool_executions_out = [
                 ToolExecutionResponse(**te)
                 for te in final_values.get("tool_executions", [])
             ] or None
 
-            if acceptance is not None and await durable_stop_requested():
-                await cancel_current_stream(reason="user_requested")
-                return
             frame = await emitter.emit(
                 AgentStreamEvent.STATUS,
                 {"phase": "finalizing", "detail": "Saving the response"},
@@ -3409,6 +3472,7 @@ async def stream_event_generator(
                 # server-canonical row first in every rollout mode. This runs
                 # after all answer tokens, so it does not delay TTFT or token
                 # cadence; only the terminal acknowledgement waits for commit.
+                completion_write_started = True
                 persisted_assistant_id = (
                     await _jobs_mod._persist_assistant_message_safe(
                         **persist_kwargs, required=True
@@ -3655,8 +3719,9 @@ async def stream_event_generator(
         # dying (e.g. the 300s timeout) and an error while the client is still
         # connected — in server-canonical mode the frontend saves nothing, so
         # without this an errored turn leaves a user row and no assistant row.
-        # Idempotent: no-ops if nothing streamed or the row was already saved.
-        if persist_partial_stop is not None:
+        # Never retry a failed required write as a stopped partial. Explicit
+        # cancellation still runs its own inline cleanup, including mid-write.
+        if persist_partial_stop is not None and not completion_write_started:
             with contextlib.suppress(Exception):
                 await persist_partial_stop()
         category = _stream_failure_category(e)
@@ -3806,6 +3871,7 @@ async def stream_confirm_event_generator(
     # Set once an assistant row for this turn has been persisted/scheduled —
     # the error-path partial persist must never double-write the turn.
     assistant_persisted = False
+    completion_write_started = False
     persist_partial_stop = None  # bound inside try once its inputs exist
     # Set before a terminal CONFIRMATION/DONE is yielded (audit S2-M3).
     terminal_frame_sent = False
@@ -4877,7 +4943,8 @@ async def stream_confirm_event_generator(
             if (turn_input_tokens or turn_output_tokens)
             else None
         )
-        if not tokens_emitted and assistant_content:
+        send_final = _needs_final_token(tokens_emitted, final_values.get("messages"))
+        if send_final and assistant_content:
             if await durable_stop_requested():
                 await cancel_confirm_stream(reason="user_requested")
                 return
@@ -4887,6 +4954,17 @@ async def stream_confirm_event_generator(
             )
             if not client_disconnected:
                 yield frame
+            # Persist the full answer only after publication. A Stop or close
+            # between frames must save just the prefix already delivered.
+            tokens_emitted = True
+            async for frame in _deferred_answer_frames(
+                emitter, assistant_content, streamed_parts
+            ):
+                if not client_disconnected:
+                    yield frame
+                if await durable_stop_requested():
+                    await cancel_confirm_stream(reason="user_requested")
+                    return
         frame = await emitter.emit(
             AgentStreamEvent.STATUS,
             {"phase": "finalizing", "detail": "Saving the response"},
@@ -4925,6 +5003,7 @@ async def stream_confirm_event_generator(
                 )
                 # ``done`` is emitted only after the server-canonical row exists;
                 # rollout mode controls reconciliation ids, not durability.
+                completion_write_started = True
                 persisted_assistant_id = (
                     await _jobs_mod._persist_assistant_message_safe(
                         **persist_kwargs, required=True
@@ -4957,17 +5036,6 @@ async def stream_confirm_event_generator(
                     "input_tokens": turn_input_tokens,
                     "output_tokens": turn_output_tokens,
                 },
-            )
-            if not client_disconnected:
-                yield frame
-
-        if not tokens_emitted and assistant_content:
-            # Resume produced a final answer without streaming (templated /
-            # degraded / non-streamed node) — surface it so the client isn't
-            # left with an empty response.
-            tokens_emitted = True
-            frame = await emitter.emit(
-                AgentStreamEvent.TOKEN, {"content": assistant_content}
             )
             if not client_disconnected:
                 yield frame
@@ -5130,8 +5198,9 @@ async def stream_confirm_event_generator(
         # dying (e.g. the 300s timeout) and an error while the client is still
         # connected — in server-canonical mode the frontend saves nothing, so
         # without this an errored turn leaves a user row and no assistant row.
-        # Idempotent: no-ops if nothing streamed or the row was already saved.
-        if persist_partial_stop is not None:
+        # Never retry a failed required write as a stopped partial. Explicit
+        # cancellation still runs its own inline cleanup, including mid-write.
+        if persist_partial_stop is not None and not completion_write_started:
             with contextlib.suppress(Exception):
                 await persist_partial_stop()
         # R2-H1: an error at confirm time previously left the durable run

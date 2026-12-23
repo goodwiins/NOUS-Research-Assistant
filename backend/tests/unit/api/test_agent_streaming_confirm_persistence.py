@@ -442,7 +442,7 @@ async def test_confirm_canonical_completion_requires_persisted_assistant(
         patch(
             "src.services.agent.agent_execution_service._persist_assistant_message_safe",
             new=AsyncMock(return_value=persisted_id),
-        ),
+        ) as persist,
         patch(
             "src.api.agent.streaming._latest_user_client_message_id",
             new=AsyncMock(return_value=None),
@@ -456,6 +456,7 @@ async def test_confirm_canonical_completion_requires_persisted_assistant(
         async for event in stream_confirm_event_generator(body, request, current_user):
             events.append(event)
 
+    persist.assert_awaited_once()
     terminal_events = [e for e in events if f"event: {terminal_event}" in e]
     assert len(terminal_events) == 1
     if persisted_id is None:

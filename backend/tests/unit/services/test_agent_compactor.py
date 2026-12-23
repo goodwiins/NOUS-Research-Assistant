@@ -388,3 +388,101 @@ class TestCompactorNodeContextEvent:
 
         assert result["compaction_count"] == 1
         assert len(result["messages"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_search_evidence_survives_real_compaction_without_trusting_summary():
+    import json
+
+    from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+    from langgraph.graph.message import add_messages
+
+    from src.services.agent.arxiv_citations import check_citations, search_ids
+
+    def search(call_id):
+        return AIMessage(
+            content="", tool_calls=[{"id": call_id, "name": "search_arxiv", "args": {}}]
+        )
+
+    payload = json.dumps(
+        {
+            "papers": [
+                {
+                    "id": "2302.00001v3",
+                    "title": "Example",
+                    "abstract": "See 2401.99999",
+                },
+                {"id": "solv-int/9801001v2", "title": "Older paper"},
+                {"id": "q-alg/9508001v1", "title": "Archive paper"},
+                {"id": "2401.33333", "title": ""},
+            ]
+        }
+    )
+    # The most recent batch is protected. Previous trusted results, failed
+    # calls and unrelated tools all go through the same compaction node.
+    messages = add_messages(
+        [],
+        [
+            HumanMessage(content="First"),
+            search("old"),
+            _tool_msg(payload.replace("00001", "00003"), "old", "prior"),
+            HumanMessage(content="New search"),
+            search("a"),
+            _tool_msg(payload, "a", "first"),
+            search("b"),
+            ToolMessage(
+                content=payload.replace("00001", "00004"),
+                tool_call_id="b",
+                status="error",
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[{"id": "other", "name": "search_documents", "args": {}}],
+            ),
+            ToolMessage(
+                content=payload.replace("00001", "00005"), tool_call_id="other"
+            ),
+            search("last"),
+            _tool_msg(payload.replace("00001", "00002"), "last", "last-result"),
+        ],
+    )
+    expected = {
+        "2302.00001v3",
+        "2302.00001",
+        "2302.00002v3",
+        "2302.00002",
+        "solv-int/9801001v2",
+        "solv-int/9801001",
+        "q-alg/9508001",
+        "q-alg/9508001v1",
+    }
+    llm = AsyncMock()
+    llm.ainvoke.return_value = AIMessage(content="The best result is 2401.22222.")
+    with (
+        patch.object(compactor, "_build_compactor_llm", return_value=llm),
+        patch.object(compactor, "should_compact", return_value=True),
+        patch.object(compactor, "adispatch_custom_event", AsyncMock()),
+    ):
+        result = await compactor.make_compactor_node()({"messages": messages}, {})
+    reduced = add_messages(messages, result["messages"])
+    assert next(m for m in reduced if m.id == "first").additional_kwargs["compacted"]
+    serde = JsonPlusSerializer()
+    reduced = serde.loads_typed(serde.dumps_typed(reduced))
+    ids = search_ids(reduced)
+    assert ids == expected
+    assert ids == search_ids(messages)
+    for citation in expected:
+        assert check_citations(AIMessage(content=citation), ids).content == citation
+    for citation in [
+        "2302.00001v2",
+        "2401.22222",
+        "2401.99999",
+        "solv-int/9801001v3",
+        "hep-th/9201001",
+        "q-alg/9508001v2",
+        "alg/9508001",
+    ]:
+        assert "verify" in check_citations(AIMessage(content=citation), ids).content
+    assert (
+        search_ids([*reduced, HumanMessage(content="Again"), search("fresh")]) == set()
+    )

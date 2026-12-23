@@ -1,4 +1,6 @@
 [
+  {"id":"compare-search-results","query":"Find arXiv papers on speech recognition and briefly contrast their approaches with titles and IDs.","acceptable_intents":["research"],"required_tools":["search_arxiv"]},
+  {"id":"compare-library-documents","query":"Compare the full text of the two documents already in my project.","acceptable_intents":["writing"],"required_tools":["compare_documents"]},
   {"id":"export-kb","query":"Export our knowledge base references as BibTeX.","acceptable_intents":["writing"],"required_tools":["export_bibliography"]},
   {"id":"entities-kb","query":"Extract the entities mentioned across our knowledge base documents.","acceptable_intents":["knowledge_graph"],"required_tools":["extract_entities"]},
   {"id":"retrieve-kb","query":"Retrieve evidence from our library about sparse attention.","acceptable_intents":["research","general","knowledge_graph"],"required_tools":["do_kb_retrieve"]},

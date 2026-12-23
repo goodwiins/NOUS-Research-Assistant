@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from tests.utils.agent_stream import frames_of_type, make_stream_request
+from tests.utils.agent_stream import frames_of_type, make_stream_request, sse_data
 
 
 @pytest.mark.parametrize(
@@ -92,6 +92,16 @@ class _FakeGraphWithRootFinal:
         }
 
     async def astream_events(self, *args, **kwargs):
+        if getattr(self, "defer_citations", False):
+            from src.services.agent.arxiv_citations import VERIFY_TAG
+
+            for text, tags in [("Searching…", []), ("arXiv:2502.12345", [VERIFY_TAG])]:
+                yield {
+                    "event": "on_chat_model_stream",
+                    "metadata": {"langgraph_node": "research_llm_node"},
+                    "data": {"chunk": SimpleNamespace(content=text)},
+                    "tags": tags,
+                }
         yield {
             "event": "on_chain_end",
             "name": "LangGraph",
@@ -200,10 +210,15 @@ async def test_stream_emits_nonstreamed_final_answer_as_token():
 
 
 @pytest.mark.asyncio
-async def test_completed_stream_reuses_root_output_without_final_checkpoint_read():
+@pytest.mark.parametrize("deferred", [False, True])
+async def test_completed_stream_reuses_root_output_without_final_checkpoint_read(
+    deferred,
+):
     from src.api.agent.streaming import stream_event_generator
 
     graph = _FakeGraphWithRootFinal()
+    graph.defer_citations = deferred
+    graph.final_values["messages"][0].response_metadata = {"arxiv_checked": deferred}
     request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
     body = make_stream_request(
         messages=[{"role": "user", "content": "hello"}],
@@ -237,9 +252,15 @@ async def test_completed_stream_reuses_root_output_without_final_checkpoint_read
         async for event in stream_event_generator(body, request, current_user):
             events.append(event)
 
-    assert any(
-        "event: token\n" in event and "Root output answer" in event for event in events
-    )
+    tokens = frames_of_type(events, "token")
+    assert len(tokens) == (2 if deferred else 1)
+    if deferred:
+        assert "Searching" in tokens[0]
+        (reset,) = frames_of_type(events, "reflection")
+        assert sse_data(reset)["revising"]
+        assert events.index(tokens[0]) < events.index(reset) < events.index(tokens[1])
+    assert "2502.12345" not in "".join(events)
+    assert "Root output answer" in tokens[-1]
     assert any("event: done\n" in event for event in events)
     assert graph.aget_state_calls == 1
 
@@ -285,3 +306,45 @@ async def test_interrupted_root_still_reads_checkpoint_for_pending_tasks():
     assert any("event: confirmation\n" in event for event in events)
     assert not any("event: done\n" in event for event in events)
     assert graph.aget_state_calls == 2
+
+
+def test_arxiv_candidates_stay_private_until_checked_even_after_progress() -> None:
+    from src.api.agent.streaming import _is_user_facing_token_event, _needs_final_token
+    from src.services.agent.arxiv_citations import VERIFY_TAG
+
+    event = {
+        "metadata": {"langgraph_node": "research_force_synthesis_node"},
+        "tags": [VERIFY_TAG],
+    }
+    assert not _is_user_facing_token_event(event)
+    checked = SimpleNamespace(type="ai", response_metadata={"arxiv_checked": True})
+    assert _needs_final_token(True, [checked])
+    assert not _needs_final_token(True, [checked, SimpleNamespace(type="human")])
+    assert not _needs_final_token(True, [SimpleNamespace(type="ai")])
+
+
+@pytest.mark.asyncio
+async def test_deferred_text_survives_frame_limit_and_stop_after_each_yield() -> None:
+    from src.api.agent.streaming import _deferred_answer_frames, _SeqEmitter
+
+    emitter = _SeqEmitter()
+    answer = "🔬" * 4000 + " checked arXiv:2403.00001"
+    stopped = ["Searching…"]
+    visible = ""
+    async for frame in _deferred_answer_frames(emitter, answer, stopped):
+        payload = sse_data(frame)
+        if payload.get("revising"):
+            assert not stopped
+            continue
+        assert not payload.get("payload_truncated")
+        visible += payload["content"]
+        assert "".join(stopped) == visible
+    assert visible == answer
+    assert len(stopped) > 1
+
+
+def test_timeout_fallback_is_visible_after_progress() -> None:
+    from src.api.agent.streaming import _needs_final_token
+
+    fallback = SimpleNamespace(type="ai", response_metadata={"deferred_final": True})
+    assert _needs_final_token(True, [fallback])
