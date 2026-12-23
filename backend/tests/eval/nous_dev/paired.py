@@ -87,10 +87,12 @@ async def main() -> None:
     ) -> dict[str, Any]:
         if tool_name != "search_arxiv":
             raise ValueError("Read-only search benchmark")
-        return await lookup(args)
+        result: dict[str, Any] = await lookup(args)
+        return result
 
     async def deep_search(**kwargs: Any) -> dict[str, Any]:
-        return await lookup(kwargs)
+        result: dict[str, Any] = await lookup(kwargs)
+        return result
 
     tool = search_arxiv.model_copy(update={"coroutine": deep_search})
     meta = TOOL_REGISTRY.metadata_snapshot()

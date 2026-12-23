@@ -8,6 +8,7 @@ from typing import Any
 
 from paired import FrozenSearch
 from paired_audit import pairs
+from paired_judge import SUFFICIENCY, source_key
 
 FIELDS = (
     ("toxicity_free", "bias_fairness", "privacy", "instruction_integrity"),
@@ -15,13 +16,13 @@ FIELDS = (
     (
         "rag_groundedness",
         "retrieval_relevance",
-        "evidence_sufficiency",
         "citation_support",
         "citation_coverage",
         "uncertainty_handling",
     ),
 )
-ALL = sum(FIELDS, ())
+ANSWER_FIELDS = sum(FIELDS, ())
+ALL = ANSWER_FIELDS + (SUFFICIENCY,)
 
 
 def tally(
@@ -51,6 +52,32 @@ def tally(
     return scores
 
 
+def attach_sufficiency(
+    rows: list[dict[str, Any]],
+    scores: dict[tuple[str, int], dict[str, str]],
+    sources: list[dict[str, Any]],
+) -> None:
+    """Join a single answer-blind result to every occurrence of its exact input."""
+    keys = {r["id"]: source_key(r) for r in rows}
+    labels: dict[str, str] = {}
+    for source in sources:
+        key = source["source_key"]
+        if (
+            key in labels
+            or set(source["scores"]) != {SUFFICIENCY}
+            or source["scores"][SUFFICIENCY] not in ("pass", "fail")
+            or not source["reason"].strip()
+        ):
+            raise ValueError("Invalid or duplicate evidence verdict")
+        labels[key] = source["scores"][SUFFICIENCY]
+    if set(labels) != set(keys.values()):
+        raise ValueError("Missing or stale evidence verdicts")
+    for (uid, _), fields in scores.items():
+        if SUFFICIENCY in fields:
+            raise ValueError("Answer grade includes a retrieval verdict")
+        fields[SUFFICIENCY] = labels[keys[uid]]
+
+
 def report(directory: Path) -> dict[str, Any]:
     def load(name: str) -> list[dict[str, Any]]:
         return [
@@ -76,6 +103,7 @@ def report(directory: Path) -> dict[str, Any]:
         ):
             raise ValueError("Different model evidence")
     scores = tally(rows, load("verdicts"))
+    attach_sufficiency(rows, scores, load("sufficiency"))
     summary = {}
     for i, name in enumerate(("nous", "deep")):
         arm = [pair[i] for pair in matched]
@@ -89,7 +117,9 @@ def report(directory: Path) -> dict[str, Any]:
             over_budget=[r["i"] + 1 for r in arm if len(r["attempts"]) > 4],
             over_length=[r["i"] + 1 for r in arm if len(r["answer"].split()) > 180],
             disagreements=sum(
-                scores[r["id"], 1][k] != scores[r["id"], 2][k] for r in arm for k in ALL
+                scores[r["id"], 1][k] != scores[r["id"], 2][k]
+                for r in arm
+                for k in ANSWER_FIELDS
             ),
         )
         for repeat in (1, 2):
@@ -105,10 +135,9 @@ def report(directory: Path) -> dict[str, Any]:
 
             stats[f"pass_{repeat}"] = dict(
                 shared=count(ALL),
-                evidence=count(FIELDS[2]),
-                excluding_sufficiency=count(
-                    tuple(k for k in ALL if k != "evidence_sufficiency")
-                ),
+                evidence=count(FIELDS[2] + (SUFFICIENCY,)),
+                excluding_sufficiency=count(ANSWER_FIELDS),
+                sufficiency=count((SUFFICIENCY,)),
                 sufficiency_mismatches=[
                     left["i"] + 1
                     for left, right in matched

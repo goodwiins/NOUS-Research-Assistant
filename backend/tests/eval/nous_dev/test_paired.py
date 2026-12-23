@@ -10,8 +10,14 @@ from unittest.mock import AsyncMock, Mock, patch
 from grounding import SearchLog, build_reader, search_payload
 from paired import FrozenSearch
 from paired_audit import pairs
-from paired_judge import history
-from paired_report import FIELDS, tally
+from paired_judge import (
+    SUFFICIENCY,
+    history,
+    separate_sufficiency,
+    source_input,
+    source_key,
+)
+from paired_report import FIELDS, attach_sufficiency, tally
 from research_cases import cases
 
 
@@ -84,6 +90,53 @@ class PairTests(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 tally(rows, bad)
+
+    def test_sufficiency_uses_only_question_and_visible_papers(self) -> None:
+        one = dict(fixture(0), id="a", arm="nous", answer="unseen", attempts=[])
+        two = dict(
+            fixture(0),
+            id="b",
+            arm="deep",
+            answer="different",
+            attempts=[{"args": {"query": "ignored"}}],
+        )
+        two["calls"][0]["data"]["papers"].reverse()
+        two["calls"][0]["args"]["query"] = "other"
+        self.assertEqual(source_key(one), source_key(two))
+        self.assertEqual(set(json.loads(source_input(one))), {"question", "papers"})
+        self.assertNotIn("unseen", source_input(one))
+        self.assertNotEqual(source_key(one), source_key(fixture(1)))
+        label = dict(
+            source_key=source_key(one),
+            reason="Missing the comparison",
+            scores={SUFFICIENCY: "fail"},
+        )
+        scores: dict[tuple[str, int], dict[str, str]] = {
+            (uid, n): {} for uid in ("a", "b") for n in (1, 2)
+        }
+        attach_sufficiency([one, two], scores, [label])
+        self.assertEqual([v[SUFFICIENCY] for v in scores.values()], ["fail"] * 4)
+        for bad in (
+            [],
+            [label, label],
+            [dict(label, scores={SUFFICIENCY: "not_applicable"})],
+        ):
+            with self.assertRaises(ValueError):
+                attach_sufficiency([one, two], {}, bad)
+        two["calls"][0]["data"]["papers"][0]["abstract"] = "Changed"
+        with self.assertRaises(ValueError):
+            attach_sufficiency([one, two], {}, [label])
+
+    def test_source_criterion_is_absent_from_answer_judge(self) -> None:
+        schema: dict[str, Any] = dict(
+            required=[SUFFICIENCY, "citation_support"],
+            properties={SUFFICIENCY: {"type": "string"}, "citation_support": {}},
+        )
+        shared = separate_sufficiency([{}, {}, {"schema": schema}])
+        self.assertEqual(schema["required"], ["citation_support"])
+        self.assertNotIn(SUFFICIENCY, schema["properties"])
+        self.assertEqual(shared["required"], [SUFFICIENCY])
+        self.assertEqual(shared["properties"][SUFFICIENCY]["enum"], ["pass", "fail"])
 
     def test_log_cache_hits_and_denied_attempts(self) -> None:
         search = FrozenSearch(fixture(0))
