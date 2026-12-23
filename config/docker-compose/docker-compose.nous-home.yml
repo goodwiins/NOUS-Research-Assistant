@@ -221,10 +221,10 @@ services:
       timeout: 30s
       retries: 3
       start_period: 60s
-      # Longer than the engine's default of 5s on purpose. The probe loads the
-      # whole app (about 700 MB and 6 s of CPU). Run while the worker still
-      # boots, it slows the boot, hits its own timeout and can push the
-      # container over mem_limit. The worker needs about 10 s alone.
+      # Longer than the engine's default of 5s on purpose: the worker needs about
+      # 10 s to boot, and earlier probes only take CPU from it. The probe imports
+      # only the Celery app (about 100 MB and 1 s), never the task modules. Keep
+      # it that light; test_lazy_heavy_imports.py guards the import.
       start_interval: 20s
 
   celery-beat:
