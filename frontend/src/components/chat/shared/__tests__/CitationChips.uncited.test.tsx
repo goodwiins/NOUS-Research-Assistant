@@ -84,6 +84,33 @@ describe('partitionCitations', () => {
     expect(uncited.every((c) => c.retrievedOnly === true)).toBe(true);
   });
 
+  it('keeps a cited source under "Sources" when an earlier source is missing from the list', () => {
+    // Sources 1-3 were attached and the answer cited source 2. Source 1 was
+    // deleted later, so the reloaded list starts at source 2.
+    const second = { ...rag, sourcePosition: 2 };
+    const third = { ...unrelated, sourcePosition: 3 };
+
+    const { cited, uncited } = partitionCitations('RAG [Doc 2].', [
+      second,
+      third,
+    ]);
+
+    expect(cited).toEqual([second]);
+    expect(uncited.map((c) => c.documentId)).toEqual(['doc-3']);
+  });
+
+  it('cites nothing for a marker whose source is missing or past the end', () => {
+    const second = { ...rag, sourcePosition: 2 };
+    const third = { ...unrelated, sourcePosition: 3 };
+
+    for (const content of ['Gone [Doc 1].', 'Never there [Doc 9].']) {
+      const { cited, uncited } = partitionCitations(content, [second, third]);
+
+      expect(cited).toEqual([]);
+      expect(uncited.map((c) => c.documentId)).toEqual(['doc-2', 'doc-3']);
+    }
+  });
+
   it('treats every attached source as retrieved-only when the answer cites none', () => {
     const { cited, uncited } = partitionCitations('No markers here.', [
       attention,

@@ -380,6 +380,9 @@ describe('ArtifactPanel', () => {
       screen.getByText('Retrieved for this answer, not cited in it')
     ).toBeInTheDocument();
     expect(screen.queryByText('Grounded in your sources')).toBeNull();
+    // The kind label beside the title must not call them sources either.
+    expect(screen.queryByText('Sources')).toBeNull();
+    expect(screen.getByText('Retrieved')).toBeInTheDocument();
   });
 
   it('keeps the "Sources" title for cited sources', () => {

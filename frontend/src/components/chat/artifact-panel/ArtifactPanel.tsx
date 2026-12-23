@@ -66,6 +66,14 @@ const KIND_LABEL: Record<Artifact['kind'], string> = {
   citations: 'Sources',
 };
 
+function artifactKindLabel(artifact: Artifact): string {
+  // The label sits beside the title, so it must not call sources the answer
+  // did not cite its sources either.
+  return artifact.kind === 'citations' && isRetrievedOnlySet(artifact.citations)
+    ? 'Retrieved'
+    : KIND_LABEL[artifact.kind];
+}
+
 function artifactTitle(artifact: Artifact): string {
   if (artifact.kind !== 'citations') return artifact.title;
   // Sources the answer did not cite are not titled as its sources.
@@ -528,7 +536,7 @@ export function ArtifactPanel({
             className="font-nous-mono shrink-0 rounded-sm border border-(--nous-border-1) bg-(--nous-bg-1) px-1.5 py-0.5 text-[9px] uppercase text-(--nous-fg-3)"
             style={{ letterSpacing: '0.08em' }}
           >
-            {KIND_LABEL[artifact.kind]}
+            {artifactKindLabel(artifact)}
           </span>
           <h2
             className="font-nous-ui min-w-0 flex-1 truncate text-sm font-semibold text-(--nous-fg-1)"

@@ -350,6 +350,67 @@ describe('CitationRenderer — citation-segmented path', () => {
   });
 });
 
+describe('CitationRenderer — a list with missing sources', () => {
+  // Sources 1-3 were attached; source 1 was deleted, so the reloaded list
+  // holds sources 2 and 3 with the numbers they were written with.
+  const WITHOUT_FIRST: Citation[] = [
+    { documentId: 'doc-2', title: 'Second', score: 0.8, sourcePosition: 2 },
+    { documentId: 'doc-3', title: 'Third', score: 0.7, sourcePosition: 3 },
+  ];
+
+  it('opens the source a marker was written for, not the one in its place', () => {
+    const onClick = vi.fn();
+    render(
+      <CitationRenderer
+        content={'See [Doc 2] and [Doc 3].'}
+        citations={WITHOUT_FIRST}
+        onCitationClick={onClick}
+      />
+    );
+
+    screen.getByText('2').click();
+    expect(onClick).toHaveBeenLastCalledWith(
+      expect.objectContaining({ documentId: 'doc-2' })
+    );
+    screen.getByText('3').click();
+    expect(onClick).toHaveBeenLastCalledWith(
+      expect.objectContaining({ documentId: 'doc-3' })
+    );
+  });
+
+  it('renders the marker of a missing source as a disabled chip', () => {
+    const onClick = vi.fn();
+    render(
+      <CitationRenderer
+        content={'See [Doc 1].'}
+        citations={WITHOUT_FIRST}
+        onCitationClick={onClick}
+      />
+    );
+
+    const chip = screen.getByRole('button', { name: 'Source 1' });
+    expect(chip).toBeDisabled();
+    chip.click();
+    expect(onClick).not.toHaveBeenCalled();
+  });
+
+  it('treats a bare number up to the highest remaining source as a marker', () => {
+    const onClick = vi.fn();
+    render(
+      <CitationRenderer
+        content={'As shown [3].'}
+        citations={WITHOUT_FIRST}
+        onCitationClick={onClick}
+      />
+    );
+
+    screen.getByText('3').click();
+    expect(onClick).toHaveBeenCalledWith(
+      expect.objectContaining({ documentId: 'doc-3' })
+    );
+  });
+});
+
 describe('CitationRenderer — streaming (unterminated markdown)', () => {
   it('renders a dangling code fence as a highlighted block mid-stream', () => {
     const partial = 'Working:\n\n```python\nprint("hi';

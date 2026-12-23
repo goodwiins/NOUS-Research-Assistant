@@ -379,13 +379,52 @@ export function getReferencedItemsByCitationIndex<T>(
 }
 
 /**
+ * True when every citation carries the `[Doc N]` number it was written with.
+ *
+ * The backend numbers the sources once, when the answer is written, and keeps
+ * that number on each citation as `sourcePosition`. A reloaded message can
+ * come back without some of them (a deleted document, or one the viewer may no
+ * longer open), so a citation's place in the array is not its marker number:
+ * with sources 1-3 attached and source 1 gone, `[Doc 2]` is the first item.
+ * A list without positions (an older message), or with only some, is numbered
+ * by its order.
+ */
+function hasMarkerNumbers(citations: readonly Citation[]): boolean {
+  return (
+    citations.length > 0 &&
+    citations.every(
+      ({ sourcePosition }) =>
+        Number.isInteger(sourcePosition) && (sourcePosition as number) >= 1
+    )
+  );
+}
+
+/**
+ * The highest `[Doc N]` number that can resolve against these citations. The
+ * renderer and the source selection both parse markers with it, so they agree
+ * on which bare bracketed numbers are citations.
+ */
+export function citationMarkerLimit(citations: readonly Citation[]): number {
+  if (!hasMarkerNumbers(citations)) return citations.length;
+  return Math.max(
+    ...citations.map(({ sourcePosition }) => sourcePosition as number)
+  );
+}
+
+/**
  * Return only the citations referenced inline in the assistant content.
  */
 export function getReferencedCitations(
   content: string,
   citations: Citation[]
 ): Citation[] {
-  return getReferencedItemsByCitationIndex(content, citations);
+  // Nothing can resolve against an empty list, so skip the parse. Callers
+  // such as ChatBubble pass a fresh `[]` on every render.
+  if (citations.length === 0) return [];
+
+  return extractRenderedCitationIndices(content, citationMarkerLimit(citations))
+    .map((index) => getCitationByIndex(citations, index))
+    .filter((citation): citation is Citation => citation !== undefined);
 }
 
 /**
@@ -402,16 +441,20 @@ export function getVisibleCitations(
 }
 
 /**
- * Get citation by index from citations array
+ * Get the citation a `[Doc N]` marker points at.
  *
  * @param citations - Array of citations from message
  * @param index - 1-based citation index
- * @returns The citation at the given index, or undefined
+ * @returns The citation written as source `index`, or undefined when the list
+ *   does not hold it
  */
 export function getCitationByIndex(
-  citations: Citation[],
+  citations: readonly Citation[],
   index: number
 ): Citation | undefined {
+  if (hasMarkerNumbers(citations)) {
+    return citations.find(({ sourcePosition }) => sourcePosition === index);
+  }
   // Citations array is 0-indexed, but [Doc N] uses 1-based indexing
   return citations[index - 1];
 }

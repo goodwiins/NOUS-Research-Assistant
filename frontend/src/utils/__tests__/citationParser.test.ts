@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  citationMarkerLimit,
   extractCitationIndices,
+  getCitationByIndex,
   getReferencedCitations,
   hasCitations,
   parseMessageWithCitations,
+  type Citation,
 } from '@/utils/citationParser';
 
 describe('citationParser', () => {
@@ -124,5 +127,76 @@ describe('chained bare citations (verification follow-up)', () => {
       citationCount: 3,
     });
     expect(segments.every((segment) => segment.type === 'text')).toBe(true);
+  });
+});
+
+// A reloaded message can come back without some of its sources: the backend
+// leaves out a deleted document, or one the viewer may no longer open. Each
+// remaining source keeps the `[Doc N]` number it was written with.
+describe('markers against a list with missing sources', () => {
+  const second: Citation = {
+    documentId: 'doc-2',
+    title: 'Second',
+    score: 0.8,
+    sourcePosition: 2,
+  };
+  const third: Citation = {
+    documentId: 'doc-3',
+    title: 'Third',
+    score: 0.7,
+    sourcePosition: 3,
+  };
+  const withoutFirst = [second, third];
+
+  it('resolves a marker by the number the source was written with', () => {
+    expect(getCitationByIndex(withoutFirst, 2)).toBe(second);
+    expect(getCitationByIndex(withoutFirst, 3)).toBe(third);
+  });
+
+  it('resolves no source for the number of a missing one', () => {
+    expect(getCitationByIndex(withoutFirst, 1)).toBeUndefined();
+  });
+
+  it('selects the cited source, not the one that moved into its place', () => {
+    expect(getReferencedCitations('As shown [Doc 2].', withoutFirst)).toEqual([
+      second,
+    ]);
+    expect(getReferencedCitations('As shown [Doc 3].', withoutFirst)).toEqual([
+      third,
+    ]);
+    expect(getReferencedCitations('As shown [Doc 1].', withoutFirst)).toEqual(
+      []
+    );
+  });
+
+  it('counts markers up to the highest remaining number', () => {
+    expect(citationMarkerLimit(withoutFirst)).toBe(3);
+    // A bare number is a marker only up to that limit.
+    expect(getReferencedCitations('As shown [3].', withoutFirst)).toEqual([
+      third,
+    ]);
+  });
+
+  it('numbers a list without positions by its order', () => {
+    const first: Citation = { documentId: 'doc-a', title: 'A', score: 0.9 };
+    const next: Citation = { documentId: 'doc-b', title: 'B', score: 0.8 };
+
+    expect(citationMarkerLimit([first, next])).toBe(2);
+    expect(getCitationByIndex([first, next], 2)).toBe(next);
+    expect(getReferencedCitations('See [Doc 2].', [first, next])).toEqual([
+      next,
+    ]);
+  });
+
+  it('numbers a list by its order when only some sources carry a position', () => {
+    const unnumbered: Citation = {
+      documentId: 'doc-a',
+      title: 'A',
+      score: 0.9,
+    };
+
+    expect(citationMarkerLimit([unnumbered, third])).toBe(2);
+    expect(getCitationByIndex([unnumbered, third], 2)).toBe(third);
+    expect(getCitationByIndex([unnumbered, third], 3)).toBeUndefined();
   });
 });

@@ -8,6 +8,7 @@ import { CitationLink } from './CitationLink';
 import {
   Citation,
   parseMessageWithCitations,
+  citationMarkerLimit,
   getCitationByIndex,
 } from '@/utils/citationParser';
 import { citationKey } from './shared/CitationChips';
@@ -94,7 +95,7 @@ export function CitationRenderer({
   freshTail = false,
   citationNumbers,
 }: CitationRendererProps): React.ReactElement {
-  const citationCount = citations.length;
+  const citationCount = citationMarkerLimit(citations);
   const citationPlugin = useMemo(
     () => createCitationPlugin(citationCount),
     [citationCount]
