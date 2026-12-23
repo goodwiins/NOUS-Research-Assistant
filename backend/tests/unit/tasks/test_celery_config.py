@@ -23,6 +23,33 @@ def test_task_reject_on_worker_lost_is_enabled() -> None:
     assert celery_app.conf.task_reject_on_worker_lost is True
 
 
+def test_worker_children_outlive_the_idle_beat_load() -> None:
+    """GOO-1184: beat alone fires ~83 tasks a minute, so a cap of 100 recycled
+    a child about every 72 s on an idle worker. The memory cap is the leak
+    guard."""
+    from src.tasks.celery_app import celery_app
+
+    assert celery_app.conf.worker_max_tasks_per_child == 1000
+    assert celery_app.conf.worker_max_memory_per_child == 900000
+
+
+def test_helm_worker_uses_the_configured_task_cap() -> None:
+    """The chart passes the cap on the command line, which overrides the app
+    config."""
+    from pathlib import Path
+
+    from src.tasks.celery_app import celery_app
+
+    template = (
+        Path(__file__).resolve().parents[4]
+        / "infrastructure/helm/knowledge-graph-analytics"
+        / "templates/celery-worker-deployment.yaml"
+    ).read_text()
+
+    cap = celery_app.conf.worker_max_tasks_per_child
+    assert f"- --max-tasks-per-child={cap}\n" in template
+
+
 def test_worker_process_init_configures_langsmith(monkeypatch) -> None:
     """R8-C8: each forked worker child applies the LangSmith hide-IO guard
     before its first task, not only when an agent turn happens to run."""

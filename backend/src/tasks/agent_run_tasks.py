@@ -33,7 +33,7 @@ shared ``_async_utils.run_async`` boundary: ONE persistent background event
 loop per worker process (``run_coroutine_threadsafe`` on a daemon thread),
 created lazily and fork-safe via a PID guard. The same loop is reused across
 tasks, so the loop-bound singletons survive between turns. Children are
-recycled every 100 tasks (``worker_max_tasks_per_child``); a recycled child
+recycled every 1000 tasks (``worker_max_tasks_per_child``); a recycled child
 lazily recreates its own loop on first use. This module previously hosted its
 own bespoke ``_get_worker_loop``/``_run_coro`` pair; it was consolidated onto
 ``run_async`` (its superset) so there is exactly one loop + one boundary

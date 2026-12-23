@@ -103,10 +103,12 @@ celery_app.conf.update(
     task_reject_on_worker_lost=True,
     worker_prefetch_multiplier=1,
     # Bound worker memory to stop unbounded RSS growth from OOM-evicting the pod.
-    # A child process is recycled after 100 tasks, or once its resident memory
+    # A child process is recycled after 1000 tasks, or once its resident memory
     # crosses ~900MB (value is in KB). With --concurrency=2 this keeps total
     # worker RSS (2 x ~900MB) under the pod's 2Gi memory limit.
-    worker_max_tasks_per_child=100,
+    # Beat alone fires ~83 tasks a minute, so a cap of 100 recycled a child every
+    # ~72 s on an idle worker (100 / 83 min); 1000 makes that ~12 min.
+    worker_max_tasks_per_child=1000,
     worker_max_memory_per_child=900000,
     task_default_queue="celery",
     task_queues={
