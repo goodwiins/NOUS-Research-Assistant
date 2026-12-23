@@ -10,8 +10,6 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from uuid import UUID
 
-from celery import current_app
-
 from src.core.config import settings
 from src.models.research_blueprint import ResearchBlueprint
 from src.models.research_run import ResearchRun, RunStatus
@@ -33,6 +31,7 @@ from src.services.research_engine.providers import (
 )
 from src.services.research_engine.step_executor import StepExecutor
 from src.tasks._async_utils import run_async
+from src.tasks.celery_app import celery_app
 from src.tasks.processing_tasks import SessionLocal
 
 logger = logging.getLogger(__name__)
@@ -198,7 +197,7 @@ async def _run_engine(engine: WorkflowEngine, blueprint_dict: dict, run_id: UUID
     return events
 
 
-@current_app.task(
+@celery_app.task(
     name="src.tasks.research_tasks.run_extraction_matrix",
     autoretry_for=(Exception,),
     retry_backoff=True,
@@ -242,7 +241,7 @@ def run_extraction_matrix(
     )
 
 
-@current_app.task(name="src.tasks.research_tasks.reconcile_matrix_extractions")
+@celery_app.task(name="src.tasks.research_tasks.reconcile_matrix_extractions")
 def reconcile_matrix_extractions() -> int:
     """Relay committed extraction intents and recover expired worker leases."""
     from src.services.research.matrix_extraction_admission import reconcile

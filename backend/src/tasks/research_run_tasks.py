@@ -6,11 +6,13 @@ neither streamed nor resumed. The sweeper fails runs with no progress past a
 threshold, mirroring sweep_stale_agent_runs.
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict
 
 import structlog
+from sqlalchemy import select
 
+from src.core.config import get_settings
 from src.core.database import SessionLocal
 from src.models.research_run import ResearchRun, RunStatus
 from src.tasks.celery_app import celery_app
@@ -18,35 +20,61 @@ from src.tasks.celery_app import celery_app
 logger = structlog.get_logger(__name__)
 
 STALE_AFTER = timedelta(hours=2)
+# Rows loaded and locked per pass; the next beat tick takes the rest.
+SWEEP_BATCH_SIZE = 500
 
 
 @celery_app.task(name="src.tasks.research_run_tasks.sweep_stale_research_runs")
 def sweep_stale_research_runs() -> Dict[str, Any]:
+    """Beat entry point, flag-gated by SWEEPERS_ENABLED."""
+    if not get_settings().SWEEPERS_ENABLED:
+        logger.info("sweep_stale_research_runs: skipped (SWEEPERS_ENABLED=false)")
+        return {"skipped": "sweepers-disabled"}
     db = SessionLocal()
     try:
         cutoff = datetime.utcnow() - STALE_AFTER
-        # M2-review: conditional bulk UPDATE — a run reaching a terminal
-        # state between selection and commit is never overwritten.
-        from sqlalchemy import update as _sa_update
-
-        result = db.execute(
-            _sa_update(ResearchRun)
+        # A live run is safe because execution is capped at 15 minutes
+        # (MAX_RUN_WALL_TIME_SECONDS in research_engine/engine.py), far below
+        # STALE_AFTER. The lock does not protect it: a stream holds no row lock
+        # while a step runs. M2-review: the WHERE is re-checked under the lock,
+        # so a run that just reached a terminal state is not overwritten. A row
+        # another transaction holds right now is skipped and seen next pass.
+        runs = db.scalars(
+            select(ResearchRun)
             .where(
                 ResearchRun.status == RunStatus.RUNNING.value,
                 ResearchRun.updated_at < cutoff,
             )
-            .values(
-                status=RunStatus.FAILED.value,
-                error=(
-                    "Swept as stale: RUNNING with no progress "
-                    f"since {cutoff.isoformat()}"
-                ),
+            .order_by(ResearchRun.updated_at)
+            .limit(SWEEP_BATCH_SIZE)
+            .with_for_update(skip_locked=True)
+        ).all()
+        for run in runs:
+            # GOO-1184: research_runs has no error column. The run API records
+            # a failure reason in the manifest, so write the same keys here.
+            # A non-object value (jsonb null || {...} is an array) is replaced:
+            # raising on it would roll back the whole batch on every pass.
+            stored = run.reproducibility_manifest
+            manifest = dict(stored) if isinstance(stored, dict) else {}
+            manifest.pop("_pause_requested", None)
+            manifest.pop("user_pause", None)
+            manifest["final_status"] = "failed"
+            manifest["failure"] = (
+                "Swept as stale: RUNNING with no progress "
+                f"since {cutoff.isoformat()}"
             )
-        )
+            run.reproducibility_manifest = manifest
+            run.status = RunStatus.FAILED.value
+            run.completed_at = datetime.now(timezone.utc)
+        run_ids = [str(run.id) for run in runs]
         db.commit()
-        swept = result.rowcount or 0
+        swept = len(run_ids)
         if swept:
-            logger.warning("sweep_stale_research_runs: failed %d wedged runs", swept)
+            logger.warning(
+                "sweep_stale_research_runs: failed %d wedged runs",
+                swept,
+                run_ids=run_ids,
+            )
         return {"swept": swept}
     except Exception:
         db.rollback()

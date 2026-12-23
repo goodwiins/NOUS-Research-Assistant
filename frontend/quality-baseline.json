@@ -2,9 +2,9 @@
   "tsconfigProductionExclusions": [],
   "eslint": {
     "errors": 25,
-    "warnings": 1381,
+    "warnings": 1379,
     "rules": {
-      "noExplicitAny": 379,
+      "noExplicitAny": 378,
       "asUnknownAs": 258,
       "eslintDisable": 38
     },
@@ -1220,10 +1220,6 @@
       "src/store/analyticsStore.ts": {
         "errors": 0,
         "warnings": 6
-      },
-      "src/store/citationStore.ts": {
-        "errors": 0,
-        "warnings": 2
       },
       "src/store/notificationStore.ts": {
         "errors": 0,

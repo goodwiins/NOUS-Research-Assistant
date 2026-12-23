@@ -17,9 +17,9 @@ def research_task_module():
     processing_tasks, and the connector/engine classes so that we can
     test the task function in isolation without Celery or a real DB.
     """
-    # Create mock for celery.current_app.task decorator
-    mock_current_app = MagicMock()
-    mock_current_app.task = lambda *a, **kw: lambda fn: fn
+    # Create mock for the celery_app.task decorator
+    mock_celery_app = MagicMock()
+    mock_celery_app.task = lambda *a, **kw: lambda fn: fn
 
     # Create mock SessionLocal
     mock_session_local = MagicMock
@@ -27,8 +27,7 @@ def research_task_module():
     # Patch modules before import
     saved = {}
     patches = {
-        "celery": MagicMock(current_app=mock_current_app),
-        "celery.current_app": mock_current_app,
+        "src.tasks.celery_app": MagicMock(celery_app=mock_celery_app),
     }
 
     # We must also ensure src.tasks.processing_tasks is importable and

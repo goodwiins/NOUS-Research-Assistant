@@ -76,44 +76,9 @@ def _golden_replay(monkeypatch, request):
     if callspec is None or "case" not in callspec.params:
         return
 
-    from tests.eval._replay_llm import GoldenReplayLLM, load_cassette
+    from tests.eval._replay_llm import install_replay
 
-    case = callspec.params["case"]
-    fake = GoldenReplayLLM(load_cassette(case.name))
-
-    from src.services.agent import (
-        classifier,
-        compactor,
-        graph,
-        llm_factory,
-        planner,
-        reflection,
-    )
-
-    # Clear all build + result caches so the fake is actually constructed
-    # (4.2 in the design — otherwise a previously-built real client leaks).
-    llm_factory.reset_llm_caches()
-    graph._LLM_CACHE.clear()
-
-    # Three construction seams + three module-top rebinds (reflection/planner/
-    # compactor `from ... import build_lightweight_llm` bind a local name).
-    for module, attr in (
-        (llm_factory, "build_lightweight_llm"),
-        (llm_factory, "build_synthesis_llm"),
-        (graph, "_build_llm"),
-        (reflection, "build_lightweight_llm"),
-        (planner, "build_lightweight_llm"),
-        (compactor, "build_lightweight_llm"),
-    ):
-        monkeypatch.setattr(module, attr, lambda *a, **k: fake, raising=False)
-
-    # Phase 5: stub tool execution so replay touches no infra (DB/Neo4j/Qdrant/
-    # arXiv). Golden cases assert tool-call names + intent, not tool results.
-    from tests.eval._replay_llm import stub_tool_executor
-
-    monkeypatch.setattr(
-        graph, "_get_execute_tool", lambda: stub_tool_executor, raising=False
-    )
+    install_replay(monkeypatch, callspec.params["case"].name)
 
 
 @pytest.fixture(scope="session")

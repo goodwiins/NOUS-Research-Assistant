@@ -36,7 +36,6 @@ import logging
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from celery import current_app
 from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import object_session
@@ -54,7 +53,7 @@ from src.services.documents.satellite_state import (
 from src.services.knowledge_graph.repair import repair_document_graph
 from src.shared.enums import SatelliteSyncStatus
 from src.tasks._async_utils import run_async
-from src.tasks.celery_app import celery_app  # noqa: F401 - binds tasks to the app
+from src.tasks.celery_app import celery_app
 from src.tasks.processing_tasks import (
     GRAPH_REDRIVE_KEY,
     _reset_pipeline_entities,
@@ -408,7 +407,7 @@ def _cleanup_deleted_document_graph(document) -> bool:
     return cleanup_ok
 
 
-@current_app.task(name="src.tasks.reconcile_tasks.reconcile_satellite_indexes")
+@celery_app.task(name="src.tasks.reconcile_tasks.reconcile_satellite_indexes")
 def reconcile_satellite_indexes() -> dict:
     """Beat task: reconcile documents whose satellite indexes drifted."""
     from src.core.config import get_settings

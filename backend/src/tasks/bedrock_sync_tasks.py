@@ -14,7 +14,6 @@ import logging
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
 
-from celery import current_app
 from sqlalchemy import text
 
 from src.services.bedrock_sync import (
@@ -23,7 +22,7 @@ from src.services.bedrock_sync import (
     run_sync_tick,
 )
 from src.tasks._async_utils import run_async
-from src.tasks.celery_app import celery_app  # noqa: F401 - binds tasks to the app
+from src.tasks.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +71,7 @@ async def _tick() -> dict:
         )
 
 
-@current_app.task(name="src.tasks.bedrock_sync_tasks.bedrock_kb_sync_tick")
+@celery_app.task(name="src.tasks.bedrock_sync_tasks.bedrock_kb_sync_tick")
 def bedrock_kb_sync_tick() -> dict:
     """Settle the running ingestion job or start the next one."""
     if not bedrock_sync_enabled():
@@ -82,7 +81,7 @@ def bedrock_kb_sync_tick() -> dict:
     return summary
 
 
-current_app.conf.beat_schedule.update(
+celery_app.conf.beat_schedule.update(
     {
         "bedrock-kb-sync-tick": {
             "task": "src.tasks.bedrock_sync_tasks.bedrock_kb_sync_tick",
