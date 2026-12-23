@@ -124,9 +124,15 @@ def exact_title_answer(messages: list[BaseMessage]) -> AIMessage | None:
         if record.get("source") == "openalex"
         else "Original submission date"
     )
-    return AIMessage(
-        content=f"{label}\n\narXiv ID: {paper_id}\n\n{date_label}: {submitted}"
-    )
+    content = f"{label}\n\narXiv ID: {paper_id}\n\n{date_label}: {submitted}"
+    if record.get("source") == "openalex":
+        # This answer skips the synthesis step that would relay the tool's
+        # warning, so it says itself that arXiv did not confirm the record.
+        content += (
+            "\n\nThis record comes from OpenAlex's index of arXiv; "
+            "arXiv's own search did not return it."
+        )
+    return AIMessage(content=content)
 
 
 def _record_ids(papers: list[dict[str, Any]]) -> list[str]:

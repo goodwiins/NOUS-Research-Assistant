@@ -38,7 +38,11 @@ Optional server settings:
   100 searches a day per IP address; a free key allows about 1,000.
 - `OPENALEX_CHAT_SEARCH_ENABLED` (default `true`): the chat `search_arxiv` tool
   asks OpenAlex's index of arXiv first, with arXiv alongside. `false` restores
-  the arXiv-only call.
+  the arXiv-only call. A query with an exclusion (`ANDNOT`, `NOT`), an author
+  or id lookup skips OpenAlex. With a category filter or an explicit
+  `published_after`/`published_before` window, OpenAlex's papers are used only
+  when arXiv returns none. After an HTTP 429 from OpenAlex, a worker does not
+  ask it again for 60 seconds.
 - `SEMANTIC_SCHOLAR_API_KEY`: sent in the provider's `x-api-key` header.
 - Existing `NCBI_API_KEY` and `CROSSREF_MAILTO` settings remain supported.
 - `REDIS_URL`: coordinates request pacing across research workers. During

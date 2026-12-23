@@ -64,6 +64,15 @@ _ARXIV_EMPTY_WARNING = (
     "index of arXiv, so check that each one fits the question."
 )
 _CATEGORY_WARNING = " The arXiv category filter was not applied to these papers."
+_WINDOW_WARNING = (
+    " Their dates were checked against the requested window by month only."
+)
+# After OpenAlex answers 429, chat does not ask it again for this long. The
+# research connectors draw on the same allowance (one key, or one address
+# without a key), and a refusal lasts from seconds (a busy search cluster) to
+# the rest of the day (a spent budget). Per process: each worker pauses itself.
+_OPENALEX_REFUSAL_PAUSE_SECONDS = 60.0
+_openalex_paused_until = 0.0
 
 # --- Query text ---------------------------------------------------------------
 
@@ -79,12 +88,11 @@ _TITLE_FIELD_RE = re.compile(r"(?:^|[\s(])ti:", re.IGNORECASE)
 # A "+" between two terms is a URL-style space ("rag+AND+au:lewis"); the ones
 # in "C++" are not.
 _JOINING_PLUS_RE = re.compile(r"(?<=[\w)\x00])\+(?=[\w(\x00])")
-# An exclusion goes together with its operand: keeping the operand would turn
-# it into a required term. A nested group does not match; see _LEFT_OVER_RE.
-_EXCLUSION_RE = re.compile(
-    r"(?:^|(?<=[\s()]))(?:ANDNOT|(?:AND\s+)?NOT)(?:\s+|(?=\())"
-    r"(?:\w+:\s+)?(?:[^\s()]*\([^()]*\)|[^\s()]+)"
-)
+# An exclusion operator. This module does not ask OpenAlex to exclude
+# anything, and its papers are merged with arXiv's, so a query with an
+# exclusion skips OpenAlex: dropping the exclusion would let in what arXiv
+# filtered out, and keeping its operand would make that a required term.
+_EXCLUSION_RE = re.compile(r"(?:^|(?<=[\s()]))(?:ANDNOT|NOT)(?=[\s(]|$)")
 # A ``cat:`` term or group, or a bare category code ("cat:cs.LG OR cs.CL").
 _CATEGORY_RE = re.compile(
     r"(?:^|(?<=[\s(]))(?:cat:\s*(?:\([^()]*\)|[^\s()]+)"
@@ -92,11 +100,9 @@ _CATEGORY_RE = re.compile(
     r"\.[a-z][a-z-]+(?=[\s()]|$))",
     re.IGNORECASE,
 )
-# What the two patterns above could not cut out whole (nested parentheses).
-# Going on would search for an excluded term or a category code.
-_LEFT_OVER_RE = re.compile(
-    r"(?:^|(?<=[\s()]))(?:ANDNOT|NOT)(?=[\s()]|$)|(?<!\w)(?i:cat):"
-)
+# A ``cat:`` the pattern above could not cut out whole (nested parentheses).
+# Going on would search for a category code.
+_LEFT_OVER_RE = re.compile(r"(?<!\w)(?i:cat):")
 _FIELD_PREFIX_RE = re.compile(r"(?:^|(?<=[\s(]))(?:ti|abs|all|co|jr):", re.IGNORECASE)
 _OPERATOR_RE = re.compile(r"(?:^|(?<=[\s()]))(?:AND|OR)(?=[\s()]|$)")
 # Grouping, a stray quote, and the wildcard/fuzzy characters OpenAlex refuses
@@ -126,6 +132,13 @@ def _has_title_field(args: Dict[str, Any]) -> bool:
     return _TITLE_FIELD_RE.search(text) is not None
 
 
+def _has_explicit_window(args: Dict[str, Any]) -> bool:
+    """True for ``published_after``/``published_before``, not a relative lookback."""
+    from .tools_impl import _arxiv_window
+
+    return any(_arxiv_window(args))
+
+
 def _has_category_filter(args: Dict[str, Any]) -> bool:
     text, _ = _mask_phrases(str(args.get("query") or ""))
     return bool(args.get("categories")) or _CATEGORY_RE.search(text) is not None
@@ -141,10 +154,9 @@ def _openalex_query_text(query: str) -> Optional[str]:
     from .tools_impl import _has_search_terms, _sanitize_arxiv_query
 
     text, phrases = _mask_phrases(query)
-    if _UNSUPPORTED_FIELD_RE.search(text):
+    if _UNSUPPORTED_FIELD_RE.search(text) or _EXCLUSION_RE.search(text):
         return None
-    for pattern in (_EXCLUSION_RE, _CATEGORY_RE):
-        text = pattern.sub(" ", text)
+    text = _CATEGORY_RE.sub(" ", text)
     if _LEFT_OVER_RE.search(text):
         return None
     for pattern in (_FIELD_PREFIX_RE, _OPERATOR_RE, _SYNTAX_CHARS_RE):
@@ -215,6 +227,11 @@ def _openalex_params(args: Dict[str, Any]) -> Optional[Dict[str, str | int]]:
     return params
 
 
+def _monotonic() -> float:
+    """Test seam: the clock the pause after a refusal runs on."""
+    return time.monotonic()
+
+
 def _unavailable(reason: str, **fields: Any) -> tuple[List[Paper], OpenAlexStatus]:
     logger.warning(
         "OpenAlex paper search unavailable (%s)",
@@ -232,20 +249,26 @@ async def search_openalex_arxiv(
     ``args`` are the ``search_arxiv`` tool arguments. ``categories`` is ignored:
     OpenAlex does not index arXiv categories, so ``search_chat_papers`` uses
     these papers for such a request only as a labelled fallback. One request, no
-    retry: without a key the daily budget is about 100 searches per IP address,
-    and a spent budget is a 429 like any other failure here.
+    retry: without a key the daily budget is about 100 searches per IP address.
+    A 429 (spent budget, or a busy search cluster) also pauses later calls.
     """
+    global _openalex_paused_until
     key = settings.OPENALEX_API_KEY
     try:
         params = _openalex_params(args)
         if params is None:
             return [], "skipped"
+        if _monotonic() < _openalex_paused_until:
+            # Not logged: the refusal that started the pause was.
+            return [], "unavailable"
         async with asyncio.timeout(_OPENALEX_TIMEOUT_SECONDS), _openalex_client() as c:
             response = await c.get(
                 _OPENALEX_WORKS_URL,
                 params=params,
                 headers={"Authorization": f"Bearer {key}"} if key else {},
             )
+        if response.status_code == 429:
+            _openalex_paused_until = _monotonic() + _OPENALEX_REFUSAL_PAUSE_SECONDS
         if response.status_code != 200:
             return _unavailable("http_status", status_code=response.status_code)
         body = response.json()
@@ -435,13 +458,15 @@ async def search_chat_papers(
     deadline. It gets all of it unless OpenAlex already filled the page and the
     request is one OpenAlex can answer alone: not about the newest papers, not a
     title lookup (its loose matches would hide the paper arXiv finds) and not
-    limited to arXiv categories. Then arXiv gets the grace period.
+    limited to arXiv categories or a calendar window. Then arXiv gets the grace
+    period.
 
     The other way round, an arXiv that already filled the page leaves OpenAlex a
     short grace period instead of its whole timeout.
 
-    OpenAlex cannot filter by category, so with a category filter its papers are
-    used only when arXiv has none, and the warning says so.
+    OpenAlex cannot filter by category, and it places a paper in a calendar
+    window by month only. With either filter its papers are used only when arXiv
+    has none, and the warning says so.
 
     When there are no papers and arXiv failed, arXiv's error payload is returned
     unchanged, even if OpenAlex answered with an empty page: an empty result
@@ -452,7 +477,13 @@ async def search_chat_papers(
 
     max_results = coerce_int(args.get("max_results"), 5, 1, _ARXIV_TOOL_MAX_RESULTS)
     by_category = _has_category_filter(args)
-    needs_arxiv = by_category or _has_title_field(args) or _is_freshness_sensitive(args)
+    by_window = _has_explicit_window(args)
+    # Filters only arXiv can verify: its categories, and a calendar window by
+    # submission day (an OpenAlex paper is held to the window by month only).
+    arxiv_decides = by_category or by_window
+    needs_arxiv = (
+        arxiv_decides or _has_title_field(args) or _is_freshness_sensitive(args)
+    )
     found: List[Paper] = []
     openalex_status: OpenAlexStatus = "slow"
     arxiv: Dict[str, Any] = {}
@@ -466,8 +497,8 @@ async def search_chat_papers(
             {arxiv_task, openalex_task}, return_when=asyncio.FIRST_COMPLETED
         )
         if not openalex_task.done():
-            # With a category filter, any arXiv paper rules OpenAlex's out.
-            enough = 1 if by_category else max_results
+            # With such a filter, any arXiv paper rules OpenAlex's out.
+            enough = 1 if arxiv_decides else max_results
             if arxiv_task.exception() is None:
                 if len(arxiv_task.result().get("papers") or []) >= enough:
                     patience = _PAPER_SEARCH_OPENALEX_GRACE_SECONDS
@@ -501,7 +532,7 @@ async def search_chat_papers(
     arxiv_papers = cast(List[Paper], arxiv.get("papers") or [])
     papers = _fuse(
         arxiv_papers,
-        [] if by_category and arxiv_papers else found,
+        [] if arxiv_decides and arxiv_papers else found,
         newest_first=bool(args.get("chronological", False)),
     )[:max_results]
     merged = {"papers": papers, "total": len(papers), "sources": sources}
@@ -512,5 +543,7 @@ async def search_chat_papers(
     return {
         **merged,
         "query": arxiv.get("query") or args.get("query", ""),
-        "warning": warning + (_CATEGORY_WARNING if by_category else ""),
+        "warning": warning
+        + (_CATEGORY_WARNING if by_category else "")
+        + (_WINDOW_WARNING if by_window else ""),
     }

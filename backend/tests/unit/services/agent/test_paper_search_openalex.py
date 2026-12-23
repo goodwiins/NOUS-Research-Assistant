@@ -107,6 +107,7 @@ def openalex(monkeypatch: pytest.MonkeyPatch) -> _OpenAlex:
         lambda: httpx.AsyncClient(transport=httpx.MockTransport(fake)),
     )
     monkeypatch.setattr(ps, "_today", lambda: TODAY)
+    monkeypatch.setattr(ps, "_openalex_paused_until", 0.0)
     monkeypatch.setattr(settings, "OPENALEX_CHAT_SEARCH_ENABLED", True)
     monkeypatch.setattr(settings, "OPENALEX_API_KEY", None)
     return fake
@@ -170,9 +171,6 @@ def _ids(result: Json) -> List[str]:
         ("co:accepted AND jr:nature AND rag", "accepted nature rag"),
         # Quoted text is a phrase: nothing inside it is arXiv syntax.
         ('"cats AND dogs: all:in"', '"cats AND dogs: all:in"'),
-        # An exclusion never becomes a required term.
-        ("diffusion ANDNOT ti:survey", "diffusion"),
-        ('diffusion ANDNOT (all:"a survey" OR review) speech', "diffusion speech"),
         # Filler and venues dead-end OpenAlex too: it ANDs adjacent words.
         ("recent papers on RAG NeurIPS", "RAG"),
         # OpenAlex answers 400 to a wildcard on its stemmed search.
@@ -181,16 +179,12 @@ def _ids(result: Json) -> List[str]:
         # Words that only start like an operator.
         ("NOTCH signaling in cancer", "NOTCH signaling in cancer"),
         ("NOTEARS structure learning", "NOTEARS structure learning"),
-        ("rag ANDNOT(a OR b)", "rag"),
-        ("rag ANDNOT ti: survey", "rag"),
-        ('rag ANDNOT ti:"a survey"', "rag"),
         # Category codes are a filter, never search terms.
         ("cat:(cs.LG OR cs.CL) AND rag", "rag"),
         ("(cat:cs.LG OR cs.CL) AND rag", "rag"),
         ("CAT:cond-mat.mtrl-sci AND rag", "rag"),
         # "+" joins terms in a URL-style query.
         ("ti:graph+AND+abs:pruning", "graph pruning"),
-        ('ti:"graph pruning"+ANDNOT+all:survey', '"graph pruning"'),
         ("C++ verification", "C++ verification"),
         ("TI:graph AND All:pruning", "graph pruning"),
     ],
@@ -217,7 +211,16 @@ def test_arxiv_query_becomes_plain_text(query: str, expected: str) -> None:
         "AU:hinton",
         "rag+AND+au:lewis",
         "rag AND SubmittedDate:[202001010000 TO 202012312359]",
-        # A nested exclusion cannot be cut out without inverting part of it.
+        # OpenAlex is not asked to exclude anything, so a query with an
+        # exclusion skips it: its results could hold what arXiv filtered out.
+        "diffusion ANDNOT ti:survey",
+        'diffusion ANDNOT (all:"a survey" OR review) speech',
+        "rag ANDNOT(a OR b)",
+        "rag ANDNOT ti: survey",
+        'rag ANDNOT ti:"a survey"',
+        'ti:"graph pruning"+ANDNOT+all:survey',
+        "rag NOT survey",
+        "rag AND NOT survey",
         "rag ANDNOT (a OR (b AND c))",
         "x ANDNOT ((all:a) OR all:b)",
         "cat:(cs.LG OR (cs.CL)) AND rag",
@@ -733,6 +736,102 @@ async def test_category_requests_use_openalex_only_without_arxiv_papers(
     assert result["warning"] == ps._ARXIV_EMPTY_WARNING + unfiltered
 
 
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"published_after": "2026-01-01"},
+        {"published_before": "2026-12-31"},
+        {"published_after": "2026-01-01", "published_before": "2026-12-31"},
+    ],
+)
+async def test_an_explicit_window_uses_openalex_only_without_arxiv_papers(
+    openalex: _OpenAlex, arxiv: _FakeArxiv, args: Json
+) -> None:
+    # arXiv checks the window by submission day. For an OpenAlex paper only the
+    # month is known, so it is never mixed into arXiv's verified results.
+    openalex.returns(_work("2601.00001"))
+    arxiv.result = _arxiv_result("2601.00002v1")
+    result = await _chat(**args)
+    assert _ids(result) == ["2601.00002v1"]
+    assert "warning" not in result
+
+    by_month = " Their dates were checked against the requested window by month only."
+    arxiv.result = dict(ARXIV_ERROR)
+    result = await _chat(**args)
+    assert _ids(result) == ["2601.00001"]
+    assert result["warning"] == ps._ARXIV_SILENT_WARNING + by_month
+
+    arxiv.result = _arxiv_result()
+    result = await _chat(**args)
+    assert result["warning"] == ps._ARXIV_EMPTY_WARNING + by_month
+
+
+async def test_category_and_window_warnings_are_both_given(
+    openalex: _OpenAlex, arxiv: _FakeArxiv
+) -> None:
+    openalex.returns(_work("2601.00001"))
+    arxiv.result = dict(ARXIV_ERROR)
+
+    result = await _chat(categories=["cs.LG"], published_after="2026-01-01")
+
+    assert result["warning"] == (
+        ps._ARXIV_SILENT_WARNING + ps._CATEGORY_WARNING + ps._WINDOW_WARNING
+    )
+
+
+async def test_a_relative_lookback_is_still_merged(
+    openalex: _OpenAlex, arxiv: _FakeArxiv
+) -> None:
+    openalex.returns(_work("2612.00001"))
+    arxiv.result = _arxiv_result("2612.00002v1")
+
+    result = await _chat(recency_days=30)
+
+    assert sorted(_ids(result)) == ["2612.00001", "2612.00002v1"]
+
+
+# --- OpenAlex refusals --------------------------------------------------------
+
+
+async def test_a_429_pauses_openalex_for_later_chat_searches(
+    monkeypatch: pytest.MonkeyPatch, openalex: _OpenAlex, arxiv: _FakeArxiv
+) -> None:
+    # The research connectors share OpenAlex's allowance with chat. Once it
+    # refuses, chat stops spending requests until the pause is over.
+    clock = [1000.0]
+    monkeypatch.setattr(ps, "_monotonic", lambda: clock[0])
+    openalex.handler = lambda _r: httpx.Response(429, json={"error": "limit"})
+    arxiv.result = _arxiv_result("2601.00002v1")
+
+    first = await _chat()
+    second = await _chat()
+
+    assert len(openalex.requests) == 1
+    assert (
+        first["sources"]["openalex"] == second["sources"]["openalex"] == "unavailable"
+    )
+    assert _ids(second) == ["2601.00002v1"]
+
+    clock[0] += ps._OPENALEX_REFUSAL_PAUSE_SECONDS
+    openalex.returns(_work("2601.00001"))
+    third = await _chat()
+
+    assert len(openalex.requests) == 2
+    assert third["sources"]["openalex"] == "ok"
+
+
+async def test_other_openalex_failures_do_not_pause_it(
+    openalex: _OpenAlex, arxiv: _FakeArxiv
+) -> None:
+    openalex.handler = lambda _r: httpx.Response(500)
+    arxiv.result = _arxiv_result("2601.00002v1")
+
+    await _chat()
+    await _chat()
+
+    assert len(openalex.requests) == 2
+
+
 async def test_a_title_lookup_still_falls_back_to_openalex(
     openalex: _OpenAlex, arxiv: _FakeArxiv
 ) -> None:
@@ -1044,7 +1143,12 @@ async def test_openalex_data_never_reaches_the_arxiv_caches(
     "source, label",
     [
         ("arxiv", "Original submission date: 2017-06-12"),
-        ("openalex", "Publication date (from OpenAlex): 2017-06-12"),
+        (
+            "openalex",
+            "Publication date (from OpenAlex): 2017-06-12\n\n"
+            "This record comes from OpenAlex's index of arXiv; "
+            "arXiv's own search did not return it.",
+        ),
     ],
 )
 def test_the_exact_title_answer_does_not_call_openalexs_date_a_submission(
