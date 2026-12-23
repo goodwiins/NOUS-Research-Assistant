@@ -10,7 +10,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 from uuid import uuid4
 
-from celery import Task, current_app, group
+# current_app is imported from here by the upload-cancel paths.
+from celery import Task, current_app, group  # noqa: F401
 from celery.exceptions import MaxRetriesExceededError, Retry
 from sqlalchemy import and_, or_, select, tuple_
 
@@ -452,7 +453,7 @@ def _safe_relationship_type(raw_type: str) -> GraphRelationshipType:
         return GraphRelationshipType.RELATED_TO
 
 
-@current_app.task(base=ProcessingTask, bind=True, name="process_document_ingestion")
+@celery_app.task(base=ProcessingTask, bind=True, name="process_document_ingestion")
 def process_document_ingestion(self, job_id: str):
     """Process complete document ingestion pipeline"""
     db = SessionLocal()
@@ -871,7 +872,7 @@ def process_document_ingestion(self, job_id: str):
         db.close()
 
 
-@current_app.task(base=ProcessingTask, bind=True, name="extract_text_content")
+@celery_app.task(base=ProcessingTask, bind=True, name="extract_text_content")
 def extract_text_content(self, job_id: str):
     """Extract text content from document"""
     db = SessionLocal()
@@ -930,7 +931,7 @@ def extract_text_content(self, job_id: str):
         db.close()
 
 
-@current_app.task(base=ProcessingTask, bind=True, name="extract_entities")
+@celery_app.task(base=ProcessingTask, bind=True, name="extract_entities")
 def extract_entities(self, job_id: str):
     """Extract entities from document text"""
     db = SessionLocal()
@@ -1063,7 +1064,7 @@ def extract_entities(self, job_id: str):
         db.close()
 
 
-@current_app.task(base=ProcessingTask, bind=True, name="generate_embeddings")
+@celery_app.task(base=ProcessingTask, bind=True, name="generate_embeddings")
 def generate_embeddings(self, job_id: str):
     """Generate embeddings for document"""
     db = SessionLocal()
@@ -1152,7 +1153,7 @@ def generate_embeddings(self, job_id: str):
         db.close()
 
 
-@current_app.task(base=ProcessingTask, bind=True, name="index_in_graph")
+@celery_app.task(base=ProcessingTask, bind=True, name="index_in_graph")
 def index_in_graph(self, job_id: str):
     """Index document and entities in knowledge graph"""
     db = SessionLocal()
@@ -1249,7 +1250,7 @@ def _skip_if_terminal_under_lock(db: Any, job: Any, job_id: str) -> dict | None:
     }
 
 
-@current_app.task(
+@celery_app.task(
     base=ProcessingTask,
     bind=True,
     name="kg_extract_entities_job",
@@ -1663,7 +1664,7 @@ def kg_extract_entities_job(self, job_id: str, document_index: int | None = None
         db.close()
 
 
-@current_app.task(base=ProcessingTask, bind=True, name="kg_merge_entities_job")
+@celery_app.task(base=ProcessingTask, bind=True, name="kg_merge_entities_job")
 def kg_merge_entities_job(self, job_id: str):
     """Merge duplicate entity groups into suggested primary entities."""
     db = SessionLocal()
@@ -2012,7 +2013,7 @@ def _finish_sweep(db: Any, cutoff: datetime, swept: int) -> dict:
     return result
 
 
-@current_app.task(name="src.tasks.processing_tasks.sweep_stuck_processing_jobs")
+@celery_app.task(name="src.tasks.processing_tasks.sweep_stuck_processing_jobs")
 def sweep_stuck_processing_jobs() -> dict:
     """Fail non-terminal processing_jobs rows that stopped making progress.
 
@@ -2173,7 +2174,7 @@ def sweep_stuck_processing_jobs() -> dict:
         db.close()
 
 
-@current_app.task
+@celery_app.task
 def cleanup_old_jobs():
     """Cleanup old processing jobs"""
     db = SessionLocal()
@@ -2214,7 +2215,7 @@ from celery.schedules import crontab
 # Merge (not assign) — every task module shares one app.conf.beat_schedule, so a
 # full `= {...}` here is clobbered by whichever module Celery imports last
 # (include order in celery_app.py). .update() lets all modules' schedules coexist.
-current_app.conf.beat_schedule.update(
+celery_app.conf.beat_schedule.update(
     {
         "cleanup-old-jobs": {
             "task": "src.tasks.processing_tasks.cleanup_old_jobs",

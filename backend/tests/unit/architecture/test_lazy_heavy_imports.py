@@ -23,13 +23,21 @@ pytestmark = pytest.mark.unit
 _BACKEND = Path(__file__).resolve().parents[3]
 _HEAVY = ("torch", "transformers", "sentence_transformers", "spacy", "cv2")
 
-# langchain-core imported transformers (and so torch) at module level before the
-# release requirements.txt asks for. In an environment older than that floor,
-# hide transformers so the check still covers this repository's own imports.
-_HIDE_TRANSFORMERS = (
-    "import sys; sys.modules['transformers'] = None\n"
-    if Version(version("langchain-core")) < Version("1.8.4")
-    else ""
+# For the cases that load langchain-core.
+_needs_lazy_langchain = pytest.mark.skipif(
+    Version(version("langchain-core")) < Version("1.8.4"),
+    reason=(
+        "langchain-core is older than the requirements.txt floor (1.8.4) and "
+        "imports transformers, and so torch, at module level itself"
+    ),
+)
+
+# Resolve the app the way `celery -A src.tasks.celery_app` does. The worker
+# healthcheck (`... inspect ping`) does this and no more, once a minute.
+_CLI_FIND_APP = (
+    "from celery.bin.celery import find_app\n"
+    "app = find_app('src.tasks.celery_app')\n"
+    "assert app.main == 'nous', app\n"
 )
 
 _LOAD_WORKER = (
@@ -105,30 +113,67 @@ def _run(code: str) -> object:
 @pytest.mark.parametrize(
     "load",
     [
-        pytest.param("import src.main\n", id="web"),
+        pytest.param("import src.main\n", id="web", marks=_needs_lazy_langchain),
         pytest.param("import src.tasks.celery_app\n", id="celery-app"),
-        pytest.param(_LOAD_WORKER, id="celery-worker-and-beat"),
+        pytest.param(_CLI_FIND_APP, id="celery-cli-probe"),
+        pytest.param(
+            _LOAD_WORKER, id="celery-worker-and-beat", marks=_needs_lazy_langchain
+        ),
     ],
 )
 def test_start_does_not_import_the_ml_stack(load: str) -> None:
     loaded = _run(
-        f"{_HIDE_TRANSFORMERS}{load}"
+        f"{load}"
         "import json, sys\n"
-        f"print(json.dumps([m for m in {_HEAVY!r} if sys.modules.get(m)]))"
+        f"print(json.dumps([m for m in {_HEAVY!r} if m in sys.modules]))"
     )
     assert loaded == []
 
 
-def test_enqueue_binds_the_app_without_loading_task_modules() -> None:
-    """The web path needs the bound app: some tasks use ``celery.current_app``."""
-    state = _run(
-        "import src.tasks.enqueue\n"
+@pytest.mark.parametrize(
+    "load",
+    [
+        pytest.param("import src.tasks.enqueue\n", id="web-enqueue"),
+        pytest.param(_CLI_FIND_APP, id="celery-cli-probe"),
+    ],
+)
+def test_the_app_loads_without_its_task_modules(load: str) -> None:
+    loaded = _run(
+        f"{load}"
         "import json, sys\n"
-        "from celery import current_app\n"
-        "print(json.dumps([current_app.main, "
-        "[m for m in current_app.conf.include if m in sys.modules]]))"
+        "from src.tasks.celery_app import celery_app\n"
+        "assert celery_app.conf.include\n"
+        "print(json.dumps([m for m in celery_app.conf.include if m in sys.modules]))"
     )
-    assert state == ["nous", []]
+    assert loaded == []
+
+
+def test_tasks_bind_to_the_app_when_first_imported_on_another_thread() -> None:
+    """``celery.current_app`` is thread-local: a task module that registers on it
+    binds to Celery's default app and broker when a worker thread imports it first.
+    """
+    owners = _run(
+        "import src.tasks.enqueue\n"
+        "import importlib, json, sys, threading\n"
+        "from celery import Task\n"
+        "from src.tasks.celery_app import celery_app\n"
+        "for name in celery_app.conf.include:\n"
+        "    thread = threading.Thread(target=importlib.import_module, args=(name,))\n"
+        "    thread.start()\n"
+        "    thread.join()\n"
+        "print(json.dumps({\n"
+        "    task.name: [task.app.main, task.app is celery_app,\n"
+        "                task.app.conf.broker_url == celery_app.conf.broker_url]\n"
+        "    for name in celery_app.conf.include\n"
+        "    for task in list(vars(sys.modules[name]).values())\n"
+        "    if isinstance(task, Task)\n"
+        "}))"
+    )
+    assert isinstance(owners, dict)
+    assert set(owners) == _TASK_NAMES
+    wrong = {name: owner for name, owner in owners.items() if owner[0] != "nous"}
+    assert wrong == {}
+    assert all(owner == ["nous", True, True] for owner in owners.values())
 
 
 def test_worker_registers_exactly_the_recorded_tasks() -> None:

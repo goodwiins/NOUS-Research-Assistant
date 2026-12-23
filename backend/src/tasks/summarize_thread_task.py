@@ -12,13 +12,14 @@ from uuid import UUID
 # Add src directory to Python path
 sys.path.append(os.path.join(os.path.dirname(__file__), "..", ".."))
 
-from celery import Task, current_app
+from celery import Task
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as SATimeoutError
 
 from src.core.config import settings
 from src.core.database import SessionLocal
 from src.models.thread import Thread, ThreadStatus
+from src.tasks.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +61,7 @@ class SummarizationTask(Task):
         logger.warning(f"Summarization task {task_id} retrying: {str(exc)}")
 
 
-@current_app.task(base=SummarizationTask, bind=True, name="tasks.summarize_thread")
+@celery_app.task(base=SummarizationTask, bind=True, name="tasks.summarize_thread")
 def summarize_thread_task(self, thread_id: str, force: bool = False) -> Optional[str]:
     """
     Celery task to generate summary for a thread.
@@ -107,7 +108,7 @@ def summarize_thread_task(self, thread_id: str, force: bool = False) -> Optional
         db.close()
 
 
-@current_app.task(
+@celery_app.task(
     base=SummarizationTask, bind=True, name="tasks.summarize_thread_on_resolve"
 )
 def summarize_thread_on_resolve_task(self, thread_id: str) -> None:

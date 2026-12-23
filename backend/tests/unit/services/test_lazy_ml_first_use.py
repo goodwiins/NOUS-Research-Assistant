@@ -1,11 +1,14 @@
 """GOO-1181: the lazily imported ML packages still work, and degrade, on first use.
 
-A ``None`` entry in ``sys.modules`` makes ``import x`` raise ImportError, which
-is also what an installed package that fails to import does.
+A ``None`` entry in ``sys.modules`` makes ``import x`` raise ImportError. An
+installed package can also fail with another error, such as OSError for a
+missing shared library; ``_break_import`` covers both.
 """
 
 import asyncio
+import logging
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, List, Tuple
 
@@ -32,6 +35,21 @@ def _stub_torch(cuda: bool) -> SimpleNamespace:
     return SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: cuda))
 
 
+def _break_import(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, package: str, error: str
+) -> None:
+    """Make ``import package`` raise ``error``, once per import attempt."""
+    if error == "ImportError":
+        monkeypatch.setitem(sys.modules, package, None)
+        return
+    (tmp_path / f"{package}.py").write_text(f"raise {error}('broken install')\n")
+    monkeypatch.syspath_prepend(tmp_path)
+    monkeypatch.delitem(sys.modules, package, raising=False)
+
+
+_BROKEN = pytest.mark.parametrize("error", ["ImportError", "OSError", "RuntimeError"])
+
+
 @pytest.mark.parametrize("cuda, device", [(True, "cuda"), (False, "cpu")])
 def test_first_local_use_builds_the_sentence_transformer(
     monkeypatch: pytest.MonkeyPatch, cuda: bool, device: str
@@ -54,23 +72,34 @@ def test_first_local_use_builds_the_sentence_transformer(
     assert service.use_simple_fallback is False
 
 
+@_BROKEN
 @pytest.mark.parametrize("broken", ["torch", "sentence_transformers"])
 def test_unimportable_package_falls_back_to_the_simple_model(
-    monkeypatch: pytest.MonkeyPatch, broken: str
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    broken: str,
+    error: str,
 ) -> None:
+    emb._warn_import_failed.cache_clear()
     monkeypatch.setitem(sys.modules, "torch", _stub_torch(False))
     monkeypatch.setitem(
         sys.modules,
         "sentence_transformers",
         SimpleNamespace(SentenceTransformer=_StubTransformer),
     )
-    monkeypatch.setitem(sys.modules, broken, None)
+    _break_import(monkeypatch, tmp_path, broken, error)
 
-    service = emb.EmbeddingService()
-    service._ensure_local_model()
+    with caplog.at_level(logging.WARNING):
+        for _ in range(2):
+            service = emb.EmbeddingService()
+            service._ensure_local_model()
+            assert service.use_simple_fallback is True
+            assert service.device == "cpu"
 
-    assert service.use_simple_fallback is True
-    assert service.device == "cpu"
+    warnings = [r for r in caplog.records if "failed to import" in r.getMessage()]
+    assert len(warnings) == 1
+    assert warnings[0].exc_info is None
 
 
 def test_model_info_does_not_import_torch(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -124,12 +153,17 @@ def test_video_step_imports_cv2_on_first_use(
     assert opened == [str(video)]
 
 
+@_BROKEN
 def test_unimportable_cv2_reports_the_steps_as_unavailable(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    error: str,
 ) -> None:
+    mm._warn_cv2_import_failed.cache_clear()
     monkeypatch.setattr(mm, "VIDEO_PROCESSING_AVAILABLE", True)
     monkeypatch.setattr(mm, "IMAGE_PROCESSING_AVAILABLE", True)
-    monkeypatch.setitem(sys.modules, "cv2", None)
+    _break_import(monkeypatch, tmp_path, "cv2", error)
     service = object.__new__(mm.MultimodalProcessingService)
     document: Any = SimpleNamespace(file_path="unused", id="d")
     job: Any = None
@@ -143,3 +177,5 @@ def test_unimportable_cv2_reports_the_steps_as_unavailable(
     assert asyncio.run(service.process_image(document, job)) == {
         "error": "Image processing libraries not available"
     }
+    warnings = [r for r in caplog.records if "failed to import" in r.getMessage()]
+    assert [r.levelname for r in warnings] == ["WARNING"]

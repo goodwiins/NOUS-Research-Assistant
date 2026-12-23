@@ -15,7 +15,6 @@ from celery.exceptions import Ignore, SoftTimeLimitExceeded
 # Add src directory to Python path
 sys.path.append(os.path.join(os.path.dirname(__file__), "..", ".."))
 
-from celery import Celery, current_app
 from sqlalchemy import text
 
 from src.core.config import settings
@@ -34,6 +33,7 @@ from src.services.evaluation.rag_evaluation_service import (
     rag_evaluation_service,
 )
 from src.tasks._async_utils import run_async
+from src.tasks.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
 
@@ -251,7 +251,7 @@ class EvaluationTask(Task):
                 db.close()
 
 
-@current_app.task(base=EvaluationTask, bind=True, **_EVAL_TIME_LIMITS)
+@celery_app.task(base=EvaluationTask, bind=True, **_EVAL_TIME_LIMITS)
 def run_rag_triad_evaluation(self, job_id: str):
     """
     Run complete RAG Triad evaluation for a job
@@ -472,7 +472,7 @@ def run_rag_triad_evaluation(self, job_id: str):
         db.close()
 
 
-@current_app.task(base=EvaluationTask, bind=True, **_EVAL_TIME_LIMITS)
+@celery_app.task(base=EvaluationTask, bind=True, **_EVAL_TIME_LIMITS)
 def run_batch_evaluation(self, job_id: str, queries: List[str]):
     """
     Run batch evaluation for a list of queries
@@ -616,7 +616,7 @@ def run_batch_evaluation(self, job_id: str, queries: List[str]):
         db.close()
 
 
-@current_app.task(base=EvaluationTask, bind=True, **_EVAL_TIME_LIMITS)
+@celery_app.task(base=EvaluationTask, bind=True, **_EVAL_TIME_LIMITS)
 def run_real_time_evaluation(
     self,
     query: str,
@@ -758,7 +758,7 @@ def run_real_time_evaluation(
         db.close()
 
 
-@current_app.task(base=EvaluationTask, bind=True, **_EVAL_TIME_LIMITS)
+@celery_app.task(base=EvaluationTask, bind=True, **_EVAL_TIME_LIMITS)
 def run_comparison_evaluation(
     self,
     comparison_name: str,
@@ -806,7 +806,7 @@ def run_comparison_evaluation(
         db.close()
 
 
-@current_app.task
+@celery_app.task
 def cleanup_old_evaluations():
     """
     Cleanup old evaluation jobs and metrics
@@ -874,7 +874,7 @@ def cleanup_old_evaluations():
         db.close()
 
 
-@current_app.task
+@celery_app.task
 def generate_evaluation_report(job_id: str, report_type: str = "summary"):
     """
     Generate evaluation report for a completed job
@@ -950,7 +950,7 @@ from celery.schedules import crontab
 
 # Merge (not assign) — a full `= {...}` is clobbered by the task module Celery
 # imports last; .update() lets every module's schedule coexist on the shared conf.
-current_app.conf.beat_schedule.update(
+celery_app.conf.beat_schedule.update(
     {
         "cleanup-old-evaluations": {
             "task": "src.tasks.evaluation_tasks.cleanup_old_evaluations",

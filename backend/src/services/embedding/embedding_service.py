@@ -6,6 +6,7 @@ import asyncio
 import logging
 import threading
 import time
+from functools import lru_cache
 from typing import Any, Dict, List, Optional, Union
 
 import numpy as np
@@ -27,17 +28,25 @@ logger = logging.getLogger(__name__)
 _MODEL_CACHE: Dict[tuple, Any] = {}
 
 
+@lru_cache(maxsize=None)
+def _warn_import_failed(error_type: str) -> None:
+    """Log an unusable torch/sentence-transformers install once per process."""
+    logger.warning("Local embedding packages failed to import (%s)", error_type)
+
+
 def _sentence_transformer_class() -> Any:
     """Return the ``SentenceTransformer`` class, or None if it cannot be imported.
 
     Imported on first use, not at module level: torch and sentence-transformers
     cost seconds and hundreds of MB, and a Cohere/Azure deployment never needs
-    them (GOO-1181).
+    them (GOO-1181). An installed package can also fail with OSError (missing
+    shared library) or RuntimeError (ABI mismatch), so every error degrades.
     """
     try:
         import torch  # noqa: F401
         from sentence_transformers import SentenceTransformer
-    except ImportError:
+    except Exception as exc:
+        _warn_import_failed(type(exc).__name__)
         return None
     return SentenceTransformer
 
@@ -80,7 +89,8 @@ class EmbeddingService:
                 import torch
 
                 self._device = "cuda" if torch.cuda.is_available() else "cpu"
-            except ImportError:
+            except Exception as exc:
+                _warn_import_failed(type(exc).__name__)
                 self._device = "cpu"
         return self._device
 

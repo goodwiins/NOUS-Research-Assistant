@@ -13,6 +13,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
+from functools import lru_cache
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, cast
@@ -30,7 +31,8 @@ except ImportError:
     OCR_AVAILABLE = False
 
 # Image processing. cv2 is only looked up here and imported on first use by
-# ``_load_cv2`` (GOO-1181); an install that fails to import is caught there.
+# ``_load_cv2`` (GOO-1181), so these flags mean "installed". An install that
+# fails to import, with any error, makes the steps report "not available".
 try:
     import numpy as np
     from PIL import Image
@@ -80,11 +82,18 @@ from src.shared.enums import SatelliteSyncStatus
 logger = logging.getLogger(__name__)
 
 
+@lru_cache(maxsize=None)
+def _warn_cv2_import_failed(error_type: str) -> None:
+    """Log an unusable cv2 install once per process."""
+    logger.warning("cv2 failed to import (%s)", error_type)
+
+
 def _load_cv2() -> Any:
     """Import cv2 on first use; None when it is missing or fails to import."""
     try:
         import cv2
-    except ImportError:
+    except Exception as exc:
+        _warn_cv2_import_failed(type(exc).__name__)
         return None
     return cv2
 
