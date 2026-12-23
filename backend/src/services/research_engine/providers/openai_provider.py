@@ -18,6 +18,9 @@ except ImportError:
 
 logger = structlog.get_logger(__name__)
 
+# Sol rejects "none". Keep the model-specific settings off legacy chat requests.
+_RESPONSES_EFFORT = {"gpt-6-luna": "none", "gpt-6.2-sol": "low"}
+
 
 class OpenAIProvider(LLMProvider):
     """LLM provider for OpenAI models."""
@@ -36,6 +39,10 @@ class OpenAIProvider(LLMProvider):
                 "OpenAI client not initialized. "
                 "Ensure the 'openai' package is installed and an API key is set."
             )
+
+        effort = _RESPONSES_EFFORT.get(self.config.model_id)
+        if effort is not None:
+            return await self._complete_responses(request, effort)
 
         messages: List[Dict[str, Any]] = []
         if request.system_prompt:
@@ -72,6 +79,37 @@ class OpenAIProvider(LLMProvider):
             output_tokens=response.usage.completion_tokens,
             temperature=request.temperature,
             seed=request.seed,
+        )
+
+    async def _complete_responses(
+        self, request: LLMRequest, effort: str
+    ) -> LLMResponse:
+        kwargs: Dict[str, Any] = {
+            "model": self.config.model_id,
+            "input": request.prompt,
+            "max_output_tokens": request.max_tokens,
+            "reasoning": {"effort": effort},
+            "store": False,
+        }
+        if request.system_prompt:
+            kwargs["instructions"] = request.system_prompt
+        if request.response_format is not None:
+            fmt = request.response_format
+            if fmt.get("type") == "json_schema":
+                fmt = {**fmt["json_schema"], "type": "json_schema"}
+            kwargs["text"] = {"format": fmt}
+
+        response = await self.client.responses.create(**kwargs)
+        if response.status != "completed" or not response.output_text.strip():
+            raise RuntimeError("OpenAI returned incomplete or empty research text")
+        return LLMResponse(
+            content=response.output_text,
+            model_id=response.model,
+            model_version=self.config.model_version,
+            input_tokens=response.usage.input_tokens,
+            output_tokens=response.usage.output_tokens,
+            temperature=request.temperature,
+            seed=None,
         )
 
     async def is_model_available(self) -> bool:

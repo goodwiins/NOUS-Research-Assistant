@@ -722,6 +722,7 @@ class Settings(BaseSettings):
     # Dedicated evidence-independent chat lane. Kept separate from the main
     # deployment so rollout/rollback never changes tool-calling behavior.
     AGENT_FAST_PATH_ENABLED: bool = False
+    AGENT_FAST_PATH_PROVIDER: Literal["configured", "openai"] = "configured"
 
     # Runtime gate for the server-owned Daily Research Brief template. The
     # repository default exposes new work; operators can set this false as a
@@ -1168,6 +1169,16 @@ class Settings(BaseSettings):
         if v <= 0 or v > 10000:  # Max 10TB
             raise ValueError("FREE_TIER_STORAGE_GB must be between 1 and 10000")
         return v
+
+    @model_validator(mode="after")
+    def _validate_direct_fast_path(self) -> "Settings":
+        if (
+            self.AGENT_FAST_PATH_ENABLED
+            and self.AGENT_FAST_PATH_PROVIDER == "openai"
+            and not (self.OPENAI_API_KEY or "").strip()
+        ):
+            raise ValueError("Direct fast replies require OPENAI_API_KEY")
+        return self
 
     @model_validator(mode="after")
     def _validate_do_kb_required_fields(self):

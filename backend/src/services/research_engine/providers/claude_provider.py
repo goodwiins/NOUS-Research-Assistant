@@ -38,9 +38,11 @@ class ClaudeProvider(LLMProvider):
         kwargs = {
             "model": self.config.model_id,
             "max_tokens": request.max_tokens,
-            "temperature": request.temperature,
             "messages": [{"role": "user", "content": request.prompt}],
         }
+        # Sonnet 5.6 rejects sampling controls, even at their default values.
+        if self.config.model_id != "claude-sonnet-5-6":
+            kwargs["temperature"] = request.temperature
 
         if request.system_prompt:
             kwargs["system"] = request.system_prompt
@@ -48,13 +50,19 @@ class ClaudeProvider(LLMProvider):
         logger.debug(
             "claude_completion_request",
             model=self.config.model_id,
-            temperature=request.temperature,
+            temperature=kwargs.get("temperature"),
         )
 
         response = await self.client.messages.create(**kwargs)
 
+        if response.stop_reason not in ("end_turn", "stop_sequence"):
+            raise RuntimeError("Claude did not complete the research response")
+        text = "".join(block.text for block in response.content if block.type == "text")
+        if not text.strip():
+            raise RuntimeError("Claude returned no research text")
+
         return LLMResponse(
-            content=response.content[0].text,
+            content=text,
             model_id=response.model,
             model_version=self.config.model_version,
             input_tokens=response.usage.input_tokens,

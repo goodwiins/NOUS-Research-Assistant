@@ -102,20 +102,45 @@ def _resolve_synthesis_deployment() -> str:
 
 def _resolve_fast_path_deployment() -> str:
     """Dedicated deployment for evidence-independent direct streaming."""
-    return get_settings().AGENT_FAST_PATH_DEPLOYMENT or "gpt-5.6-luna"
+    settings = get_settings()
+    if settings.AGENT_FAST_PATH_PROVIDER == "openai":
+        return "gpt-6-luna"
+    return settings.AGENT_FAST_PATH_DEPLOYMENT or "gpt-5.6-luna"
 
 
 def build_fast_path_llm() -> BaseChatModel:
     """Return the cached direct-streaming model for evidence-independent turns."""
     settings = get_settings()
     deployment = _resolve_fast_path_deployment()
+    direct = settings.AGENT_FAST_PATH_PROVIDER == "openai"
+    key = (settings.OPENAI_API_KEY or "").strip() if direct else ""
+    if direct and not key:
+        raise RuntimeError("Direct fast replies require OPENAI_API_KEY")
     cache_key = (
+        settings.AGENT_FAST_PATH_PROVIDER,
         deployment,
         settings.AGENT_FAST_PATH_MAX_OUTPUT_TOKENS,
         settings.AGENT_FAST_PATH_REQUEST_TIMEOUT,
-        credential_fingerprint(),
+        hashlib.sha256(key.encode()).digest() if direct else credential_fingerprint(),
     )
-    if cache_key not in _FAST_PATH_LLM_CACHE:
+    if cache_key in _FAST_PATH_LLM_CACHE:
+        return _FAST_PATH_LLM_CACHE[cache_key]
+    if direct:
+        from langchain_openai import ChatOpenAI
+
+        _FAST_PATH_LLM_CACHE[cache_key] = ChatOpenAI(
+            model=deployment,
+            api_key=key,
+            base_url="https://api.openai.com/v1",
+            use_responses_api=True,
+            store=False,
+            reasoning={"effort": "none"},
+            max_tokens=settings.AGENT_FAST_PATH_MAX_OUTPUT_TOKENS,
+            streaming=True,
+            request_timeout=settings.AGENT_FAST_PATH_REQUEST_TIMEOUT,
+            max_retries=1,
+        )
+    else:
         _FAST_PATH_LLM_CACHE[cache_key] = _build_chat_llm(
             deployment,
             role_label="Fast-path",
