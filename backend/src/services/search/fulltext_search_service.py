@@ -51,6 +51,21 @@ def _require_org_scope(organization_id: Any) -> str:
 # Most query terms the any-term coverage floor counts; each one adds SQL.
 _MAX_COVERAGE_TERMS = 24
 
+# PostgreSQL's ``english`` stop words (snowball ``english.stop``). They are
+# dropped before the cap above so the filler that opens a long question does not
+# use up its slots. The SQL still skips any stop word this list misses.
+_ENGLISH_STOP_WORDS = frozenset(
+    "i me my myself we our ours ourselves you your yours yourself yourselves "
+    "he him his himself she her hers herself it its itself they them their "
+    "theirs themselves what which who whom this that these those am is are "
+    "was were be been being have has had having do does did doing a an the "
+    "and but if or because as until while of at by for with about against "
+    "between into through during before after above below to from up down in "
+    "out on off over under again further then once here there when where why "
+    "how all any both each few more most other some such no nor not only own "
+    "same so than too very s t can will just don should now".split()
+)
+
 
 def _require_valid_coverage(coverage: Optional[float]) -> None:
     """Reject a coverage floor outside (0, 1]; ``None`` means no floor."""
@@ -417,7 +432,11 @@ class FullTextSearchService:
         _require_valid_coverage(min_any_term_coverage)
         if min_any_term_coverage is None:
             return [], {}
-        distinct = list(dict.fromkeys(self._prepare_search_terms(query).split()))
+        distinct = [
+            term
+            for term in dict.fromkeys(self._prepare_search_terms(query).split())
+            if term.lower() not in _ENGLISH_STOP_WORDS
+        ]
         params: Dict[str, Any] = {
             f"cov_term_{i}": term
             for i, term in enumerate(distinct[:_MAX_COVERAGE_TERMS])

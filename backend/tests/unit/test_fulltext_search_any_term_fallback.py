@@ -264,6 +264,31 @@ def test_coverage_terms_are_capped() -> None:
         assert ":cov_term_24" not in sql
 
 
+def test_stop_words_do_not_use_up_the_coverage_term_cap() -> None:
+    # A long question starts with filler. If those words took the 24 slots,
+    # the topic words at the end would not count and a document matching all
+    # of them would be rejected.
+    filler = (
+        "can you tell me what is in the document and how it can be used for "
+        "our work if we are not sure about"
+    )
+    topic = [f"topic{i}" for i in range(20)]
+    _, params = _calls(f"{filler} {' '.join(topic)}", 0.5)[2]
+
+    terms = [v for k, v in params.items() if k.startswith("cov_term_")]
+    assert len(terms) == 24
+    assert terms[:4] == ["tell", "document", "used", "work"]
+    assert terms[-1] == "topic18"
+    assert not {"can", "you", "me", "what", "is", "in", "the", "and"} & set(terms)
+
+
+def test_a_query_of_only_stop_words_adds_no_coverage_clause() -> None:
+    sql, params = _calls("what is the", 0.5)[2]
+
+    assert "cov_term_" not in sql
+    assert not [k for k in params if k.startswith("cov_term_")]
+
+
 @pytest.mark.parametrize("coverage", [0, -0.1, 1.01, float("nan"), float("inf")])
 def test_invalid_coverage_is_rejected_before_any_query(coverage: float) -> None:
     db = _db([0])
