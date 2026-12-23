@@ -12,6 +12,8 @@ import pytest
 
 from src.services.agent.observability import configure_langsmith
 
+pytestmark = pytest.mark.usefixtures("isolated_langsmith_env")
+
 _LANGSMITH_ENV_VARS = (
     "LANGSMITH_API_KEY",
     "LANGCHAIN_API_KEY",

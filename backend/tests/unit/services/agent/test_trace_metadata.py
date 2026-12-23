@@ -151,3 +151,14 @@ def test_build_trace_metadata_rejects_unknown_fields() -> None:
             trace_source=TraceSource.GRAPH,
             prompt="must never enter trace metadata",
         )
+
+
+def test_trace_revision_is_a_commit_not_an_image_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GIT_SHA", "a" * 40)
+    assert (
+        build_trace_metadata(trace_source=TraceSource.GRAPH)["revision_id"] == "a" * 40
+    )
+    monkeypatch.setenv("GIT_SHA", "unknown")
+    assert "revision_id" not in build_trace_metadata(trace_source=TraceSource.GRAPH)

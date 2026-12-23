@@ -382,6 +382,9 @@ def compile_agent_graph(checkpointer=None, store=None, **kwargs):
 
 def create_graph():
     """No-arg entry point for langgraph dev (langgraph.json)."""
+    from src.services.agent.observability import configure_langsmith
+
+    configure_langsmith()
     return compile_agent_graph(checkpointer=True)
 
 
