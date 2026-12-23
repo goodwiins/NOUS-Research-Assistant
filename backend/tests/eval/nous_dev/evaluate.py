@@ -186,6 +186,15 @@ def coverage(
     return issues
 
 
+def recorded_runs(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        r
+        for r in rows
+        if "synthetic:eval-check" not in (r.get("tags") or [])
+        and not (r.get("custom_metadata") or {}).get("synthetic")
+    ]
+
+
 def replay(since: str, audit: str | None = None) -> list[tuple[str, str]]:
     roots = langsmith(
         "traces",
@@ -213,12 +222,7 @@ def replay(since: str, audit: str | None = None) -> list[tuple[str, str]]:
     )
     if len(roots) >= 500 or len(models) >= 500:
         raise RuntimeError("Window may be truncated. Choose a more recent --since.")
-    roots = [
-        r
-        for r in roots
-        if "synthetic:eval-check" not in (r.get("tags") or [])
-        and not (r.get("custom_metadata") or {}).get("synthetic")
-    ]
+    roots = recorded_runs(roots)
     ids = {r["run_id"] for r in roots if r["name"] == "luna_fast_path"}
     graph = [
         r
@@ -246,6 +250,72 @@ def replay(since: str, audit: str | None = None) -> list[tuple[str, str]]:
             "Missing or errored feedback. Inspect judge logs before interpreting the result."
         )
     return failures
+
+
+def research_verdict(run: dict[str, Any]) -> str:
+    """Evaluate a research child independently of its parent answer."""
+    error = str(run.get("error") or "").lstrip('"')
+    if error.startswith("GraphInterrupt("):
+        return "paused"
+    if error:
+        return "run_error"
+    _, question, turn = checks._turn(run)
+    if not question or not (checks._final(turn) or "").strip():
+        return "incomplete"
+    for check in (checks.tool_sequence, checks.project_effect):
+        result = check(run)
+        if result.get("score") == 0:
+            return "failed"
+        if result.get("value") not in (None, "not_applicable"):
+            return "incomplete"
+    delegated = {
+        call.get("id")
+        for m in turn
+        if m.get("type") == "ai"
+        for call in (m.get("tool_calls") or [])
+        if call.get("name") == "task"
+    }
+    if delegated:
+        for message in turn:
+            if (
+                message.get("type") == "tool"
+                and message.get("tool_call_id") in delegated
+            ):
+                if (
+                    message.get("status") == "error"
+                    or not checks._text(message).strip()
+                ):
+                    return "failed"
+        return "delegation_returned"
+    return "completed"
+
+
+def research(since: str) -> None:
+    rows = langsmith(
+        "runs",
+        "list",
+        "--project",
+        PROJECT,
+        "--since",
+        since,
+        "--limit",
+        "500",
+        "--full",
+        "--filter",
+        'eq(name, "research_subgraph")',
+    )
+    if not rows or len(rows) >= 500:
+        raise RuntimeError(
+            "Choose a window containing 1 to 499 research subgraph runs."
+        )
+    counts = collections.Counter(research_verdict(r) for r in recorded_runs(rows))
+    print("Research subgraph", dict(counts))
+    if counts["incomplete"] or counts["run_error"]:
+        raise RuntimeError("Inspect incomplete or errored research runs separately.")
+    if counts["failed"]:
+        raise SystemExit(1)
+    if not counts["completed"] and not counts["delegation_returned"]:
+        raise RuntimeError("No completed research runs in the selected window.")
 
 
 def match(run: dict[str, Any], example: dict[str, Any]) -> dict[str, Any]:
@@ -433,6 +503,7 @@ if __name__ == "__main__":
         choices=[
             "local",
             "replay",
+            "research",
             "verify-live",
             "publish-checks",
             "publish-calibration",
@@ -456,6 +527,8 @@ if __name__ == "__main__":
         if args.command == "replay":
             if replay(args.since, args.audit) and args.fail_on_regression:
                 sys.exit(1)
+        elif args.command == "research":
+            research(args.since)
         elif args.command == "verify-live":
             verify_live()
         elif args.command == "publish-checks":

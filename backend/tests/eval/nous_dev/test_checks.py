@@ -66,3 +66,53 @@ class EvaluatorTests(unittest.TestCase):
             ):
                 with self.assertRaises(error):
                     evaluate.verify_experiment("test", 63, 0)
+
+
+class ResearchTests(unittest.TestCase):
+    def test_delegation_result_must_match_and_precede_final_answer(self) -> None:
+        m = calibration.message
+        run = calibration.graph("Compare these two sources.", "Summary.")
+        messages = run["outputs"]["messages"]
+        messages.insert(
+            1,
+            m(
+                "ai",
+                tool_calls=[
+                    {
+                        "id": "child",
+                        "name": "task",
+                        "args": {"description": "Read the second source."},
+                    }
+                ],
+            ),
+        )
+        self.assertEqual(evaluate.research_verdict(run), "failed")
+        messages.insert(2, m("tool", "Review", tool_call_id="other"))
+        self.assertEqual(evaluate.research_verdict(run), "failed")
+        messages[2]["tool_call_id"] = "child"
+        self.assertEqual(evaluate.research_verdict(run), "delegation_returned")
+        messages[2]["content"] = " "
+        self.assertEqual(evaluate.research_verdict(run), "failed")
+        messages[2]["content"] = "Review"
+        messages[2]["status"] = "error"
+        self.assertEqual(evaluate.research_verdict(run), "failed")
+        messages.pop()
+        self.assertEqual(evaluate.research_verdict(run), "incomplete")
+
+    def test_interrupt_is_separate_from_transport_error(self) -> None:
+        self.assertEqual(
+            evaluate.research_verdict({"error": '"GraphInterrupt((Interrupt('}),
+            "paused",
+        )
+        self.assertEqual(
+            evaluate.research_verdict({"error": "network failure"}), "run_error"
+        )
+
+    def test_pauses_and_synthetic_runs_cannot_certify_completion(self) -> None:
+        run = calibration.graph("Read this.", "Summary.")
+        run["tags"] = ["synthetic:eval-check"]
+        with patch.object(
+            evaluate, "langsmith", return_value=[run, {"error": "GraphInterrupt()"}]
+        ):
+            with self.assertRaisesRegex(RuntimeError, "No completed research"):
+                evaluate.research("1h")
