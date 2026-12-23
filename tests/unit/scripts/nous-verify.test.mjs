@@ -303,7 +303,11 @@ test('credential login is never traced: tracing starts after login and pauses fo
     const firstStart = events.indexOf('tracing.start');
     assert.ok(firstStart > events.indexOf('submit'), `tracing started before login completed: ${events.join(', ')}`);
     events.length = 0;
+    // Reusing the signed-in page checks access without submitting credentials.
+    // A replacement page must sign in again with tracing paused.
+    session.page = { ...session.page };
     await session.login();
+    assert.ok(events.includes('submit'));
     assert.deepEqual(events.slice(0, 1), ['tracing.stop trace.zip']);
     assert.ok(events.indexOf('tracing.start') > events.indexOf('submit'));
     await session.close();
@@ -947,6 +951,9 @@ test('--features with an explicit non-all --suite is a configuration error', asy
 function fakeJourney({ onSend = () => {}, projects = () => [], messages = () => [], upload = null, deadlineInMs = null } = {}) {
   const state = { transcript: [], dialogVisible: false, registered: [], decision: null, attached: null, uploadWaitMs: null };
   const roleLocator = (selector) => {
+    if (selector === '[data-role="assistant"] [role="alert"]:visible') {
+      return { count: async () => state.transcript.filter((row) => row.role === 'assistant' && row.alert).length };
+    }
     const roles = [...selector.matchAll(/data-role="([a-z]+)"/g)].map((match) => match[1]);
     return {
       filter: ({ hasText }) => {
@@ -1091,6 +1098,12 @@ test('HITL deny passes only when no project appears and the transcript records t
   const result = await scenario.run(clean.session, clean.evidence);
   assert.match(result.assertion, /left no project behind/);
 
+  const conflicted = fakeJourney({ onSend: (state) => {
+    state.dialogVisible = true;
+    state.transcript.push({ role: 'assistant', text: 'This response failed to generate.', alert: true });
+  } });
+  await assert.rejects(scenario.run(conflicted.session, conflicted.evidence), /assistant error/);
+
   const silent = fakeJourney({ onSend: (state) => { state.dialogVisible = true; } });
   silent.session.page.getByRole = ((original) => (role, options) => {
     const locator = original(role, options);
@@ -1115,9 +1128,9 @@ test('the recorded command replaces path-valued flag values with [path]', async 
     const state = join(dir, 'state.json');
     await writeFile(state, '{}', 'utf8');
     const config = await parseArgs([
-      '--evidence-dir', '/Users/someone/private/ev',
-      '--evidence-record', '/Users/someone/repo/docs/testing/evidence/verify-x',
-      '--output-dir', '/Users/someone/reports',
+      '--evidence-dir', '/opt/someone/private/ev',
+      '--evidence-record', '/opt/someone/repo/docs/testing/evidence/verify-x',
+      '--output-dir', '/opt/someone/reports',
       '--storage-state', state,
       '--timeout-ms', '1000',
     ], {});
@@ -1136,7 +1149,7 @@ test('evidence README shows the evidence dir relative to the repo root, not the 
   try {
     const text = renderEvidenceReadme({ ...REPORT, run: { ...REPORT.run, evidenceDir: join(repoRoot, '.verify-artifacts', 'r1') } });
     assert.match(text, /Binaries \(not committed\): `\.verify-artifacts\/r1`/);
-    const outside = renderEvidenceReadme({ ...REPORT, run: { ...REPORT.run, evidenceDir: '/Users/someone/elsewhere/r1' } });
+    const outside = renderEvidenceReadme({ ...REPORT, run: { ...REPORT.run, evidenceDir: '/opt/someone/elsewhere/r1' } });
     assert.doesNotMatch(outside, /someone/);
   } finally {
     process.chdir(original);

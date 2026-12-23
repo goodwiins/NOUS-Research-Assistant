@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { stripVTControlCharacters } from "node:util";
 import React, { useEffect } from "react";
 import { useFocusManager } from "ink";
 import { render, cleanup } from "ink-testing-library";
@@ -110,6 +111,18 @@ test("edit from help panel", async () => {
     ui.lastFrame()!,
     /Edit message/,
     "Edit must reveal the editor from non-chat panels",
+  );
+});
+test("message Quote adds the selected text to the thread composer", async () => {
+  const ui = await mount({ initialMessages: initial });
+  // From the composer, Tab focuses Copy and then Quote on the first message.
+  await key(ui, "\t");
+  await key(ui, "\t");
+  await key(ui, "\r");
+  await until(() => !!ui.lastFrame()?.includes("Quoting:"), "Quote visible");
+  assert.match(
+    stripVTControlCharacters(ui.lastFrame()!),
+    /Quoting:\s*Original question/,
   );
 });
 test("text panel after diff", async () => {

@@ -12,11 +12,11 @@
  *
  *   pnpm --dir frontend exec vitest run src/store/__tests__/auth-store-storage-failures.test.ts
  *
- * - Guard `frontend/src/stores/authStore.ts` clearUserScopedClientState:
+ * - Guard `frontend/src/store/authStore.ts` clearUserScopedClientState:
  *   make `attempt` rethrow (or call `useChatStore.getState().reset()` bare).
  *   Red: "signOut still revokes the session when the persisted chat
  *   selection cannot be written" (signOut rejects before Supabase signOut).
- * - Guard `frontend/src/stores/authStore.ts` observeIdentity: add
+ * - Guard `frontend/src/store/authStore.ts` observeIdentity: add
  *   `writeClientOwner(userId)` back after `sessionUserId = userId`. Red:
  *   "does not stamp an identity the profile has not verified".
  */
@@ -26,7 +26,7 @@ import { CLIENT_OWNER_STORAGE_KEY } from '@/lib/client-owner';
 type AuthChangeHandler = (event: string, session: unknown) => void;
 
 interface Harness {
-  useAuthStore: typeof import('@/stores/authStore').useAuthStore;
+  useAuthStore: typeof import('@/store/authStore').useAuthStore;
   useChatStore: typeof import('@/store/chat-store').useChatStore;
   useProjectStore: typeof import('@/store/projectStore').useProjectStore;
   apiGet: ReturnType<typeof vi.fn>;
@@ -110,7 +110,7 @@ async function loadFreshTab(id: string): Promise<Harness> {
     setAppQueryClient: vi.fn(),
   }));
 
-  const { useAuthStore } = await import('@/stores/authStore');
+  const { useAuthStore } = await import('@/store/authStore');
   const { useChatStore } = await import('@/store/chat-store');
   const { useProjectStore } = await import('@/store/projectStore');
   return {

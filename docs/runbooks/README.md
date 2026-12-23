@@ -14,3 +14,4 @@ Target-specific procedures for AWS lifecycle operations and DNS migration. Confi
 | [cloudflare-dns-migration.md](cloudflare-dns-migration.md) | Cloudflare DNS migration for goodwiinz.tech |
 | [app-database-role.md](app-database-role.md) | Non-owner application database role: create, grant, switch, verify, roll back (GOO-454) |
 | [tenant-row-level-security.md](tenant-row-level-security.md) | Organization row-level security on `documents`: switch on, verify, roll back, exempt paths (GOO-455) |
+| [nous-home-backup.md](nous-home-backup.md) | nous-home backups: off-box setup, nightly run, restore check, live restore by hand (GOO-1153) |

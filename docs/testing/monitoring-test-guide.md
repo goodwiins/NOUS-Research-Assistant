@@ -42,7 +42,6 @@ tests/
 frontend/src/integration/
 ├── __tests__/
 │   ├── monitoring-dashboard.test.tsx             # Dashboard component tests
-│   ├── monitoring-store.test.ts                   # State management tests
 │   └── monitoring-react-query.test.tsx           # React Query tests
 └── e2e/
     └── monitoring/
@@ -330,30 +329,6 @@ pytest integration/test_monitoring_api_integration.py -v
 ```bash
 cd frontend
 npm run test:integration -- monitoring-dashboard.test.tsx
-```
-
-#### State Management Tests
-
-**File**: `frontend/src/integration/__tests__/monitoring-store.test.ts`
-
-**Coverage**:
-- Zustand store functionality
-- State updates and mutations
-- Selector functions
-- Computed state
-- Performance optimization
-
-**Key Test Cases**:
-- State initialization
-- State mutations
-- Selector behavior
-- Concurrency handling
-- Memory management
-
-**Running**:
-```bash
-cd frontend
-npm run test:integration -- monitoring-store.test.ts
 ```
 
 #### React Query Tests

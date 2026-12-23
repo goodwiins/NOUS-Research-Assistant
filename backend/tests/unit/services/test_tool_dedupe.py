@@ -265,3 +265,121 @@ def test_lookup_bounded_when_executions_exceed_budget():
     assert "new_recent" in cached
     assert cached["new_recent"]["id"] == "call_99"
     assert "new_old" not in cached
+
+
+@pytest.mark.unit
+def test_validated_read_defaults_match_in_both_directions() -> None:
+    bare = {"query": "solar flares"}
+    explicit = {
+        **bare,
+        "max_results": 5,
+        "categories": None,
+        "recency_days": 365,
+        "chronological": False,
+    }
+    for first, second in ((bare, explicit), (explicit, bare)):
+        prior = _execution("a", "search_arxiv", first)
+        messages = [
+            HumanMessage(content="q"),
+            ToolMessage(content="result", tool_call_id="a"),
+        ]
+        call = {"id": "b", "name": "search_arxiv", "args": second}
+        assert find_cached_tool_results([call], messages, [prior]) == {"b": prior}
+    assert bare == {"query": "solar flares"}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("count", [None, "invalid", "5"])
+def test_read_key_uses_model_count_defaults(count: str | None) -> None:
+    query = {"query": "solar flares"}
+    assert dedupe_key("search_arxiv", query) == dedupe_key(
+        "search_arxiv", {**query, "max_results": count}
+    )
+
+
+@pytest.mark.unit
+def test_read_key_respects_nondefaults_and_invalid_input() -> None:
+    query = {"query": "solar flares"}
+    for override in (
+        {"max_results": 3},
+        {"recency_days": None},
+        {"recency_days": 0},
+        {"chronological": True},
+        {"categories": ["cs.LG"]},
+    ):
+        assert dedupe_key("search_arxiv", query) != dedupe_key(
+            "search_arxiv", {**query, **override}
+        )
+    page = {"project_id": "first"}
+    for override in ({"offset": 100}, {"limit": 10}, {"project_id": "second"}):
+        assert dedupe_key("list_project_documents", page) != dedupe_key(
+            "list_project_documents", {**page, **override}
+        )
+
+
+@pytest.mark.unit
+def test_changing_default_spelling_does_not_restart_failed_read_budget() -> None:
+    from src.services.agent.tool_dedupe import find_repeated_failures
+
+    args = {"query": "solar flares"}
+    attempts = [
+        _execution("a", "search_arxiv", args, "failed"),
+        _execution("b", "search_arxiv", {**args, "max_results": 5}, "failed"),
+    ]
+    messages = [
+        HumanMessage(content="q"),
+        ToolMessage(content="error", tool_call_id="a"),
+        ToolMessage(content="error", tool_call_id="b"),
+    ]
+    third = {"id": "c", "name": "search_arxiv", "args": {**args, "recency_days": 365}}
+    assert find_repeated_failures([third], messages, attempts) == {"c": attempts[-1]}
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("specialist", [False, True])
+@pytest.mark.parametrize("failed", [False, True])
+async def test_batch_is_fully_cached_only_when_every_read_succeeded(
+    specialist: bool, failed: bool
+) -> None:
+    """Checking only for no fresh calls and some hits at _nodes_tools.py:1090
+    and :1390 wrongly ends both mixed batches. All four pass after restoration.
+
+        python -m pytest -q -o addopts="" -o log_cli=false --tb=short --disable-warnings \
+            backend/tests/unit/services/test_tool_dedupe.py -k batch_is_fully_cached
+    """
+    from src.services.agent._nodes_tools import make_filtered_tool_node, tool_node
+
+    node = make_filtered_tool_node({"search_arxiv"}) if specialist else tool_node
+    first = _execution("a", "search_arxiv", {"query": "solar flares"})
+    second = _execution("b", "search_arxiv", {"query": "lunar dust"})
+    if failed:
+        second.update(
+            status="failed", retry_exhausted=True, result={"error": "timeout"}
+        )
+    repeats = [
+        {
+            "id": "repeat-" + prior["id"],
+            "name": "search_arxiv",
+            "args": {**prior["args"], "max_results": 5},
+        }
+        for prior in (first, second)
+    ]
+    state = {
+        "messages": [
+            HumanMessage(content="Find papers on solar flares and lunar dust"),
+            ToolMessage(content="ok", tool_call_id="a"),
+            ToolMessage(content="timeout" if failed else "ok", tool_call_id="b"),
+            AIMessage(content="", tool_calls=repeats),
+        ],
+        "tool_executions": [first, second],
+    }
+    result = await node(state, {})
+
+    cached, other = result["tool_executions"][-2:]
+    assert cached["deduped_from"] == "a"
+    assert other["capped_from" if failed else "deduped_from"] == "b"
+    if failed:
+        assert result["tools_all_deduped"] is False, "A capped failure needs recovery"
+    else:
+        assert result["tools_all_deduped"] is True

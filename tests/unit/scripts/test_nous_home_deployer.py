@@ -234,6 +234,10 @@ argv = sys.argv[1:]
 if argv[:2] != ["-ww", "-p"] or argv[3:] != ["-o", "command="]:
     sys.stderr.write("ps stub: unexpected arguments: %r\n" % (argv,))
     sys.exit(2)
+# In its own file: whether a deploy held the lock when each question came.
+lock_pid = os.path.join(os.environ["NOUS_ROOT"], "state", "lock", "pid")
+with open(os.environ["STUB_CALLS"] + ".ps", "a") as fh:
+    fh.write(argv[2] + (" locked" if os.path.exists(lock_pid) else " unlocked") + "\n")
 try:
     pid = int(argv[2])
     os.kill(pid, 0)
@@ -374,6 +378,7 @@ class Rig:
             "NOUS_HEALTH_INTERVAL": "0.1",
             "NOUS_LAUNCH_AGENTS_DIR": str(tmp / "LaunchAgents"),
             "NOUS_LAUNCHD_WAIT": "1",
+            "NOUS_LAUNCHD_BACKUP_WAIT": "1",
             "NOUS_LAUNCHD_INTERVAL": "0.05",
             "NOUS_BOOTSTRAP_RETRY_DELAY": "0",
             "STUB_STATE": str(self.state_file),
@@ -389,7 +394,11 @@ class Rig:
         rig run the real one, and ends after `seconds`. The fixture kills it
         at teardown.
         """
-        script = self.tmp / "fake" / "deploy.sh"
+        return self.fake_script("deploy.sh", seconds)
+
+    def fake_script(self, name: str, seconds: float = 60) -> int:
+        """Like fake_deploy, for the script called `name`."""
+        script = self.tmp / "fake" / name
         script.parent.mkdir(exist_ok=True)
         script.write_text(f"#!/bin/bash\nsleep {seconds} &\nwait\n")
         # Its own session, so teardown can kill bash and sleep together.
@@ -429,6 +438,11 @@ class Rig:
 
     def calls(self) -> list[str]:
         return self.calls_file.read_text().splitlines()
+
+    def ps_calls(self) -> list[str]:
+        """Each `ps` question: "<pid> locked" or "<pid> unlocked"."""
+        path = Path(f"{self.calls_file}.ps")
+        return path.read_text().splitlines() if path.exists() else []
 
     def log(self) -> str:
         path = self.root / "logs" / "deployer.log"
@@ -1229,13 +1243,20 @@ def test_poll_ignores_a_corrupt_failure_count(rig: Rig) -> None:
 # --- install.sh ----------------------------------------------------------
 
 
-def test_install_no_load_copies_scripts_and_writes_the_agent(rig: Rig) -> None:
+def test_install_no_load_copies_scripts_without_persisting_any_agent(rig: Rig) -> None:
     result = rig.run("install.sh", "--no-load")
     assert result.returncode == 0, result.stderr
     dest = rig.root / "deployer"
     for name in ("lib.sh", "deploy.sh", "poll.sh"):
         assert (dest / name).read_text() == (DEPLOYER / name).read_text()
         assert os.access(dest / name, os.X_OK)
+    assert not list((rig.tmp / "LaunchAgents").glob("*.plist"))
+    assert not any(c.startswith("launchctl") for c in rig.calls())
+
+
+def test_install_explicit_deployer_plist(rig: Rig) -> None:
+    dest = rig.root / "deployer"
+    assert rig.run("install.sh", "--with-deploy").returncode == 0
     agent = rig.tmp / "LaunchAgents" / "com.nous-home.deployer.plist"
     plist = plistlib.loads(agent.read_bytes())
     assert plist["Label"] == "com.nous-home.deployer"
@@ -1246,11 +1267,10 @@ def test_install_no_load_copies_scripts_and_writes_the_agent(rig: Rig) -> None:
     env = plist["EnvironmentVariables"]
     assert "/opt/homebrew/bin" in env["PATH"]
     assert env["NOUS_ROOT"] == str(rig.root)
-    assert not any(c.startswith("launchctl") for c in rig.calls())
 
 
 def test_install_loads_the_agent(rig: Rig) -> None:
-    assert rig.run("install.sh").returncode == 0
+    assert rig.run("install.sh", "--with-deploy").returncode == 0
     calls = rig.calls()
     bootout = next(
         i for i, c in enumerate(calls) if c.startswith("launchctl bootout gui/")
@@ -1261,10 +1281,16 @@ def test_install_loads_the_agent(rig: Rig) -> None:
     assert bootout < bootstrap
 
 
-def test_install_refuses_to_reload_during_a_deploy(rig: Rig) -> None:
+# Mutation check for deployment/nous-home/install.sh:117. Removing the deploy
+# lock check allowed both reload modes to succeed during an active deploy.
+# After restoration the script diff was empty and both cases passed.
+# python -m pytest --confcutdir=tests/unit/scripts -q -p no:cacheprovider --no-cov \
+#   tests/unit/scripts/test_nous_home_deployer.py::test_install_refuses_to_reload_during_a_deploy
+@pytest.mark.parametrize("mode", ["--with-deploy", "--with-backup"])
+def test_install_refuses_to_reload_during_a_deploy(rig: Rig, mode: str) -> None:
     pid = str(rig.fake_deploy())
     rig.write_state("lock/pid", pid)
-    result = rig.run("install.sh")
+    result = rig.run("install.sh", mode)
     assert result.returncode == 75
     assert "deploy" in result.stderr and pid in result.stderr
     assert not any(c.startswith("launchctl") for c in rig.calls())
@@ -1281,14 +1307,14 @@ def test_install_no_load_runs_during_a_deploy(rig: Rig) -> None:
 
 def test_install_force_reloads_during_a_deploy(rig: Rig) -> None:
     rig.write_state("lock/pid", str(rig.fake_deploy()))
-    assert rig.run("install.sh", "--force").returncode == 0
+    assert rig.run("install.sh", "--with-deploy", "--force").returncode == 0
     assert any(c.startswith("launchctl bootstrap gui/") for c in rig.calls())
     assert "--force" in rig.log()
 
 
 def test_install_ignores_a_stale_lock(rig: Rig) -> None:
     rig.write_state("lock/pid", "999999")
-    assert rig.run("install.sh").returncode == 0
+    assert rig.run("install.sh", "--with-deploy").returncode == 0
     assert any(c.startswith("launchctl bootstrap gui/") for c in rig.calls())
 
 
@@ -1307,7 +1333,7 @@ def test_poll_and_install_never_print_env_file_contents(rig: Rig) -> None:
     for script, args in (
         ("poll.sh", ()),
         ("install.sh", ("--no-load",)),
-        ("install.sh", ()),
+        ("install.sh", ("--with-deploy",)),
     ):
         result = rig.run(script, *args)
         assert result.returncode == 0, result.stderr
@@ -1363,7 +1389,7 @@ def _launchctl(rig: Rig, verb: str) -> list[int]:
 
 def test_install_waits_for_bootout_and_retries_bootstrap(rig: Rig) -> None:
     rig.update(print_after_bootout=2, bootstrap_failures=1)
-    result = rig.run("install.sh", NOUS_LAUNCHD_WAIT="5")
+    result = rig.run("install.sh", "--with-deploy", NOUS_LAUNCHD_WAIT="5")
     assert result.returncode == 0, result.stderr
     (bootout,) = _launchctl(rig, "bootout")
     prints = _launchctl(rig, "print")
@@ -1376,7 +1402,7 @@ def test_install_waits_for_bootout_and_retries_bootstrap(rig: Rig) -> None:
 
 def test_install_bootstrap_failing_twice_exits_1(rig: Rig) -> None:
     rig.update(bootstrap_failures=2)
-    result = rig.run("install.sh")
+    result = rig.run("install.sh", "--with-deploy")
     assert result.returncode == 1
     assert "launchctl bootstrap failed" in result.stderr
     assert len(_launchctl(rig, "bootstrap")) == 2
@@ -1384,7 +1410,9 @@ def test_install_bootstrap_failing_twice_exits_1(rig: Rig) -> None:
 
 def test_install_bootstraps_after_the_bootout_wait_runs_out(rig: Rig) -> None:
     rig.update(print_after_bootout=10_000)
-    assert rig.run("install.sh", NOUS_LAUNCHD_WAIT="0.2").returncode == 0
+    assert (
+        rig.run("install.sh", "--with-deploy", NOUS_LAUNCHD_WAIT="0.2").returncode == 0
+    )
     assert len(_launchctl(rig, "bootstrap")) == 1
     assert "still loaded" in rig.log()
 
@@ -1476,7 +1504,7 @@ def test_poll_and_install_ignore_a_lock_held_by_a_non_deploy_process(rig: Rig) -
     assert rig.run("poll.sh").returncode == 0
     assert rig.state()["live"] == rig.c2, rig.log()
     rig.write_state("lock/pid", str(os.getpid()))
-    assert rig.run("install.sh").returncode == 0
+    assert rig.run("install.sh", "--with-deploy").returncode == 0
     assert any(c.startswith("launchctl bootstrap gui/") for c in rig.calls())
 
 
@@ -1669,17 +1697,17 @@ def test_poll_ignores_a_stale_install_marker(rig: Rig) -> None:
 
 def test_install_removes_its_marker_on_success_and_refusal(rig: Rig) -> None:
     marker = rig.root / "state" / "installing"
-    assert rig.run("install.sh").returncode == 0
+    assert rig.run("install.sh", "--with-deploy").returncode == 0
     assert not marker.exists()
     rig.write_state("lock/pid", str(rig.fake_deploy()))
-    assert rig.run("install.sh").returncode == 75
+    assert rig.run("install.sh", "--with-deploy").returncode == 75
     assert not marker.exists()
 
 
 def test_install_marks_itself_before_checking_the_lock(rig: Rig) -> None:
     # The marker must exist while launchctl runs: a poll in between skips.
     rig.update(record_marker=True)
-    assert rig.run("install.sh").returncode == 0
+    assert rig.run("install.sh", "--with-deploy").returncode == 0
     assert rig.state()["marker_seen"] == ["bootout", "bootstrap"]
 
 
@@ -1722,3 +1750,303 @@ def test_poll_skips_a_green_commit_that_is_not_on_develop(rig: Rig) -> None:
     assert not any(c.startswith("docker") and " build " in c for c in rig.calls())
     assert f"skipping {side[:12]}: not on develop" in rig.log()
     assert rig.read_state(f"failures/{side}") == "2"
+
+
+# --- backups: the deploy guard ---------------------------------------------
+#
+# Mutation-verified (docs/engineering/testing.md) with
+#   pytest -q tests/unit/scripts/test_nous_home_deployer.py -k backup
+# Guards (lines on 2026-12-22): refuse_during_backup in deploy.sh:101 and its
+# call after acquire_lock (deploy.sh:665), the backup_pid checks in poll.sh:75
+# (main), poll.sh:41 (rotate_log) and install.sh:57, and the script-name match in
+# lib.sh:108 (is_script_pid).
+
+
+def _backup_running(rig: Rig) -> str:
+    pid = str(rig.fake_script("backup.sh"))
+    rig.write_state("backing-up", pid)
+    return pid
+
+
+@pytest.mark.parametrize("flag", [None, "--dry-run", "--from-poll"])
+def test_deploy_refuses_during_a_backup(rig: Rig, flag: str | None) -> None:
+    pid = _backup_running(rig)
+    args = [rig.c2] if flag is None else [flag, rig.c2]
+    assert rig.run("deploy.sh", *args).returncode == 75
+    assert f"a backup (pid {pid}) is running" in rig.log()
+    # Nothing backup.sh depends on was touched, and no status was posted.
+    assert not any(c.startswith(("docker", "gh")) for c in rig.calls())
+    assert not (rig.root / "release").exists()
+    # The marker is the backup's; the lock is given back.
+    assert rig.read_state("backing-up") == pid
+    assert not (rig.root / "state" / "lock").exists()
+
+
+def test_deploy_checks_for_a_backup_only_once_it_holds_the_lock(rig: Rig) -> None:
+    # backup.sh writes its marker, then checks the lock. If deploy.sh checked
+    # the marker before it took the lock, both could go ahead.
+    pid = _backup_running(rig)
+    assert rig.run("deploy.sh", rig.c2).returncode == 75
+    asked = [line for line in rig.ps_calls() if line.startswith(f"{pid} ")]
+    assert asked == [f"{pid} locked"]
+
+
+@pytest.mark.parametrize("holder", ["dead", "other process", "deploy.sh", "garbage"])
+def test_a_stale_backup_marker_blocks_nothing(rig: Rig, holder: str) -> None:
+    value = {
+        "dead": lambda: "999999",
+        "other process": lambda: str(os.getpid()),
+        "deploy.sh": lambda: str(rig.fake_deploy()),
+        "garbage": lambda: "not a pid",
+    }[holder]()
+    rig.write_state("backing-up", value)
+    rig.update(green=rig.c2)
+    assert rig.run("poll.sh").returncode == 0
+    assert rig.state()["live"] == rig.c2, rig.log()
+    assert rig.run("install.sh", "--with-deploy").returncode == 0
+
+
+def test_rollback_is_not_blocked_by_a_backup(rig: Rig) -> None:
+    assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+    _backup_running(rig)
+    assert rig.run("deploy.sh", "--rollback").returncode == 0, rig.log()
+    assert rig.state()["live"] == OLD_SHA
+
+
+def test_poll_skips_while_a_backup_runs(rig: Rig) -> None:
+    rig.update(green=rig.c2)
+    pid = _backup_running(rig)
+    assert rig.run("poll.sh").returncode == 0
+    assert f"a backup (pid {pid}) is running; skipping this poll" in rig.log()
+    assert not any(c.startswith(("docker", "gh")) for c in rig.calls())
+    assert not (rig.root / "release").exists()
+    assert rig.read_state(f"failures/{rig.c2}") == ""
+
+
+def test_a_backup_that_starts_during_a_poll_costs_no_failure(rig: Rig) -> None:
+    # The marker appears after poll.sh looked and before deploy.sh runs.
+    pid = str(rig.fake_script("backup.sh"))
+    rig.update(green=rig.c2, on_info={"backing-up": pid})
+    assert rig.run("poll.sh").returncode == 0
+    assert rig.state()["live"] == OLD_SHA
+    assert rig.read_state(f"failures/{rig.c2}") == ""
+    assert "a deploy or a backup is running; will try" in rig.log()
+    (rig.root / "state" / "backing-up").unlink()
+    rig.update(on_info={})
+    assert rig.run("poll.sh").returncode == 0
+    assert rig.state()["live"] == rig.c2, rig.log()
+
+
+@pytest.mark.parametrize("script", ["poll.sh", "deploy.sh"])
+def test_a_deploy_runs_while_a_backup_only_pushes(rig: Rig, script: str) -> None:
+    # Mutation check: deploy.sh or poll.sh also asking backup_push_pid.
+    rig.write_state("backup-pushing", str(rig.fake_script("backup.sh")))
+    rig.update(green=rig.c2)
+    args = [rig.c2] if script == "deploy.sh" else []
+    assert rig.run(script, *args).returncode == 0, rig.log()
+    assert rig.state()["live"] == rig.c2, rig.log()
+
+
+def test_poll_never_rotates_the_log_during_a_backup(rig: Rig) -> None:
+    log = rig.root / "logs" / "deployer.log"
+    log.parent.mkdir(parents=True)
+    log.write_text("old line\n" * 50)
+    _backup_running(rig)
+    assert rig.run("poll.sh", NOUS_LOG_MAX_BYTES="100").returncode == 0
+    assert not (log.parent / "deployer.log.1").exists()
+
+
+# --- backups: install.sh ---------------------------------------------------
+
+BACKUP_LABEL = "com.nous-home.backup"
+RECOVERY_LABEL = "com.nous-home.backup-recovery"
+DEPLOY_LABEL = "com.nous-home.deployer"
+
+
+def _agents(rig: Rig, verb: str) -> list[str]:
+    """The agents that install.sh passed to `launchctl <verb>`, in order."""
+    lines = [c for c in rig.calls() if c.startswith(f"launchctl {verb} ")]
+    return [line.rsplit("/", 1)[1].removesuffix(".plist") for line in lines]
+
+
+@pytest.mark.parametrize(
+    "args", [[], ["--force"], ["--no-load", "--with-deploy"], ["--no-load", "--force"]]
+)
+def test_install_requires_an_explicit_mode(rig: Rig, args: list[str]) -> None:
+    assert rig.run("install.sh", *args).returncode == 2
+    assert not (rig.root / "deployer").exists()
+    assert not rig.calls()
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        (["--with-deploy"], [DEPLOY_LABEL]),
+        (["--with-backup"], [RECOVERY_LABEL, BACKUP_LABEL]),
+        (
+            ["--with-backup", "--with-deploy"],
+            [RECOVERY_LABEL, BACKUP_LABEL, DEPLOY_LABEL],
+        ),
+        (["--no-load"], []),
+    ],
+)
+def test_install_persists_and_reloads_only_selected_agents(
+    rig: Rig, args: list[str], expected: list[str]
+) -> None:
+    result = rig.run("install.sh", *args)
+    assert result.returncode == 0, result.stderr
+    assert _agents(rig, "bootout") == _agents(rig, "bootstrap") == expected
+    agents = rig.tmp / "LaunchAgents"
+    assert {p.stem for p in agents.glob("*.plist")} == set(expected)
+
+
+@pytest.mark.parametrize(
+    ("mode", "untouched"),
+    [
+        ("--with-backup", DEPLOY_LABEL),
+        ("--with-deploy", BACKUP_LABEL),
+        ("--no-load", DEPLOY_LABEL),
+    ],
+)
+def test_install_preserves_unselected_plists(
+    rig: Rig, mode: str, untouched: str
+) -> None:
+    agent = rig.tmp / "LaunchAgents" / f"{untouched}.plist"
+    agent.parent.mkdir(exist_ok=True)
+    agent.write_text("existing")
+    assert rig.run("install.sh", mode).returncode == 0
+    assert agent.read_text() == "existing"
+    assert not any(untouched in c for c in rig.calls())
+
+
+def test_backup_only_does_not_install_the_deployer(rig: Rig) -> None:
+    assert rig.run("install.sh", "--with-backup").returncode == 0
+    for name in ("deploy.sh", "poll.sh"):
+        assert not (rig.root / "deployer" / name).exists()
+    for name in ("backup.sh", "restore-check.sh", "recover-neo4j.sh"):
+        installed = rig.root / "deployer" / name
+        assert installed.read_text() == (DEPLOYER / name).read_text()
+        assert os.access(installed, os.X_OK)
+    assert (rig.tmp / "LaunchAgents" / f"{BACKUP_LABEL}.plist").exists()
+
+
+def test_install_requires_recovery_before_scheduling_dumps(rig: Rig) -> None:
+    rig.update(bootstrap_failures=2)
+    assert rig.run("install.sh", "--with-backup").returncode == 1
+    assert _agents(rig, "bootstrap") == [RECOVERY_LABEL, RECOVERY_LABEL]
+    agents = rig.tmp / "LaunchAgents"
+    assert not (agents / f"{BACKUP_LABEL}.plist").exists()
+    assert not (agents / f"{DEPLOY_LABEL}.plist").exists()
+
+
+def test_install_with_backup_reuses_the_bootstrap_retry(rig: Rig) -> None:
+    rig.update(print_after_bootout=1, bootstrap_failures=1)
+    result = rig.run("install.sh", "--with-backup")
+    assert result.returncode == 0, result.stderr
+    assert _agents(rig, "bootstrap") == [
+        RECOVERY_LABEL,
+        RECOVERY_LABEL,
+        BACKUP_LABEL,
+    ]
+
+
+def test_install_no_load_and_with_backup_contradict(rig: Rig) -> None:
+    assert rig.run("install.sh", "--no-load", "--with-backup").returncode == 2
+    assert not (rig.root / "deployer").exists()
+
+
+@pytest.mark.parametrize("wait", ["0.1", "5"])
+def test_install_waits_longer_for_the_backup_agent(rig: Rig, wait: str) -> None:
+    # launchd gives a killed backup.sh the plist's ExitTimeOut, not 10 s.
+    rig.update(print_after_bootout=6)
+    result = rig.run(
+        "install.sh",
+        "--with-backup",
+        "--with-deploy",
+        NOUS_LAUNCHD_WAIT="0.1",
+        NOUS_LAUNCHD_BACKUP_WAIT=wait,
+    )
+    assert result.returncode == 0, result.stderr
+    gave_up = f"{BACKUP_LABEL} still loaded" in rig.log()
+    assert gave_up == (wait == "0.1")
+    assert "com.nous-home.deployer still loaded" in rig.log()
+
+
+# Mutation check for deployment/nous-home/install.sh:124. Removing the first
+# refuse_during_backup call broke the early refusal in all four cases.
+# After restoration the script diff was empty and all four cases passed.
+# python -m pytest --confcutdir=tests/unit/scripts -q -p no:cacheprovider --no-cov \
+#   tests/unit/scripts/test_nous_home_deployer.py::test_install_refuses_to_reload_during_a_backup
+@pytest.mark.parametrize("marker", ["backing-up", "backup-pushing"])
+@pytest.mark.parametrize("args", [["--with-deploy"], ["--with-backup"]])
+def test_install_refuses_to_reload_during_a_backup(
+    rig: Rig, args: list[str], marker: str
+) -> None:
+    pid = str(rig.fake_script("backup.sh"))
+    rig.write_state(marker, pid)
+    result = rig.run("install.sh", *args)
+    assert result.returncode == 75
+    assert f"a backup (pid {pid}) is running" in result.stderr
+    assert not any(c.startswith("launchctl") for c in rig.calls())
+    assert not (rig.root / "deployer").exists()
+    assert not (rig.root / "state" / "installing").exists()
+
+
+def test_install_no_load_runs_during_a_backup(rig: Rig) -> None:
+    _backup_running(rig)
+    assert rig.run("install.sh", "--no-load").returncode == 0
+    assert (rig.root / "deployer" / "backup.sh").exists()
+    assert not any(c.startswith("launchctl") for c in rig.calls())
+
+
+def test_install_force_reloads_during_a_backup(rig: Rig) -> None:
+    pid = _backup_running(rig)
+    assert rig.run("install.sh", "--with-backup", "--force").returncode == 0
+    assert BACKUP_LABEL in _agents(rig, "bootstrap")
+    assert f"--force: reloading while backup pid {pid} runs" in rig.log()
+
+
+def test_backup_agent_plist(rig: Rig) -> None:
+    assert rig.run("install.sh", "--with-backup", "--with-deploy").returncode == 0
+    agents = rig.tmp / "LaunchAgents"
+    backup = plistlib.loads((agents / f"{BACKUP_LABEL}.plist").read_bytes())
+    deployer = plistlib.loads((agents / "com.nous-home.deployer.plist").read_bytes())
+    log = str(rig.root / "logs" / "backup.launchd.log")
+    assert backup.pop("Label") == BACKUP_LABEL
+    assert backup.pop("ProgramArguments") == [
+        "/bin/bash",
+        str(rig.root / "deployer" / "backup.sh"),
+    ]
+    assert backup.pop("StartCalendarInterval") == {"Hour": 4, "Minute": 30}
+    assert backup.pop("RunAtLoad") is False
+    assert backup.pop("ExitTimeOut") == 180
+    assert backup.pop("StandardOutPath") == log
+    assert backup.pop("StandardErrorPath") == log
+    # Everything else is as in the deployer's plist.
+    assert backup == {key: deployer[key] for key in backup}
+    assert set(backup) == {
+        "ProcessType",
+        "LimitLoadToSessionType",
+        "EnvironmentVariables",
+    }
+
+
+def test_backup_recovery_agent_is_independent_of_deploy(rig: Rig) -> None:
+    assert rig.run("install.sh", "--with-backup").returncode == 0
+    agent = rig.tmp / "LaunchAgents" / f"{RECOVERY_LABEL}.plist"
+    recovery = plistlib.loads(agent.read_bytes())
+    assert recovery["Label"] == RECOVERY_LABEL
+    assert recovery["ProgramArguments"] == [
+        "/bin/bash",
+        str(rig.root / "deployer" / "recover-neo4j.sh"),
+    ]
+    # Mutation check for deployment/nous-home/com.nous-home.backup-recovery.plist:17.
+    # RunAtLoad=true failed this case. With false restored, it passed.
+    # python -m pytest --confcutdir=tests/unit/scripts -q -p no:cacheprovider --no-cov \
+    #   tests/unit/scripts/test_nous_home_deployer.py::test_backup_recovery_agent_is_independent_of_deploy
+    # An immediate run can claim the backup marker before install.sh has
+    # loaded the nightly agent. Only the periodic timer should trigger it.
+    assert recovery["RunAtLoad"] is False
+    assert recovery["StartInterval"] == 120
+    assert recovery["EnvironmentVariables"]["NOUS_ROOT"] == str(rig.root)
+    assert recovery["ExitTimeOut"] == 180

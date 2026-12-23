@@ -45,7 +45,7 @@ Subgraph bindings decide which tools a route can reach. For the six tools here:
 
 **Files:** none
 
-- [ ] **Step 1:** `git worktree add -b feat/tool-coverage-bench-plan2 <path> origin/develop` (develop already carries plan 1 via #1354 merge `7bdf8bc6`). All work happens in this worktree; run backend tooling with the repo venv `/Users/goodwiinz/development/RAG_system/backend/.venv/bin`.
+- [ ] **Step 1:** `git worktree add -b feat/tool-coverage-bench-plan2 <path> origin/develop` (develop already carries plan 1 via #1354 merge `7bdf8bc6`). All work happens in this worktree; run backend tooling with the repo venv `<repo-root>/backend/.venv/bin`.
 
 ---
 

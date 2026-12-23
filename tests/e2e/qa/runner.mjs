@@ -360,7 +360,9 @@ export async function runCampaign(config, options = {}) {
   let session;
   let modelTurns = 0;
   let globalWriteGate = null;
-  let campaignHalted = false;
+  let campaignHalted = null;
+  const sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const quotaWindowMs = 301_000;
   try {
     session = await (options.sessionFactory ?? createSession)(
       { ...normalizedConfig, runId },
@@ -386,7 +388,7 @@ export async function runCampaign(config, options = {}) {
       const started = Date.now();
       if (campaignHalted) {
         report.cases.push(caseResult(scenario, 'BLOCKED', {
-          reason: 'Campaign halted after a timed-out scenario; the session remained quarantined to prevent late actions',
+          reason: campaignHalted,
           durationMs: Date.now() - started,
           requests: [],
         }));
@@ -454,6 +456,15 @@ export async function runCampaign(config, options = {}) {
         );
         const status = result?.status ?? 'PASS';
         const details = typeof result === 'object' && result !== null ? result : {};
+        // Wait outside the per-case timeout and before creating any fixtures.
+        // A newer release may have landed while the quota was replenishing.
+        if (scenario.id === 'workflow.capability-discovery' && details.lowBudget &&
+            normalizedConfig.expectedBackendSha && normalizedConfig.allowWrites && !globalWriteGate &&
+            scenarios.some((item) => item.createsFixtures)) {
+          await sleep(quotaWindowMs);
+          globalWriteGate = (await identityGateForWrites(session, normalizedConfig)).gate;
+          details.evidence.push({ quotaWaitSeconds: quotaWindowMs / 1000 });
+        }
         if (scenario.callsModel && status === 'PASS' && modelTurns === modelTurnsAtStart) {
           throw new Error('Model scenario did not account for a model turn');
         }
@@ -479,7 +490,13 @@ export async function runCampaign(config, options = {}) {
           requests: (session?.observations ?? []).slice(beforeRequests),
           checkpoints: [...checkpoints],
         }));
-        if (error?.code === 'SCENARIO_TIMEOUT' || error?.timedOut === true) campaignHalted = true;
+        if (error?.code === 'SCENARIO_TIMEOUT' || error?.timedOut === true) {
+          campaignHalted = 'Campaign halted after a timed-out scenario; the session remained quarantined to prevent late actions';
+        } else if (error?.status === 429) {
+          campaignHalted = 'Campaign halted after the API rate limit was reached';
+          // Give cleanup a fresh budget. Never retry an attempted write.
+          if (session.ledger?.list().length) await sleep(quotaWindowMs);
+        }
       }
     }
   } catch (error) {
