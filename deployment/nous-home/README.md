@@ -19,6 +19,7 @@ that a copy restores. Setup, checks and a live restore:
 | --- | --- |
 | `poll.sh` | The deployer agent runs it every 120 s. It asks GitHub for the newest green `develop` commit, and runs `deploy.sh` if that commit is new, is on `develop` and moves forward along it. It also starts Neo4j again if a killed backup left it stopped. It always exits 0. |
 | `deploy.sh` | Deploys one commit. It refuses to run without `HEALTH_EXPOSE_BUILD_SHA=true`. It checks out the commit, scans the rendered compose config for AWS or DigitalOcean endpoints, and builds `nous-home/backend:<sha>`. If migrations are pending, it runs `pg_dump` and then `alembic upgrade heads`. With the optional application role (below), it then runs the LangGraph schema setup as the owner. It restarts `backend`, `celery-worker` and `celery-beat`, and waits until `/health` reports the new `git_sha`, `backend` and `celery-worker` report healthy, and `celery-beat` runs without restarting. If any step after the switch fails, it rolls back. It does not start on a nearly full disk, and it frees space after each deploy ([Disk space](#disk-space)). |
+| `monitor.py` | Checks Compose services, requests repairs, writes Prometheus metrics and sends local macOS notifications. The deployer installer includes it. |
 | `lib.sh` | Settings (most are overridable by env, such as `NOUS_ROOT`) and helpers that the other scripts source. |
 | `backup.sh` | The backup agent runs it daily at 04:30. It writes one snapshot (PostgreSQL, the objects, Neo4j) to `~/nous/backups/nightly/`, keeps the newest 7 full ones (and 7 of each incomplete kind), and pushes it off-box with `restic` if `~/nous/.env.backup` exists. Neo4j is down while it is dumped; `--skip-neo4j` avoids that and leaves Neo4j out. |
 | `restore-check.sh` | Restores a snapshot into throwaway containers and compares it with the snapshot's manifest. It never touches the live stack. |
@@ -91,7 +92,7 @@ then `success` or `failure`.
 
 | Script | 0 | 1 | 2 | 75 |
 | --- | --- | --- | --- | --- |
-| `deploy.sh` | deployed (warnings after the switch included), dry run passed, rolled back by hand, paused with no deploy running, resumed, or skipped by `--from-poll` (too little free disk space included) | failed (rolled back where possible), or a `--rollback` that failed halfway | usage, including a SHA that is not 40 hex characters | another deploy holds the lock, or is just taking it; a backup runs, or the disk has too little free space (`--dry-run` included, `--rollback` not); or `--pause` timed out while a deploy still runs (auto-deploy stays paused) |
+| `deploy.sh` | recovery check completed or skipped, deployed (warnings after the switch included), dry run passed, rolled back by hand, paused with no deploy running, resumed, or skipped by `--from-poll` (too little free disk space included) | inspection failed, deploy failed (rolled back where possible), or a `--rollback` that failed halfway | usage, including a SHA that is not 40 hex characters | another deploy holds the lock, or is just taking it; a backup runs, or the disk has too little free space (`--dry-run` included, `--rollback` not); or `--pause` timed out while a deploy still runs (auto-deploy stays paused) |
 | `install.sh` | selected jobs installed or scripts copied | `launchctl bootstrap` failed twice, so the agent that the message names is not loaded; or `NOUS_ROOT` contains `& < > \| \` | missing mode, unknown flag or `--no-load` combined with another mode or `--force` | a deploy holds the lock or a backup runs, so the installer refused the reload |
 | `poll.sh` | always | | | |
 | `backup.sh` | the snapshot is there, and pushed if off-box is set up | failed; no new snapshot | usage | another backup or its push is running, or a deploy still ran after 60 minutes |
@@ -131,6 +132,54 @@ file `backup.sh` reads. The one exception is `--rollback`, the emergency path:
 a running backup does not block it. Once only the off-box push is left,
 `backup.sh` swaps its marker for `~/nous/state/backup-pushing`, and deploys can
 run again.
+
+## Service recovery and reporting
+
+Every two minutes, before asking GitHub for a new release, the poller runs
+`deploy.sh --recover` if a deployed commit is recorded. The check runs under
+the deploy lock and skips pauses, deployer installs and active backups. The
+existing interrupted-backup recovery for Neo4j still runs while paused.
+Use `deploy.sh --pause` before maintenance and wait for it to finish before
+removing containers. A check can change the clean, private release clone
+back to the deployed commit after a dry run or a failed build.
+
+The check covers the backend, both Celery services, Postgres, Redis, Neo4j
+and object storage. It ignores one-off jobs and `minio-init`. It restarts
+a running container only when Docker reports it unhealthy. A stopped or
+starting container is left alone. If a service is missing, the deployer
+requests only that service, without builds, pulls or dependency restarts.
+The local application image must carry the deployed SHA. Data services
+require their existing named volume, which Compose treats as external
+during recovery. Investigate a missing volume before restoring data.
+
+Each service can receive one repair request every 15 minutes, including
+failed attempts. A later poll confirms health. Repair failures do not
+consume a release retry or prevent a new green commit from deploying.
+Repair requests and their results appear in `~/nous/logs/deployer.log`.
+A successful check means the inspection completed. Review each service's
+health separately.
+
+The deployer sends local notifications via `osascript` for deployments,
+rollbacks, repair attempts, health recovery and changes in check availability.
+Set `NOUS_NOTIFY=0` in the deployer's environment to silence them. macOS
+notification settings and an active GUI session determine delivery.
+Notification failures are logged and leave the deploy result unchanged.
+
+`~/nous/state/nous_home.prom` is an atomic Prometheus textfile for a
+textfile collector. It also holds the repair timestamps, so preserve it
+across restarts. No network listener is required. Read it with
+`cat ~/nous/state/nous_home.prom` and check the following metrics.
+
+- `nous_home_deploys_total`, `nous_home_deploy_last_success`,
+  `nous_home_deploy_last_duration_seconds` and `nous_home_deploy_last_timestamp_seconds`
+  cover completed release attempts. Dry runs and skipped releases are excluded.
+- `nous_home_auto_rollbacks_total` tracks automatic rollback outcomes.
+  Manual rollbacks have separate `nous_home_rollback*` metrics.
+- `nous_home_check_last_success` and `nous_home_check_last_timestamp_seconds`
+  show the latest inspection result and the last completed inspection time.
+- `nous_home_service_healthy`, `nous_home_repairs_total` and
+  `nous_home_repair_last_timestamp_seconds` track each service. A repair
+  marked `requested` still needs a healthy observation.
 
 ## Disk space
 

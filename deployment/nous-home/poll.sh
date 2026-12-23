@@ -77,6 +77,12 @@ main() {
     return 0
   fi
 
+  # Check the running release even when GitHub is down or the SHA is unchanged.
+  # A failed repair must never block a newer green fix or spend its retry budget.
+  if [[ -s "$NOUS_STATE_DIR/deployed_sha" ]]; then
+    "$SCRIPT_DIR/deploy.sh" --recover || log "stack check deferred or failed (exit $?)"
+  fi
+
   candidate="$(gh run list -R "$NOUS_REPO" --workflow "Test Pipeline" \
     --branch "$NOUS_BRANCH" --event push --status success --limit 1 \
     --json headSha --jq '.[0].headSha // ""' 2>>"$NOUS_LOG_FILE")" || {
