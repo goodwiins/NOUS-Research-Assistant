@@ -255,10 +255,13 @@ SHARED_AGENT_RULES = (
     'When the user asks for papers "related to that", "about this project", "for the '
     'project", or any short phrase referencing the active context, derive the search_arxiv '
     'query from the active project\'s name and description (e.g. "machine learning fintech" '
-    'for a project named "ML in FinTech"). Do not use arXiv paper IDs that appear in '
-    "conversation history as the search_arxiv query — arXiv IDs are inputs to "
-    "ingest_arxiv_papers, not search_arxiv. If you need to fetch one specific known paper, "
-    "use ingest_arxiv_papers directly with that ID.\n"
+    'for a project named "ML in FinTech"). Use topic keywords for discovery.\n'
+    "For public metadata or a comparison involving supplied arXiv IDs or URLs, "
+    "first call search_arxiv with query 'id:ID' or 'id:ID1 OR id:ID2' "
+    "and recency_days=0. Preserve requested versions. Search separately for "
+    "any additional topic, applying its date limits there. Only cite IDs returned "
+    "this turn. If a reference is missing, describe the gap without repeating its "
+    "ID and still report verified results. Only import when explicitly requested.\n"
     "arXiv search has NO venue or conference field. Never put publication venues "
     "(NeurIPS, ICML, ICLR, ACL, EMNLP, CVPR, AAAI, arXiv, 'proceedings', "
     "'workshop', etc.) in the search_arxiv query — they match almost no papers "
@@ -274,6 +277,10 @@ SHARED_AGENT_RULES = (
     "full abstract. When excluding reviews or surveys, omit both types. "
     "Omit tutorials when requested. A participant questionnaire is not a "
     "literature survey. An absent hint does not establish eligibility.\n\n"
+    "For every paper you select, check that its own work addresses the requested "
+    "task and method. Use the title, abstract and contribution excerpt when present. "
+    "Background mentions, prior work, and adjacent tasks do not qualify. "
+    "Never fill a quota with weak matches. If too few qualify, report the shortfall.\n\n"
     "## Comparing arXiv search results in chat\n"
     "For a brief comparison of papers you find, search the topic and compare "
     "directly from the returned titles and abstract excerpts. Choose matching "

@@ -1999,3 +1999,53 @@ def test_search_verification_rejects_old_failed_or_unpaired_evidence() -> None:
         search_ids([*current, call, ToolMessage(content="{}", tool_call_id="a")])
         == set()
     )
+
+
+@pytest.mark.parametrize("returned", ["1706.03762v1", "1706.03762v7", None])
+async def test_comparison_requires_returned_reference_version(
+    monkeypatch: pytest.MonkeyPatch, returned: str | None
+) -> None:
+    from src.services.agent import graph
+
+    def search(key: str, query: str) -> AIMessage:
+        return AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "id": key,
+                    "name": "search_arxiv",
+                    "args": {"query": query, "recency_days": 0},
+                }
+            ],
+        )
+
+    reply = "Reference arXiv:1706.03762v1 compared to arXiv:1810.04805."
+    model = _CapturingModel(
+        [
+            search("reference", "id:1706.03762v1"),
+            search("topic", "BERT"),
+            AIMessage(content=reply),
+        ]
+    )
+    compiled, _ = _wire_compiled_graph(monkeypatch, "research", model)
+    state = _compiled_driver_state()
+    state["messages"] = [
+        HumanMessage(content="Compare arXiv:1706.03762v1 with an arXiv paper on BERT.")
+    ]
+    execute = AsyncMock(
+        side_effect=[
+            {"papers": [{"id": returned, "title": "Reference"}] if returned else []},
+            {"papers": [{"id": "1810.04805v2", "title": "BERT"}]},
+        ]
+    )
+    monkeypatch.setattr(graph, "_get_execute_tool", lambda: execute)
+    result = await compiled.ainvoke(state, {"recursion_limit": 40})
+    assert [call.kwargs["tool_name"] for call in execute.await_args_list] == [
+        "search_arxiv",
+        "search_arxiv",
+    ]
+    answer = _final_ai_text(result)
+    if returned == "1706.03762v1":
+        assert answer == reply
+    else:
+        assert "verify" in answer and "1706.03762" not in answer

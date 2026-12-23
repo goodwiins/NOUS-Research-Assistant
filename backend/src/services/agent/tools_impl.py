@@ -158,7 +158,7 @@ AGENT_TOOLS = [
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "Topic keywords only. Use published_after and published_before for calendar windows or recency_days for relative lookback.",
+                        "description": "Topic keywords, or id:ID1 OR id:ID2 for exact records with recency_days=0 and no other filters. Use published_after and published_before for calendar windows or recency_days for relative lookback.",
                     },
                     "max_results": {
                         "type": "integer",
@@ -2509,7 +2509,7 @@ _ARXIV_CACHE_FRESH_TTL = 600.0  # 10 min: served as a fresh cache hit
 _ARXIV_CACHE_STALE_TTL = 1800  # 30 min: kept in Redis for the 429 stale fallback
 _ARXIV_SEARCH_CACHE_MAX = 64
 _ARXIV_CACHE_REDIS_PREFIX = (
-    "arxiv:search:v2:"  # own namespace; NOT tenant-scoped search:
+    "arxiv:search:v3:"  # own namespace; NOT tenant-scoped search:
 )
 # ~100 years. arXiv's first submission was 1991, so anything beyond this is a
 # nonsense window; the cap exists because ``timedelta(days=...)`` past ~2700
@@ -2727,6 +2727,9 @@ def _normalize_cache_query(q: str) -> str:
     lowercase, keep alnum/hyphen tokens, drop stopwords (incl 'arxiv'). Collapses
     'Search arXiv for recent papers on X.' and 'recent papers on X' to the same
     key so real + synthetic phrasings share one cache entry."""
+    if q.strip().lower().startswith("id:"):
+        # Preserve the exact field grammar, including uppercase OR.
+        return q.strip()
     if q.strip().lower().startswith("ti:"):
         # Title phrases must retain stopwords, punctuation and word order.
         # Keep the field prefix distinct from an ordinary keyword cache key.
@@ -2983,6 +2986,24 @@ def _arxiv_article_type(abstract: str) -> str | None:
     return "review" if _LITERATURE_SYNTHESIS.search(text) else None
 
 
+_CONTRIBUTION = re.compile(
+    r"\b(?:we (?:propose|introduce|present|develop|design|evaluate|investigate|benchmark)"
+    r"|this (?:paper|work|study) (?:proposes|introduces|presents|evaluates|investigates))\b",
+    re.IGNORECASE,
+)
+
+
+def _contribution_excerpt(abstract: str) -> str:
+    """Show a late author claim when the opening excerpt only gives context."""
+    match = _CONTRIBUTION.search(abstract)
+    if not match or match.start() < 180:
+        return ""
+    excerpt = abstract[match.start() : match.start() + 220]
+    if match.start() + len(excerpt) < len(abstract):
+        excerpt = excerpt.rsplit(" ", 1)[0]
+    return excerpt.strip()
+
+
 async def _search_arxiv_once(
     args: Dict[str, Any],
     *,
@@ -3119,6 +3140,15 @@ async def _search_arxiv_once(
     if cached is not None:
         return {**cached, "cached": True}
 
+    # The keyword API can silently miss old revisions. Only pure, unfiltered
+    # ID requests may use id_list, which cannot enforce search constraints.
+    from src.services.agent.arxiv_citations import requested_ids
+
+    ids = (
+        requested_ids(original_query)[:max_results]
+        if not (categories or window or recency_days or or_terms or chronological)
+        else []
+    )
     # Only a budgeted call passes the budget on, so a service that predates it
     # (or a test double) is called exactly as before.
     gate: Dict[str, Any] = (
@@ -3126,18 +3156,31 @@ async def _search_arxiv_once(
     )
     try:
         async with ArXivIngestionService() as service:
-            papers = await service.search_papers(
-                query=query,
-                max_results=max_results,
-                categories=categories,
-                sort_by=sort_by,
-                sort_order="descending",
-                **gate,
-            )
+            if ids:
+                fetched = await service.get_papers_by_ids(ids, **gate)
+                exact, latest = _index_arxiv_papers(fetched)
+                # A base ID and its latest version may resolve to one paper.
+                resolved = {}
+                for pid in ids:
+                    record = _resolve_arxiv_paper(pid, exact, latest)
+                    if record and str(record.get("title") or "").strip():
+                        resolved[record["id"]] = record
+                papers = list(resolved.values())
+                query = " OR ".join(f"id:{pid}" for pid in ids)
+            else:
+                papers = await service.search_papers(
+                    query=query,
+                    max_results=max_results,
+                    categories=categories,
+                    sort_by=sort_by,
+                    sort_order="descending",
+                    **gate,
+                )
             results = []
             for p in papers[:max_results]:
                 abstract = p.get("abstract") or ""
                 article_type = _arxiv_article_type(abstract)
+                contribution = _contribution_excerpt(abstract)
                 results.append(
                     {
                         "id": p.get("id", ""),
@@ -3145,6 +3188,7 @@ async def _search_arxiv_once(
                         "authors": p.get("authors", [])[:3],
                         "abstract": abstract[:250],
                         **({"article_type": article_type} if article_type else {}),
+                        **({"contribution": contribution} if contribution else {}),
                         "published": str(p.get("published", "")),
                         "categories": p.get("categories", []),
                         "pdf_url": p.get("pdf_url", ""),
@@ -3155,7 +3199,12 @@ async def _search_arxiv_once(
                 "total": len(results),
                 "query": query,
             }
-            if not results:
+            if ids and _find_missing_arxiv_ids(ids, [p["id"] for p in papers]):
+                payload["warning"] = (
+                    "Some requested IDs or versions were not returned. Describe the "
+                    "gap without citing missing IDs or substituting other versions."
+                )
+            elif not results:
                 payload["warning"] = (
                     "No arXiv papers matched the query within the "
                     "recency window. Tell the user the search returned no "

@@ -833,7 +833,9 @@ class ArXivIngestionService:
         logger.info(f"Fetched {len(papers)} papers from arXiv")
         return papers[:max_results]
 
-    async def get_papers_by_ids(self, paper_ids: List[str]) -> List[Dict[str, Any]]:
+    async def get_papers_by_ids(
+        self, paper_ids: List[str], *, max_gate_wait_s: Optional[float] = None
+    ) -> List[Dict[str, Any]]:
         """Batch metadata lookup via the API's ``id_list`` parameter.
 
         One request (one shared rate-gate slot) for up to ~100 known IDs,
@@ -848,7 +850,12 @@ class ArXivIngestionService:
             "id_list": ",".join(paper_ids),
             "max_results": len(paper_ids),
         }
-        response_text = await self._make_async_request(self.ARXIV_API_BASE, params)
+        options = (
+            {} if max_gate_wait_s is None else {"max_gate_wait_s": max_gate_wait_s}
+        )
+        response_text = await self._make_async_request(
+            self.ARXIV_API_BASE, params, **options
+        )
         if not response_text:
             raise IngestionError("Empty response from arXiv API")
         try:

@@ -51,6 +51,19 @@ def _paper_id(value: object) -> str | None:
     return _valid_identifier("arxiv", value)
 
 
+def requested_ids(query: str) -> list[str]:
+    """Recognize only complete ID disjunctions, never a mixed field query."""
+    query = query.strip()
+    if not query.startswith("id:") or len(query) > 768 or not query.isascii():
+        return []
+    ids = []
+    for term in query.split(" OR "):
+        if not term.startswith("id:") or not _paper_id(term[3:]):
+            return []
+        ids.append(term[3:])
+    return list(dict.fromkeys(ids))
+
+
 def requested_title(text: object) -> str | None:
     if not isinstance(text, str) or len(text) > 512 or not text.isprintable():
         return None

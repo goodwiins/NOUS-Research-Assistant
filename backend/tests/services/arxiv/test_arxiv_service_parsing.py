@@ -110,6 +110,18 @@ class TestEntryParsing:
 
 class TestGetPapersByIds:
     @pytest.mark.asyncio
+    async def test_batch_respects_supplied_rate_gate_budget(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from unittest.mock import AsyncMock
+
+        svc = ArXivIngestionService()
+        request = AsyncMock(return_value=_feed(_entry(), total=1))
+        monkeypatch.setattr(svc, "_make_async_request", request)
+        await svc.get_papers_by_ids(["1706.03762"], max_gate_wait_s=0.75)
+        assert request.await_args.kwargs["max_gate_wait_s"] == 0.75
+
+    @pytest.mark.asyncio
     async def test_batches_ids_into_one_request(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
