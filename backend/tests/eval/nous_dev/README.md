@@ -45,3 +45,9 @@ These checks cover explicit forms in [calibration.py](calibration.py). Free-form
 python3 backend/tests/eval/nous_dev/evaluate.py publish-checks
 python3 backend/tests/eval/nous_dev/evaluate.py publish-calibration
 ```
+
+## Retry a code evaluator timeout
+
+Use `python3 backend/tests/eval/nous_dev/retry_timeouts.py --run RUN_UUID` to preview matching timeouts. Repeat `--run` for up to 20 known runs. Add `--apply` to submit one transient backfill at a time. The command only retries unscored automatic code feedback marked `Code evaluator timed out` for the seven checks here and the existing plan adherence and tool validity checks. It uses the currently deployed version. Review evaluator changes before retrying old runs.
+
+The retry runs in LangSmith on the saved trace. It does not invoke the NOUS agent. After a successful result the command copies the verdict onto the original feedback ID, records the original timeout and retry ID in metadata, and reads it back. The separate retry row remains as evidence. The command stops on changed feedback, failed retries and a five-minute wait limit. Check pending jobs before repeating a timed-out command. This is an operator action. No new background service is installed.
