@@ -23,7 +23,9 @@ import {
 import React from 'react';
 
 interface CitationLinkProps {
-  citationNumber: number;
+  /** `null` for a marker whose source is no longer attached, where the list
+   * under the reply is renumbered and any number could match another row. */
+  citationNumber: number | null;
   citation?: Citation;
   onClick?: (citation: Citation) => void;
   isActive?: boolean;
@@ -71,7 +73,9 @@ export function CitationLink({
           ? `Source ${citationNumber}: ${citation.title}${
               !canNavigate ? ' (external reference)' : ''
             }`
-          : `Source ${citationNumber}`
+          : citationNumber === null
+            ? 'Source no longer available'
+            : `Source ${citationNumber}`
       }
       className={cn(
         // A footnote marker, not a chip: the numeral rides the baseline of the
@@ -97,7 +101,7 @@ export function CitationLink({
           !citation && 'text-(--nous-fg-3)'
         )}
       >
-        {citationNumber}
+        {citationNumber ?? '?'}
       </sup>
     </button>
   );

@@ -12,6 +12,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import { CitationRenderer } from '../CitationRenderer';
 import { completeStreamingMarkdown } from '@/lib/markdown-utils';
 import type { Citation } from '@/utils/citationParser';
+import { numberCitations, partitionCitations } from '../shared/CitationChips';
 
 // The syntax highlighter is loaded via next/dynamic (ssr: false); replace it
 // with a synchronous stub so fenced-code assertions don't race React.lazy.
@@ -392,6 +393,32 @@ describe('CitationRenderer — a list with missing sources', () => {
     expect(chip).toBeDisabled();
     chip.click();
     expect(onClick).not.toHaveBeenCalled();
+  });
+
+  it('gives the marker of a missing source no number when the list is renumbered', () => {
+    // The answer cited sources 1 and 2. Only source 2 is left, so the list
+    // under the reply shows it as 1. The marker of the missing source must not
+    // also read 1: its claim would look supported by source 2.
+    const { indexByKey } = numberCitations(
+      partitionCitations('A [Doc 1]. B [Doc 2].', WITHOUT_FIRST).cited
+    );
+    render(
+      <CitationRenderer
+        content={'A [Doc 1]. B [Doc 2].'}
+        citations={WITHOUT_FIRST}
+        citationNumbers={indexByKey}
+      />
+    );
+
+    expect(
+      screen.getByRole('button', { name: /^Source 1: Second/ })
+    ).toBeEnabled();
+    const missing = screen.getByRole('button', {
+      name: 'Source no longer available',
+    });
+    expect(missing).toBeDisabled();
+    expect(missing).toHaveTextContent('?');
+    expect(screen.getAllByText('1')).toHaveLength(1);
   });
 
   it('treats a bare number up to the highest remaining source as a marker', () => {
