@@ -21,7 +21,6 @@ import { useAgentChatStore } from '@/store/agentChatStore';
 import { useProjectStore } from '@/store/projectStore';
 import { useProjectChatStore } from '@/store/projectChatStore';
 import { usePipelineStore } from '@/store/pipelineStore';
-import { useCitationStore } from '@/store/citationStore';
 import { useNotificationStore } from '@/store/notificationStore';
 import { useLLMChatStore } from '@/store/llm-chat-store';
 import { useAgentActivityStore } from '@/store/agentActivityStore';
@@ -214,9 +213,6 @@ function clearUserScopedClientState(): void {
   );
   attempt('reset the pipeline store', () =>
     usePipelineStore.getState().reset()
-  );
-  attempt('clear citations', () =>
-    useCitationStore.getState().clearCitations()
   );
   attempt('reset the research engine store', () =>
     useResearchEngineStore.setState(useResearchEngineStore.getInitialState())
