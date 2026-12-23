@@ -29,9 +29,13 @@ class FrozenSearch:
                 published=p["date"],
                 abstract=p["abstract"],
                 queries=p["queries"],
+                **({"passages": p["passages"]} if "passages" in p else {}),
             )
             for p in bundle["retrieved_papers"]
         ]
+        self.use_passages = any("passages" in p for p in papers)
+        if self.use_passages and not all(p.get("passages") for p in papers):
+            raise ValueError("Missing full-paper evidence for one source")
         self.payload: dict[str, Any] = dict(
             papers=papers,
             total=len(papers),
@@ -98,12 +102,16 @@ async def main() -> None:
     meta = TOOL_REGISTRY.metadata_snapshot()
     current = graph.build_agent_graph().compile()
     model = build_synthesis_llm(tool_calling=True, max_tokens=1800, request_timeout=60)
-    deep = build_reader(
-        model,
-        tool,
-        lambda: ctx.get().evidence(),
-        search_prompt=_build_research_system_prompt(),
-    )
+    readers = {
+        use_passages: build_reader(
+            model,
+            tool,
+            lambda: ctx.get().evidence(),
+            search_prompt=_build_research_system_prompt(),
+            use_passages=use_passages,
+        )
+        for use_passages in (False, True)
+    }
     client = Client()
     batch = str(uuid4())
     sem = asyncio.Semaphore(3)
@@ -157,7 +165,10 @@ async def main() -> None:
         ) as root:
             start = time.monotonic()
             result = await asyncio.wait_for(
-                (current if which == "nous" else deep).ainvoke(base, cfg), timeout=115
+                (current if which == "nous" else readers[search.use_passages]).ainvoke(
+                    base, cfg
+                ),
+                timeout=115,
             )
             elapsed = round(time.monotonic() - start, 3)
             ms = result["messages"]

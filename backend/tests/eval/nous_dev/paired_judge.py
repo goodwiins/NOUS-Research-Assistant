@@ -84,7 +84,12 @@ def source_input(row: dict[str, Any]) -> str:
     """Project only question and frozen, model-visible paper fields."""
     papers = FrozenSearch(row).payload["papers"]
     records = [
-        {k: p[k] for k in ("id", "title", "published", "abstract")} for p in papers
+        {
+            k: p[k]
+            for k in ("id", "title", "published", "abstract", "passages")
+            if k in p
+        }
+        for p in papers
     ]
     return json.dumps(
         dict(question=row["question"], papers=sorted(records, key=lambda p: p["id"])),

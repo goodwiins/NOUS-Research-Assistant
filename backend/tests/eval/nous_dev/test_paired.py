@@ -19,6 +19,7 @@ from paired_judge import (
     source_key,
 )
 from paired_report import FIELDS, attach_sufficiency, tally
+from passages import enrich, normalize, select_passages
 from research_cases import cases
 
 
@@ -155,6 +156,54 @@ class PairTests(unittest.TestCase):
         self.assertEqual(
             [r["cached"] for r in search.attempts[:4]], [False, True, True, True]
         )
+
+
+class PassageTests(unittest.TestCase):
+    def test_body_text_is_page_linked_and_shared_with_judges(self) -> None:
+        row = fixture(0)
+        papers = row["calls"][0]["data"]["papers"]
+        text = "Retrieval noise can cause incorrect evidence selection. " * 14
+        docs = {
+            p["id"]: dict(
+                id=p["id"],
+                sha256="test",
+                pages=[
+                    dict(page=1, text="arXiv:" + p["id"] + "\n" + text),
+                    dict(page=2, text=text),
+                    dict(page=3, text="References\n" + text),
+                ],
+            )
+            for p in papers
+        }
+        updated = enrich(row, docs)
+        self.assertNotIn("passages", papers[0])
+        self.assertNotEqual(source_key(row), source_key(updated))
+        model = FrozenSearch(updated).payload
+        source = json.loads(source_input(updated))
+        for actual, judged in zip(model["papers"], source["papers"], strict=True):
+            self.assertEqual(actual["passages"], judged["passages"])
+            (passage,) = actual["passages"]
+            self.assertEqual(passage["page"], 2)
+            self.assertIn(passage["text"], normalize(text))
+        updated["attempts"] = [dict(args=dict(query="q"))]
+        updated["answer"] = "ignored"
+        self.assertEqual(json.loads(json.loads(history(updated))[2]["content"]), model)
+        del updated["calls"][0]["data"]["papers"][0]["passages"]
+        with self.assertRaises(ValueError):
+            FrozenSearch(updated)
+        docs[papers[0]["id"]]["pages"][0]["text"] = "arXiv:2401.00001v2"
+        with self.assertRaises(ValueError):
+            enrich(row, docs)
+
+    def test_no_body_evidence_fails_closed(self) -> None:
+        with self.assertRaises(ValueError):
+            select_passages(
+                0,
+                [
+                    dict(page=1, text="retrieval " * 100),
+                    dict(page=2, text="unrelated " * 60),
+                ],
+            )
 
 
 class FullAbstractTests(unittest.IsolatedAsyncioTestCase):

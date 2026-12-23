@@ -126,3 +126,27 @@ The report returns pass counts and denominators for each grading pass. Only pair
 Sufficiency measures whether the supplied abstracts contain the facts needed to answer the whole question, even when a careful answer would acknowledge missing facts. Its judge sees only the question, versioned paper IDs, titles, dates and abstract text in stable order. One decision per unique question and evidence set is saved and shared by both agents and both passes. Missing, duplicated or stale decisions fail the report. Reuse this file to keep labels fixed across reruns. Regenerating it requests new model judgments.
 
 The 14-criterion total and six evidence criteria include this shared decision for continuity. Count it once per question when assessing retrieval quality. Length and search-budget violations are separate from the judge scores. Treat the question as the unit of comparison. Repeated judgments and criteria on the same answer are correlated.
+
+### Targeted full-paper comparison
+
+Start with the complete full-abstract benchmark as `baseline` and a fresh `out`. Use the isolated dev interpreter and shell variables from the paired benchmark above. Keep the original questions, selected paper versions and full abstracts. Only cases with a failed source verdict trigger PDF downloads. All agents are run again, including the unchanged cases.
+
+```sh
+set -eu
+out=$(mktemp -d)
+docker cp "$suite/passages.py" "$container:$dir/"
+docker exec "$container" mkdir -p "$dir/baseline"
+for file in frozen.jsonl sufficiency.jsonl
+do
+    docker cp "$baseline/$file" "$container:$dir/baseline/"
+done
+docker exec "$container" "$dir/venv/bin/python" "$dir/passages.py" "$dir/baseline" "$dir/selection" > "$out/frozen.jsonl"
+docker cp "$container:$dir/selection/controls.jsonl" "$out/sufficiency.jsonl"
+docker cp "$container:$dir/selection/targets.jsonl" "$out/targets.jsonl"
+{ python3 "$suite/paired_judge.py" rubrics && cat "$out/targets.jsonl"; } |
+    docker exec -i "$container" "$dir/venv/bin/python" "$dir/paired_judge.py" sufficiency >> "$out/sufficiency.jsonl"
+```
+
+Continue with the `paired.py` invocation above, then audit and grade. Do not regenerate the frozen data or the combined source labels.
+
+The selector ranks overlapping windows of up to 116 words from PDF body pages using terms from the question and a fixed list of related terms for each research aspect. It skips the first page, filters bibliography text and keeps at most one passage per page from the two highest-scoring pages. The frozen record retains the PDF digest and one-based page numbers. Both agents and both judges receive the same text and page numbers. The Deep Agents reader and parent are explicitly allowed to use passages on augmented cases. A missing or mismatched PDF or an empty selection fails the run. Passage coverage measures what these windows establish. A missing fact may still appear elsewhere in the paper.
