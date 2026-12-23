@@ -193,7 +193,12 @@ def test_fresh_and_not_running_runs_are_untouched(factory: Any) -> None:
 
 def test_sweep_locks_the_rows_it_fails(factory: Any) -> None:
     """SQLite drops the lock clause, so check it as PostgreSQL renders it: the
-    lock is what keeps a run that ends meanwhile from being overwritten."""
+    lock is what keeps a run that ends meanwhile from being overwritten.
+
+    This checks the statement only. The behaviour, with its mutation check, is
+    in test_research_run_sweep_postgres.py. Guard:
+    backend/src/tasks/research_run_tasks.py:50.
+    """
     statements: list[str] = []
 
     def record(state: Any) -> None:
