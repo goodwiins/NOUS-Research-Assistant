@@ -70,14 +70,18 @@ describe('partitionCitations', () => {
     expect(uncited.map((c) => c.documentId)).toEqual(['doc-2']);
   });
 
-  it('keeps one row per retrieved-only document', () => {
+  it('keeps every passage of a retrieved-only document, so the side panel can show them all', () => {
     const { uncited } = partitionCitations('Memory [Doc 2].', [
       attention,
       rag,
       attentionSecondChunk,
     ]);
 
-    expect(uncited.map((c) => c.documentId)).toEqual(['doc-1']);
+    expect(uncited.map((c) => c.content)).toEqual([
+      attention.content,
+      attentionSecondChunk.content,
+    ]);
+    expect(uncited.every((c) => c.retrievedOnly === true)).toBe(true);
   });
 
   it('treats every attached source as retrieved-only when the answer cites none', () => {
@@ -175,6 +179,38 @@ describe('CitationChips retrieved, not cited group', () => {
       uncited[1],
       'trace-1'
     );
+  });
+
+  it('shows one row per retrieved-only document and opens it with all of its passages', () => {
+    const onCitationClick = vi.fn();
+    const twoPassages = partitionCitations('Memory [Doc 2].', [
+      attention,
+      rag,
+      attentionSecondChunk,
+    ]).uncited;
+    render(
+      <CitationChips
+        citations={[rag]}
+        uncited={twoPassages}
+        onCitationClick={onCitationClick}
+      />
+    );
+
+    const toggle = screen.getByRole('button', {
+      name: /Retrieved, not cited \(1\)/,
+    });
+    fireEvent.click(toggle);
+    const group = document.getElementById(
+      toggle.getAttribute('aria-controls') as string
+    ) as HTMLElement;
+    expect(within(group).getAllByRole('listitem')).toHaveLength(1);
+
+    fireEvent.click(
+      within(group).getByRole('button', { name: /Attention Is All You Need/ })
+    );
+
+    const [set] = onCitationClick.mock.calls[0];
+    expect(set).toHaveLength(2);
   });
 
   it('renders no group when every attached source was cited', () => {

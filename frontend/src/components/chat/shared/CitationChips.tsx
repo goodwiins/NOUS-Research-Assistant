@@ -55,24 +55,20 @@ export function numberCitations(citations: Citation[]): {
  * that were only retrieved.
  *
  * A source is cited when an inline marker the transcript renders points at any
- * passage of it. The rest come back once per document, in attached order, and
- * marked `retrievedOnly` so no later view presents them as sources of the
- * answer.
+ * passage of it. Every passage of the other documents comes back, in attached
+ * order and marked `retrievedOnly`, so no later view presents them as sources
+ * of the answer. All passages are kept because the side panel shows each one;
+ * the list under the reply reduces them to one row per document itself.
  */
 export function partitionCitations(
   content: string,
   citations: Citation[]
 ): { cited: Citation[]; uncited: Citation[] } {
   const cited = getReferencedCitations(content, citations);
-  const seen = new Set(cited.map(citationKey));
-  const uncited: Citation[] = [];
-
-  for (const citation of citations) {
-    const key = citationKey(citation);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    uncited.push({ ...citation, retrievedOnly: true });
-  }
+  const citedKeys = new Set(cited.map(citationKey));
+  const uncited = citations
+    .filter((citation) => !citedKeys.has(citationKey(citation)))
+    .map((citation) => ({ ...citation, retrievedOnly: true }));
 
   return { cited, uncited };
 }
