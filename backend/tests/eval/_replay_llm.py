@@ -67,6 +67,7 @@ class GoldenCassette:
 
     def __init__(self, data: dict[str, Any]):
         self.case: str = data.get("case", "?")
+        self.missing_schemas: list[str] = []
         self._structured: dict[str, deque] = {}
         self._tool: deque = deque()
         self._text: deque = deque()
@@ -84,6 +85,7 @@ class GoldenCassette:
     def next_structured(self, schema_name: str) -> dict[str, Any]:
         queue = self._structured.get(schema_name)
         if not queue:
+            self.missing_schemas.append(schema_name)
             raise CassetteExhausted(
                 f"cassette {self.case!r}: no recorded {schema_name} output left "
                 "(agent topology changed — re-record the cassette)"
@@ -170,3 +172,34 @@ def load_cassette(case_name: str) -> GoldenCassette:
             "(record it with record_golden_cassette.py — see B2 design doc)"
         )
     return GoldenCassette(json.loads(path.read_text()))
+
+
+def install_replay(monkeypatch: Any, case_name: str) -> GoldenCassette:
+    """Use the same isolated model and tool seams in pytest and experiments."""
+    fake = GoldenReplayLLM(load_cassette(case_name))
+
+    from src.services.agent import compactor, graph, llm_factory, planner, reflection
+
+    # Clear all build + result caches so the fake is actually constructed
+    # (4.2 in the design — otherwise a previously-built real client leaks).
+    llm_factory.reset_llm_caches()
+    graph._LLM_CACHE.clear()
+
+    # Three construction seams + three module-top rebinds (reflection/planner/
+    # compactor `from ... import build_lightweight_llm` bind a local name).
+    for module, attr in (
+        (llm_factory, "build_lightweight_llm"),
+        (llm_factory, "build_synthesis_llm"),
+        (graph, "_build_llm"),
+        (reflection, "build_lightweight_llm"),
+        (planner, "build_lightweight_llm"),
+        (compactor, "build_lightweight_llm"),
+    ):
+        monkeypatch.setattr(module, attr, lambda *a, **k: fake, raising=False)
+
+    # Phase 5: stub tool execution so replay touches no infra (DB/Neo4j/Qdrant/
+    # arXiv). Golden cases assert tool-call names + intent, not tool results.
+    monkeypatch.setattr(
+        graph, "_get_execute_tool", lambda: stub_tool_executor, raising=False
+    )
+    return fake.cassette
