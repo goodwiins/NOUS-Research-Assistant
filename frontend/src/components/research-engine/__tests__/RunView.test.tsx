@@ -1223,9 +1223,12 @@ describe('RunView durable run state', () => {
     ).toBeInTheDocument();
     expect(screen.getByText('Completed')).toBeInTheDocument();
 
+    expect(useResearchEngineStore.getState().activeRunId).toBe(RUN_ID);
+
     act(() => {
       queryClient.clear();
       resetAccountSession();
+      useResearchEngineStore.setState(useResearchEngineStore.getInitialState());
     });
 
     expect(screen.queryByRole('button', { name: /search/i })).toBeNull();
@@ -1239,6 +1242,7 @@ describe('RunView durable run state', () => {
       await screen.findByText('The run could not be loaded. Try again.')
     ).toBeInTheDocument();
     expect(getRun).toHaveBeenCalledTimes(2);
+    expect(useResearchEngineStore.getState().activeRunId).toBeNull();
     expect(screen.queryByText('Completed')).toBeNull();
   });
 

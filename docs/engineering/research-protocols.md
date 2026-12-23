@@ -58,7 +58,12 @@ protocol whose current approved version, or else whose current draft, is bound
 to the brief's saved blueprint. If another tab moves the draft, a save can
 recover the protocol through a unique historical match for the previous
 blueprint. The editor retains that binding across a stale retry until sync
-succeeds. History never grants approval or enables Start. A brief save creates no protocol
+succeeds. If an amendment response is lost, the mounted editor keeps the
+selected protocol ID for Retry and the next Save. Retry recognizes a committed
+draft by its blueprint, parent, question version and snapshot. If the settings
+differ, Retry reports a conflict and leaves the draft intact. A subsequent Save amends
+that same protocol even if another draft still matches the earlier blueprint.
+History never grants approval or enables Start. A brief save creates no protocol
 records when it has no research question, or when a newer save owns the brief
 (the stale case); in the stale case, a question or question version made before
 the stale check may remain. The sync hook itself refuses a blank question. The

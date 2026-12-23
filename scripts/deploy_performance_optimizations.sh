@@ -30,9 +30,30 @@ log_error() {
 }
 
 # Configuration
-RAG_DIR="/Users/goodwiinz/development/RAG_system/rag"
-DOCKER_COMPOSE_FILE="$RAG_DIR/docker-compose.yml"
+# RAG_DIR defaults to the repo root and is resolved to an absolute path,
+# because the script changes directory before it uses the paths below.
+# CDPATH is cleared for that cd, so only pwd writes to the substitution.
+RAG_DIR="$(CDPATH="" cd "${RAG_DIR:-$(dirname "${BASH_SOURCE[0]}")/..}" && pwd)"
+# The base Compose file is addressed at its real location, not through the
+# docker-compose.yml symlink at the root: its ../../ build contexts and bind
+# mounts are written relative to config/docker-compose, and resolve above the
+# checkout when the root is the project directory.
+COMPOSE_PROJECT_DIR="$RAG_DIR/config/docker-compose"
+DOCKER_COMPOSE_FILE="$COMPOSE_PROJECT_DIR/docker-compose.yml"
+# Preserve the original rag project when the config directory changes.
+# Use the same explicit project for validation, startup, restart and rollback.
+COMPOSE=(docker compose --project-name "${COMPOSE_PROJECT_NAME:-rag}" --project-directory "$COMPOSE_PROJECT_DIR" -f "$DOCKER_COMPOSE_FILE")
+# Compose reads .env from the project directory; the stack's .env is at the root.
+if [ -f "$RAG_DIR/.env" ]; then
+    COMPOSE+=(--env-file "$RAG_DIR/.env")
+fi
 BACKUP_DIR="$RAG_DIR/backups/$(date +%Y%m%d_%H%M%S)"
+# Generated files go to the run's backup directory (gitignored), never into
+# the checkout: a docker-compose.override.yml at the root would be loaded by
+# every later `docker compose up`.
+COMPOSE_OVERRIDE_FILE="$BACKUP_DIR/docker-compose.override.yml"
+POSTGRES_PERF_CONF="$BACKUP_DIR/postgresql_perf.conf"
+DEPLOYMENT_REPORT="$BACKUP_DIR/performance_deployment_report.md"
 
 log "Starting performance optimization deployment for RAG System..."
 
@@ -89,7 +110,7 @@ apply_database_optimizations() {
     fi
 
     # Update PostgreSQL configuration
-    cat <<EOF > "$RAG_DIR/database/postgresql_perf.conf"
+    cat <<EOF > "$POSTGRES_PERF_CONF"
 # Performance optimizations
 shared_buffers = 256MB
 effective_cache_size = 1GB
@@ -106,7 +127,7 @@ track_activity_query_size = 2048
 pg_stat_statements.track = all
 EOF
 
-    log_success "PostgreSQL configuration updated"
+    log_success "PostgreSQL configuration written to $POSTGRES_PERF_CONF"
 }
 
 # Function to apply Neo4j optimizations
@@ -278,7 +299,7 @@ optimize_docker_resources() {
     log "Optimizing Docker resource allocation..."
 
     # Update docker-compose with resource optimizations
-    cat <<EOF > "$RAG_DIR/docker-compose.override.yml"
+    cat <<EOF > "$COMPOSE_OVERRIDE_FILE"
 version: '3.8'
 
 services:
@@ -361,9 +382,59 @@ verify_performance_targets() {
     check_service_health "Prometheus" "http://localhost:9090/-/healthy"
 }
 
+# Function to validate the resolved Compose configuration. It only renders the
+# configuration; it starts nothing. Every build context and bind mount must
+# resolve inside $RAG_DIR, and every Dockerfile must exist.
+validate_compose_config() {
+    local rendered
+    log "Validating Compose configuration: $DOCKER_COMPOSE_FILE"
+    if ! rendered=$("${COMPOSE[@]}" config --format json); then
+        log_error "Compose configuration is not valid: $DOCKER_COMPOSE_FILE"
+        return 1
+    fi
+
+    # Parse structured paths directly. Never pass a rendered value to a shell.
+    if ! python3 -c '
+import json
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1]).resolve()
+
+def checked(path, kind):
+    resolved = Path(path).resolve()
+    if resolved != root and root not in resolved.parents:
+        sys.exit(f"{service}: {kind} outside the checkout")
+    return resolved
+
+for service, spec in json.load(sys.stdin)["services"].items():
+    if "build" in spec:
+        build = spec["build"]
+        context = checked(build["context"], "build context")
+        # The frontend symlink can expose the Dockerfile without the workspace
+        # manifests its COPY instructions need. All app images build from root.
+        if service in {"frontend", "backend", "celery-worker", "celery-beat"} and context != root:
+            sys.exit(f"{service}: build context must be the repository root")
+        dockerfile = checked(context / build.get("dockerfile", "Dockerfile"), "Dockerfile")
+        if not dockerfile.is_file():
+            sys.exit(f"{service}: Dockerfile not found")
+    for volume in spec.get("volumes", []):
+        if volume["type"] == "bind":
+            checked(volume["source"], "bind mount")
+' "$RAG_DIR" <<< "$rendered"; then
+        log_error "Compose path validation failed"
+        return 1
+    fi
+
+    log_success "Compose configuration resolves inside $RAG_DIR"
+}
+
 # Main deployment sequence
 main() {
     log "Starting performance optimization deployment..."
+
+    # Validate before anything is started
+    validate_compose_config
 
     # Create backup of current configuration
     if [ -f "$DOCKER_COMPOSE_FILE" ]; then
@@ -373,7 +444,7 @@ main() {
     # Ensure all services are running
     log "Ensuring all services are running..."
     cd "$RAG_DIR"
-    docker-compose up -d
+    "${COMPOSE[@]}" up -d
 
     # Wait for services to be healthy
     sleep 30
@@ -387,7 +458,7 @@ main() {
 
     # Restart services with new configurations
     log "Restarting services with optimized configurations..."
-    docker-compose -f docker-compose.yml -f docker-compose.override.yml up -d --force-recreate
+    "${COMPOSE[@]}" -f "$COMPOSE_OVERRIDE_FILE" up -d --force-recreate
 
     # Wait for services to be healthy
     sleep 60
@@ -399,7 +470,7 @@ main() {
     verify_performance_targets
 
     # Generate performance report
-    cat <<EOF > "$RAG_DIR/performance_deployment_report.md"
+    cat <<EOF > "$DEPLOYMENT_REPORT"
 # Performance Optimization Deployment Report
 
 **Deployment Date:** $(date)
@@ -449,15 +520,15 @@ main() {
 
 If needed, rollback using:
 \`\`\`bash
-cd $RAG_DIR
-cp $BACKUP_DIR/docker-compose.yml.backup docker-compose.yml
-docker-compose down
-docker-compose up -d
+cd $(printf '%q' "$RAG_DIR")
+$(printf 'cp %q %q' "$BACKUP_DIR/docker-compose.yml.backup" "$DOCKER_COMPOSE_FILE")
+$(printf '%q ' "${COMPOSE[@]}")down
+$(printf '%q ' "${COMPOSE[@]}")up -d
 \`\`\`
 EOF
 
     log_success "Performance optimization deployment completed!"
-    log "Performance report generated: $RAG_DIR/performance_deployment_report.md"
+    log "Performance report generated: $DEPLOYMENT_REPORT"
     log "Backup location: $BACKUP_DIR"
     log ""
     log "Monitoring Dashboards:"

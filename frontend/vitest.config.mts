@@ -14,18 +14,6 @@ export default defineConfig({
   // excludes test files (e.g. `**/*.test.ts`), so without `loose` the `@/*`
   // aliases would not resolve inside Vitest tests.
   plugins: [
-    {
-      // Vitest 3 asks Vite to transform uncovered routes using URL-encoded
-      // brackets. Without decoding, the AST parser receives raw TSX and
-      // drops dynamic routes such as app/(dashboard)/chat/[id].
-      name: 'coverage-dynamic-routes',
-      enforce: 'pre',
-      resolveId(id) {
-        if (id.startsWith(`${__dirname}/app/`) && id.includes('%5B')) {
-          return id.replaceAll('%5B', '[').replaceAll('%5D', ']');
-        }
-      },
-    },
     react(),
     tsconfigPaths({ loose: true }),
   ],
@@ -46,6 +34,38 @@ export default defineConfig({
     ],
   },
   test: {
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'unit',
+          environment: 'jsdom',
+          include: [
+            'src/**/__tests__/**/*.test.{ts,tsx}',
+            'src/__tests__/sanity.test.ts',
+          ],
+          exclude: ['src/integration/**', 'node_modules/**', 'e2e/**'],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'integration',
+          environment: 'jsdom',
+          include: ['src/integration/**/__tests__/**/*.test.{ts,tsx}'],
+          exclude: ['node_modules/**', 'e2e/**'],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'cli',
+          environment: 'node',
+          include: ['cli/__tests__/**/*.test.{ts,tsx}'],
+          exclude: ['node_modules/**'],
+        },
+      },
+    ],
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.ts'],
     globals: false,
@@ -63,9 +83,7 @@ export default defineConfig({
       provider: 'v8',
       reporter: ['text', 'html', 'lcov', 'json-summary'],
       reportsDirectory: './coverage',
-      // Count real functions and branches even in unloaded files (GOO-757).
-      // Recheck the remapping flag and route workaround on Vitest upgrades.
-      experimentalAstAwareRemapping: true,
+      // Keep unloaded files in coverage. Vitest 4 uses AST remapping by default.
       include: [
         'src/components/**/*.{ts,tsx}',
         'src/hooks/**/*.{ts,tsx}',

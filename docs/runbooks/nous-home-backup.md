@@ -111,11 +111,16 @@ It also exits 0 for a store that the snapshot lacks, so look for `SKIPPED`.
 
 ## 3. Turn on the nightly run
 
-`install.sh --with-backup` also loads the auto-deploy agent. The last command
-runs the backup once through launchd:
+Use the backup-only mode from this checkout. It installs the nightly job
+and a recovery job that checks for interrupted Neo4j dumps every two minutes.
+It leaves any existing auto-deploy job and plist alone. On a host previously
+set up by the older installer, check both the loaded job and
+`~/Library/LaunchAgents/com.nous-home.deployer.plist` before relying on
+deployment being off. The last command starts one backup immediately.
 
 ```bash
 deployment/nous-home/install.sh --with-backup
+launchctl print "gui/$(id -u)/com.nous-home.backup-recovery" | head
 launchctl print "gui/$(id -u)/com.nous-home.backup" | head
 launchctl kickstart "gui/$(id -u)/com.nous-home.backup"
 ```
@@ -123,8 +128,8 @@ launchctl kickstart "gui/$(id -u)/com.nous-home.backup"
 It runs daily at 04:30 local time. A run missed while the Mac sleeps starts at
 wake-up; one missed while it is off is skipped. If a deploy is running, the
 backup waits for it, up to 60 minutes. After that it exits 75, and there is no
-backup until the next night. A plain `install.sh` later on
-neither loads nor unloads this agent. To stop the nightly run:
+backup until the next night. An explicit `install.sh --with-deploy`
+leaves both backup jobs alone. To stop the nightly run for this login, use
 `launchctl bootout "gui/$(id -u)/com.nous-home.backup"`.
 
 Nothing sends an alert when a backup fails, so look regularly:
@@ -151,18 +156,33 @@ The container names below are the usual ones. Confirm them first with
 
 ### Prepare
 
-1. Pause auto-deploy. Go on only once this exits 0:
+1. Use `deployment/nous-home/install.sh --no-load` if the manual deploy
+   script is missing. Record which jobs are enabled and whether deployment is
+   already paused. Pause deployment and continue only after exit 0.
 
    ```bash
    ~/nous/deployer/deploy.sh --pause "restoring a backup"
    ```
 
-2. Stop the nightly run, so that it cannot start in the middle. An error that
-   says the service is not found is fine: the agent was not loaded.
+2. Record each job separately before stopping it for this login. Check
+   that the saved plist exists for each loaded job. Keep this shell open
+   through the restore so you can restart just those jobs afterwards.
 
    ```bash
-   launchctl bootout "gui/$(id -u)/com.nous-home.backup"
+   domain="gui/$(id -u)"
+   nightly=com.nous-home.backup
+   recovery=com.nous-home.backup-recovery
+   agents="$HOME/Library/LaunchAgents"
+   nightly_loaded=0
+   recovery_loaded=0
+   if launchctl print "$domain/$nightly" >/dev/null 2>&1; then nightly_loaded=1; fi
+   if launchctl print "$domain/$recovery" >/dev/null 2>&1; then recovery_loaded=1; fi
+   if [ "$nightly_loaded" = 1 ]; then launchctl bootout "$domain/$nightly"; fi
+   if [ "$recovery_loaded" = 1 ]; then launchctl bootout "$domain/$recovery"; fi
    ```
+
+   If either bootout fails, stop here and confirm both jobs are unloaded
+   before proceeding.
 
 3. Take a fresh backup of the current state, however broken it is. If Neo4j is
    the broken part, add `--skip-neo4j`.
@@ -240,8 +260,8 @@ same volume. This must print the volume that `run` uses below:
 docker --context colima-nous-home inspect --format '{{range .Mounts}}{{.Destination}} {{.Name}}{{println}}{{end}}' nous-home-neo4j-1
 ```
 
-If a backup left its state file behind, `poll.sh` starts Neo4j, even while
-paused. Remove the file, then wait for a start that is already under way:
+If a backup left its state file behind, the recovery job or an installed
+`poll.sh` can start Neo4j even while deployment is paused. Remove the file, then wait for a start that is already under way:
 
 ```bash
 rm -f ~/nous/state/backup-stopped-neo4j; while pgrep -f 'backup.sh --start-neo4j' >/dev/null; do sleep 1; done
@@ -290,12 +310,19 @@ NOUS_ENV_FILE="$HOME/nous/.env.nous-home" docker --context colima-nous-home comp
 
 2. Check `curl -fsS http://127.0.0.1:8000/health`, sign in, and open a restored
    document and thread.
-3. Let auto-deploy and the nightly run start again:
+3. On the original Mac, reload each previously loaded job from its saved
+   plist. If recovery was the only active job, the nightly job stays off.
+   Confirm any requested recovery job loaded successfully before continuing.
 
    ```bash
-   ~/nous/deployer/deploy.sh --resume
-   deployment/nous-home/install.sh --with-backup
+   if [ "$recovery_loaded" = 1 ]; then launchctl bootstrap "$domain" "$agents/$recovery.plist"; fi &&
+     if [ "$nightly_loaded" = 1 ]; then launchctl bootstrap "$domain" "$agents/$nightly.plist"; fi
    ```
+
+   Skip this block on a new Mac. If you added the pause during preparation,
+   run `~/nous/deployer/deploy.sh --resume`. This removes the pause without
+   installing a deployment agent. Leave an earlier pause in place. Enabling
+   jobs on a new host is a separate decision after the restore is verified.
 
 To undo the restore, repeat it for the same stores with `SNAP="$BEFORE"`, the
 snapshot from "Prepare", step 3. For the objects, that puts back every old
@@ -312,8 +339,8 @@ LC_ALL=C comm -13 <(cd "$BEFORE/objects" && find . -type f | LC_ALL=C sort) <(cd
 
 **Take no backup, and load no backup agent, until the restore is finished and
 checked.** A backup of the empty stack would go off-box next to the good
-snapshots, and its pruning could delete some of them. So use `install.sh`
-without `--with-backup`, and skip steps 2 and 3 of "Prepare".
+snapshots, and its pruning could delete some of them. So use `install.sh --no-load`
+to copy the scripts, and skip steps 2 and 3 of "Prepare".
 
 Bring up the stack, then restore all three stores from an off-box snapshot. You
 need the restic password, the target's credentials and `.env.nous-home`. If

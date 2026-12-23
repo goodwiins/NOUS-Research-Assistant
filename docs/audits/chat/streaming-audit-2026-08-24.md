@@ -3,7 +3,7 @@ Source: opencode session, 4 explore agents (streaming.py full 3342-line read; se
 
 ## Provenance (retrofitted 2026-08-25)
 - session_id: none — audit ran inside a long-lived mixed working session (893 msgs / 884 tool calls / ~5.13M input tokens across unrelated work)
-- checkout: PRIMARY working tree /Users/goodwiinz/development/RAG_system on branch fix/audit-pr4-frontend-truth with foreign WIP present
+- checkout: PRIMARY working tree <repo-root> on branch fix/audit-pr4-frontend-truth with foreign WIP present
 - ref: agents CLAIMED origin/develop but read the mutable primary tree instead
 - sha: UNRECORDED — violation; findings cite line numbers against a tree that mutated during the audit window (parent session committed, stashed, checked out mid-audit)
 - isolation: NOT ENFORCED — predates scripts/audit/launch_audit.sh

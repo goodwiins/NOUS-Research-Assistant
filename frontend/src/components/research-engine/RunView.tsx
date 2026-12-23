@@ -271,6 +271,7 @@ export function RunView({ runId }: RunViewProps): ReactElement {
         // superseded or partly failed refresh leaves the last durable state.
         if (!isCurrentRequest()) return superseded();
         publishRunSnapshot(queryClient, runId, run, steps);
+        setActiveRunId(runId);
         setView((current) =>
           isThisView(current) ? { ...current, load: 'loaded' } : current
         );
@@ -333,7 +334,7 @@ export function RunView({ runId }: RunViewProps): ReactElement {
         return false;
       }
     },
-    [runId, queryClient, markResumeAuthorized]
+    [runId, queryClient, markResumeAuthorized, setActiveRunId]
   );
 
   const refreshRun = useCallback(
@@ -361,7 +362,7 @@ export function RunView({ runId }: RunViewProps): ReactElement {
     queueMicrotask(() => {
       if (cancelled || !isCurrentAccount()) return;
       markResumeAuthorized(false);
-      setActiveRunId(runId);
+      setActiveRunId(null);
       // Each mount starts from a clean run: no earlier run, step or review.
       void queryClient.resetQueries({
         queryKey: researchEngineKeys.run(runId),
