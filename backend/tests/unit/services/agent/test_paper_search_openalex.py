@@ -779,15 +779,57 @@ async def test_category_and_window_warnings_are_both_given(
     )
 
 
-async def test_a_relative_lookback_is_still_merged(
-    openalex: _OpenAlex, arxiv: _FakeArxiv
+@pytest.mark.parametrize("args", [{}, {"recency_days": 90}, {"recency_days": 31}])
+async def test_a_lookback_longer_than_a_month_is_still_merged(
+    openalex: _OpenAlex, arxiv: _FakeArxiv, args: Json
 ) -> None:
+    # The default is a one-year lookback. A month's doubt about one OpenAlex
+    # date is small against it, so both sources are merged.
     openalex.returns(_work("2612.00001"))
     arxiv.result = _arxiv_result("2612.00002v1")
 
-    result = await _chat(recency_days=30)
+    result = await _chat(**args)
 
     assert sorted(_ids(result)) == ["2612.00001", "2612.00002v1"]
+
+
+@pytest.mark.parametrize("days", [1, 7, 30])
+async def test_a_short_lookback_uses_openalex_only_without_arxiv_papers(
+    openalex: _OpenAlex, arxiv: _FakeArxiv, days: int
+) -> None:
+    # "The last week" is a cutoff by submission day, which only arXiv checks.
+    # OpenAlex holds a paper to it by month, as long as the lookback itself, so
+    # its papers are never mixed into arXiv's verified ones.
+    openalex.returns(_work("2612.00001"))
+    arxiv.result = _arxiv_result("2612.00002v1")
+    result = await _chat(recency_days=days)
+    assert _ids(result) == ["2612.00002v1"]
+    assert "warning" not in result
+
+    arxiv.result = dict(ARXIV_ERROR)
+    result = await _chat(recency_days=days)
+    assert _ids(result) == ["2612.00001"]
+    assert result["warning"] == ps._ARXIV_SILENT_WARNING + ps._WINDOW_WARNING
+
+    arxiv.result = _arxiv_result()
+    result = await _chat(recency_days=days)
+    assert result["warning"] == ps._ARXIV_EMPTY_WARNING + ps._WINDOW_WARNING
+
+
+async def test_a_title_lookup_keeps_every_arxiv_paper(
+    openalex: _OpenAlex, arxiv: _FakeArxiv
+) -> None:
+    # Rank fusion interleaves the two lists and the page is cut to max_results.
+    # That dropped arXiv's lower rows, and the exact title can be one of them:
+    # the title answer then reported that it could not verify the paper.
+    arxiv_ids = [f"2601.0000{n}v1" for n in range(1, 6)]
+    openalex.returns(*[_work(f"2601.1000{n}") for n in range(1, 6)])
+    arxiv.result = _arxiv_result(*arxiv_ids)
+
+    result = await _chat(query='ti:"A Title"', max_results=5, recency_days=0)
+
+    assert _ids(result) == arxiv_ids
+    assert "warning" not in result
 
 
 # --- OpenAlex refusals --------------------------------------------------------

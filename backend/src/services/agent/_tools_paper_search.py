@@ -139,6 +139,18 @@ def _has_explicit_window(args: Dict[str, Any]) -> bool:
     return any(_arxiv_window(args))
 
 
+def _has_short_lookback(args: Dict[str, Any]) -> bool:
+    """True for a relative lookback of a month or less ("the last week").
+
+    OpenAlex holds a paper to a window by month only. Against the default
+    one-year lookback that doubt is small; against a lookback this short it is
+    as long as the lookback itself.
+    """
+    from .tools_impl import _arxiv_recency_days
+
+    return 0 < _arxiv_recency_days(args) <= _FRESHNESS_WINDOW_DAYS
+
+
 def _has_category_filter(args: Dict[str, Any]) -> bool:
     text, _ = _mask_phrases(str(args.get("query") or ""))
     return bool(args.get("categories")) or _CATEGORY_RE.search(text) is not None
@@ -403,12 +415,12 @@ def _paper_from_work(work: Any) -> Optional[Paper]:
 
 def _is_freshness_sensitive(args: Dict[str, Any]) -> bool:
     """True when the newest submissions matter, which OpenAlex may not have yet."""
-    from .tools_impl import _arxiv_recency_days, _arxiv_window
+    from .tools_impl import _arxiv_window
 
     return (
         bool(args.get("chronological", False))
         or any(_arxiv_window(args))
-        or 0 < _arxiv_recency_days(args) <= _FRESHNESS_WINDOW_DAYS
+        or _has_short_lookback(args)
     )
 
 
@@ -465,8 +477,10 @@ async def search_chat_papers(
     short grace period instead of its whole timeout.
 
     OpenAlex cannot filter by category, and it places a paper in a calendar
-    window by month only. With either filter its papers are used only when arXiv
-    has none, and the warning says so.
+    window or a short lookback by month only. With either filter its papers are
+    used only when arXiv has none, and the warning says so. The same holds for
+    a title lookup: merged and cut to the page, its loose matches would push
+    out the lower arXiv rows, and the exact title can be one of them.
 
     When there are no papers and arXiv failed, arXiv's error payload is returned
     unchanged, even if OpenAlex answered with an empty page: an empty result
@@ -477,13 +491,12 @@ async def search_chat_papers(
 
     max_results = coerce_int(args.get("max_results"), 5, 1, _ARXIV_TOOL_MAX_RESULTS)
     by_category = _has_category_filter(args)
-    by_window = _has_explicit_window(args)
-    # Filters only arXiv can verify: its categories, and a calendar window by
-    # submission day (an OpenAlex paper is held to the window by month only).
-    arxiv_decides = by_category or by_window
-    needs_arxiv = (
-        arxiv_decides or _has_title_field(args) or _is_freshness_sensitive(args)
-    )
+    by_window = _has_explicit_window(args) or _has_short_lookback(args)
+    # What only arXiv can verify: its categories, a calendar window or a short
+    # lookback by submission day (an OpenAlex paper is held to it by month
+    # only), and which paper carries an exact title.
+    arxiv_decides = by_category or by_window or _has_title_field(args)
+    needs_arxiv = arxiv_decides or _is_freshness_sensitive(args)
     found: List[Paper] = []
     openalex_status: OpenAlexStatus = "slow"
     arxiv: Dict[str, Any] = {}
