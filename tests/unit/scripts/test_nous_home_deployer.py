@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import plistlib
+import shutil
 import signal
 import stat
 import subprocess
@@ -378,10 +379,36 @@ def _git(cwd: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
+@pytest.fixture(scope="module")
+def origin_template(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[Path, str, str, str]:
+    # Building these three commits for every case exhausts the builder's time
+    # budget. Each rig copies the entire repository so refs and files stay private.
+    origin = tmp_path_factory.mktemp("origin-template")
+    _git(origin, "init", "-q", "-b", "develop")
+    compose = origin / "config/docker-compose/docker-compose.nous-home.yml"
+    compose.parent.mkdir(parents=True)
+    compose.write_text("name: nous-home\n")
+    _git(origin, "add", ".")
+    _git(origin, "commit", "-q", "-m", "c1")
+    c1 = _git(origin, "rev-parse", "HEAD")
+    (origin / "README.md").write_text("two\n")
+    compose.write_text("name: nous-home\n# c2\n")
+    _git(origin, "add", ".")
+    _git(origin, "commit", "-q", "-m", "c2")
+    c2 = _git(origin, "rev-parse", "HEAD")
+    compose.write_text("name: nous-home\n# c3\n")
+    _git(origin, "add", ".")
+    _git(origin, "commit", "-q", "-m", "c3")
+    c3 = _git(origin, "rev-parse", "HEAD")
+    return origin, c1, c2, c3
+
+
 class Rig:
     """A fake Mac mini: stub tools, an origin repo, and a NOUS_ROOT."""
 
-    def __init__(self, tmp: Path) -> None:
+    def __init__(self, tmp: Path, origin_template: tuple[Path, str, str, str]) -> None:
         self.tmp = tmp
         bin_dir = tmp / "bin"
         bin_dir.mkdir()
@@ -402,24 +429,8 @@ class Rig:
         self.calls_file.touch()
         self.state_file = tmp / "stub-state.json"
 
-        self.origin = tmp / "origin"
-        self.origin.mkdir()
-        _git(self.origin, "init", "-q", "-b", "develop")
-        compose = self.origin / "config/docker-compose/docker-compose.nous-home.yml"
-        compose.parent.mkdir(parents=True)
-        compose.write_text("name: nous-home\n")
-        _git(self.origin, "add", ".")
-        _git(self.origin, "commit", "-q", "-m", "c1")
-        self.c1 = _git(self.origin, "rev-parse", "HEAD")
-        (self.origin / "README.md").write_text("two\n")
-        compose.write_text("name: nous-home\n# c2\n")
-        _git(self.origin, "add", ".")
-        _git(self.origin, "commit", "-q", "-m", "c2")
-        self.c2 = _git(self.origin, "rev-parse", "HEAD")
-        compose.write_text("name: nous-home\n# c3\n")
-        _git(self.origin, "add", ".")
-        _git(self.origin, "commit", "-q", "-m", "c3")
-        self.c3 = _git(self.origin, "rev-parse", "HEAD")
+        template, self.c1, self.c2, self.c3 = origin_template
+        self.origin = shutil.copytree(template, tmp / "origin")
 
         self.root = tmp / "nous"
         self.root.mkdir()
@@ -528,8 +539,8 @@ class Rig:
 
 
 @pytest.fixture
-def rig(tmp_path: Path) -> Iterator[Rig]:
-    rig = Rig(tmp_path)
+def rig(tmp_path: Path, origin_template: tuple[Path, str, str, str]) -> Iterator[Rig]:
+    rig = Rig(tmp_path, origin_template)
     yield rig
     for proc in rig.procs:
         # Kill the fake deploy's process group: bash and its sleep child.
