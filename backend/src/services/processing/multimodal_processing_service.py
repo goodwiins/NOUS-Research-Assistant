@@ -13,6 +13,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, cast
 
@@ -28,13 +29,13 @@ try:
 except ImportError:
     OCR_AVAILABLE = False
 
-# Image processing
+# Image processing. cv2 is only looked up here and imported on first use by
+# ``_load_cv2`` (GOO-1181); an install that fails to import is caught there.
 try:
-    import cv2
     import numpy as np
     from PIL import Image
 
-    IMAGE_PROCESSING_AVAILABLE = True
+    IMAGE_PROCESSING_AVAILABLE = find_spec("cv2") is not None
 except ImportError:
     IMAGE_PROCESSING_AVAILABLE = False
 
@@ -49,10 +50,9 @@ except ImportError:
 
 # Video processing
 try:
-    import cv2
     import ffmpeg
 
-    VIDEO_PROCESSING_AVAILABLE = True
+    VIDEO_PROCESSING_AVAILABLE = find_spec("cv2") is not None
 except ImportError:
     VIDEO_PROCESSING_AVAILABLE = False
 
@@ -78,6 +78,15 @@ from src.services.processing.entity_extraction_service import EntityExtractionSe
 from src.shared.enums import SatelliteSyncStatus
 
 logger = logging.getLogger(__name__)
+
+
+def _load_cv2() -> Any:
+    """Import cv2 on first use; None when it is missing or fails to import."""
+    try:
+        import cv2
+    except ImportError:
+        return None
+    return cv2
 
 
 _entity_service_lock = threading.Lock()
@@ -667,7 +676,7 @@ class MultimodalProcessingService:
     ) -> Dict[str, Any]:
         """Process image document"""
         try:
-            if not IMAGE_PROCESSING_AVAILABLE:
+            if not IMAGE_PROCESSING_AVAILABLE or _load_cv2() is None:
                 return {"error": "Image processing libraries not available"}
 
             # ponytail: same s3 file_path bug as process_pdf/extract_text_with_ocr
@@ -882,7 +891,8 @@ class MultimodalProcessingService:
     ) -> Dict[str, Any]:
         """Process video document"""
         try:
-            if not VIDEO_PROCESSING_AVAILABLE:
+            cv2 = _load_cv2() if VIDEO_PROCESSING_AVAILABLE else None
+            if cv2 is None:
                 return {"error": "Video processing libraries not available"}
 
             file_path = document.file_path
@@ -930,7 +940,8 @@ class MultimodalProcessingService:
     ) -> Dict[str, Any]:
         """Extract key frames from video"""
         try:
-            if not VIDEO_PROCESSING_AVAILABLE:
+            cv2 = _load_cv2() if VIDEO_PROCESSING_AVAILABLE else None
+            if cv2 is None:
                 return {"error": "Video processing not available"}
 
             file_path = document.file_path

@@ -1,6 +1,6 @@
 # Celery tasks
 
-Background work for the backend. The single Celery app is `celery_app` in `celery_app.py` (broker and result backend are `REDIS_URL`, with TLS options when the URL is `rediss://`). Every task module is listed in its `include=[...]` and every module imports `celery_app` from there. The app sets `task_acks_late=True`, so a worker killed mid-task has its message redelivered; tasks must be idempotent or guard themselves with `replay_guard.py`. The beat schedule is declared in `celery_app.py` (for example `drain-artifacts` every 2 seconds).
+Background work for the backend. The single Celery app is `celery_app` in `celery_app.py` (broker and result backend are `REDIS_URL`, with TLS options when the URL is `rediss://`). Every task module is listed in its `include=[...]` and every module imports `celery_app` from there. The worker and beat load the `include` list at start. The package `__init__` binds only the app, so importing `src.tasks.enqueue` in the web process loads no task module; keep it that way. The app sets `task_acks_late=True`, so a worker killed mid-task has its message redelivered; tasks must be idempotent or guard themselves with `replay_guard.py`. The beat schedule is declared in `celery_app.py` (for example `drain-artifacts` every 2 seconds).
 
 ## Task modules
 

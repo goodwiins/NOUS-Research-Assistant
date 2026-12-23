@@ -228,10 +228,6 @@ async def test_update_thread_resolve_triggers_summary_task_when_opted_in(
     thread = await thread_factory(user=user)
 
     calls = []
-    # `src.tasks.summarize_thread_task` (the module) has a same-named task
-    # function re-exported at the package level (`src.tasks.__init__`), which
-    # shadows plain `from src.tasks import summarize_thread_task` with the
-    # Celery task object instead of the submodule — import it explicitly.
     import importlib
 
     task_module = importlib.import_module("src.tasks.summarize_thread_task")

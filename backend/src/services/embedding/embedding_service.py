@@ -10,17 +10,6 @@ from typing import Any, Dict, List, Optional, Union
 
 import numpy as np
 
-# Try to import sentence transformers, fall back gracefully if not available
-try:
-    import torch
-    from sentence_transformers import SentenceTransformer
-
-    SENTENCE_TRANSFORMERS_AVAILABLE = True
-except ImportError:
-    SENTENCE_TRANSFORMERS_AVAILABLE = False
-    SentenceTransformer = None
-    torch = None
-
 from src.core.config import settings
 from src.models.vector import (
     BatchEmbeddingRequest,
@@ -38,13 +27,28 @@ logger = logging.getLogger(__name__)
 _MODEL_CACHE: Dict[tuple, Any] = {}
 
 
+def _sentence_transformer_class() -> Any:
+    """Return the ``SentenceTransformer`` class, or None if it cannot be imported.
+
+    Imported on first use, not at module level: torch and sentence-transformers
+    cost seconds and hundreds of MB, and a Cohere/Azure deployment never needs
+    them (GOO-1181).
+    """
+    try:
+        import torch  # noqa: F401
+        from sentence_transformers import SentenceTransformer
+    except ImportError:
+        return None
+    return SentenceTransformer
+
+
 def _get_sentence_transformer(model_name: str, device: str):
     """Return a cached SentenceTransformer for (model_name, device), loading once."""
     cache_key = (model_name, device)
     model = _MODEL_CACHE.get(cache_key)
     if model is None:
         logger.info(f"Loading SentenceTransformer model: {model_name}")
-        model = SentenceTransformer(model_name, device=device)
+        model = _sentence_transformer_class()(model_name, device=device)
         _MODEL_CACHE[cache_key] = model
     return model
 
@@ -55,7 +59,7 @@ class EmbeddingService:
     def __init__(self, lazy: bool = True):
         self.model_name = settings.EMBEDDING_MODEL
         self.model = None
-        self.device = "cuda" if (torch and torch.cuda.is_available()) else "cpu"
+        self._device: Optional[str] = None
         self.embedding_dimension = None
         self.embedding_provider = "sentence_transformers"  # default provider
         self._initialized = False
@@ -67,6 +71,18 @@ class EmbeddingService:
             self._ensure_initialized()
             if self.embedding_provider == "sentence_transformers":
                 self._ensure_local_model()
+
+    @property
+    def device(self) -> str:
+        """Device for the local model. The first read imports torch."""
+        if self._device is None:
+            try:
+                import torch
+
+                self._device = "cuda" if torch.cuda.is_available() else "cpu"
+            except ImportError:
+                self._device = "cpu"
+        return self._device
 
     def _ensure_initialized(self):
         """Resolve the provider. Cheap: never loads the local model.
@@ -118,7 +134,8 @@ class EmbeddingService:
 
     def _load_model(self):
         """Load the embedding model"""
-        if not SENTENCE_TRANSFORMERS_AVAILABLE:
+        sentence_transformer = _sentence_transformer_class()
+        if sentence_transformer is None:
             logger.warning(
                 "Sentence transformers not available. Loading simple fallback."
             )
@@ -140,7 +157,7 @@ class EmbeddingService:
             try:
                 fallback_model = "sentence-transformers/all-MiniLM-L6-v2"
                 logger.info(f"Trying fallback model: {fallback_model}")
-                self.model = SentenceTransformer(fallback_model, device=self.device)
+                self.model = sentence_transformer(fallback_model, device=self.device)
                 self.model_name = fallback_model
                 self.embedding_dimension = self.model.get_sentence_embedding_dimension()
                 logger.info(
@@ -556,7 +573,9 @@ class EmbeddingService:
         return {
             "model_name": self.model_name,
             "dimension": self.embedding_dimension,
-            "device": self.device,
+            # None until the local model needs it: reading ``self.device``
+            # here would import torch on the event loop of a Cohere deployment.
+            "device": self._device,
             "max_sequence_length": getattr(self.model, "max_seq_length", 512),
             "available": self.model is not None,
         }
