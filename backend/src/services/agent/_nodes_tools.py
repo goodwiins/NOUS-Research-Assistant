@@ -30,6 +30,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 import weakref
 from typing import List
@@ -895,6 +896,51 @@ async def _execute_single_tool(
     }
 
 
+def _batch_messages(
+    messages: list[ToolMessage], executions: list[dict]
+) -> list[ToolMessage | AIMessage]:
+    """Keep synthesis and reflection from substituting unreviewed chat text."""
+    replies: list[ToolMessage | AIMessage] = list(messages)
+    notices = []
+    for execution in executions:
+        result = execution.get("result")
+        if execution.get("tool_name") != "create_draft" or not isinstance(result, dict):
+            continue
+        status = result.get("status")
+        if status == "reviewing":
+            # The bounded tool wait can expire during repair or verification.
+            notice = "Citation review is still in progress. The draft is pending."
+        elif status in ("failed", "cancelled", "interrupted"):
+            # Keep internal error text and any rejected content out of the answer.
+            reason = f"Draft generation {status}."
+            if str(result.get("error", "")).lower().startswith("citation review"):
+                reason = "The draft failed citation review."
+            notice = reason + " No new draft was saved for this task."
+        else:
+            continue
+        task_id = result.get("task_id")
+        if isinstance(task_id, str) and re.fullmatch(r"[a-f0-9]{12}", task_id):
+            notice += f" Task ID: {task_id}."
+        notices.append(notice)
+    if notices:
+        replies.append(
+            AIMessage(
+                content="\n\n".join(notices),
+                response_metadata={"deferred_final": True, "draft_terminal": True},
+            )
+        )
+    return replies
+
+
+def has_terminal_draft_response(state: AgentState) -> bool:
+    messages = state.get("messages") or []
+    return bool(
+        messages
+        and isinstance(messages[-1], AIMessage)
+        and messages[-1].response_metadata.get("draft_terminal")
+    )
+
+
 @track_node_execution("tool_node")
 async def tool_node(state: AgentState, config: RunnableConfig) -> dict:
     """Execute tool calls from the last AIMessage in parallel."""
@@ -1104,7 +1150,7 @@ async def tool_node(state: AgentState, config: RunnableConfig) -> dict:
             loaded_skill_versions.append(record)
 
     return {
-        "messages": tool_messages,
+        "messages": _batch_messages(tool_messages, batch_executions),
         "tool_executions": tool_executions,
         "retrieved_contexts": retrieved_contexts,
         "error_count": error_count,
@@ -1390,7 +1436,7 @@ def make_filtered_tool_node(
         tools_all_deduped = len(cached) == len(allowed_calls)
 
         return {
-            "messages": tool_messages,
+            "messages": _batch_messages(tool_messages, batch_executions),
             "tool_executions": tool_executions,
             "retrieved_contexts": retrieved_contexts,
             "error_count": error_count,

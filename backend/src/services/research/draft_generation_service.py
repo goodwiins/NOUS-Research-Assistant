@@ -938,6 +938,82 @@ class DraftGenerationService:
         if active_org is None:
             raise ValueError("Draft organization is unavailable")
 
+    async def _check_candidate_scope(
+        self,
+        db: AsyncSession,
+        project_id: UUID,
+        user_id: UUID,
+        source_ids: List[UUID],
+        *,
+        lock: bool = False,
+    ) -> None:
+        """Check the exact source snapshot before disclosure or persistence."""
+        await self._require_live_editor(db, project_id, user_id)
+        if lock:
+            await self._lock_project_for_draft_version(db, project_id)
+        query = self._build_project_documents_query(
+            project_id, source_ids
+        ).with_only_columns(Document.id)
+        if lock:
+            # EDIT already locks the parents. Re-locking them can deadlock.
+            query = query.with_for_update(of=(Document, CollectionDocument))
+        live = (await db.execute(query)).scalars().all()
+        if sorted(map(str, live)) != sorted(map(str, source_ids)):
+            raise ValueError("Selected project documents are unavailable")
+
+    @staticmethod
+    def _repairable_citations(review: Dict[str, Any], cited: List[int]) -> List[int]:
+        """Only a complete faithfulness check can justify rewriting a claim."""
+        if review.get("coverage", {}).get("complete") is not True or review.get(
+            "docs_skipped"
+        ):
+            return []
+        entries = review.get("verdicts", [])
+        if len(entries) != len(cited) or {e.get("doc_index") for e in entries} != set(
+            cited
+        ):
+            return []
+        targets = []
+        for entry in entries:
+            verdict = entry.get("verdict")
+            if entry.get("identity") == "mismatch" or verdict not in (
+                "exact",
+                "minor",
+                "major",
+            ):
+                return []
+            if verdict == "major":
+                if entry.get("checks", {}).get("support", {}).get("status") != "major":
+                    return []
+                targets.append(int(entry["doc_index"]))
+        return targets
+
+    @classmethod
+    def _validate_citation_repair(
+        cls, corrected: str, original: str, documents: List[Document]
+    ) -> None:
+        from src.services.research.release_rules import assertion_spans
+
+        cls._validate_revision_content(corrected, original, documents, "revise")
+
+        def uncited(text: str) -> set[str]:
+            return {
+                sentence
+                for _, _, sentence in assertion_spans(text)
+                if not cls._citation_indices(sentence)
+            }
+
+        # The ordinary verifier treats uncited prose as observations. A repair
+        # must not make a disputed claim disappear from review by unciting it.
+        if (
+            cls._without_citation_markers(corrected)
+            == cls._without_citation_markers(original)
+            or set(cls._citation_indices(corrected))
+            != set(cls._citation_indices(original))
+            or uncited(corrected) - uncited(original)
+        ):
+            raise ValueError("Citation review blocked persistence")
+
     async def _generate_draft_async(
         self,
         task_id: str,
@@ -1079,12 +1155,9 @@ class DraftGenerationService:
                 task_id, DraftGenerationStatus.CITING, 80, "Adding citations"
             )
 
-            # Extract citations
-            citations_data = self._extract_citations_from_content(
-                draft_content, documents
-            )
             self._validate_citations(draft_content, documents, require_one=True)
-
+            source_ids = document_ids or []
+            cited = sorted(set(self._citation_indices(draft_content)))
             async with AsyncSessionLocal() as db:
                 await self._set_status(
                     task_id,
@@ -1092,78 +1165,81 @@ class DraftGenerationService:
                     85,
                     "Verifying citations",
                 )
-                await self._require_live_editor(db, project_id, user_id)
-                # The verifier can send detached excerpts to an external LLM.
-                # Recheck exact live scope after draft generation and release
-                # this short read transaction before that external call.
-                review_source_ids = (
-                    (
-                        await db.execute(
-                            self._build_project_documents_query(
-                                project_id, document_ids
-                            ).with_only_columns(Document.id)
-                        )
+                repaired = False
+                while True:
+                    await self._check_candidate_scope(
+                        db, project_id, user_id, source_ids
                     )
-                    .scalars()
-                    .all()
-                )
-                if sorted(str(source_id) for source_id in review_source_ids) != sorted(
-                    str(source_id) for source_id in document_ids or []
-                ):
-                    raise ValueError("Selected project documents are unavailable")
-                await db.commit()
-                citation_review = await self._review_citations(
-                    db,
-                    draft_content,
-                    documents,
-                    project_id=project_id,
-                    actor_user_id=user_id,
-                    source_ids=document_ids or [],
-                )
-                # The review includes candidate_content. Validate live source
-                # scope under the same locks/transaction as review and draft
-                # persistence, before exposing either artifact.
-                await self._require_live_editor(db, project_id, user_id)
-                await self._lock_project_for_draft_version(db, project_id)
-                latest_sources = (
-                    (
-                        await db.execute(
-                            self._build_project_documents_query(
-                                project_id, document_ids
-                            ).with_only_columns(Document.id)
-                            # Canonical EDIT already holds Workspace SHARE and
-                            # Collection UPDATE. Re-locking joined parents here
-                            # can deadlock two concurrent same-project drafts.
-                            .with_for_update(of=(Document, CollectionDocument))
-                        )
+                    await db.commit()  # Release the read transaction before external calls.
+                    citation_review = await self._review_citations(
+                        db,
+                        draft_content,
+                        documents,
+                        project_id=project_id,
+                        actor_user_id=user_id,
+                        source_ids=source_ids,
                     )
-                    .scalars()
-                    .all()
-                )
-                if sorted(str(source_id) for source_id in latest_sources) != sorted(
-                    str(source_id) for source_id in document_ids or []
-                ):
-                    raise ValueError("Selected project documents are unavailable")
-                review_record = await self._persist_draft_review(
-                    db,
-                    project_id=project_id,
-                    content=draft_content,
-                    documents=documents,
-                    review=citation_review,
-                    cited_document_indices=[
-                        int(citation["citation_index"]) for citation in citations_data
-                    ],
-                )
-                if review_record.outcome == "blocked":
-                    await db.commit()  # Valid source scope; retain failed review.
-                    self._require_passing_citation_review(
-                        citation_review,
-                        [
-                            int(citation["citation_index"])
-                            for citation in citations_data
-                        ],
+                    # The review itself exposes the candidate. Recheck and lock
+                    # the live scope for both the review and any promoted draft.
+                    await self._check_candidate_scope(
+                        db, project_id, user_id, source_ids, lock=True
                     )
-                    raise ValueError("Citation review blocked persistence")
+                    review_record = await self._persist_draft_review(
+                        db,
+                        project_id=project_id,
+                        content=draft_content,
+                        documents=documents,
+                        review=citation_review,
+                        cited_document_indices=cited,
+                    )
+                    if review_record.outcome == "passed":
+                        break
+                    await db.commit()  # Retain this blocked candidate even if repair fails.
+                    targets = self._repairable_citations(citation_review, cited)
+                    if (
+                        repaired
+                        or used_fallback
+                        or self._openai_client is None
+                        or not targets
+                    ):
+                        self._require_passing_citation_review(citation_review, cited)
+                        raise ValueError("Citation review blocked persistence")
+
+                    # One correction inside this task, never a second dispatch.
+                    # Only validated indices enter instructions, never reviewer prose.
+                    await self._set_status(
+                        task_id,
+                        DraftGenerationStatus.REVIEWING,
+                        87,
+                        "Correcting unsupported claims",
+                    )
+                    await self._check_candidate_scope(
+                        db, project_id, user_id, source_ids
+                    )
+                    await db.commit()
+                    corrected = await self._build_revision_with_llm(
+                        base_content=draft_content,
+                        original_instructions=instructions,
+                        instructions=(
+                            "Correct unsupported claims attributed to "
+                            + ", ".join(f"[Doc {index}]" for index in targets)
+                            + ". Replace them with claims directly supported by the "
+                            "supplied excerpts. Preserve all cited sources and the "
+                            "document structure. Cite each corrected claim. Do not "
+                            "move unsupported claims into uncited prose."
+                        ),
+                        mode="revise",
+                        document_context=self._build_document_context(
+                            documents, queries=[*themes, instructions or ""]
+                        ),
+                    )
+                    self._validate_citation_repair(corrected, draft_content, documents)
+                    draft_content = corrected
+                    repaired = True
+
+                citations_data = self._extract_citations_from_content(
+                    draft_content, documents
+                )
                 self._apply_review_evidence(citations_data, citation_review)
 
                 # Phase 4: Finalizing
@@ -1760,7 +1836,7 @@ class DraftGenerationService:
         mode: Literal["revise", "citations_only"],
         document_context: str,
     ) -> str:
-        """Revise one durable draft version; callers never provide its content."""
+        """Revise a server-owned draft or generation candidate."""
         if self._openai_client is None:
             raise RuntimeError("Draft revision model is not configured")
 

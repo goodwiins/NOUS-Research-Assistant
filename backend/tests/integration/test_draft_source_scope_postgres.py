@@ -1263,3 +1263,66 @@ async def test_revision_editor_revocation_blocks_model_verifier_and_persistence(
                 (await verify.execute(select(GeneratedDraft.version))).scalars().all()
             )
             assert versions == [1]
+
+
+async def test_repaired_generation_binds_task_only_to_reverified_candidate() -> None:
+    dsn = os.getenv("ORCHESTRATION_TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("ORCHESTRATION_TEST_DATABASE_URL is not configured")
+    async with _postgres_draft_schema(dsn) as database:
+        completions = _FakeCompletions()
+        original, corrected = completions.responses[:2]
+        blocked = _passing_review_for(original)
+        blocked["coverage"] = {"complete": True}
+        blocked["verdicts"][0].update(
+            verdict="major", checks={"support": {"status": "major"}}
+        )
+        with (
+            patch(
+                "src.services.research.draft_generation_service.AsyncSessionLocal",
+                database.factory,
+            ),
+            patch(
+                "src.services.research.draft_generation_service.get_redis",
+                new=AsyncMock(return_value=None),
+            ),
+            patch.object(
+                DraftGenerationService,
+                "_init_openai_client",
+                return_value=(
+                    SimpleNamespace(chat=SimpleNamespace(completions=completions)),
+                    "test",
+                ),
+            ),
+            patch.object(
+                DraftGenerationService,
+                "_review_citations",
+                side_effect=[blocked, _passing_review_for(corrected)],
+            ),
+        ):
+            async with database.factory() as db:
+                started = await DraftGenerationService(db).generate_draft(
+                    database.project_id,
+                    database.user_id,
+                    ["evidence"],
+                    [database.document_ids[0]],
+                )
+            status = await DraftGenerationService.wait_for_terminal_status(
+                started["task_id"], timeout_seconds=10, poll_interval=0.05
+            )
+            assert status["status"] == "completed", status
+
+        assert len(completions.calls) == 2
+        async with database.factory() as db:
+            draft = (await db.execute(select(GeneratedDraft))).scalar_one()
+            task = (await db.execute(select(DraftTaskResult))).scalar_one()
+            reviews = (await db.execute(select(DraftReview))).scalars().all()
+            assert {r.outcome: r.candidate_content for r in reviews} == {
+                "blocked": original,
+                "passed": corrected,
+            }
+            passed = next(r for r in reviews if r.outcome == "passed")
+            assert draft.content == corrected
+            assert draft.generation_params["citation_review_id"] == str(passed.id)
+            assert task.artifact_id == draft.id
+            assert task.artifact_hash == passed.candidate_content_hash
