@@ -107,7 +107,7 @@ over the others.
 | `migration-check` | Alembic Migration Check | Alembic head and migration checks. |
 | `openapi-contract` | OpenAPI Contract Ratchet | `backend/openapi.json` drift and breaking-change checks. |
 | `unit-tests` | Unit Tests | Backend unit suite without the `requires_postgres` tests; those run in the PostgreSQL lane of the integration job. Installs `redis-server` (packaged service disabled) so the isolated-Redis admission tests run instead of skipping. |
-| `golden-replay` | Golden Replay | Deterministic replay of `backend/tests/eval/test_agent_regression.py`, no credentials. |
+| `golden-replay` | Golden Replay | Deterministic graph replay and [Luna routing checks](../../backend/tests/eval/README.md), no credentials. |
 | `integration-tests` | Integration Tests (sharded) | Backend integration tests. |
 | `resilience-tests` | Resilience Tests | Retry, circuit-breaker and bulkhead tests. |
 | `frontend-tests` | Frontend Tests | Vitest suite. On PRs only, also the credential-free Playwright configs in [Pull-request browser checks](#pull-request-browser-checks). |
