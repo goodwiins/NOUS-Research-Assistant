@@ -24,7 +24,6 @@ def exact_pdf_answer(state: Mapping[str, Any]) -> str | None:
         not state.get("document_only")
         or not state.get("use_rag")
         or state.get("reasoning_effort") is not None
-        or state.get("branch_document_id")
         or state.get("pending_confirmation")
         or state.get("capability_limitation")
     ):
@@ -43,6 +42,10 @@ def exact_pdf_answer(state: Mapping[str, Any]) -> str | None:
         or len(statuses) != 1
     ):
         return None
+    branch_document_id = state.get("branch_document_id")
+    if branch_document_id is not None and branch_document_id != str(ids[0]):
+        return None
+
     source = contexts[0]
     if (
         statuses[0].get("status") != "ready"
