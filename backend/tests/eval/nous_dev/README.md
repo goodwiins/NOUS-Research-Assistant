@@ -1,0 +1,47 @@
+# NOUS Development evaluation
+
+The seven code checks run in the AWS LangSmith workspace on `nous-development`. They add no model calls. The existing four online model judges use the criteria in [rubrics.py](rubrics.py). The prompt history in LangSmith is authoritative. Publishing the code checks does not change prompts.
+
+## Quick checks
+
+Run from the repository root with Python 3.11 or later. The first two commands are offline. They do not require application dependencies.
+
+```sh
+python3 -m unittest discover -s backend/tests/eval/nous_dev
+python3 backend/tests/eval/nous_dev/evaluate.py local
+```
+
+[Calibration v1](https://aws.smith.langchain.com/o/b7c0b9d6-f491-4ee2-8c67-b090bae02e10/datasets/ffa119c8-415f-4531-8a17-a186d22150a7/compare?selectedSessions=01a2a3f6-5e2c-76c0-82b9-1d647fd639f1) tests the scoring code with synthetic inputs, candidate outputs and separately held verdicts. Local calibration also exercises each standalone function bundle. This measures evaluator agreement on known cases. It cannot establish the agent's accuracy or whether an external write actually committed.
+
+## Read-only replay and configuration checks
+
+Use an authenticated LangSmith CLI profile named `aws`. No new agent requests, tool executions, feedback writes or judge calls occur during replay. The program reports run IDs and verdict counts without printing conversations. It excludes marked synthetic runs. Select a small window containing graph and Luna runs. A window with 500 or more roots or non-graph model calls is rejected to prevent silent truncation.
+
+```sh
+python3 backend/tests/eval/nous_dev/evaluate.py verify-live
+python3 backend/tests/eval/nous_dev/evaluate.py replay --since 2026-12-23T06:15:30Z --audit original
+python3 backend/tests/eval/nous_dev/evaluate.py replay --since 2026-12-23T17:35:00Z --audit current --fail-on-regression
+```
+
+The `verify-live` command verifies the seven deployed functions and four judge rubrics against these files. Replace the timestamps with the start of the desired window. Allow LangSmith time to finish scoring. Use `original` for feedback coverage before the upgrade and `current` for traces created after it. Both modes recompute all seven deterministic checks locally. Without `--audit` only the replay runs. Missing feedback on a completed turn and evaluator runtime errors fail the audit separately from answer mismatches. `--fail-on-regression` exits nonzero for any numeric zero on the new checks. An unscored case never counts as a pass.
+
+| Metric | Evidence and boundary |
+| --- | --- |
+| Selected Page Scope | Compares zero-based selection endpoints with one-based physical pages, allowed pages and attachment IDs. |
+| Exact Identifier and Source | Requires one unambiguous labeled value in complete excerpts. Compares the full literal and its exact source slot. |
+| Citation References | Checks numbering and bounds. Semantic support remains a separate judge decision. |
+| Tool Result Sequence | Checks ordered calls, result IDs, duplicates and explicit names within the latest turn. |
+| Project Creation Consistency | Compares a single named project request with the tool arguments, confirmation, execution record and returned project ID. Cancellation must have no recorded creation. |
+| Explicit Answer Constraints | Checks supported literal instructions, the most recent notebook label, acknowledgments and explicit paragraph constraints. |
+| Luna Response Constraints | Uses the model child under the direct-chat root. Skips interrupted responses and ambiguous batches. Word counts use whitespace separation. |
+
+These checks cover explicit forms in [calibration.py](calibration.py). Free-form answers continue to use the broader judges. Incomplete turns are separate from resumed answers. A non-applicable or unavailable verdict cannot certify correctness.
+
+## Explicit writes to Development
+
+`publish-checks` creates missing checks, verifies the saved code and scope and stops on drift. It never replaces an existing evaluator. `publish-calibration` creates or verifies the versioned dataset, attaches the agreement evaluator, runs an experiment and waits for all verdicts. It writes one new experiment per invocation. Version the dataset for changed examples.
+
+```sh
+python3 backend/tests/eval/nous_dev/evaluate.py publish-checks
+python3 backend/tests/eval/nous_dev/evaluate.py publish-calibration
+```
