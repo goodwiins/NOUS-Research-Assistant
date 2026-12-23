@@ -414,10 +414,11 @@ describe('CitationRenderer — a list with missing sources', () => {
       screen.getByRole('button', { name: /^Source 1: Second/ })
     ).toBeEnabled();
     const missing = screen.getByRole('button', {
-      name: 'Source no longer available',
+      name: 'Source not available',
     });
     expect(missing).toBeDisabled();
     expect(missing).toHaveTextContent('?');
+    expect(missing).toHaveAttribute('title', 'Source not available');
     expect(screen.getAllByText('1')).toHaveLength(1);
   });
 

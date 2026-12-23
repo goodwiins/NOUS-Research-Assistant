@@ -22,9 +22,13 @@ import {
 } from 'lucide-react';
 import React from 'react';
 
+/** Name and tooltip of a marker with no source and no number to show. */
+const UNAVAILABLE_SOURCE_LABEL = 'Source not available';
+
 interface CitationLinkProps {
-  /** `null` for a marker whose source is no longer attached, where the list
-   * under the reply is renumbered and any number could match another row. */
+  /** `null` for a marker with no attached source (deleted since, or never
+   * there), where the list under the reply is renumbered and any number could
+   * match another row. */
   citationNumber: number | null;
   citation?: Citation;
   onClick?: (citation: Citation) => void;
@@ -74,8 +78,14 @@ export function CitationLink({
               !canNavigate ? ' (external reference)' : ''
             }`
           : citationNumber === null
-            ? 'Source no longer available'
+            ? UNAVAILABLE_SOURCE_LABEL
             : `Source ${citationNumber}`
+      }
+      // The "?" alone says nothing to a sighted reader.
+      title={
+        !citation && citationNumber === null
+          ? UNAVAILABLE_SOURCE_LABEL
+          : undefined
       }
       className={cn(
         // A footnote marker, not a chip: the numeral rides the baseline of the
