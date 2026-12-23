@@ -6,10 +6,11 @@ neither streamed nor resumed. The sweeper fails runs with no progress past a
 threshold, mirroring sweep_stale_agent_runs.
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict
 
 import structlog
+from sqlalchemy import select
 
 from src.core.database import SessionLocal
 from src.models.research_run import ResearchRun, RunStatus
@@ -25,26 +26,33 @@ def sweep_stale_research_runs() -> Dict[str, Any]:
     db = SessionLocal()
     try:
         cutoff = datetime.utcnow() - STALE_AFTER
-        # M2-review: conditional bulk UPDATE — a run reaching a terminal
-        # state between selection and commit is never overwritten.
-        from sqlalchemy import update as _sa_update
-
-        result = db.execute(
-            _sa_update(ResearchRun)
+        # M2-review: the row lock re-checks status and age, so a run reaching a
+        # terminal state before the commit is never overwritten. A row another
+        # session holds is in use: skip it, the next sweep sees it again.
+        runs = db.scalars(
+            select(ResearchRun)
             .where(
                 ResearchRun.status == RunStatus.RUNNING.value,
                 ResearchRun.updated_at < cutoff,
             )
-            .values(
-                status=RunStatus.FAILED.value,
-                error=(
-                    "Swept as stale: RUNNING with no progress "
-                    f"since {cutoff.isoformat()}"
-                ),
+            .with_for_update(skip_locked=True)
+        ).all()
+        for run in runs:
+            # GOO-1184: research_runs has no error column. The run API records
+            # a failure reason in the manifest, so write the same keys here.
+            manifest = dict(run.reproducibility_manifest or {})
+            manifest.pop("_pause_requested", None)
+            manifest.pop("user_pause", None)
+            manifest["final_status"] = "failed"
+            manifest["failure"] = (
+                "Swept as stale: RUNNING with no progress "
+                f"since {cutoff.isoformat()}"
             )
-        )
+            run.reproducibility_manifest = manifest
+            run.status = RunStatus.FAILED.value
+            run.completed_at = datetime.now(timezone.utc)
         db.commit()
-        swept = result.rowcount or 0
+        swept = len(runs)
         if swept:
             logger.warning("sweep_stale_research_runs: failed %d wedged runs", swept)
         return {"swept": swept}

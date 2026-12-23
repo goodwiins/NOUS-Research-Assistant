@@ -58,7 +58,7 @@ spec:
             - --loglevel=info
             - --concurrency=2
             - --prefetch-multiplier=1
-            - --max-tasks-per-child=100
+            - --max-tasks-per-child=1000
             - --max-memory-per-child=900000
             - -Q
             # agent_runs: AGENT_DISPATCH_BACKEND=celery turns (audit P1.3).
