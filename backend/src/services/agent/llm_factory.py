@@ -7,12 +7,13 @@ once via ``AZURE_OPENAI_LIGHTWEIGHT_DEPLOYMENT`` (env/settings).
 
 from __future__ import annotations
 
-import hmac
 import logging
 import secrets
+from functools import lru_cache
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
+from pydantic import SecretStr
 
 from src.core.config import get_settings
 from src.core.direct_openai import DIRECT_URL, LUNA, response_options
@@ -42,8 +43,14 @@ def resolve_chat_deployment(model_override: str | None = None) -> str:
     return model_override or _main_chat_deployment()
 
 
-# Model caches are process-local, so their identifiers can be too.
-_CACHE_KEY = secrets.token_bytes(32)
+@lru_cache(maxsize=2)
+def _credential_id(endpoint: str, api_key: SecretStr) -> str:
+    """Assign opaque, process-local IDs to the configured and direct clients.
+
+    The arguments identify a connection. A rotated credential gets a new ID,
+    and no model cache key contains credentials or a digest of them.
+    """
+    return secrets.token_hex(16)
 
 
 def credential_fingerprint(*, direct: bool = False) -> str:
@@ -59,7 +66,7 @@ def credential_fingerprint(*, direct: bool = False) -> str:
         api_key = (
             settings.AZURE_OPENAI_CHAT_API_KEY or settings.AZURE_OPENAI_API_KEY or ""
         )
-    return hmac.digest(_CACHE_KEY, f"{endpoint}\0{api_key}".encode(), "sha256").hex()
+    return _credential_id(endpoint, SecretStr(api_key))
 
 
 # Cache built chat models keyed by the builder's input args. Constructing a
@@ -67,7 +74,7 @@ def credential_fingerprint(*, direct: bool = False) -> str:
 # path previously rebuilt one on every turn. deployment / reasoning_effort /
 # max_retries / resolved request_timeout are settings-derived and stable at
 # runtime, so they need not be part of the key — but the CREDENTIALS are not
-# (see `credential_fingerprint`), so every key below carries their digest.
+# (see `credential_fingerprint`), so every key below carries their opaque ID.
 _LIGHTWEIGHT_LLM_CACHE: dict[tuple, BaseChatModel] = {}
 _SYNTHESIS_LLM_CACHE: dict[tuple, BaseChatModel] = {}
 _FAST_PATH_LLM_CACHE: dict[tuple, BaseChatModel] = {}
@@ -81,6 +88,7 @@ def reset_llm_caches() -> None:
     _LIGHTWEIGHT_LLM_CACHE.clear()
     _SYNTHESIS_LLM_CACHE.clear()
     _FAST_PATH_LLM_CACHE.clear()
+    _credential_id.cache_clear()
 
 
 def _resolve_lightweight_deployment() -> str:

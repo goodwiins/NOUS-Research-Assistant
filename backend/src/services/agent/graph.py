@@ -126,7 +126,9 @@ def _safe_json_loads(s: str) -> Any:
 # LLM construction
 # ---------------------------------------------------------------------------
 
-_LLM_CACHE: dict[tuple[str, str, str, str, bool, str | None], BaseChatModel] = {}
+_ConfiguredKey = tuple[str, str, str, str, bool, str | None]
+_DirectKey = tuple[str, str, str, str | None, float, int]
+_LLM_CACHE: dict[_ConfiguredKey | _DirectKey, BaseChatModel] = {}
 
 
 def _build_llm(
@@ -136,8 +138,8 @@ def _build_llm(
 ):
     """Build a LangChain chat model from the existing Azure/OpenAI config.
 
-    ``model_override`` lets a per-request deployment name win over the configured
-    default — used to make the agent honor ``request.model`` from the API.
+    Configured deployments accept a per-request override. In direct mode,
+    the server selects the model, including for turns saved before cutover.
 
     Clients are cached by endpoint, deployment, credentials, API version,
     Responses mode, and effective reasoning effort

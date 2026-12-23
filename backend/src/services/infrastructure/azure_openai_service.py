@@ -7,7 +7,7 @@ import asyncio
 import logging
 import os
 import time
-from typing import Any, AsyncGenerator, Dict, List, Optional
+from typing import Any, AsyncGenerator, Dict, Iterable, List, Optional
 
 import tiktoken
 from openai import AsyncAzureOpenAI, AsyncOpenAI, AzureOpenAI, OpenAI
@@ -439,7 +439,7 @@ class AzureOpenAIService:
                     completed_text(await stream.get_final_response())
             return
 
-        response = await self.chat_completion(
+        response: Iterable[Any] = await self.chat_completion(
             messages=messages,
             temperature=temperature,
             max_tokens=max_tokens,
