@@ -163,24 +163,31 @@ busy() {  # message
   finish_with 75
 }
 
-replace_stale_marker() {  # new-file stale-pid: fails if the marker changed
-  # One rename, under a kernel lock that ends with this process. So of two
-  # backups that clear the same stale marker only one succeeds, and a live
-  # marker is never away, not even for the moment in which deploy.sh looks.
-  python3 -I - "$1" "$NOUS_BACKUP_MARKER" "$2" <<'PY'
+claim_marker() {  # new-file [stale-pid]: publish only if the marker is unchanged
+  # Serialize both first claims and stale replacements on the state directory.
+  # One rename publishes a complete pid even where hard links are unavailable.
+  local rc=0
+  python3 -I - "$NOUS_BACKUP_MARKER" "$@" <<'PY' || rc=$?
 import fcntl, os, sys
 
-mine, marker, stale = sys.argv[1:]
+marker, mine = sys.argv[1:3]
+expected = sys.argv[3] if len(sys.argv) == 4 else None
 folder = os.open(os.path.dirname(marker), os.O_RDONLY)
 fcntl.flock(folder, fcntl.LOCK_EX)
 try:
     with open(marker, encoding="utf-8", errors="surrogateescape") as fh:
-        if fh.read().rstrip("\n") != stale:
-            sys.exit(1)
+        current = fh.read().rstrip("\n")
 except FileNotFoundError:
-    sys.exit(1)
+    current = None
+if current != expected:
+    sys.exit(75)
 os.replace(mine, marker)
 PY
+  if ((rc != 0 && rc != 75)); then
+    rm -f "$1"
+    fail "could not claim the backup marker"
+  fi
+  return "$rc"
 }
 
 take_marker() {
@@ -192,12 +199,11 @@ take_marker() {
     i=$((i + 1))
     sleep 1
   done
-  # A hard link appears in one step, with the pid already in it.
   printf '%s\n' "$$" >"$mine"
-  if ! ln "$mine" "$NOUS_BACKUP_MARKER" 2>/dev/null; then
+  if ! claim_marker "$mine"; then
     stale="$(cat "$NOUS_BACKUP_MARKER" 2>/dev/null || true)"
     if is_script_pid "$stale" backup.sh; then busy "another backup (pid $stale) is running"; fi
-    replace_stale_marker "$mine" "$stale" || busy "lost a race for the backup marker"
+    claim_marker "$mine" "$stale" || busy "lost a race for the backup marker"
     log "cleared a stale backup marker (pid ${stale:-none})"
   fi
   rm -f "$mine"
@@ -556,7 +562,9 @@ dump_neo4j() {  # fails without a good dump; the caller then drops the file
       --pull never --network none --hostname localhost --memory 1g --user neo4j:neo4j \
       -v "$volume:/data" --entrypoint neo4j-admin "$image" \
       database dump neo4j --to-stdout \
-      >"$PARTIAL/neo4j.dump" 2> >(grep -v '^Files: ' >>"$NOUS_LOG_FILE") || rc=$?
+      >"$PARTIAL/neo4j.dump" 2>"$PARTIAL/.out" || rc=$?
+    # Reuse the private scratch file because the builder cannot reopen /dev/fd.
+    grep -v '^Files: ' "$PARTIAL/.out" >>"$NOUS_LOG_FILE" || true
     remove_helper
     if ((rc != 0)); then
       log "ERROR: the Neo4j dump failed (exit $rc)"

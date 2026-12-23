@@ -519,9 +519,11 @@ check_postgres() {
     "$(pg_value 'SELECT version_num FROM public.alembic_version' | one_line)"
   check_equal "postgres public tables" "$(manifest tables)" \
     "$(pg_value "SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname = 'public'")"
+  # The builder cannot reopen process substitutions through /dev/fd.
+  manifest rows >"$WORK/rows"
   while read -r table low high; do
     check_range "postgres rows $table" "$low" "$high" "$(pg_value "SELECT count(*) FROM public.\"$table\"")"
-  done < <(manifest rows)
+  done <"$WORK/rows"
   # Give its memory back before Neo4j starts: the live stack shares this VM.
   # On failure the exit trap tries again and turns the result into a failure.
   POSTGRES_UP=0
@@ -572,9 +574,11 @@ check_neo4j() {
   else
     report FAIL "neo4j restore" "expected a clean load and start, actual: $(reason)"
   fi
-  read -r low high < <(manifest nodes)
+  manifest nodes >"$WORK/nodes"
+  read -r low high <"$WORK/nodes"
   check_range "neo4j nodes" "$low" "$high" "$(neo4j_value 'MATCH (n) RETURN count(n)')"
-  read -r low high < <(manifest relationships)
+  manifest relationships >"$WORK/relationships"
+  read -r low high <"$WORK/relationships"
   check_range "neo4j relationships" "$low" "$high" "$(neo4j_value 'MATCH ()-[r]->() RETURN count(r)')"
 }
 

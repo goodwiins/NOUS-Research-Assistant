@@ -47,7 +47,7 @@ named tests fail, and they passed again once it was undone:
 - dump_neo4j returns 1 when start_neo4j or the second count fails, or does not
   set NEO4J_ALERT: test_a_good_dump_survives_trouble_with_the_restart
 - main ignores a failed recovery: test_skip_neo4j_reports_a_failed_recovery
-- replace_stale_marker does not compare the marker with the stale pid, or
+- claim_marker does not compare the marker with the stale pid, or
   take_marker moves the marker aside to look at it:
   test_two_backups_never_clear_the_same_stale_marker
 - write_state (lib.sh) joins its steps with newlines instead of &&:
@@ -57,7 +57,7 @@ named tests fail, and they passed again once it was undone:
 Focused command, with a name from the list:
   pytest -q tests/unit/scripts/test_nous_home_backup.py -k <test name>
 Guards, as backup.sh lines on 2026-12-22 (the function names outlive them):
-stop_child 98, remove_helper 114, on_exit 132, replace_stale_marker 166,
+stop_child 98, remove_helper 114, on_exit 132, claim_marker 166,
 take_marker 186, wait_for_deploy 213, hand_over 229, is_snapshot_name 240,
 prune_snapshots 274, start_neo4j 437, remove_leftover_dumps 473, recover_neo4j
 489, dump_neo4j 524, run_restic 675, restic_forget 703, push_offbox 717, main
@@ -217,7 +217,10 @@ def main(argv):
         save(state)
         sys.stdout.write("DZV1-fake")
         sys.stdout.flush()
+        sys.stderr.write("Files: 1/2\n")
         failed = step(state, "neo4j_dump")
+        if failed:
+            sys.stderr.write("dump stream interrupted\n")
         del state["containers"][name]  # --rm
         save(state)
         return 1 if failed else 0
@@ -575,6 +578,8 @@ def test_a_failed_neo4j_dump_starts_neo4j_again(rig: Rig) -> None:
     assert rig.run().returncode == 4
     _assert_neo4j_up_and_clean(rig)
     _assert_incomplete(rig, "neo4j")
+    assert "dump stream interrupted" in rig.log()
+    assert "Files: 1/2" not in rig.log()
     assert "the Neo4j dump failed" in rig.log()
     assert "INCOMPLETE; missing: neo4j\n" in rig.log()
 
@@ -931,6 +936,30 @@ def test_a_short_recovery_run_does_not_cost_the_backup(rig: Rig) -> None:
     rig.snapshot()
 
 
+def test_backup_claims_marker_without_hard_links(rig: Rig) -> None:
+    # The builder permits ordinary writes in its scratch directory but no hard links.
+    link = rig.tmp / "bin" / "ln"
+    link.write_text("#!/bin/sh\nexit 1\n")
+    link.chmod(0o755)
+    rig.stopped_neo4j()
+    assert rig.run("--start-neo4j").returncode == 0, rig.log()
+    _assert_neo4j_up_and_clean(rig)
+
+
+def test_unreadable_marker_is_a_failure_not_contention(rig: Rig) -> None:
+    state = rig.root / "state"
+    marker = state / "backing-up"
+    marker.mkdir()
+    assert rig.run().returncode == 1, rig.log()
+    assert "could not claim the backup marker" in rig.log()
+    assert marker.is_dir()
+    assert {p.name for p in state.iterdir()} == {"backing-up", "deployed_sha"}
+    assert rig.calls() == []
+
+
+# Removing the comparison at backup.sh:182 lets each contender replace a live pid.
+# pytest -q --confcutdir=tests/unit/scripts tests/unit/scripts/test_nous_home_backup.py \
+#   -k 'test_two_backups or test_busy'
 def test_two_backups_never_clear_the_same_stale_marker(rig: Rig) -> None:
     # While this run asks about the stale pid, another backup clears the
     # marker and writes its own. This run must leave that one in place all the

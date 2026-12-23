@@ -207,8 +207,9 @@ scan_compose() {
     fail "compose config failed (check ${NOUS_ENV_FILE##*/})"
   }
   # amazonaws covers RDS too; a bare "rds." matched words like "records.".
-  # Not <<<: bash 3.2 writes a here-string to a temp file.
-  if grep -Eiq 'amazonaws|elasticache|digitalocean' < <(printf '%s\n' "$rendered"); then
+  # Keep the match in memory. Bash 3.2 writes here-strings to a temp file,
+  # and process substitution needs /dev/fd, unavailable in the builder.
+  if (shopt -s nocasematch && [[ "$rendered" =~ amazonaws|elasticache|digitalocean ]]); then
     fail "the rendered compose config names an AWS or DigitalOcean endpoint"
   fi
 }
@@ -574,13 +575,14 @@ prune_images() {
   # name of the live image, for example after a --rollback that moved :local but
   # could not start it, and Docker's containerd store deletes an image with its
   # last name. If the containers cannot be read, remove nothing.
-  local tag ids id used="" kept=0
+  local tags tag ids id used="" kept=0
   [[ "$NOUS_KEEP_IMAGES" =~ ^(0|[1-9][0-9]*)$ ]] || return 1
   ids="$(dk ps -aq 2>/dev/null)" || return 1
   if [[ -n "$ids" ]]; then
     # shellcheck disable=SC2086  # one word per container ID
     used="$(dk inspect --format '{{.Image}}' $ids 2>/dev/null)" || return 1
   fi
+  tags="$(dk image ls "$NOUS_IMAGE" --format '{{.Tag}}' 2>/dev/null)" || return 1
   while read -r tag; do
     is_sha "$tag" || continue
     kept=$((kept + 1))
@@ -592,7 +594,7 @@ prune_images() {
       esac
       dk image rm "$NOUS_IMAGE:$tag" >/dev/null 2>&1 || true
     fi
-  done < <(dk image ls "$NOUS_IMAGE" --format '{{.Tag}}' 2>/dev/null || true)
+  done <<<"$tags"
 }
 
 prune_build_cache() {

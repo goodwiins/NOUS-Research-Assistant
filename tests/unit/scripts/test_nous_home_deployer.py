@@ -35,6 +35,8 @@ DEPLOYER = ROOT / "deployment" / "nous-home"
 BASH = "/bin/bash"
 IMAGE = "nous-home/backend"
 OLD_SHA = "a" * 40
+# Both the fixture and deploy.sh use only the temporary repositories' config.
+GIT_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
 
 STUB_COMMON = r"""
 import json, os, sys
@@ -368,6 +370,7 @@ def _git(cwd: Path, *args: str) -> str:
     result = subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
         cwd=cwd,
+        env={**os.environ, **GIT_ENV},
         check=True,
         capture_output=True,
         text=True,
@@ -435,6 +438,7 @@ class Rig:
             }
         )
         self.env = {
+            **GIT_ENV,
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "HOME": str(tmp / "home"),
             "NOUS_ROOT": str(self.root),
@@ -592,8 +596,12 @@ def test_failed_migration_leaves_the_old_containers_running(rig: Rig) -> None:
 
 
 def test_compose_scan_blocks_aws_endpoints(rig: Rig) -> None:
-    rig.update(rendered="DATABASE_URL: postgresql://u@db.x.rds.amazonaws.com/nous")
+    rig.update(
+        rendered="services:\n  DATABASE_URL: postgresql://u@db.x.rds.AmazonAWS.com/nous"
+    )
     assert rig.run("deploy.sh", rig.c2).returncode == 1
+    assert "names an AWS or DigitalOcean endpoint" in rig.log()
+    assert "DATABASE_URL" not in rig.log()
     assert not any(" build " in c for c in rig.calls())
     assert rig.state()["live"] == OLD_SHA
 
