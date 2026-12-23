@@ -1,7 +1,9 @@
 'use client';
 
+import type { ReactElement } from 'react';
 import { FileText } from 'lucide-react';
 import type { CitationItem } from '@/hooks/useCitationsForThread';
+import { matchPercent } from '@/utils/matchScore';
 import { CollapsibleCard } from './CollapsibleCard';
 
 function scoreColor(percent: number): string {
@@ -14,14 +16,14 @@ export function RelatedResultsPanel({
   relatedResults,
 }: {
   relatedResults: CitationItem[];
-}) {
+}): ReactElement | null {
   if (relatedResults.length === 0) return null;
 
   return (
     <CollapsibleCard title="Related results">
       <ul className="space-y-1">
         {relatedResults.map((doc, idx) => {
-          const pct = doc.score ? Math.round(doc.score * 100) : 0;
+          const pct = matchPercent(doc.score);
           return (
             <li
               key={doc.documentId || doc.externalReferenceId || idx}
@@ -40,12 +42,14 @@ export function RelatedResultsPanel({
                 >
                   {doc.title || 'Untitled document'}
                 </p>
-                <p
-                  className="text-[12px] mt-0.5"
-                  style={{ color: scoreColor(pct) }}
-                >
-                  {pct}% match
-                </p>
+                {pct !== null && (
+                  <p
+                    className="text-[12px] mt-0.5"
+                    style={{ color: scoreColor(pct) }}
+                  >
+                    {pct}% match
+                  </p>
+                )}
               </div>
             </li>
           );

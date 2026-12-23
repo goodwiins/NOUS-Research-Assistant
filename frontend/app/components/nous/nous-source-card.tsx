@@ -1,5 +1,6 @@
 // nous-source-card.tsx — Retrieved source with citation pill, excerpt, and relevance score.
 import * as React from 'react';
+import { matchPercent } from '@/utils/matchScore';
 
 export interface NousSourceCardProps {
   title: string;
@@ -20,9 +21,9 @@ export function NousSourceCard({
   page,
   score,
   citationIndex,
-}: NousSourceCardProps) {
+}: NousSourceCardProps): React.ReactElement {
   const isHighRelevance = score > 0.8;
-  const scorePercent = Math.round(score * 100);
+  const scorePercent = matchPercent(score);
 
   return (
     <article
@@ -74,18 +75,20 @@ export function NousSourceCard({
             </p>
           </div>
         </div>
-        <span
-          className="inline-flex items-center rounded-full px-3 py-1 text-xs font-medium"
-          style={{
-            fontFamily: 'var(--nous-font-ui)',
-            background: isHighRelevance
-              ? 'var(--nous-sol)'
-              : 'var(--nous-aurum)',
-            color: isHighRelevance ? '#FFFFFF' : 'var(--nous-sol-safe)',
-          }}
-        >
-          {scorePercent}%
-        </span>
+        {scorePercent !== null && (
+          <span
+            className="inline-flex items-center rounded-full px-3 py-1 text-xs font-medium"
+            style={{
+              fontFamily: 'var(--nous-font-ui)',
+              background: isHighRelevance
+                ? 'var(--nous-sol)'
+                : 'var(--nous-aurum)',
+              color: isHighRelevance ? '#FFFFFF' : 'var(--nous-sol-safe)',
+            }}
+          >
+            {scorePercent}%
+          </span>
+        )}
       </div>
       <p
         className="mt-3 pl-9 text-sm leading-relaxed"

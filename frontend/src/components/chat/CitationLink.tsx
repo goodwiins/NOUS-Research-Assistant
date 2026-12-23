@@ -6,6 +6,7 @@ import {
   HoverCardTrigger,
 } from '@/components/ui/hover-card';
 import { cn } from '@/lib/utils';
+import { matchPercent } from '@/utils/matchScore';
 import { stripHighlightTags } from '@/utils/searchHighlight';
 import {
   Citation,
@@ -47,10 +48,10 @@ export function CitationLink({
   onClick,
   isActive = false,
   className,
-}: CitationLinkProps) {
+}: CitationLinkProps): React.ReactElement {
   const canNavigate = citation && isNavigableCitation(citation);
 
-  const handleClick = (e: React.MouseEvent) => {
+  const handleClick = (e: React.MouseEvent): void => {
     e.preventDefault();
     e.stopPropagation();
     if (canNavigate && onClick) {
@@ -58,7 +59,7 @@ export function CitationLink({
     }
   };
 
-  const scorePercent = citation ? Math.round(citation.score * 100) : 0;
+  const scorePercent = matchPercent(citation?.score);
 
   const citationButton = (
     <button
@@ -105,7 +106,7 @@ export function CitationLink({
     return citationButton;
   }
 
-  const getScoreBadgeClass = (score: number) => {
+  const getScoreBadgeClass = (score: number): string => {
     if (score >= 0.8)
       return 'bg-(--nous-terra)/15 text-(--nous-terra) border-(--nous-terra)/30';
     if (score >= 0.6)
@@ -159,16 +160,18 @@ export function CitationLink({
               </h4>
 
               <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
-                <span
-                  className={cn(
-                    'inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-mono border',
-                    getScoreBadgeClass(citation.score)
-                  )}
-                  style={{ fontFamily: 'var(--nous-font-mono)' }}
-                >
-                  <TrendingUp className="w-2.5 h-2.5" />
-                  {scorePercent}%
-                </span>
+                {scorePercent !== null && (
+                  <span
+                    className={cn(
+                      'inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-mono border',
+                      getScoreBadgeClass(citation.score)
+                    )}
+                    style={{ fontFamily: 'var(--nous-font-mono)' }}
+                  >
+                    <TrendingUp className="w-2.5 h-2.5" />
+                    {scorePercent}%
+                  </span>
+                )}
 
                 {citation.source && (
                   <span

@@ -84,7 +84,7 @@ class TestClassifyError:
         )
         result = classify_error_from_payload("search_arxiv", payload).to_payload()
         assert result["error_type"] == "transient"
-        assert "60 seconds" in result["error"]
+        assert "overloaded right now (HTTP 429)" in result["error"]
         assert "Do not retry arXiv this turn" in result["suggestion"]
         assert "secret" not in json.dumps(result)
 

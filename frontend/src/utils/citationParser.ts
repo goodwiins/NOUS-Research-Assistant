@@ -10,6 +10,7 @@ import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import { MATH_DELIMITERS } from '@/lib/markdown-utils';
+import { matchPercent } from '@/utils/matchScore';
 
 export interface Citation {
   documentId?: string; // Optional: may be undefined for external references
@@ -422,8 +423,9 @@ export function getCitationByIndex(
  * @returns Formatted citation info
  */
 export function formatCitationPreview(citation: Citation): string {
-  const score = Math.round(citation.score * 100);
-  return `${citation.title} (${score}% relevance)`;
+  const percent = matchPercent(citation.score);
+  if (percent === null) return citation.title;
+  return `${citation.title} (${percent}% relevance)`;
 }
 
 /**
@@ -433,6 +435,9 @@ export function formatCitationPreview(citation: Citation): string {
  * @returns CSS color class
  */
 export function getScoreColor(score: number): string {
+  // Outside (0, 1] the score is not a similarity (e.g. a keyword rank), so it
+  // must not read as a strong or a weak match.
+  if (!(score > 0 && score <= 1)) return 'text-muted-foreground';
   if (score >= 0.8) return 'text-green-500';
   if (score >= 0.6) return 'text-yellow-500';
   if (score >= 0.4) return 'text-orange-500';

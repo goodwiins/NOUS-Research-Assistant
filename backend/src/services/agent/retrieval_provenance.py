@@ -21,6 +21,11 @@ MAX_RETRIEVED_CONTEXTS = 20
 # their serialized size at ingestion so twenty canonical identity records fit
 # the shared 16 KiB SSE payload without clipping (which would change identity).
 MAX_IDENTIFIER_JSON_BYTES = 192
+# Backends whose score is a keyword rank, not a similarity. ``ts_rank_cd * 10``
+# has no upper bound, but the UI shows a citation's score as ``score * 100``
+# "% match" (a rank of 172 read "17200% match"). Their contexts store 0.0, which
+# the UI already reads as "not a retrieval similarity, show no meter".
+KEYWORD_RANK_SOURCES = frozenset({"postgres_fulltext"})
 NO_RETRIEVAL_GUIDANCE = (
     "No documents were retrieved for this turn. If the question concerns "
     "the user's documents, state plainly that nothing relevant was found "
@@ -145,6 +150,10 @@ def _normalize_chunk(
         _reject(execution, "invalid_locator")
         return None
 
+    score_source = chunk.get("score_source") or chunk.get("source")
+    if isinstance(score_source, str) and score_source in KEYWORD_RANK_SOURCES:
+        numeric_score = 0.0
+
     context: dict[str, Any] = {
         "document_id": document_id,
         # Citation.document_title is VARCHAR(500). The retrieval tool already
@@ -154,7 +163,7 @@ def _normalize_chunk(
         "title": title[:500],
         "content": content,
         "score": numeric_score,
-        "score_source": chunk.get("score_source") or chunk.get("source"),
+        "score_source": score_source,
         "tool_call_id": str(execution.get("id") or ""),
         "tool_chunk_position": position,
         "context_origin": "tool",
