@@ -19,7 +19,7 @@ added an opt-in shared-browser test. Executing/expanding that acceptance coverag
 and activating its CI gate remain [GOO-354](https://linear.app/goodwiinz/issue/GOO-354/data-isolation-verify-shared-browser-account-switching-and-add-the-ci).
 
 An account change revokes captured ownership before clearing the existing chat,
-agent, project, pipeline, citation, research, activity, notification, workspace,
+agent, project, pipeline, research, activity, notification, workspace,
 artifact and Query caches. Requests combine caller cancellation with the account
 signal. Async success, error, retry, body decoding, stream callbacks and cleanup
 must still own their initiating account. Rendered actions retain that ownership
@@ -56,7 +56,7 @@ Verified with Node 24 and pnpm 10.18.2:
 | Fresh full-tree ESLint report and `node scripts/ci/check_frontend_quality.mjs --report /dev/shm/goo350/eslint-reviewed.json --base origin/develop` | PASS: no errors in changed files and no increased warning allowances. Measured global debt is 103 errors / 1,956 warnings. |
 | `python3 scripts/ci/check_tsconfig_exclusions.py --base origin/develop` | PASS: 21 existing production exclusions, none added. |
 | `python3 scripts/docs/check_dir_docs.py` | PASS: 56 directory documents. |
-| Race-guard mutation verification | PASS: all 41 named guards below failed when disabled and passed after exact restoration. |
+| Race-guard mutation verification | PASS: all 41 named guards failed when disabled and passed after exact restoration; 40 are still listed below (see the December 22, 2026 note). |
 
 The final coverage command also passed all 365 files / 2,728 tests:
 
@@ -97,13 +97,17 @@ Neither a merge nor a deployment is part of this verification.
 
 ## Race-guard mutation checks
 
-All 41 checks below were observed failing with the named guard disabled and
+All 41 checks were observed failing with the named guard disabled and
 passing after its exact restoration. Each source file was compared byte-for-byte
 (SHA-256) with the saved implementation before the restored test ran; no mutation
 is retained. The failing assertions were inspected. For the page boundary,
 the DOM matcher reported an input containing `A private note` instead of an
 empty value. The profile deduplication check was strengthened to await the next
 event-loop turn: its mutant made four profile requests instead of three.
+
+Note, December 22, 2026: the table below lists 40 of those 41 guards. The
+citation cache lifetime guard was removed from it when GOO-849 deleted the
+unused citation cache store.
 
 Run from the repository root using Node 24 and pnpm 10.18.2. The commands are
 exact focused test invocations; disable only the named guard before the red run,
@@ -119,7 +123,6 @@ and rerun; those setup errors are not counted as mutation evidence.
 | auth-profile-dedup — `frontend/src/stores/authStore.ts:541` | A finally releases the B profile promise | `pnpm --dir frontend exec vitest run src/store/__tests__/auth-account-isolation.test.ts -t 'profile deduplication'` |
 | projectStore-lifetime — `frontend/src/store/projectStore.ts:147` | A deferred success/error or follow-up mutates B state | `pnpm --dir frontend exec vitest run src/store/__tests__/auth-account-isolation.test.ts -t 'discards deferred A'` |
 | projectChatStore-lifetime — `frontend/src/store/projectChatStore.ts:122` | A deferred success/error or follow-up mutates B state | `pnpm --dir frontend exec vitest run src/store/__tests__/auth-account-isolation.test.ts -t 'discards deferred A'` |
-| citationStore-lifetime — `frontend/src/store/citationStore.ts:36` | A deferred success/error or follow-up mutates B state | `pnpm --dir frontend exec vitest run src/store/__tests__/auth-account-isolation.test.ts -t 'discards deferred A'` |
 | pipeline-reset — `frontend/src/store/pipelineStore.ts:199` | A pipeline result/error survives reset | `pnpm --dir frontend exec vitest run src/store/__tests__/auth-account-isolation.test.ts -t 'discards deferred A'` |
 | workspaceSlice-lifetime — `frontend/src/store/chat/slices/workspaceSlice.ts:49` | A chat request restores data after reset | `pnpm --dir frontend exec vitest run src/store/__tests__/chat-session-isolation.test.tsx -t 'delayed workspaces'` |
 | conversationSlice-lifetime — `frontend/src/store/chat/slices/conversationSlice.ts:51` | A chat request restores data after reset | `pnpm --dir frontend exec vitest run src/store/__tests__/chat-session-isolation.test.tsx -t 'delayed conversations'` |
