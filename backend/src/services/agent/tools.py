@@ -117,6 +117,8 @@ async def search_arxiv(
     published_after and published_before to the first and last submission
     days (YYYY-MM-DD, inclusive). Either bound overrides recency_days.
     Keep dates out of query. Pass recency_days=0 for an all-time search.
+    To read exact IDs, use query "id:ID" or "id:ID1 OR id:ID2" with
+    recency_days=0 and no other filters. Preserve version suffixes.
     Set chronological=true only for newest-first ordering.
     """
     _schema_only()

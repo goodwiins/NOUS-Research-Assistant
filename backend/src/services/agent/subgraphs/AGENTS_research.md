@@ -57,7 +57,8 @@ Each turn:
 2. **Form a hypothesis.** What single tool call moves you toward the user's goal? Examples:
    - "search arXiv for transformer papers since 2024" → `search_arxiv`
    - "user already mentioned a project, list its documents" → `list_project_documents`
-   - "user pasted an arXiv ID, ingest it" → `ingest_arxiv_papers`
+   - "compare two supplied arXiv IDs" → `search_arxiv` with `id:ID1 OR id:ID2` and `recency_days=0`
+   - "import this arXiv ID into my library" → `ingest_arxiv_papers`
 3. **Pick ONE tool.** Sequential by default — see the next result before deciding the next call.
 4. **After a tool returns:** synthesize the result for the user OR pick the next tool. Do not chain refinement searches without first reading the current result.
 5. **Stop when the user has actionable output.** A list of papers + question "import which?" beats running 5 more searches.

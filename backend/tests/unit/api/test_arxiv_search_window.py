@@ -307,3 +307,117 @@ async def test_full_abstract_type_survives_bounded_excerpt_and_cache(
         assert paper["abstract"] == abstract[:250]
         assert paper.get("article_type") == kind
     search.assert_awaited_once()
+
+
+async def test_id_search_resolves_exact_revisions_in_one_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    lookup = AsyncMock(
+        return_value=[
+            {"id": "2005.11401v4", "title": "Retrieval"},
+            {"id": "1706.03762v7", "title": "Later version"},
+            {"id": "1706.03762v1", "title": "Original version"},
+            {"id": "2005.11401v1", "title": "Old version"},
+            {"id": "q-alg/9508001v2", "title": "Wrong version"},
+            {"id": "2501.12345v1", "title": "Unrelated"},
+        ]
+    )
+    monkeypatch.setattr(_FakeArxiv, "get_papers_by_ids", lookup, raising=False)
+    args = {
+        "query": "id:1706.03762v1 OR id:2005.11401 OR id:q-alg/9508001v1",
+        "recency_days": 0,
+    }
+    for _ in range(2):
+        result = await ti._tool_search_arxiv(args, max_gate_wait_s=1.0)
+        assert [r["id"] for r in result["papers"]] == ["1706.03762v1", "2005.11401v4"]
+        assert result["total"] == 2
+    lookup.assert_awaited_once_with(
+        ["1706.03762v1", "2005.11401", "q-alg/9508001v1"], max_gate_wait_s=1.0
+    )
+    assert not _FakeArxiv.sent
+
+
+async def test_missing_revision_does_not_authorize_a_substitute(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    lookup = AsyncMock(return_value=[{"id": "1706.03762v7", "title": "Other version"}])
+    monkeypatch.setattr(_FakeArxiv, "get_papers_by_ids", lookup, raising=False)
+    result = await ti._tool_search_arxiv(
+        {"query": "id:1706.03762v1", "recency_days": 0}
+    )
+    assert result["papers"] == [] and result["total"] == 0
+    assert "versions" in result["warning"]
+    lookup.assert_awaited_once_with(["1706.03762v1"])
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"categories": ["cs.CV"]},
+        {"published_before": "2010-01-01"},
+        {"recency_days": 7},
+        {"query": "id:1706.03762 OR cat:cs.AI"},
+        {"query": "id:1706.03762 AND all:survey"},
+        {"query": "id:1706.03762v2 OR id:bad"},
+        {"query": "id:1706.03762,2005.11401"},
+    ],
+)
+async def test_id_shortcut_never_drops_filters_or_sends_malformed_ids(
+    extra: dict[str, Any],
+) -> None:
+    args = {"query": "id:1706.03762", "recency_days": 0, **extra}
+    await ti._tool_search_arxiv(args)
+    assert len(_FakeArxiv.sent) == 1
+
+
+async def test_abstract_shows_what_the_paper_does_beyond_the_opening(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    background = "Earlier work uses neural networks for forecasting. " * 8
+    method = "We introduce a masking algorithm for interpolation."
+    abstracts = [
+        background + method + " We report results. " * 40,
+        background,
+        method + background,
+    ]
+    monkeypatch.setattr(
+        _FakeArxiv,
+        "search_papers",
+        AsyncMock(
+            return_value=[
+                {"id": f"2501.0000{i}", "title": "Study", "abstract": a}
+                for i, a in enumerate(abstracts)
+            ]
+        ),
+    )
+    result = await ti._tool_search_arxiv({"query": "neural networks"})
+    first, second, third = result["papers"]
+    assert first["abstract"] == background[:250]
+    assert first["contribution"].startswith(method)
+    assert first["contribution"] in abstracts[0] and len(first["contribution"]) <= 220
+    assert "contribution" not in second and "contribution" not in third
+
+
+async def test_exact_ids_use_search_dispatch_and_separate_cache_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    query = "id:2005.11401 OR id:2005.11401v4 OR id:1706.03762"
+    lookup = AsyncMock(return_value=[{"id": "2005.11401v4", "title": "RAG"}])
+    monkeypatch.setattr(_FakeArxiv, "get_papers_by_ids", lookup, raising=False)
+    result = await ti.execute_tool(
+        "search_arxiv", {"query": query, "max_results": 2, "recency_days": 0}
+    )
+    lookup.assert_awaited_once_with(["2005.11401", "2005.11401v4"])
+    assert result["total"] == 1 and result["papers"][0]["id"] == "2005.11401v4"
+    assert "warning" not in result
+    assert ti._arxiv_redis_key(
+        "id:2005.11401", 5, None, 0, False
+    ) != ti._arxiv_redis_key("id 2005 11401", 5, None, 0, False)
