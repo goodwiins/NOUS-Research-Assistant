@@ -114,7 +114,7 @@ def _make_document(title: str) -> MagicMock:
     )
 
 
-def _make_bg_session(documents):
+def _make_bg_session(documents, *, repair=False):
     """A MagicMock session with just the async methods the background task
     calls actually mocked as AsyncMock (add() is sync on AsyncSession)."""
     session = MagicMock()
@@ -147,6 +147,11 @@ def _make_bg_session(documents):
             docs_result,
             review_lock_result,
             docs_result,
+            *(
+                [docs_result, docs_result, review_lock_result, docs_result]
+                if repair
+                else []
+            ),
             version_result,
             update_result,
         ]
@@ -502,3 +507,82 @@ async def test_long_themes_do_not_overflow_title_column():
     assert drafts[0].title.startswith("Literature Review - ")
     # Themes themselves are untouched — only the display title is clamped.
     assert drafts[0].themes == long_themes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outcome", ["pass", "blocked", "revoked", "dropped_source", "uncited", "identity"]
+)
+async def test_one_grounded_repair_only_promotes_rechecked_content(outcome):
+    documents = [_make_document("Doc A"), _make_document("Doc B")]
+    session = _make_bg_session(documents, repair=True)
+    service = DraftGenerationService(MagicMock())
+    service._openai_client = MagicMock()
+    original = "Unsupported [Doc 1]. Observed [Doc 2]."
+    repaired = "Corrected [Doc 1]. Observed [Doc 2]."
+    service._build_draft_content = AsyncMock(return_value=(original, False))
+    service._build_revision_with_llm = AsyncMock(
+        return_value={
+            "dropped_source": "Corrected [Doc 1].",
+            "uncited": "Unsupported. " + repaired,
+        }.get(outcome, repaired)
+    )
+
+    def review(first):
+        return {
+            "coverage": {"complete": True},
+            "verdicts": [
+                {
+                    "doc_index": index,
+                    "verdict": verdict,
+                    "identity": "mismatch" if outcome == "identity" else "match",
+                    "checks": {"support": {"status": verdict}},
+                    "evidence": "Source evidence",
+                    "location": "document summary",
+                }
+                for index, verdict in enumerate([first, "exact"], 1)
+            ],
+        }
+
+    service._review_citations = AsyncMock(
+        side_effect=[
+            review("major"),
+            review("major" if outcome == "blocked" else "exact"),
+        ]
+    )
+    if outcome == "revoked":
+        service._require_live_editor = AsyncMock(
+            side_effect=[None, None, None, ValueError("Draft actor is unavailable")]
+        )
+    task_id = "repair-" + outcome
+    patcher = _patch_session_factory(session)
+    try:
+        await _run(service, task_id)
+    finally:
+        patcher.stop()
+
+    writes = [call.args[0] for call in session.add.call_args_list]
+    reviews = [row for row in writes if isinstance(row, DraftReview)]
+    drafts = [row for row in writes if isinstance(row, GeneratedDraft)]
+    assert reviews[0].candidate_content == original and reviews[0].outcome == "blocked"
+    if outcome in ("revoked", "identity"):
+        service._build_revision_with_llm.assert_not_awaited()
+    else:
+        service._build_revision_with_llm.assert_awaited_once()
+        assert (
+            service._build_revision_with_llm.await_args.kwargs["base_content"]
+            == original
+        )
+    if outcome in ("pass", "blocked"):
+        assert service._review_citations.await_count == 2
+        assert service._review_citations.await_args.args[1] == repaired
+        assert reviews[1].candidate_content == repaired
+    else:
+        service._review_citations.assert_awaited_once()
+    if outcome == "pass":
+        assert reviews[1].outcome == "passed"
+        assert [row.content for row in drafts] == [repaired]
+        assert service.get_status(task_id)["status"] == DraftGenerationStatus.COMPLETED
+    else:
+        assert not drafts
+        assert service.get_status(task_id)["status"] == DraftGenerationStatus.FAILED

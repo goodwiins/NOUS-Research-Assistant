@@ -967,3 +967,34 @@ class TestStaleReflectionResultDoesNotLoop:
             assert (
                 "_reflection_result" not in updates
             ), f"{kwargs} invented a verdict for a turn that was never evaluated"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [9611, 20000])
+async def test_writing_reflection_preserves_ending_and_labels_partial_views(size):
+    from langchain_core.messages import AIMessage
+
+    prefix = "Introduction\n" + "a" * (size // 2)
+    ending = "\n## Conclusion\nFinal status"
+    raw = (prefix + "middle evidence").ljust(size - len(ending), "b") + ending
+    llm = MagicMock()
+    invoke = AsyncMock(
+        return_value=ReflectionResult(passed=True, issues=[], severity="none")
+    )
+    llm.with_structured_output.return_value.ainvoke = invoke
+    with patch("src.services.agent.reflection._build_reflection_llm", return_value=llm):
+        await reflect_on_response(
+            AIMessage(content=raw), "Write a draft", intent="writing"
+        )
+    system, user = invoke.await_args.args[0]
+    prompt = user["content"]
+    assert "Introduction" in prompt
+    assert prompt.endswith(r"\#\# Conclusion" + "\nFinal status")
+    if size == 9611:
+        assert "middle evidence" in prompt
+        assert "omitted" not in system["content"]
+    else:
+        assert "middle evidence" not in prompt
+        assert "omitted" in system["content"]
+        assert len(prompt) < 12500
