@@ -40,6 +40,9 @@ os.environ.setdefault("NEO4J_URI", "bolt://localhost:7687")
 # Required by create_cli_token() at /cli-auth/approve. The empty default
 # refuses to mint, so tests that exercise that path need a real value here.
 os.environ.setdefault("JWT_SECRET_KEY", "test-jwt-secret-key-32-characters")
+# Tests that fake only arXiv must not reach OpenAlex over the network through
+# the chat search_arxiv dispatch. test_paper_search_openalex.py turns it on.
+os.environ["OPENALEX_CHAT_SEARCH_ENABLED"] = "false"
 
 # ============================================================================
 # Test Auth Helper — Supabase-compatible JWT generation

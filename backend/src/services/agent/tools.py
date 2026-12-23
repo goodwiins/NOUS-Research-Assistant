@@ -118,6 +118,12 @@ async def search_arxiv(
     days (YYYY-MM-DD, inclusive). Either bound overrides recency_days.
     Keep dates out of query. Pass recency_days=0 for an all-time search.
     Set chronological=true only for newest-first ordering.
+    Papers come from arXiv and may also come from OpenAlex's index of arXiv;
+    ids are always arXiv ids. When a paper's source is openalex, published can
+    be the journal's date; the first four digits of its id are the year and
+    month arXiv announced it (YYMM), which can be the month after submission.
+    A warning in the result means the coverage is partial or differs from what
+    was asked: pass it on to the user in one line.
     """
     _schema_only()
 
