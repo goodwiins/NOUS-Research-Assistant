@@ -18,7 +18,7 @@ that a copy restores. Setup, checks and a live restore:
 | File | What it does |
 | --- | --- |
 | `poll.sh` | The deployer agent runs it every 120 s. It asks GitHub for the newest green `develop` commit, and runs `deploy.sh` if that commit is new, is on `develop` and moves forward along it. It also starts Neo4j again if a killed backup left it stopped. It always exits 0. |
-| `deploy.sh` | Deploys one commit. It refuses to run without `HEALTH_EXPOSE_BUILD_SHA=true`. It checks out the commit, scans the rendered compose config for AWS or DigitalOcean endpoints, and builds `nous-home/backend:<sha>`. If migrations are pending, it runs `pg_dump` and then `alembic upgrade heads`. With the optional application role (below), it then runs the LangGraph schema setup as the owner. It restarts `backend`, `celery-worker` and `celery-beat`, and waits until `/health` reports the new `git_sha`, `backend` and `celery-worker` report healthy, and `celery-beat` runs without restarting. If any step after the switch fails, it rolls back. |
+| `deploy.sh` | Deploys one commit. It refuses to run without `HEALTH_EXPOSE_BUILD_SHA=true`. It checks out the commit, scans the rendered compose config for AWS or DigitalOcean endpoints, and builds `nous-home/backend:<sha>`. If migrations are pending, it runs `pg_dump` and then `alembic upgrade heads`. With the optional application role (below), it then runs the LangGraph schema setup as the owner. It restarts `backend`, `celery-worker` and `celery-beat`, and waits until `/health` reports the new `git_sha`, `backend` and `celery-worker` report healthy, and `celery-beat` runs without restarting. If any step after the switch fails, it rolls back. It does not start on a nearly full disk, and it frees space after each deploy ([Disk space](#disk-space)). |
 | `lib.sh` | Settings (most are overridable by env, such as `NOUS_ROOT`) and helpers that the other scripts source. |
 | `backup.sh` | The backup agent runs it daily at 04:30. It writes one snapshot (PostgreSQL, the objects, Neo4j) to `~/nous/backups/nightly/`, keeps the newest 7 full ones (and 7 of each incomplete kind), and pushes it off-box with `restic` if `~/nous/.env.backup` exists. Neo4j is down while it is dumped; `--skip-neo4j` avoids that and leaves Neo4j out. |
 | `restore-check.sh` | Restores a snapshot into throwaway containers and compares it with the snapshot's manifest. It never touches the live stack. |
@@ -91,7 +91,7 @@ then `success` or `failure`.
 
 | Script | 0 | 1 | 2 | 75 |
 | --- | --- | --- | --- | --- |
-| `deploy.sh` | deployed (warnings after the switch included), dry run passed, rolled back by hand, paused with no deploy running, resumed, or skipped by `--from-poll` | failed (rolled back where possible), or a `--rollback` that failed halfway | usage, including a SHA that is not 40 hex characters | another deploy holds the lock, or is just taking it; a backup runs (`--dry-run` included, `--rollback` not); or `--pause` timed out while a deploy still runs (auto-deploy stays paused) |
+| `deploy.sh` | deployed (warnings after the switch included), dry run passed, rolled back by hand, paused with no deploy running, resumed, or skipped by `--from-poll` (too little free disk space included) | failed (rolled back where possible), or a `--rollback` that failed halfway | usage, including a SHA that is not 40 hex characters | another deploy holds the lock, or is just taking it; a backup runs, or the disk has too little free space (`--dry-run` included, `--rollback` not); or `--pause` timed out while a deploy still runs (auto-deploy stays paused) |
 | `install.sh` | selected jobs installed or scripts copied | `launchctl bootstrap` failed twice, so the agent that the message names is not loaded; or `NOUS_ROOT` contains `& < > \| \` | missing mode, unknown flag or `--no-load` combined with another mode or `--force` | a deploy holds the lock or a backup runs, so the installer refused the reload |
 | `poll.sh` | always | | | |
 | `backup.sh` | the snapshot is there, and pushed if off-box is set up | failed; no new snapshot | usage | another backup or its push is running, or a deploy still ran after 60 minutes |
@@ -132,6 +132,46 @@ a running backup does not block it. Once only the off-box push is left,
 `backup.sh` swaps its marker for `~/nous/state/backup-pushing`, and deploys can
 run again.
 
+## Disk space
+
+The VM's disk is a sparse file on the Mac, so a build can fill the Mac's own
+disk. That breaks the VM's disk and Docker's image store, the running image
+included.
+
+- **Before a deploy or a dry run**, `deploy.sh` checks the volume that holds
+  `~/.colima` (or `COLIMA_HOME`). Below `NOUS_DEPLOY_MIN_FREE_MB` it first
+  removes old images, prunes the build cache and trims the VM's disk as below,
+  because failed deploys and dry runs leave images and cache behind. If there is
+  still too little space, it logs `NOT DEPLOYING` and stops. The running stack
+  and the rollback images are then unchanged, and it posts no commit status and
+  counts no failure. `--rollback`, `--pause` and `--resume` skip this check,
+  because they build nothing.
+- **After a verified deploy**, it removes old images, prunes the BuildKit cache
+  to `NOUS_BUILD_CACHE_KEEP`, and runs `fstrim` in the VM so that macOS gets
+  the freed blocks back. The trim runs only if the Docker context is a Colima
+  one and `colima` is on `PATH`. A clean-up that fails logs a `WARNING` and
+  changes nothing else. A failed deploy or a dry run does not clean up after
+  itself.
+
+Both clean-ups hold the deploy lock, and the one after a deploy starts once the
+`success` status is posted. It normally takes seconds, but if Docker or
+`colima ssh` hangs, it can take about 2 minutes (twice `NOUS_RECLAIM_TIMEOUT`).
+In that time `--rollback` exits 75 without doing anything. Run
+`deploy.sh --pause "<reason>"` first: it needs no lock, keeps later polls from
+deploying, and waits for the running `deploy.sh` to end. Once it exits 0, run
+`deploy.sh --rollback`.
+
+| Setting | Default | Why |
+| --- | --- | --- |
+| `NOUS_DEPLOY_MIN_FREE_MB` | `15360` | A cold build writes 6-8 GB. The rest is room for a `pg_dump` and for macOS. `0` turns the check off. |
+| `NOUS_BUILD_CACHE_KEEP` | `10gb` | Cache that no image uses. It fits two builds of the 2.6 GB dependency layer, the build tools and a download cache. BuildKit's own limit on this VM is about 74 GiB. |
+| `NOUS_KEEP_IMAGES` | `2` | The two newest builds, which can include a failed or dry-run one. The rollback pair does not depend on this number: `:local`, `:previous` and `:rollback` keep their images. An older build that a container still uses is kept too. |
+| `NOUS_RECLAIM_TIMEOUT` | `60` | Whole seconds before the cache prune, or the trim, is stopped. A trim took under 1 s and a 23 GB prune a few seconds. With a value such as `5m`, the clean-up is skipped with a `WARNING`. |
+
+These are settings of the scripts, not of the containers: `lib.sh` has the
+defaults, and the environment of `deploy.sh` or `poll.sh` overrides them. They
+have no effect in `~/nous/.env.nous-home`.
+
 ## What happens on failure
 
 | Situation | What the deployer does | What you do |
@@ -145,6 +185,7 @@ run again.
 | The backend already runs the commit being deployed (a redeploy, or a deploy killed after the switch) | `deploy.sh` keeps `:previous` and `previous_sha` as they are, so a rollback never "returns" to the same commit. | Nothing. |
 | A power loss or SIGKILL during a deploy | The deploy stops where it was. `:local` may point at an untested build; the next deploy clears a stale lock. | Before any manual `compose up`, run `deploy.sh <deployed_sha>` or `deploy.sh --rollback`. A manual `compose up` without `-f config/docker-compose/docker-compose.nous-home.app-role.yml` starts the app services on the owner login. |
 | The running backend's image is gone: Docker deleted it after it lost its last name (Docker's containerd image store does that even while containers run it) | `deploy.sh` fails before building, and the status reads `the running image is gone`. Nothing changes. | Deploy once by hand without a rollback target: `NOUS_ALLOW_NO_ROLLBACK=1 ~/nous/deployer/deploy.sh <sha>`. Later deploys name the running image first and keep it. |
+| The Mac has less free disk space than `NOUS_DEPLOY_MIN_FREE_MB` | `deploy.sh` removes old images, prunes the build cache and trims the VM's disk. If that is not enough, it logs `NOT DEPLOYING <sha>: only N MB free` and leaves the stack as it is. No failure is counted, and `poll.sh` tries again at every poll. | Free some space on the Mac. If the log has a `WARNING` that a clean-up failed, run it by hand, in this order: `docker --context colima-nous-home buildx prune -f --max-used-space 10gb`, then `colima ssh -p nous-home -- sudo fstrim -v /var/lib/docker`. The trim gives back only what Docker has already freed. |
 | Docker or Colima is unreachable (for example, at login) | `poll.sh` logs `docker (colima-nous-home) unreachable; will retry next poll`. No failure is counted. | Start Colima if it does not come up. |
 | GitHub is unreachable, or a deploy or a backup is already running | `poll.sh` logs it and tries again next poll. No failure is counted. | Nothing. |
 | The green commit is not on `develop` (a force-push or abandoned history), older than the deployed one, or not a descendant of it | `poll.sh` skips it for good. When the deployed commit is not on `develop` (a PR branch, or a rollback target), any newer green `develop` commit replaces it. | Nothing. |
@@ -171,7 +212,7 @@ All paths sit under `NOUS_ROOT`, which defaults to `~/nous`.
 | `~/nous/state/last_backup`, `last_offbox_backup` | The name of the last full snapshot, and of the last full one pushed off-box. |
 | `~/nous/state/last_incomplete_backup` | The name of the last snapshot that lacks the objects or Neo4j, `--skip-neo4j` included. |
 | `~/nous/state/last_restore_check` | Time, source, snapshot and result of the last `restore-check.sh`. |
-| Images `nous-home/backend:local`, `:<sha>`, `:previous`, `:rollback` | `:local` is what Compose runs; `:<sha>` one per build (the newest 3 kept); `:previous` is what `--rollback` returns to; `:rollback` names the image that ran when the last deploy began. Docker's containerd image store deletes an image once no name points at it, so `deploy.sh` names the running image `:rollback` (and the old `:local` `:pre-build`, until `:local` is settled) before each build. |
+| Images `nous-home/backend:local`, `:<sha>`, `:previous`, `:rollback` | `:local` is what Compose runs; `:<sha>` one per build (the newest 2 kept, `NOUS_KEEP_IMAGES`); `:previous` is what `--rollback` returns to; `:rollback` names the image that ran when the last deploy began. Docker's containerd image store deletes an image once no name points at it, so `deploy.sh` names the running image `:rollback` (and the old `:local` `:pre-build`, until `:local` is settled) before each build. |
 | `~/nous/backups/` | `pre-<sha12>-<time>.dump` files (`pg_dump -Fc`) taken before each migration. `backup.sh` never deletes these. |
 | `~/nous/backups/nightly/<YYYYmmddTHHMMSSZ>/` | One snapshot each (UTC). A name ending in `.partial` is unfinished. |
 | `~/nous/logs/deployer.log` | The log of all these scripts. `poll.sh` moves it to `deployer.log.1` past 20 MB (`NOUS_LOG_MAX_BYTES`), but never during a deploy or a backup. |

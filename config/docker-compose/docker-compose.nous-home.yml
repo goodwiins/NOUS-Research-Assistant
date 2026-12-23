@@ -198,6 +198,7 @@ services:
       timeout: 10s
       retries: 6
       start_period: 60s
+      start_interval: 2s  # the engine's default is 5s; this probe is cheap
 
   celery-worker:
     image: nous-home/backend:local
@@ -220,6 +221,11 @@ services:
       timeout: 30s
       retries: 3
       start_period: 60s
+      # Longer than the engine's default of 5s on purpose. The probe loads the
+      # whole app (about 700 MB and 6 s of CPU). Run while the worker still
+      # boots, it slows the boot, hits its own timeout and can push the
+      # container over mem_limit. The worker needs about 10 s alone.
+      start_interval: 20s
 
   celery-beat:
     image: nous-home/backend:local

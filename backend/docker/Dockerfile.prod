@@ -74,7 +74,12 @@ ARG TORCH_CPU_ONLY=false
 COPY backend/requirements.txt backend/requirements-cpu-lock.txt ./
 
 # The CPU image and Linux CI use the same pinned runtime dependency set.
-RUN \
+#
+# The cache mount keeps downloaded wheels between builds, outside every image
+# layer, so a lock bump downloads only what changed. A cold cache works too.
+# PIP_NO_CACHE_DIR turns the cache off even when set to 0, so unset it here.
+RUN --mount=type=cache,target=/root/.cache/pip \
+    unset PIP_NO_CACHE_DIR && \
     pip install --upgrade pip wheel && \
     if [ "$TORCH_CPU_ONLY" = "true" ] && [ "$(uname -m)" = "aarch64" ]; then \
         # requirements-cpu-lock.txt pins an x86_64 torch wheel. Install the same
@@ -98,34 +103,38 @@ RUN \
     # 0.26 loads its plugins through importlib.metadata. Format one entry so
     # a regression in plugin loading fails the build (GOO-595).
     python -c 'from pybtex.database import parse_string; from pybtex.plugin import find_plugin; data = parse_string("@misc{k, title={T}, author={A, B}, year={2020}}", "bibtex"); assert list(find_plugin("pybtex.style.formatting", "plain")().format_entries(data.entries.values()))' && \
-    python -c 'from weasyprint import HTML; pdf = HTML(string="<h1>PDF smoke</h1>").write_pdf(); assert pdf.startswith(b"%PDF-")'
+    python -c 'from weasyprint import HTML; pdf = HTML(string="<h1>PDF smoke</h1>").write_pdf(); assert pdf.startswith(b"%PDF-")' && \
+    # Download the model version compatible with the pinned spaCy release.  Do
+    # not let the model's installer re-resolve the already validated application
+    # requirements.
+    pip install --no-deps \
+        https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
 
-# Stage 3: Build with minimal dependencies
-FROM base AS production
-
-ARG GIT_SHA=unknown
-ENV GIT_SHA=$GIT_SHA
+# Stage 3: Build with minimal dependencies. Everything here depends only on the
+# base and the requirements files, so a commit that changes only application
+# code reuses all of it.
+FROM base AS runtime
 
 # Copy Python dependencies
 COPY --from=dependencies /usr/local/lib/python3.11/site-packages /usr/local/lib/python3.11/site-packages
 COPY --from=dependencies /usr/local/bin /usr/local/bin
 
-# Copy application code
-COPY backend/ .
+# Check the installed set against the runtime system libraries only.
+RUN pip check && \
+    python -c 'import cv2, spacy, torch; from weasyprint import HTML; assert spacy.__version__ == "3.8.16", spacy.__version__; nlp = spacy.load("en_core_web_sm"); assert nlp.meta.get("version") == "3.8.0", nlp.meta.get("version"); pdf = HTML(string="<h1>PDF smoke</h1>").write_pdf(); assert pdf.startswith(b"%PDF-"), pdf[:8]; print("validated torch=%s cuda=%s spacy=%s model=%s opencv=%s pdf_bytes=%d" % (torch.__version__, torch.version.cuda, spacy.__version__, nlp.meta["version"], cv2.__version__, len(pdf)))'
+
+# Stage 4: Application code
+FROM runtime AS production
+
 COPY backend/docker/start-production.sh /usr/local/bin/
 RUN chmod 0755 /usr/local/bin/start-production.sh
 
-# Download the model version compatible with the pinned spaCy release.  Do
-# not let the model's installer re-resolve the already validated application
-# requirements.
-RUN pip install --no-cache-dir --no-deps \
-    https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl && \
-    pip check && \
-    python -c 'import cv2, spacy, torch; from weasyprint import HTML; assert spacy.__version__ == "3.8.16", spacy.__version__; nlp = spacy.load("en_core_web_sm"); assert nlp.meta.get("version") == "3.8.0", nlp.meta.get("version"); pdf = HTML(string="<h1>PDF smoke</h1>").write_pdf(); assert pdf.startswith(b"%PDF-"), pdf[:8]; print("validated torch=%s cuda=%s spacy=%s model=%s opencv=%s pdf_bytes=%d" % (torch.__version__, torch.version.cuda, spacy.__version__, nlp.meta["version"], cv2.__version__, len(pdf)))'
-
 # Create necessary directories
 RUN mkdir -p uploads logs models && \
-    chown -R appuser:appuser /app
+    chown appuser:appuser /app uploads logs models
+
+# Copy application code
+COPY --chown=appuser:appuser backend/ .
 
 # Switch to non-root user
 USER appuser
@@ -144,6 +153,10 @@ EXPOSE 8000
 # Health check
 HEALTHCHECK --interval=30s --timeout=30s --start-period=60s --retries=3 \
     CMD curl -f http://localhost:8000/health || exit 1
+
+# Last, so that a new commit SHA invalidates no RUN step above.
+ARG GIT_SHA=unknown
+ENV GIT_SHA=$GIT_SHA
 
 # Run with validated, environment-configurable Gunicorn settings.
 ENTRYPOINT ["start-production.sh"]
