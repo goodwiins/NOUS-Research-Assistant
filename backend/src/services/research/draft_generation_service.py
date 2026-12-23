@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only, selectinload
 
 from src.core.database import AsyncSessionLocal
+from src.core.direct_openai import completion_text
 from src.models.citation import Citation
 from src.models.collection import Collection, CollectionDocument
 from src.models.document import Document
@@ -1489,12 +1490,11 @@ class DraftGenerationService:
         else:
             create_kwargs["max_tokens"] = 4000
             create_kwargs["temperature"] = 0.7
-        response = await asyncio.wait_for(
-            self._openai_client.chat.completions.create(**create_kwargs),
+        content = await asyncio.wait_for(
+            completion_text(self._openai_client, **create_kwargs),
             timeout=60.0,
         )
 
-        content = response.choices[0].message.content
         if not content or not content.strip():
             raise ValueError("LLM returned empty content")
 
@@ -1814,11 +1814,10 @@ class DraftGenerationService:
         else:
             create_kwargs["max_tokens"] = 5000
             create_kwargs["temperature"] = 0.2
-        response = await asyncio.wait_for(
-            self._openai_client.chat.completions.create(**create_kwargs),
+        content = await asyncio.wait_for(
+            completion_text(self._openai_client, **create_kwargs),
             timeout=60.0,
         )
-        content = response.choices[0].message.content
         if not content or not content.strip():
             raise ValueError("Revision model returned empty content")
         return content.strip()

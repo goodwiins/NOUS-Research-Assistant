@@ -11669,11 +11669,11 @@ export interface components {
             messages: components["schemas"]["AgentMessage"][];
             /**
              * Model
-             * @description Azure deployment name to route the chat to. Empty string uses the server-configured deployment. See SUPPORTED_MODELS for the allow-list.
+             * @description Chat model. Direct IDs must match the server setting. Empty uses the server-configured deployment. See SUPPORTED_MODELS for the allow-list.
              * @default
              * @enum {string}
              */
-            model: "" | "model-router" | "gpt-5-mini" | "gpt-5.6-luna";
+            model: "" | "model-router" | "gpt-5-mini" | "gpt-5.6-luna" | "gpt-6-luna" | "gpt-6.2-sol";
             page_context?: components["schemas"]["PageContextRequest"];
             /**
              * Page Filter Model
@@ -11687,7 +11687,7 @@ export interface components {
             parent_message_id?: string | null;
             /**
              * Reasoning Effort
-             * @description Per-turn answer reasoning override for document-only NOUS GPT-5 execution. Requires the configured Responses API. Null retains server defaults; supported values are low, medium, and high.
+             * @description Per-turn answer reasoning override for document-only NOUS execution. Requires the configured Responses API. Null retains server defaults; supported values are low, medium, and high.
              */
             reasoning_effort?: ("low" | "medium" | "high") | null;
             /**

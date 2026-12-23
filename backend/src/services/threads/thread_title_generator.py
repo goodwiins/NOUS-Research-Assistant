@@ -9,6 +9,7 @@ import logging
 from typing import Optional
 
 from src.core.config import settings
+from src.core.direct_openai import DIRECT_URL, LUNA, completion_text
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,28 @@ async def _generate_with_openai(content: str, timeout: float) -> Optional[str]:
     try:
         import openai
 
+        if settings.NOUS_LLM_PROVIDER == "openai":
+            async with openai.AsyncOpenAI(
+                api_key=settings.OPENAI_API_KEY, base_url=DIRECT_URL
+            ) as direct:
+                value = await asyncio.wait_for(
+                    completion_text(
+                        direct,
+                        model=LUNA,
+                        messages=[
+                            {
+                                "role": "user",
+                                "content": TITLE_GENERATION_PROMPT.format(
+                                    message=content
+                                ),
+                            }
+                        ],
+                        max_tokens=128,
+                    ),
+                    timeout=timeout,
+                )
+            title = value.strip().strip("\"'")
+            return title if len(title) <= 50 else title[:47] + "..."
         client = openai.AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
 
         response = await asyncio.wait_for(

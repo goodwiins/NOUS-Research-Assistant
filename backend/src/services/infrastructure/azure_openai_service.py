@@ -13,6 +13,7 @@ import tiktoken
 from openai import AsyncAzureOpenAI, AsyncOpenAI, AzureOpenAI, OpenAI
 
 from src.core.config import settings
+from src.core.direct_openai import DIRECT_URL, completed_text, response_options
 from src.core.openai_endpoint import classify_openai_endpoint
 
 logger = logging.getLogger(__name__)
@@ -39,7 +40,11 @@ class AzureOpenAIService:
                 settings.AZURE_OPENAI_CHAT_API_KEY or settings.AZURE_OPENAI_API_KEY
             )
 
-            if chat_endpoint and chat_api_key:
+            if (
+                settings.NOUS_LLM_PROVIDER != "openai"
+                and chat_endpoint
+                and chat_api_key
+            ):
                 if classify_openai_endpoint(chat_endpoint) == "openai_compatible":
                     self.client = OpenAI(
                         api_key=chat_api_key,
@@ -87,7 +92,11 @@ class AzureOpenAIService:
                     )
 
             # For backwards compatibility, also initialize a general client
-            if settings.AZURE_OPENAI_ENDPOINT and settings.AZURE_OPENAI_API_KEY:
+            if (
+                settings.NOUS_LLM_PROVIDER != "openai"
+                and settings.AZURE_OPENAI_ENDPOINT
+                and settings.AZURE_OPENAI_API_KEY
+            ):
                 if (
                     classify_openai_endpoint(settings.AZURE_OPENAI_ENDPOINT)
                     == "openai_compatible"
@@ -114,14 +123,12 @@ class AzureOpenAIService:
 
     def is_available(self) -> bool:
         """Check if Azure OpenAI service is available"""
-        return (
-            self.client is not None
-            or self.embedding_client is not None
-            or self.chat_client is not None
-        )
+        return self.is_chat_available() or self.is_embedding_available()
 
     def is_chat_available(self) -> bool:
         """Check if Azure OpenAI chat service is available"""
+        if settings.NOUS_LLM_PROVIDER == "openai":
+            return bool((settings.OPENAI_API_KEY or "").strip())
         return self.client is not None or self.chat_client is not None
 
     def is_embedding_available(self) -> bool:
@@ -136,6 +143,8 @@ class AzureOpenAIService:
 
     def get_chat_deployment(self) -> Optional[str]:
         """Get the chat deployment name"""
+        if settings.NOUS_LLM_PROVIDER == "openai":
+            return settings.OPENAI_AGENT_MODEL
         return (
             settings.AZURE_OPENAI_CHAT_DEPLOYMENT_NAME
             or settings.AZURE_OPENAI_DEPLOYMENT_NAME
@@ -214,6 +223,65 @@ class AzureOpenAIService:
             logger.error(f"Error getting embeddings from Azure OpenAI: {str(e)}")
             raise
 
+    async def _direct_completion(
+        self,
+        messages: List[Dict[str, str]],
+        max_tokens: Optional[int],
+        tools: Optional[List[Dict[str, Any]]],
+        timeout: Optional[float],
+    ) -> Dict[str, Any]:
+        # A Celery worker can create a fresh event loop for each job.
+        # Keep async transports scoped to the request, including cancellation.
+        options = response_options(settings.OPENAI_AGENT_MODEL)
+        if tools:
+            options["tools"] = [
+                {"type": "function", **tool["function"]} for tool in tools
+            ]
+        async with AsyncOpenAI(
+            api_key=settings.OPENAI_API_KEY,
+            base_url=DIRECT_URL,
+            max_retries=0,
+        ) as client:
+            response = await asyncio.wait_for(
+                client.responses.create(
+                    **options,
+                    input=messages,
+                    max_output_tokens=max_tokens or 4096,
+                ),
+                timeout=(
+                    timeout
+                    if timeout is not None
+                    else settings.AGENT_LLM_REQUEST_TIMEOUT
+                ),
+            )
+        if response.status != "completed":
+            raise RuntimeError("Incomplete OpenAI research response")
+        calls = [
+            {
+                "id": item.call_id,
+                "type": "function",
+                "function": {
+                    "name": item.name,
+                    "arguments": item.arguments,
+                },
+            }
+            for item in response.output
+            if item.type == "function_call"
+        ]
+        result = {
+            "content": response.output_text if calls else completed_text(response),
+            "usage": {
+                "prompt_tokens": response.usage.input_tokens,
+                "completion_tokens": response.usage.output_tokens,
+                "total_tokens": response.usage.total_tokens,
+            },
+            "model": settings.OPENAI_AGENT_MODEL,
+            "finish_reason": "tool_calls" if calls else "stop",
+        }
+        if calls:
+            result["tool_calls"] = calls
+        return result
+
     async def chat_completion(
         self,
         messages: List[Dict[str, str]],
@@ -236,6 +304,13 @@ class AzureOpenAIService:
         Returns:
             Chat completion response
         """
+        if settings.NOUS_LLM_PROVIDER == "openai":
+            if not self.is_chat_available():
+                raise ValueError("Direct OpenAI chat is unavailable")
+            if stream:
+                raise ValueError("Use stream_chat_completion for direct streaming")
+            return await self._direct_completion(messages, max_tokens, tools, timeout)
+
         # Use the appropriate client (prefer chat-specific client, fallback to general client)
         chat_client = self.client or self.chat_client
         if not chat_client:
@@ -344,6 +419,26 @@ class AzureOpenAIService:
         Yields:
             Individual content strings from the streaming response
         """
+        if settings.NOUS_LLM_PROVIDER == "openai":
+            if not self.is_chat_available():
+                raise ValueError("Direct OpenAI chat is unavailable")
+            async with AsyncOpenAI(
+                api_key=settings.OPENAI_API_KEY,
+                base_url=DIRECT_URL,
+                timeout=settings.AGENT_LLM_REQUEST_TIMEOUT,
+                max_retries=0,
+            ) as client:
+                async with client.responses.stream(
+                    **response_options(settings.OPENAI_AGENT_MODEL),
+                    input=messages,
+                    max_output_tokens=max_tokens or 4096,
+                ) as stream:
+                    async for event in stream:
+                        if event.type == "response.output_text.delta":
+                            yield event.delta
+                    completed_text(await stream.get_final_response())
+            return
+
         response = await self.chat_completion(
             messages=messages,
             temperature=temperature,
@@ -380,6 +475,12 @@ class AzureOpenAIService:
 
     def get_model_info(self) -> Dict[str, Any]:
         """Get information about configured Azure OpenAI models"""
+        if settings.NOUS_LLM_PROVIDER == "openai":
+            return {
+                "provider": "OpenAI",
+                "chat_deployment": self.get_chat_deployment(),
+                "available": self.is_chat_available(),
+            }
         return {
             "provider": "Azure OpenAI",
             "endpoint": settings.AZURE_OPENAI_ENDPOINT,

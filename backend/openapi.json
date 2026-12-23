@@ -550,12 +550,14 @@
           },
           "model": {
             "default": "",
-            "description": "Azure deployment name to route the chat to. Empty string uses the server-configured deployment. See SUPPORTED_MODELS for the allow-list.",
+            "description": "Chat model. Direct IDs must match the server setting. Empty uses the server-configured deployment. See SUPPORTED_MODELS for the allow-list.",
             "enum": [
               "",
               "model-router",
               "gpt-5-mini",
-              "gpt-5.6-luna"
+              "gpt-5.6-luna",
+              "gpt-6-luna",
+              "gpt-6.2-sol"
             ],
             "title": "Model",
             "type": "string"
@@ -603,7 +605,7 @@
                 "type": "null"
               }
             ],
-            "description": "Per-turn answer reasoning override for document-only NOUS GPT-5 execution. Requires the configured Responses API. Null retains server defaults; supported values are low, medium, and high.",
+            "description": "Per-turn answer reasoning override for document-only NOUS execution. Requires the configured Responses API. Null retains server defaults; supported values are low, medium, and high.",
             "title": "Reasoning Effort"
           },
           "selection_page_range": {

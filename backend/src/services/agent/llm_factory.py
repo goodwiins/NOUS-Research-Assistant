@@ -14,6 +14,7 @@ from typing import Any
 from langchain_core.language_models import BaseChatModel
 
 from src.core.config import get_settings
+from src.core.direct_openai import DIRECT_URL, LUNA, response_options
 from src.core.openai_endpoint import classify_openai_endpoint
 
 logger = logging.getLogger(__name__)
@@ -22,6 +23,8 @@ logger = logging.getLogger(__name__)
 def _main_chat_deployment() -> str:
     """The configured chat deployment — same chain ``graph._build_llm`` uses."""
     settings = get_settings()
+    if settings.NOUS_LLM_PROVIDER == "openai":
+        return settings.OPENAI_AGENT_MODEL
     return (
         settings.AZURE_OPENAI_CHAT_DEPLOYMENT_NAME
         or settings.AZURE_OPENAI_DEPLOYMENT_NAME
@@ -31,6 +34,10 @@ def _main_chat_deployment() -> str:
 
 def resolve_chat_deployment(model_override: str | None = None) -> str:
     """Resolve the deployment selected by ``graph._build_llm`` exactly."""
+    # Old clients and persisted turns may still supply Azure deployment names.
+    # Provider and paid model selection stay server-owned on the direct route.
+    if get_settings().NOUS_LLM_PROVIDER == "openai":
+        return _main_chat_deployment()
     return model_override or _main_chat_deployment()
 
 
@@ -47,6 +54,10 @@ def credential_fingerprint() -> str:
     build. The value is truncated and never logged.
     """
     settings = get_settings()
+    if settings.NOUS_LLM_PROVIDER == "openai":
+        return hashlib.sha256(
+            f"{DIRECT_URL}:{settings.OPENAI_API_KEY}".encode()
+        ).hexdigest()[:12]
     endpoint = (
         settings.AZURE_OPENAI_CHAT_ENDPOINT or settings.AZURE_OPENAI_ENDPOINT or ""
     )
@@ -87,12 +98,16 @@ def _resolve_lightweight_deployment() -> str:
     per-role overrides unset.
     """
     settings = get_settings()
+    if settings.NOUS_LLM_PROVIDER == "openai":
+        return LUNA
     return settings.AZURE_OPENAI_LIGHTWEIGHT_DEPLOYMENT or _main_chat_deployment()
 
 
 def _resolve_synthesis_deployment() -> str:
     """Synthesis deploy falls back to lightweight, then the main deployment."""
     settings = get_settings()
+    if settings.NOUS_LLM_PROVIDER == "openai":
+        return settings.OPENAI_AGENT_MODEL
     return (
         settings.AZURE_OPENAI_SYNTHESIS_DEPLOYMENT
         or settings.AZURE_OPENAI_LIGHTWEIGHT_DEPLOYMENT
@@ -103,8 +118,8 @@ def _resolve_synthesis_deployment() -> str:
 def _resolve_fast_path_deployment() -> str:
     """Dedicated deployment for evidence-independent direct streaming."""
     settings = get_settings()
-    if settings.AGENT_FAST_PATH_PROVIDER == "openai":
-        return "gpt-6-luna"
+    if "openai" in (settings.NOUS_LLM_PROVIDER, settings.AGENT_FAST_PATH_PROVIDER):
+        return LUNA
     return settings.AGENT_FAST_PATH_DEPLOYMENT or "gpt-5.6-luna"
 
 
@@ -112,12 +127,12 @@ def build_fast_path_llm() -> BaseChatModel:
     """Return the cached direct-streaming model for evidence-independent turns."""
     settings = get_settings()
     deployment = _resolve_fast_path_deployment()
-    direct = settings.AGENT_FAST_PATH_PROVIDER == "openai"
+    direct = "openai" in (settings.NOUS_LLM_PROVIDER, settings.AGENT_FAST_PATH_PROVIDER)
     key = (settings.OPENAI_API_KEY or "").strip() if direct else ""
     if direct and not key:
         raise RuntimeError("Direct fast replies require OPENAI_API_KEY")
     cache_key = (
-        settings.AGENT_FAST_PATH_PROVIDER,
+        direct,
         deployment,
         settings.AGENT_FAST_PATH_MAX_OUTPUT_TOKENS,
         settings.AGENT_FAST_PATH_REQUEST_TIMEOUT,
@@ -126,15 +141,8 @@ def build_fast_path_llm() -> BaseChatModel:
     if cache_key in _FAST_PATH_LLM_CACHE:
         return _FAST_PATH_LLM_CACHE[cache_key]
     if direct:
-        from langchain_openai import ChatOpenAI
-
-        _FAST_PATH_LLM_CACHE[cache_key] = ChatOpenAI(
-            model=deployment,
-            api_key=key,
-            base_url="https://api.openai.com/v1",
-            use_responses_api=True,
-            store=False,
-            reasoning={"effort": "none"},
+        _FAST_PATH_LLM_CACHE[cache_key] = build_direct_llm(
+            deployment,
             max_tokens=settings.AGENT_FAST_PATH_MAX_OUTPUT_TOKENS,
             streaming=True,
             request_timeout=settings.AGENT_FAST_PATH_REQUEST_TIMEOUT,
@@ -151,6 +159,32 @@ def build_fast_path_llm() -> BaseChatModel:
             max_retries=1,
         )
     return _FAST_PATH_LLM_CACHE[cache_key]
+
+
+def build_direct_llm(
+    deployment: str,
+    *,
+    max_tokens: int,
+    streaming: bool,
+    request_timeout: float,
+    max_retries: int,
+    reasoning_effort: str | None = None,
+) -> BaseChatModel:
+    from langchain_openai import ChatOpenAI
+
+    key = (get_settings().OPENAI_API_KEY or "").strip()
+    if not key:
+        raise RuntimeError("Direct OpenAI routing requires OPENAI_API_KEY")
+    return ChatOpenAI(
+        **response_options(deployment, reasoning_effort),
+        api_key=key,
+        base_url=DIRECT_URL,
+        use_responses_api=True,
+        max_tokens=max_tokens,
+        streaming=streaming,
+        request_timeout=request_timeout,
+        max_retries=max_retries,
+    )
 
 
 def _build_chat_llm(
@@ -171,6 +205,23 @@ def _build_chat_llm(
     and Azure vs OpenAI-compatible endpoint selection in one place.
     """
     settings = get_settings()
+    if settings.NOUS_LLM_PROVIDER == "openai":
+        return build_direct_llm(
+            deployment,
+            max_tokens=max_tokens,
+            streaming=streaming,
+            request_timeout=(
+                request_timeout
+                if request_timeout is not None
+                else settings.AGENT_LIGHTWEIGHT_REQUEST_TIMEOUT
+            ),
+            max_retries=(
+                max_retries
+                if max_retries is not None
+                else settings.AGENT_LLM_MAX_RETRIES
+            ),
+            reasoning_effort=reasoning_effort,
+        )
 
     endpoint = (
         settings.AZURE_OPENAI_CHAT_ENDPOINT or settings.AZURE_OPENAI_ENDPOINT or ""
@@ -276,6 +327,8 @@ def _reasoning_effort_for(configured: str | None, *, tool_calling: bool) -> str 
     is Azure-side state we cannot read. If we move to Responses, delete this
     function and pass ``configured`` straight through.
     """
+    if get_settings().NOUS_LLM_PROVIDER == "openai":
+        return configured or None
     return None if tool_calling else (configured or None)
 
 
@@ -299,7 +352,14 @@ def build_lightweight_llm(
     ``tool_calling=True`` so ``reasoning_effort`` is dropped; see
     ``_reasoning_effort_for``.
     """
+    settings = get_settings()
+    deployment = _resolve_lightweight_deployment()
     key = (
+        deployment,
+        settings.NOUS_LLM_PROVIDER,
+        settings.AGENT_LIGHTWEIGHT_REASONING_EFFORT,
+        settings.AGENT_LLM_MAX_RETRIES,
+        settings.AGENT_LIGHTWEIGHT_REQUEST_TIMEOUT,
         temperature,
         max_tokens,
         request_timeout,
@@ -310,9 +370,8 @@ def build_lightweight_llm(
     cached = _LIGHTWEIGHT_LLM_CACHE.get(key)
     if cached is not None:
         return cached
-    settings = get_settings()
     llm = _build_chat_llm(
-        _resolve_lightweight_deployment(),
+        deployment,
         role_label="Lightweight",
         temperature=temperature,
         max_tokens=max_tokens,
@@ -343,7 +402,15 @@ def build_synthesis_llm(
     runs one deployment everywhere. Set it only to make prose cheaper than
     the tool-decision path — not the other way round.
     """
+    settings = get_settings()
+    deployment = _resolve_synthesis_deployment()
     key = (
+        deployment,
+        settings.NOUS_LLM_PROVIDER,
+        settings.AGENT_LIGHTWEIGHT_REASONING_EFFORT,
+        settings.AGENT_SYNTHESIS_REASONING_EFFORT,
+        settings.AGENT_LLM_MAX_RETRIES,
+        settings.AGENT_LLM_REQUEST_TIMEOUT,
         temperature,
         max_tokens,
         request_timeout,
@@ -354,7 +421,6 @@ def build_synthesis_llm(
     cached = _SYNTHESIS_LLM_CACHE.get(key)
     if cached is not None:
         return cached
-    settings = get_settings()
     # Synthesis call can be long (full 4096-token completion). Use the main
     # agent timeout, not the lightweight one, unless caller overrides.
     resolved_timeout = (
@@ -363,7 +429,7 @@ def build_synthesis_llm(
         else settings.AGENT_LLM_REQUEST_TIMEOUT
     )
     llm = _build_chat_llm(
-        _resolve_synthesis_deployment(),
+        deployment,
         role_label="Synthesis",
         temperature=temperature,
         max_tokens=max_tokens,
@@ -406,6 +472,8 @@ def validate_llm_config() -> bool:
     """True if an Azure/OpenAI chat endpoint AND api key resolve. Used at
     startup to fail readiness rather than crash individual turns."""
     s = get_settings()
+    if s.NOUS_LLM_PROVIDER == "openai":
+        return bool((s.OPENAI_API_KEY or "").strip())
     endpoint = s.AZURE_OPENAI_CHAT_ENDPOINT or s.AZURE_OPENAI_ENDPOINT or ""
     api_key = s.AZURE_OPENAI_CHAT_API_KEY or s.AZURE_OPENAI_API_KEY or ""
     return bool(endpoint and api_key)

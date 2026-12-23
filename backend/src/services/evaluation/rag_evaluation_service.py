@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from src.core.config import settings
 from src.core.database import SessionLocal
+from src.core.direct_openai import DIRECT_URL, LUNA, completed_text, response_options
 from src.core.thread_offload import to_thread_finish_on_cancel
 from src.models.document import Document
 from src.models.evaluation import (
@@ -112,7 +113,14 @@ class RAGEvaluationService:
             if settings.OPENAI_API_KEY:
                 import openai
 
-                self.openai_client = openai.OpenAI(api_key=settings.OPENAI_API_KEY)
+                self.openai_client = openai.OpenAI(
+                    api_key=settings.OPENAI_API_KEY,
+                    **(
+                        {"base_url": DIRECT_URL}
+                        if settings.NOUS_LLM_PROVIDER == "openai"
+                        else {}
+                    ),
+                )
 
             # Initialize Anthropic client
             if settings.ANTHROPIC_API_KEY:
@@ -504,6 +512,16 @@ class RAGEvaluationService:
         through to the deterministic heuristic fallback below.
         """
         try:
+            if settings.NOUS_LLM_PROVIDER == "openai":
+                if self.openai_client is None:
+                    raise LLMJudgeError("Missing direct OpenAI client")
+                response = await asyncio.to_thread(
+                    self.openai_client.responses.create,
+                    **response_options(LUNA),
+                    input=prompt,
+                    max_output_tokens=128,
+                )
+                return completed_text(response).strip()
             # Try OpenAI first
             if self.openai_client:
                 response = self.openai_client.chat.completions.create(
@@ -589,7 +607,7 @@ class RAGEvaluationService:
     def _get_default_model(self) -> str:
         """Get default model name for evaluation"""
         if self.openai_client:
-            return "gpt-3.5-turbo"
+            return LUNA if settings.NOUS_LLM_PROVIDER == "openai" else "gpt-3.5-turbo"
         elif self.anthropic_client:
             return "claude-3-haiku-20240307"
         else:

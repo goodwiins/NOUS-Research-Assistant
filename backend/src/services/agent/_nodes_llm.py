@@ -29,6 +29,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from langchain_core.runnables import RunnableConfig
 
 from src.core.config import get_settings
+from src.core.direct_openai import message_text
 from src.services.agent._nodes_rag import _coerce_text
 from src.services.agent._nodes_tools import (
     AGENT_LLM_TIMEOUT_SECONDS,
@@ -81,11 +82,7 @@ def normalize_ai_content(response: AIMessage) -> AIMessage:
     if not isinstance(content, list):
         return response.model_copy(update={"content": str(content or "")})
 
-    text = "".join(
-        str(block.get("text", ""))
-        for block in content
-        if isinstance(block, dict) and block.get("type") == "text"
-    )
+    text = message_text(content)
     return response.model_copy(update={"content": text})
 
 

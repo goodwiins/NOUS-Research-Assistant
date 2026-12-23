@@ -29,6 +29,10 @@ def validate_reasoning_override(
         raise ValueError("Reasoning override requires document-only execution")
 
     settings = get_settings()
+    if settings.NOUS_LLM_PROVIDER == "openai":
+        if not (settings.OPENAI_API_KEY or "").strip():
+            raise ValueError("Reasoning override requires a configured OpenAI key")
+        return cast(ReasoningEffort, value)
     deployment = (
         model
         or settings.AZURE_OPENAI_CHAT_DEPLOYMENT_NAME

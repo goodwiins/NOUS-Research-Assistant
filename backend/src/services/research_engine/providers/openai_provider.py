@@ -4,6 +4,12 @@ from typing import Any, Dict, List
 
 import structlog
 
+from src.core.direct_openai import (
+    DIRECT_MODELS,
+    DIRECT_URL,
+    completed_text,
+    response_options,
+)
 from src.services.research_engine.providers.base import (
     LLMProvider,
     LLMRequest,
@@ -18,9 +24,6 @@ except ImportError:
 
 logger = structlog.get_logger(__name__)
 
-# Sol rejects "none". Keep the model-specific settings off legacy chat requests.
-_RESPONSES_EFFORT = {"gpt-6-luna": "none", "gpt-6.2-sol": "low"}
-
 
 class OpenAIProvider(LLMProvider):
     """LLM provider for OpenAI models."""
@@ -28,7 +31,12 @@ class OpenAIProvider(LLMProvider):
     def __init__(self, config: ProviderConfig) -> None:
         super().__init__(config)
         if openai is not None and config.api_key:
-            self.client = openai.AsyncOpenAI(api_key=config.api_key)
+            self.client = openai.AsyncOpenAI(
+                api_key=config.api_key,
+                **(
+                    {"base_url": DIRECT_URL} if config.model_id in DIRECT_MODELS else {}
+                ),
+            )
         else:
             self.client = None  # type: ignore[assignment]
 
@@ -40,9 +48,8 @@ class OpenAIProvider(LLMProvider):
                 "Ensure the 'openai' package is installed and an API key is set."
             )
 
-        effort = _RESPONSES_EFFORT.get(self.config.model_id)
-        if effort is not None:
-            return await self._complete_responses(request, effort)
+        if self.config.model_id in DIRECT_MODELS:
+            return await self._complete_responses(request)
 
         messages: List[Dict[str, Any]] = []
         if request.system_prompt:
@@ -81,15 +88,11 @@ class OpenAIProvider(LLMProvider):
             seed=request.seed,
         )
 
-    async def _complete_responses(
-        self, request: LLMRequest, effort: str
-    ) -> LLMResponse:
+    async def _complete_responses(self, request: LLMRequest) -> LLMResponse:
         kwargs: Dict[str, Any] = {
-            "model": self.config.model_id,
+            **response_options(self.config.model_id),
             "input": request.prompt,
             "max_output_tokens": request.max_tokens,
-            "reasoning": {"effort": effort},
-            "store": False,
         }
         if request.system_prompt:
             kwargs["instructions"] = request.system_prompt
@@ -100,10 +103,8 @@ class OpenAIProvider(LLMProvider):
             kwargs["text"] = {"format": fmt}
 
         response = await self.client.responses.create(**kwargs)
-        if response.status != "completed" or not response.output_text.strip():
-            raise RuntimeError("OpenAI returned incomplete or empty research text")
         return LLMResponse(
-            content=response.output_text,
+            content=completed_text(response),
             model_id=response.model,
             model_version=self.config.model_version,
             input_tokens=response.usage.input_tokens,

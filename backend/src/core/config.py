@@ -13,6 +13,7 @@ from uuid import UUID
 from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings
 
+from src.core.direct_openai import DirectModel
 from src.core.redis_url_policy import verified_rediss_url
 
 _LOCAL_SECRET_KEY = "local-development-secret-key-not-for-production"
@@ -677,6 +678,8 @@ class Settings(BaseSettings):
 
     # External APIs
     OPENAI_API_KEY: Optional[str] = None
+    NOUS_LLM_PROVIDER: Literal["configured", "openai"] = "configured"
+    OPENAI_AGENT_MODEL: DirectModel = "gpt-6-luna"
     ANTHROPIC_API_KEY: Optional[str] = None
 
     # Research Connector APIs
@@ -1176,6 +1179,11 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_direct_fast_path(self) -> "Settings":
+        if (
+            self.NOUS_LLM_PROVIDER == "openai"
+            and not (self.OPENAI_API_KEY or "").strip()
+        ):
+            raise ValueError("Direct OpenAI routing requires OPENAI_API_KEY")
         if (
             self.AGENT_FAST_PATH_ENABLED
             and self.AGENT_FAST_PATH_PROVIDER == "openai"

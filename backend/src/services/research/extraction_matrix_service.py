@@ -11,6 +11,7 @@ import structlog
 from sqlalchemy import Select, select
 
 from src.core.database import AsyncSessionLocal
+from src.core.direct_openai import DIRECT_URL, LUNA, completion_text
 from src.models.document import Document
 from src.models.extraction_matrix import ExtractionFormVersion, ExtractionMatrix
 from src.models.research_decision import ResearchDecisionEvent, ResearchDecisionStream
@@ -152,6 +153,10 @@ class ExtractionMatrixService:
         )
         openai_key = settings.OPENAI_API_KEY
 
+        if settings.NOUS_LLM_PROVIDER == "openai":
+            if not openai_key:
+                raise RuntimeError("Direct OpenAI routing requires OPENAI_API_KEY")
+            return openai.AsyncOpenAI(api_key=openai_key, base_url=DIRECT_URL), LUNA
         if azure_key and azure_endpoint:
             client = openai.AsyncAzureOpenAI(
                 api_key=azure_key,
@@ -292,13 +297,13 @@ class ExtractionMatrixService:
 
                     async def read(chunk: str) -> Dict[str, Dict[str, Any]]:
                         prompt = self._build_extraction_prompt(fields, chunk)
-                        response = await client.chat.completions.create(
+                        raw_json = await completion_text(
+                            client,
                             model=model,
                             messages=[{"role": "user", "content": prompt}],
                             temperature=0.1,
                             max_tokens=2000,
                         )
-                        raw_json = response.choices[0].message.content or ""
                         return self._parse_extraction_result(raw_json, fields)
 
                     # GOO-305: every window of the retained text (<= 8 calls);

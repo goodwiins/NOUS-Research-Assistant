@@ -462,7 +462,9 @@ async def trigger_extraction(
     )
     openai_key = settings.OPENAI_API_KEY
 
-    if not ((azure_key and azure_endpoint) or openai_key):
+    if not openai_key and (
+        settings.NOUS_LLM_PROVIDER == "openai" or not (azure_key and azure_endpoint)
+    ):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="No OpenAI or Azure OpenAI API key configured.",

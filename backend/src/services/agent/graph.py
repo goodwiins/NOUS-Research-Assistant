@@ -63,6 +63,7 @@ from src.services.agent.error_recovery import (
     retry_transient,
 )
 from src.services.agent.llm_factory import (
+    build_direct_llm,
     credential_fingerprint,
     resolve_chat_deployment,
 )
@@ -148,6 +149,33 @@ def _build_llm(
     until process restart (audit L4).
     """
     settings = get_settings()
+
+    if settings.NOUS_LLM_PROVIDER == "openai":
+        deployment = resolve_chat_deployment(model_override)
+        effort = (
+            validate_reasoning_override(
+                reasoning_effort_override, model=deployment, document_only=True
+            )
+            or settings.AGENT_MAIN_REASONING_EFFORT
+        )
+        key = (
+            "openai",
+            deployment,
+            credential_fingerprint(),
+            effort,
+            settings.AGENT_LLM_REQUEST_TIMEOUT,
+            settings.AGENT_LLM_MAX_RETRIES,
+        )
+        if key not in _LLM_CACHE:
+            _LLM_CACHE[key] = build_direct_llm(
+                deployment,
+                max_tokens=4096,
+                streaming=True,
+                request_timeout=settings.AGENT_LLM_REQUEST_TIMEOUT,
+                max_retries=settings.AGENT_LLM_MAX_RETRIES,
+                reasoning_effort=effort,
+            )
+        return _LLM_CACHE[key]
 
     endpoint = (
         settings.AZURE_OPENAI_CHAT_ENDPOINT or settings.AZURE_OPENAI_ENDPOINT or ""

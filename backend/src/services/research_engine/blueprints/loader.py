@@ -89,6 +89,15 @@ class BlueprintLoader:
             )
         if errors:
             raise ValueError(f"invalid template '{slug}': {'; '.join(errors)}")
+        # Only new server templates change. Saved blueprints keep their own
+        # provider choice and never forward data to an additional provider.
+        if (
+            settings.NOUS_LLM_PROVIDER == "openai"
+            and templates_dir == TEMPLATES_DIR.resolve()
+        ):
+            for step in data["steps"]:
+                if step.get("model_id") == "claude-sonnet-4-6":
+                    step["model_id"] = "claude-sonnet-5-6"
         return data
 
     def validate_template(self, template: Dict[str, Any]) -> List[str]:
