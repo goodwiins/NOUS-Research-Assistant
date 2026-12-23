@@ -379,24 +379,22 @@ export function getReferencedItemsByCitationIndex<T>(
 }
 
 /**
- * True when every citation carries the `[Doc N]` number it was written with.
+ * The `[Doc N]` number a citation was written with, when it carries one.
  *
  * The backend numbers the sources once, when the answer is written, and keeps
  * that number on each citation as `sourcePosition`. A reloaded message can
  * come back without some of them (a deleted document, or one the viewer may no
  * longer open), so a citation's place in the array is not its marker number:
  * with sources 1-3 attached and source 1 gone, `[Doc 2]` is the first item.
- * A list without positions (an older message), or with only some, is numbered
- * by its order.
  */
-function hasMarkerNumbers(citations: readonly Citation[]): boolean {
-  return (
-    citations.length > 0 &&
-    citations.every(
-      ({ sourcePosition }) =>
-        Number.isInteger(sourcePosition) && (sourcePosition as number) >= 1
-    )
-  );
+function markerNumber(citation: Citation | undefined): number | undefined {
+  // A draft's list is indexed by citation number and can have empty places.
+  const position = citation?.sourcePosition;
+  return typeof position === 'number' &&
+    Number.isInteger(position) &&
+    position >= 1
+    ? position
+    : undefined;
 }
 
 /**
@@ -405,10 +403,13 @@ function hasMarkerNumbers(citations: readonly Citation[]): boolean {
  * on which bare bracketed numbers are citations.
  */
 export function citationMarkerLimit(citations: readonly Citation[]): number {
-  if (!hasMarkerNumbers(citations)) return citations.length;
-  return Math.max(
-    ...citations.map(({ sourcePosition }) => sourcePosition as number)
-  );
+  const numbers = Array.from(citations, markerNumber);
+  const highest = Math.max(0, ...numbers.filter((n) => n !== undefined));
+  // A source without a number (an older message, or one attached by hand) is
+  // reached by its place in the list, so the list length counts too.
+  return numbers.includes(undefined)
+    ? Math.max(citations.length, highest)
+    : highest;
 }
 
 /**
@@ -452,11 +453,15 @@ export function getCitationByIndex(
   citations: readonly Citation[],
   index: number
 ): Citation | undefined {
-  if (hasMarkerNumbers(citations)) {
-    return citations.find(({ sourcePosition }) => sourcePosition === index);
-  }
-  // Citations array is 0-indexed, but [Doc N] uses 1-based indexing
-  return citations[index - 1];
+  const numbered = citations.find(
+    (citation) => markerNumber(citation) === index
+  );
+  if (numbered) return numbered;
+  // Citations array is 0-indexed, but [Doc N] uses 1-based indexing. Only a
+  // source without a number is matched by its place: a numbered source in
+  // that place was written under another number.
+  const placed = citations[index - 1];
+  return placed && markerNumber(placed) === undefined ? placed : undefined;
 }
 
 /**

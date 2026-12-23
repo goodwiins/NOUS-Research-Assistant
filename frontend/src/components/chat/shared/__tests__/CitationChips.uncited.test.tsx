@@ -163,6 +163,19 @@ describe('CitationChips retrieved, not cited group', () => {
     expect(within(group).queryByText(/^\d+$/)).toBeNull();
   });
 
+  it('gives the disclosure and each row a 44px touch target', () => {
+    render(<CitationChips citations={[attention]} uncited={[rag]} />);
+
+    const disclosure = screen.getByRole('button', {
+      name: /Retrieved, not cited/,
+    });
+    expect(disclosure).toHaveClass('min-h-11');
+    fireEvent.click(disclosure);
+    expect(
+      screen.getByRole('button', { name: /Retrieval-Augmented Generation/ })
+    ).toHaveClass('min-h-11');
+  });
+
   it('collapses again on a second press', () => {
     render(<CitationChips citations={[attention]} uncited={uncited} />);
     const toggle = screen.getByRole('button', { name: /Retrieved, not cited/ });

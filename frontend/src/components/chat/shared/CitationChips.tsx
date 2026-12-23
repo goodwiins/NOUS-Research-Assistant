@@ -118,8 +118,10 @@ function SourceText({ citation }: { citation: Citation }): React.JSX.Element {
   );
 }
 
+// `min-h-11` is the 44px touch target; `content-center` keeps a one-line row
+// centred in it.
 const ROW_CLASS =
-  'grid w-full grid-cols-[22px_1fr] items-baseline gap-3 border-t border-(--nous-border-1) py-2.5 text-left transition-colors hover:bg-(--nous-bg-2) focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-(--nous-sol)/40';
+  'grid min-h-11 w-full grid-cols-[22px_1fr] content-center items-baseline gap-3 border-t border-(--nous-border-1) py-2.5 text-left transition-colors hover:bg-(--nous-bg-2) focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-(--nous-sol)/40';
 
 /**
  * Sources the backend attached that the answer did not cite. They stay
@@ -149,7 +151,7 @@ function RetrievedNotCited({
         aria-expanded={open}
         aria-controls={listId}
         onClick={() => setOpen((value) => !value)}
-        className="grid w-full grid-cols-[22px_1fr] items-center gap-3 border-t border-(--nous-border-1) py-2.5 text-left text-[11px] font-semibold text-(--nous-fg-3) transition-colors hover:bg-(--nous-bg-2) hover:text-(--nous-fg-2) focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-(--nous-sol)/40"
+        className="grid min-h-11 w-full grid-cols-[22px_1fr] items-center gap-3 border-t border-(--nous-border-1) py-2.5 text-left text-[11px] font-semibold text-(--nous-fg-3) transition-colors hover:bg-(--nous-bg-2) hover:text-(--nous-fg-2) focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-(--nous-sol)/40"
       >
         <ChevronRight
           aria-hidden

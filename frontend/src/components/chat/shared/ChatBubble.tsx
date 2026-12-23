@@ -3,19 +3,17 @@
 import { cn } from '@/lib/utils';
 import { completeStreamingMarkdown } from '@/lib/markdown-utils';
 import type { Citation } from '@/utils/citationParser';
-import {
-  Check,
-  Clock,
-  Copy,
-  RefreshCw,
-  Sparkles,
-} from 'lucide-react';
+import { Check, Clock, Copy, RefreshCw, Sparkles } from 'lucide-react';
 import { m, useReducedMotion } from 'framer-motion';
 import React, { useMemo, useState } from 'react';
 import { CitationRenderer } from '../CitationRenderer';
 import { ChatInlinePlan } from './ChatInlinePlan';
 import { ToolStrip } from './ToolStrip';
-import { CitationChips, partitionCitations } from './CitationChips';
+import {
+  CitationChips,
+  numberCitations,
+  partitionCitations,
+} from './CitationChips';
 import { ThinkingMatrix } from './ThinkingMatrix';
 import { AuiToolParts } from '@/components/chat/aui/AuiToolParts';
 import { useChatStore } from '@/store/chat-store';
@@ -119,6 +117,12 @@ export const ChatBubble = React.memo(function ChatBubble({
   const { cited, uncited } = useMemo(
     () => partitionCitations(message.content, allCitations),
     [message.content, allCitations]
+  );
+
+  // An inline marker carries the number of its row in the list below.
+  const citationNumbers = useMemo(
+    () => numberCitations(cited).indexByKey,
+    [cited]
   );
 
   const stripSourcesCount =
@@ -272,6 +276,7 @@ export const ChatBubble = React.memo(function ChatBubble({
                 <CitationRenderer
                   content={message.content}
                   citations={message.citations as Citation[]}
+                  citationNumbers={citationNumbers}
                   onCitationClick={(citation) => {
                     if (onCitationClick) {
                       onCitationClick(

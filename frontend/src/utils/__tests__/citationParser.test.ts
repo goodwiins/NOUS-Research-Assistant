@@ -188,15 +188,54 @@ describe('markers against a list with missing sources', () => {
     ]);
   });
 
-  it('numbers a list by its order when only some sources carry a position', () => {
+  // A message can hold both kinds: rows written before positions were stored,
+  // or attached by hand, carry none and sort after the numbered ones.
+  it('resolves a numbered source by its number when other sources carry none', () => {
+    const first: Citation = {
+      documentId: 'doc-1',
+      title: 'First',
+      score: 0.9,
+      sourcePosition: 1,
+    };
     const unnumbered: Citation = {
       documentId: 'doc-a',
       title: 'A',
-      score: 0.9,
+      score: 0.5,
     };
+    const list = [first, third, unnumbered];
 
-    expect(citationMarkerLimit([unnumbered, third])).toBe(2);
-    expect(getCitationByIndex([unnumbered, third], 2)).toBe(third);
-    expect(getCitationByIndex([unnumbered, third], 3)).toBeUndefined();
+    expect(getCitationByIndex(list, 3)).toBe(third);
+    // Source 2 is missing: the numbered source in its place is not source 2.
+    expect(getCitationByIndex(list, 2)).toBeUndefined();
+    expect(getReferencedCitations('See [Doc 3].', list)).toEqual([third]);
+    expect(citationMarkerLimit(list)).toBe(3);
+  });
+
+  it('reads a list with empty places, as a draft indexes its sources', () => {
+    const sixth: Citation = { documentId: 'doc-6', title: 'Six', score: 0.5 };
+    const list: Citation[] = [];
+    list[5] = sixth;
+
+    expect(citationMarkerLimit(list)).toBe(6);
+    expect(getCitationByIndex(list, 6)).toBe(sixth);
+    expect(getCitationByIndex(list, 2)).toBeUndefined();
+  });
+
+  it('reaches an unnumbered source by its place in the list', () => {
+    const first: Citation = {
+      documentId: 'doc-1',
+      title: 'First',
+      score: 0.9,
+      sourcePosition: 1,
+    };
+    const unnumbered: Citation = {
+      documentId: 'doc-a',
+      title: 'A',
+      score: 0.5,
+    };
+    const list = [first, second, unnumbered];
+
+    expect(getCitationByIndex(list, 3)).toBe(unnumbered);
+    expect(citationMarkerLimit(list)).toBe(3);
   });
 });
