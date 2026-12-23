@@ -20,6 +20,7 @@ import plistlib
 import signal
 import stat
 import subprocess
+import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -188,20 +189,50 @@ def main(argv):
     if argv[:2] == ["image", "rm"]:
         images.pop(argv[-1], None)
         save(state)
-    if argv[:2] == ["builder", "prune"] and state.get("fail_cache_prune"):
-        return 1
+    if argv[:1] == ["builder"]:
+        return 125  # an alias that depends on the plugin: call buildx itself
+    if argv[:1] == ["buildx"]:
+        # The flags of `docker buildx prune --help` that take a value, or none.
+        if argv[1:2] != ["prune"]:
+            return 125
+        rest = argv[2:]
+        while rest:
+            flag = rest.pop(0)
+            if flag in ("--max-used-space", "--min-free-space",
+                        "--reserved-space", "--filter"):
+                if not rest:
+                    return 125
+                rest.pop(0)
+            elif flag not in ("-f", "--force", "-a", "--all", "--verbose"):
+                sys.stderr.write("unknown flag: %s\n" % flag)
+                return 125
+        if state.get("fail_cache_prune"):
+            return 1
+        if state.get("hang_cache_prune"):
+            # Hang with a child of its own; both ignore TERM (inherited).
+            import signal, time
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            child = subprocess.Popen(["sleep", "120"])
+            with open(os.environ["STUB_CALLS"] + ".hung", "w") as fh:
+                fh.write("%d %d" % (os.getpid(), child.pid))
+            time.sleep(120)
     return 0
 
 sys.exit(main(sys.argv[1:]))
 '''
 
 # The deployer uses colima only to trim the VM's disk after a deploy.
+# free_after_trim: the free space from then on.
 COLIMA_STUB = r"""
 import time
 record("colima", sys.argv[1:])
-time.sleep(load().get("trim_seconds", 0))
-if load().get("fail_trim"):
+state = load()
+time.sleep(state.get("trim_seconds", 0))
+if state.get("fail_trim"):
     sys.exit(1)
+if "free_after_trim" in state:
+    state["free_mb"] = state["free_after_trim"]
+    save(state)
 print("/var/lib/docker: 815 MiB (854630400 bytes) trimmed")
 """
 
@@ -2081,9 +2112,17 @@ def test_backup_recovery_agent_is_independent_of_deploy(rig: Rig) -> None:
 
 def _snapshot(rig: Rig) -> dict[str, Any]:
     """What a deploy may change: tags, containers, statuses, migrations."""
+    keys = ("images", "live", "running", "current", "statuses", "up_heads")
     state = rig.state()
-    state.pop("free_mb", None)
-    return state
+    return {key: state.get(key) for key in keys}
+
+
+PRUNE = "docker --context colima-nous-home buildx prune -f --max-used-space 10gb"
+TRIM = "colima ssh -p nous-home -- sudo -n fstrim -v /var/lib/docker"
+
+
+def _reclaims(rig: Rig) -> list[str]:
+    return [c for c in rig.calls() if c.startswith("colima ") or " buildx prune " in c]
 
 
 @pytest.mark.parametrize(
@@ -2092,18 +2131,62 @@ def _snapshot(rig: Rig) -> dict[str, Any]:
 def test_low_disk_stops_before_anything_changes(
     rig: Rig, args: tuple[str, ...], code: int
 ) -> None:
+    # The clean-up runs once and helps, but not enough.
     before = _snapshot(rig)
-    rig.update(free_mb=15359)
+    rig.update(free_mb=100, free_after_trim=15359)
     assert rig.run("deploy.sh", *args, rig.c2).returncode == code, rig.log()
     assert _snapshot(rig) == before  # no tag, no status, no container
-    assert not any(c.startswith("docker") for c in rig.calls())
-    assert "NOT DEPLOYING" in rig.log()
-    assert "only 15359 MB free" in rig.log()
+    assert [c for c in rig.calls() if c.startswith(("docker", "colima"))] == [
+        PRUNE,
+        TRIM,
+    ]
+    assert "only 100 MB free" in rig.log()
+    assert "15359 MB free after the clean-up" in rig.log()
+    assert f"NOT DEPLOYING {rig.c2[:12]}: only 15359 MB free" in rig.log()
     assert not (rig.root / "state" / "lock").exists()
     # One more MB is enough.
     rig.update(free_mb=15360)
     assert rig.run("deploy.sh", *args, rig.c2).returncode == 0, rig.log()
     assert any(" build " in c for c in rig.calls())
+
+
+@pytest.mark.parametrize("args", [(), ("--dry-run",), ("--from-poll",)])
+def test_low_disk_deploys_once_the_clean_up_made_room(
+    rig: Rig, args: tuple[str, ...]
+) -> None:
+    rig.update(free_mb=100, free_after_trim=15360)
+    assert rig.run("deploy.sh", *args, rig.c2).returncode == 0, rig.log()
+    calls = rig.calls()
+    build = next(i for i, c in enumerate(calls) if " build " in c)
+    assert calls.index(PRUNE) < calls.index(TRIM) < build
+    assert "only 100 MB free" in rig.log()
+    assert "15360 MB free after the clean-up" in rig.log()
+    assert "NOT DEPLOYING" not in rig.log()
+    if args != ("--dry-run",):
+        assert rig.state()["live"] == rig.c2
+
+
+@pytest.mark.parametrize(
+    "trouble",
+    [
+        {"fail_cache_prune": True, "fail_trim": True},
+        {"trim_seconds": 60},
+        {"docker_down": True},
+    ],
+    ids=["fails", "hangs", "docker down"],
+)
+def test_low_disk_with_a_broken_clean_up_refuses_cleanly(
+    rig: Rig, trouble: dict[str, object]
+) -> None:
+    before = _snapshot(rig)
+    rig.update(free_mb=100, **trouble)
+    result = rig.run("deploy.sh", rig.c2, NOUS_RECLAIM_TIMEOUT="2")
+    assert result.returncode == 75, rig.log()
+    assert _snapshot(rig) == before
+    assert "WARNING: could not" in rig.log()
+    assert "NOT DEPLOYING" in rig.log()
+    assert "FAILED" not in rig.log()
+    assert not (rig.root / "state" / "lock").exists()
 
 
 def test_low_disk_never_spends_the_failure_budget(rig: Rig) -> None:
@@ -2130,6 +2213,7 @@ def test_disk_check_that_cannot_run_stops_the_deploy(
     assert result.returncode == 75
     assert "NOT DEPLOYING" in rig.log()
     assert rig.state()["statuses"] == []
+    assert _reclaims(rig) == []  # no reading says that space is short
 
 
 def test_disk_check_reads_the_volume_of_the_vm_disk(rig: Rig) -> None:
@@ -2153,16 +2237,9 @@ def test_low_disk_does_not_block_rollback_pause_or_resume(rig: Rig) -> None:
     assert "NOT DEPLOYING" not in rig.log()
 
 
-def _reclaims(rig: Rig) -> list[str]:
-    return [c for c in rig.calls() if c.startswith("colima ") or " builder prune " in c]
-
-
 def test_verified_deploy_prunes_the_cache_and_then_trims(rig: Rig) -> None:
     assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
-    assert _reclaims(rig) == [
-        "docker --context colima-nous-home builder prune -f --max-used-space 10gb",
-        "colima ssh -p nous-home -- sudo -n fstrim -v /var/lib/docker",
-    ]
+    assert _reclaims(rig) == [PRUNE, TRIM]
     calls = rig.calls()
     # Only once the new version is live and old images are pruned.
     assert calls.index(_reclaims(rig)[0]) > next(
@@ -2205,6 +2282,53 @@ def test_hung_trim_is_stopped(rig: Rig) -> None:
     assert time.monotonic() - started < 50
     assert "WARNING: could not trim the VM disk (exit 124)" in rig.log()
     assert not (rig.root / "state" / "lock").exists()
+
+
+def _alive(pid: int) -> bool:
+    """Whether the process still runs; a zombie waiting for init does not."""
+    try:
+        os.kill(pid, 0)
+        if sys.platform == "darwin":
+            return True
+        stat_line = Path(f"/proc/{pid}/stat").read_text()
+    except (ProcessLookupError, FileNotFoundError):
+        return False
+    return stat_line.rsplit(")", 1)[1].split()[0] != "Z"
+
+
+def test_hung_cache_prune_is_killed_with_its_children(rig: Rig) -> None:
+    rig.update(hang_cache_prune=True)
+    result = rig.run("deploy.sh", rig.c2, NOUS_RECLAIM_TIMEOUT="4")
+    pids = [int(p) for p in Path(f"{rig.calls_file}.hung").read_text().split()]
+    assert len(pids) == 2
+    try:
+        deadline = time.monotonic() + 5
+        while any(_alive(p) for p in pids) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert [p for p in pids if _alive(p)] == []
+    finally:
+        for pid in pids:
+            if _alive(pid):
+                os.kill(pid, signal.SIGKILL)
+    assert result.returncode == 0, rig.log()
+    assert "WARNING: could not prune the build cache (exit 124)" in rig.log()
+    assert TRIM in rig.calls()  # the trim still ran
+    assert rig.read_state("deployed_sha") == rig.c2
+    assert [s["state"] for s in rig.state()["statuses"]] == ["pending", "success"]
+
+
+@pytest.mark.parametrize("limit", ["300s", "5m", "08", "abc", "-1", "1.5"])
+def test_bad_reclaim_timeout_only_warns(rig: Rig, limit: str) -> None:
+    result = rig.run("deploy.sh", rig.c2, NOUS_RECLAIM_TIMEOUT=limit)
+    assert result.returncode == 0, rig.log()
+    assert _reclaims(rig) == []
+    assert f"the time limit '{limit}' is not a whole number of seconds" in rig.log()
+    assert "WARNING: could not prune the build cache (exit 2)" in rig.log()
+    assert "WARNING: could not trim the VM disk (exit 2)" in rig.log()
+    # The success status is not replaced by one about a bookkeeping error.
+    statuses = rig.state()["statuses"]
+    assert [s["state"] for s in statuses] == ["pending", "success"]
+    assert "bookkeeping" not in statuses[-1]["description"]
 
 
 @pytest.mark.parametrize(

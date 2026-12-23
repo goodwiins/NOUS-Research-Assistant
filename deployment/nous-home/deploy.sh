@@ -115,9 +115,19 @@ require_disk_space() {  # call it before DEPLOYING=1: no status, no failure
   # A build that fills the Mac's disk breaks the VM's disk and Docker's image
   # store, the running image included. That is not the commit's fault, so do
   # not count it: poll.sh tries again at its next poll.
+  # Failed deploys and dry runs leave build cache behind, and only a deploy
+  # cleans it up. So clean up here too before refusing, or a disk that such
+  # cache filled would refuse every later deploy.
   local dir free why
   dir="$(vm_disk_dir)"
   free="$(free_mb "$dir")"
+  if [[ "$NOUS_DEPLOY_MIN_FREE_MB" =~ ^(0|[1-9][0-9]*)$ && "$free" =~ ^[0-9]+$ ]] &&
+    ((free < NOUS_DEPLOY_MIN_FREE_MB)); then
+    log "only $free MB free on the volume of $dir, below $NOUS_DEPLOY_MIN_FREE_MB MB; cleaning up before deciding on ${SHA:0:12}"
+    reclaim_space
+    free="$(free_mb "$dir")"
+    log "${free:-unknown} MB free after the clean-up"
+  fi
   if [[ ! "$NOUS_DEPLOY_MIN_FREE_MB" =~ ^(0|[1-9][0-9]*)$ ]]; then
     why="NOUS_DEPLOY_MIN_FREE_MB must be a number"
   elif [[ ! "$free" =~ ^[0-9]+$ ]]; then
@@ -127,7 +137,7 @@ require_disk_space() {  # call it before DEPLOYING=1: no status, no failure
   else
     return 0
   fi
-  log "NOT DEPLOYING ${SHA:0:12}: $why; nothing was changed and no failure is counted"
+  log "NOT DEPLOYING ${SHA:0:12}: $why; no image tag or container was changed and no failure is counted"
   if [[ "$FROM_POLL" == 1 ]]; then exit 0; fi
   exit 75
 }
@@ -569,8 +579,9 @@ prune_images() {
 
 prune_build_cache() {
   # Least recently used first. Without --all, layers that an image still uses
-  # are neither counted nor removed.
-  run_limited "$NOUS_RECLAIM_TIMEOUT" dk builder prune -f \
+  # are neither counted nor removed. buildx by name: "docker builder" is only
+  # an alias for it, and without the plugin that command has other flags.
+  run_limited "$NOUS_RECLAIM_TIMEOUT" dk buildx prune -f \
     --max-used-space "$NOUS_BUILD_CACHE_KEEP" >/dev/null 2>&1
 }
 
@@ -594,6 +605,8 @@ trim_vm_disk() {
 }
 
 reclaim_space() {  # best-effort: it can only add a warning
+  # Call it with the lock held. Do not release the lock first: on_exit still
+  # drops :pre-build, which could by then belong to another deploy.
   # The trim comes last: it hands back what the prunes freed.
   prune_build_cache || log "WARNING: could not prune the build cache (exit $?)"
   trim_vm_disk || log "WARNING: could not trim the VM disk (exit $?)"

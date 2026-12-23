@@ -48,8 +48,9 @@ NOUS_PUBLIC_HEALTH_URL="${NOUS_PUBLIC_HEALTH_URL:-https://dev-api.goodwiinz.tech
 NOUS_HEALTH_TIMEOUT="${NOUS_HEALTH_TIMEOUT:-180}"
 NOUS_HEALTH_INTERVAL="${NOUS_HEALTH_INTERVAL:-5}"
 NOUS_MAX_FAILURES="${NOUS_MAX_FAILURES:-2}"
-# <sha>-tagged images kept. Two are the live image and the one --rollback
-# returns to; :local, :previous and :rollback name those as well.
+# <sha>-tagged images kept: the newest builds, failed and dry-run ones
+# included. The live image and the one --rollback returns to stay whatever
+# this is, because :local, :previous and :rollback name them.
 NOUS_KEEP_IMAGES="${NOUS_KEEP_IMAGES:-2}"
 # Do not start a build with less free space than this on the volume that holds
 # the VM's disk: a cold build writes 6-8 GB, and a full disk corrupts Docker's
@@ -59,7 +60,9 @@ NOUS_DEPLOY_MIN_FREE_MB="${NOUS_DEPLOY_MIN_FREE_MB:-15360}"
 # uses. Room for two builds of the 2.6 GB dependency layer, the build tools and
 # a download cache mount. BuildKit's own limit on this VM is about 74 GiB.
 NOUS_BUILD_CACHE_KEEP="${NOUS_BUILD_CACHE_KEEP:-10gb}"
-NOUS_RECLAIM_TIMEOUT="${NOUS_RECLAIM_TIMEOUT:-300}"  # seconds for each clean-up after a deploy
+# Whole seconds for the cache prune, and again for the trim. Both hold the
+# deploy lock, which --rollback needs, so keep it short.
+NOUS_RECLAIM_TIMEOUT="${NOUS_RECLAIM_TIMEOUT:-60}"
 NOUS_LOG_MAX_BYTES="${NOUS_LOG_MAX_BYTES:-20971520}"  # poll.sh rotates the log past this
 NOUS_STATUS_CONTEXT="nous-home/deploy"
 NOUS_COMPOSE_FILE="config/docker-compose/docker-compose.nous-home.yml"
@@ -126,10 +129,16 @@ colima_profile() {  # -> the Colima profile behind the Docker context; fails if 
   esac
 }
 
-run_limited() {  # seconds command...: its exit code, or 124 once stopped
+run_limited() {  # seconds command...: its exit code, 124 once stopped, 2 for bad seconds
   # macOS may have no timeout(1). Run the command as a process group, so that
   # it can be stopped as a whole, and look at it between short sleeps.
-  local deadline=$((SECONDS + $1)) pid rc=0
+  local deadline pid rc=0
+  # bash 3.2 ends the whole script on bad arithmetic, whatever "||" follows.
+  if [[ ! "$1" =~ ^(0|[1-9][0-9]*)$ ]]; then
+    log "ERROR: the time limit '$1' is not a whole number of seconds; not running: ${*:2}"
+    return 2
+  fi
+  deadline=$((SECONDS + $1))
   shift
   set -m
   "$@" </dev/null &

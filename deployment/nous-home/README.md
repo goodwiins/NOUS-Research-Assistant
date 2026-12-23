@@ -139,22 +139,30 @@ disk. That breaks the VM's disk and Docker's image store, the running image
 included.
 
 - **Before a deploy or a dry run**, `deploy.sh` checks the volume that holds
-  `~/.colima` (or `COLIMA_HOME`). Below `NOUS_DEPLOY_MIN_FREE_MB` it logs
-  `NOT DEPLOYING` and stops before it changes anything. It posts no commit
-  status and counts no failure. `--rollback`, `--pause` and `--resume` skip
-  this check, because they build nothing.
+  `~/.colima` (or `COLIMA_HOME`). Below `NOUS_DEPLOY_MIN_FREE_MB` it first
+  prunes the build cache and trims the VM's disk as below, because failed
+  deploys and dry runs leave cache behind. If there is still too little space,
+  it logs `NOT DEPLOYING` and stops. It then has changed no image tag and no
+  container, posts no commit status and counts no failure. `--rollback`,
+  `--pause` and `--resume` skip this check, because they build nothing.
 - **After a verified deploy**, it removes old images, prunes the BuildKit cache
   to `NOUS_BUILD_CACHE_KEEP`, and runs `fstrim` in the VM so that macOS gets
   the freed blocks back. The trim runs only if the Docker context is a Colima
   one and `colima` is on `PATH`. A clean-up that fails logs a `WARNING` and
-  changes nothing else. A dry run or a failed deploy cleans up nothing.
+  changes nothing else. A failed deploy or a dry run does not clean up after
+  itself.
+
+Both clean-ups hold the deploy lock, and the one after a deploy starts once the
+`success` status is posted. It normally takes seconds, but if Docker or
+`colima ssh` hangs, it can take about 2 minutes (twice `NOUS_RECLAIM_TIMEOUT`).
+In that time `--rollback` exits 75 without doing anything; run it again.
 
 | Setting | Default | Why |
 | --- | --- | --- |
 | `NOUS_DEPLOY_MIN_FREE_MB` | `15360` | A cold build writes 6-8 GB. The rest is room for a `pg_dump` and for macOS. `0` turns the check off. |
 | `NOUS_BUILD_CACHE_KEEP` | `10gb` | Cache that no image uses. It fits two builds of the 2.6 GB dependency layer, the build tools and a download cache. BuildKit's own limit on this VM is about 74 GiB. |
-| `NOUS_KEEP_IMAGES` | `2` | The live image and the one before it, which is the full rollback pair. `:local`, `:previous` and `:rollback` keep their images whatever this number is. |
-| `NOUS_RECLAIM_TIMEOUT` | `300` | Seconds before the cache prune, or the trim, is stopped. |
+| `NOUS_KEEP_IMAGES` | `2` | The two newest builds, which can include a failed or dry-run one. The rollback pair does not depend on this number: `:local`, `:previous` and `:rollback` keep their images. |
+| `NOUS_RECLAIM_TIMEOUT` | `60` | Whole seconds before the cache prune, or the trim, is stopped. A trim took under 1 s and a 23 GB prune a few seconds. With a value such as `5m`, the clean-up is skipped with a `WARNING`. |
 
 These are settings of the scripts, not of the containers: `lib.sh` has the
 defaults, and the environment of `deploy.sh` or `poll.sh` overrides them. They
@@ -173,7 +181,7 @@ have no effect in `~/nous/.env.nous-home`.
 | The backend already runs the commit being deployed (a redeploy, or a deploy killed after the switch) | `deploy.sh` keeps `:previous` and `previous_sha` as they are, so a rollback never "returns" to the same commit. | Nothing. |
 | A power loss or SIGKILL during a deploy | The deploy stops where it was. `:local` may point at an untested build; the next deploy clears a stale lock. | Before any manual `compose up`, run `deploy.sh <deployed_sha>` or `deploy.sh --rollback`. A manual `compose up` without `-f config/docker-compose/docker-compose.nous-home.app-role.yml` starts the app services on the owner login. |
 | The running backend's image is gone: Docker deleted it after it lost its last name (Docker's containerd image store does that even while containers run it) | `deploy.sh` fails before building, and the status reads `the running image is gone`. Nothing changes. | Deploy once by hand without a rollback target: `NOUS_ALLOW_NO_ROLLBACK=1 ~/nous/deployer/deploy.sh <sha>`. Later deploys name the running image first and keep it. |
-| The Mac has less free disk space than `NOUS_DEPLOY_MIN_FREE_MB` | `deploy.sh` logs `NOT DEPLOYING <sha>: only N MB free` and changes nothing. No failure is counted, and `poll.sh` tries again at every poll. | Free some space on the Mac. For space that Docker freed since the last deploy: `colima ssh -p nous-home -- sudo fstrim -v /var/lib/docker`. |
+| The Mac has less free disk space than `NOUS_DEPLOY_MIN_FREE_MB` | `deploy.sh` prunes the build cache and trims the VM's disk. If that is not enough, it logs `NOT DEPLOYING <sha>: only N MB free` and leaves the stack as it is. No failure is counted, and `poll.sh` tries again at every poll. | Free some space on the Mac. If the log has a `WARNING` that a clean-up failed, run it by hand, in this order: `docker --context colima-nous-home buildx prune -f --max-used-space 10gb`, then `colima ssh -p nous-home -- sudo fstrim -v /var/lib/docker`. The trim gives back only what Docker has already freed. |
 | Docker or Colima is unreachable (for example, at login) | `poll.sh` logs `docker (colima-nous-home) unreachable; will retry next poll`. No failure is counted. | Start Colima if it does not come up. |
 | GitHub is unreachable, or a deploy or a backup is already running | `poll.sh` logs it and tries again next poll. No failure is counted. | Nothing. |
 | The green commit is not on `develop` (a force-push or abandoned history), older than the deployed one, or not a descendant of it | `poll.sh` skips it for good. When the deployed commit is not on `develop` (a PR branch, or a rollback target), any newer green `develop` commit replaces it. | Nothing. |
