@@ -4,6 +4,7 @@
 #
 #   deploy.sh <sha>            deploy a full 40-character commit SHA
 #   deploy.sh --dry-run <sha>  check out, scan, build and check migrations; change nothing
+#   deploy.sh --recover        check the deployed stack under the deploy lock
 #   deploy.sh --rollback       go back to the previous image and pause auto-deploy
 #   deploy.sh --pause [reason] pause auto-deploy without touching the stack, then
 #                              wait for a running deploy (exit 75 if it outlasts
@@ -41,9 +42,12 @@ DEPLOYING=0      # 1 once a deploy or dry run holds the lock
 VERIFIED=0       # 1 once the new version is verified live: no failure after that
 FAILING=0        # 1 once fail() has taken over the exit
 ERR_LINE=""
+ROLLBACK=""
+CHECK_SETUP=0
+APP_ENV_DIGEST=""
 
 usage() {
-  printf 'usage: deploy.sh [--dry-run] <40-char sha> | --rollback | --pause [reason] | --resume\n' >&2
+  printf 'usage: deploy.sh [--dry-run] <40-char sha> | --recover | --rollback | --pause [reason] | --resume\n' >&2
   exit 2
 }
 
@@ -172,6 +176,13 @@ on_exit() {
     if [[ "$DRY_RUN" == 0 ]]; then post_status "$SHA" failure "unexpected error (see log)"; fi
   fi
   if [[ "$TAG_MOVED" == 0 ]]; then drop_pre_build; fi
+  if [[ "$CHECK_SETUP" == 1 ]]; then
+    monitor unavailable || true
+  elif [[ "$DEPLOYING" == 1 && "$DRY_RUN" == 0 ]]; then
+    monitor deploy "$SHA" "$rc" "$SECONDS" "$ROLLBACK" || log "WARNING: deploy reporting failed"
+  elif [[ "$ROLLBACK" == manual ]]; then
+    monitor rollback "$PREVIOUS_SHA" "$rc" "$SECONDS" || log "WARNING: rollback reporting failed"
+  fi
   release_lock
   exit "$rc"
 }
@@ -289,18 +300,59 @@ check_app_role_env() {
   fi
 }
 
-app_compose() {  # compose for the app services: the overlay too when active
+app_compose_args() {
+  APP_COMPOSE=(compose -f "$NOUS_RELEASE_DIR/$NOUS_COMPOSE_FILE")
   if app_role_active; then
-    dk compose -f "$NOUS_RELEASE_DIR/$NOUS_COMPOSE_FILE" \
-      -f "$NOUS_RELEASE_DIR/$NOUS_APP_ROLE_COMPOSE_FILE" \
-      --project-directory "$NOUS_RELEASE_DIR" --env-file "$NOUS_ENV_FILE" "$@"
-    return
-  fi
-  if app_role_enabled; then
-    # An older commit, such as a rollback target: it runs as it always did.
+    APP_COMPOSE+=(-f "$NOUS_RELEASE_DIR/$NOUS_APP_ROLE_COMPOSE_FILE")
+  elif app_role_enabled; then
     log "WARNING: APP_DATABASE_URL is set but this commit has no $NOUS_APP_ROLE_COMPOSE_FILE; the app services use the owner login"
   fi
-  compose "$@"
+  APP_COMPOSE+=(--project-directory "$NOUS_RELEASE_DIR" --env-file "$NOUS_ENV_FILE")
+}
+
+app_compose() {
+  app_compose_args
+  dk "${APP_COMPOSE[@]}" "$@"
+}
+
+monitor() {
+  python3 -I "$SCRIPT_DIR/monitor.py" "$NOUS_STATE_DIR" "$@" >>"$NOUS_LOG_FILE" 2>&1
+}
+
+recover() {
+  acquire_lock
+  refuse_during_backup
+  if [[ -f "$NOUS_STATE_DIR/paused" ]] || install_in_progress; then return 0; fi
+  CHECK_SETUP=1
+  local deployed verified
+  deployed="$(read_state deployed_sha)"
+  verified="$(read_state verified_release)"
+  verified="${verified%% *}"
+  # A successful switch can outlive a failed deployed_sha write. Require
+  # both the running backend and the local image before repairing that record.
+  if is_sha "$verified" && [[ "$verified" != "$deployed" ]]; then
+    [[ "$(image_git_sha "$NOUS_IMAGE:local")" == "$verified" &&
+       "$(health_sha "$NOUS_LOCAL_HEALTH_URL")" == "$verified" ]] || return 1
+    write_state deployed_sha "$verified" || return 1
+    deployed="$verified"
+  fi
+  is_sha "$deployed" || return 1
+  # Failed builds and dry runs can leave the private clone on another commit.
+  # Never discard edits or move a branch to recover containers.
+  [[ -d "$NOUS_RELEASE_DIR/.git" && -f "$NOUS_ENV_FILE" ]] || return 1
+  git -C "$NOUS_RELEASE_DIR" diff --quiet HEAD -- || return 1
+  if [[ "$(git -C "$NOUS_RELEASE_DIR" rev-parse HEAD)" != "$deployed" ]]; then
+    [[ "$(image_git_sha "$NOUS_IMAGE:local")" == "$deployed" ]] || return 1
+    git -C "$NOUS_RELEASE_DIR" switch --quiet --detach "$deployed" || return 1
+  fi
+  check_app_role_env
+  if app_role_enabled && ! app_role_active; then
+    log "recovery skipped: application role overlay is missing"
+    return 1
+  fi
+  app_compose_args
+  CHECK_SETUP=0
+  monitor recover "$deployed" "$NOUS_IMAGE" "$NOUS_DOCKER_CONTEXT" "${APP_COMPOSE[@]}"
 }
 
 langgraph_owner_setup() {
@@ -527,7 +579,15 @@ checkout_rollback_commit() {  # sha
   fi
 }
 
+record_verified_release() {
+  # No environment contents in state. A failed write must not authorize
+  # recreating one service with settings that its siblings never received.
+  write_state verified_release "$1 $APP_ENV_DIGEST" ||
+    log "WARNING: could not record verified release for recovery"
+}
+
 start_app_services() {
+  APP_ENV_DIGEST="$(python3 -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$NOUS_ENV_FILE")" || return 1
   app_compose up -d --no-build --no-deps "${APP_SERVICES[@]}" >>"$NOUS_LOG_FILE" 2>&1
 }
 
@@ -544,12 +604,16 @@ rollback_and_fail() {
     TAG_MOVED=0
     fail "no previous image to roll back to$note; $*"
   fi
+  ROLLBACK=failed
   dk tag "$RUNNING_IMAGE" "$NOUS_IMAGE:local"
   TAG_MOVED=0
   checkout_rollback_commit "$PREVIOUS_SHA"
   start_app_services || true
   if wait_for_live_sha "$PREVIOUS_SHA"; then
+    ROLLBACK=health_only
     if [[ -n "$PREVIOUS_SHA" ]]; then
+      ROLLBACK=restored
+      record_verified_release "$PREVIOUS_SHA"
       fail "rolled back to ${PREVIOUS_SHA:0:12}$note; $*"
     fi
     log "rollback checked by container health only (the previous commit is unknown)"
@@ -636,6 +700,7 @@ finish() {
   # The new version is verified live. Record that first; every later step
   # is best-effort and can only add a warning, never fail the deploy.
   local public note=""
+  record_verified_release "$SHA"
   write_state deployed_sha "$SHA" || {
     log "WARNING: could not write deployed_sha"
     note="; deployed_sha not written"
@@ -671,6 +736,7 @@ finish() {
 manual_rollback() {
   local current
   acquire_lock
+  ROLLBACK=manual
   current="$(read_state deployed_sha)"
   if ! dk image inspect "$NOUS_IMAGE:previous" >/dev/null 2>&1; then
     log "no previous image to roll back to"
@@ -692,10 +758,11 @@ manual_rollback() {
   fi
   if wait_for_live_sha "$PREVIOUS_SHA"; then
     if [[ -n "$PREVIOUS_SHA" ]]; then
+      record_verified_release "$PREVIOUS_SHA"
       write_state deployed_sha "$PREVIOUS_SHA"
       log "rolled back to ${PREVIOUS_SHA:0:12}; auto-deploy paused (deploy.sh --resume)"
     else
-      rm -f "$NOUS_STATE_DIR/deployed_sha"
+      rm -f "$NOUS_STATE_DIR/deployed_sha" "$NOUS_STATE_DIR/verified_release"
       log "rolled back to the previous image (commit unknown; checked by container health only); auto-deploy paused (deploy.sh --resume)"
     fi
     exit 0
@@ -731,6 +798,7 @@ main() {
   trap 'ERR_LINE="${BASH_SOURCE[0]##*/}:$LINENO in ${FUNCNAME[*]:-main}, called from ${BASH_LINENO[*]:-}"' ERR
   trap on_exit EXIT
   case "${1:-}" in
+    --recover) recover; return ;;
     --rollback) manual_rollback ;;
     --pause) pause_and_wait "${2:-}" ;;
     --resume)

@@ -76,7 +76,26 @@ describe('CitationPanelBody relevance meter', () => {
     );
 
     expect(fillsFor(container)).toHaveLength(0);
+    expect(screen.queryByText(/%/)).toBeNull();
     expect(screen.getByText('Preview only')).toBeInTheDocument();
+  });
+
+  it('renders no meter for a keyword rank persisted as a score', () => {
+    const { container } = render(
+      <CitationPanelBody
+        citations={[citation({ title: 'Keyword hit', score: 172 })]}
+      />
+    );
+
+    expect(fillsFor(container)).toHaveLength(0);
+    expect(screen.queryByText(/%/)).toBeNull();
+    expect(screen.getByText('Keyword hit')).toBeInTheDocument();
+  });
+
+  it('renders the percentage of a similarity score', () => {
+    render(<CitationPanelBody citations={[citation({ score: 0.83 })]} />);
+
+    expect(screen.getAllByText('83%').length).toBeGreaterThan(0);
   });
 
   it('bounds long source text and expands the untouched content', () => {

@@ -3,6 +3,7 @@
 import type { ComponentProps, ReactElement } from 'react';
 import { DatabaseIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { matchPercent } from '@/utils/matchScore';
 import { field, mono, paper, ShimmerLabel } from './surfaces';
 import { pct, take } from './range';
 
@@ -16,6 +17,12 @@ export interface RetrievalChunk {
 
 function finiteScore(value: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+// Only a score in (0, 1] is a similarity. A keyword hit carries 0, and older
+// messages carry an unbounded keyword rank; neither gets a number or a bar.
+function isSimilarity(value: number): boolean {
+  return matchPercent(value) !== null;
 }
 
 export function RetrievalChunks({
@@ -79,29 +86,36 @@ export function RetrievalChunks({
               <span className={cn(mono, 'shrink-0 text-(--nous-fg-3)')}>
                 {chunk.locator}
               </span>
-              <span
-                className={cn(
-                  mono,
-                  'shrink-0 tabular-nums',
-                  finiteScore(chunk.score) >= 0.8
-                    ? 'text-(--nous-terra)'
-                    : 'text-(--nous-fg-3)'
-                )}
-              >
-                {finiteScore(chunk.score).toFixed(2)}
-              </span>
+              {isSimilarity(chunk.score) && (
+                <span
+                  className={cn(
+                    mono,
+                    'shrink-0 tabular-nums',
+                    finiteScore(chunk.score) >= 0.8
+                      ? 'text-(--nous-terra)'
+                      : 'text-(--nous-fg-3)'
+                  )}
+                >
+                  {finiteScore(chunk.score).toFixed(2)}
+                </span>
+              )}
             </div>
             <p className="line-clamp-2 text-xs leading-relaxed text-(--nous-fg-2)">
               {chunk.text}
             </p>
-            <span className="bg-foreground/[0.06] h-[2px] w-full overflow-hidden rounded-full">
+            {isSimilarity(chunk.score) && (
               <span
-                className="block h-full w-full origin-left rounded-full bg-(--nous-sol)/70 transition-transform duration-500"
-                style={{
-                  transform: `scaleX(${pct(finiteScore(chunk.score), 1) / 100})`,
-                }}
-              />
-            </span>
+                data-slot="retrieval-score-bar"
+                className="bg-foreground/[0.06] h-[2px] w-full overflow-hidden rounded-full"
+              >
+                <span
+                  className="block h-full w-full origin-left rounded-full bg-(--nous-sol)/70 transition-transform duration-500"
+                  style={{
+                    transform: `scaleX(${pct(finiteScore(chunk.score), 1) / 100})`,
+                  }}
+                />
+              </span>
+            )}
           </div>
         ))}
       </div>

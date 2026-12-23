@@ -15,6 +15,7 @@ import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import { paper } from '@/components/elements/surfaces';
 import { Citation, getCitationIdentifier } from '@/utils/citationParser';
+import { matchPercent } from '@/utils/matchScore';
 import { stripHighlightTags } from '@/utils/searchHighlight';
 
 export interface CitationPanelBodyProps {
@@ -95,8 +96,10 @@ function Relevance({
 }): React.ReactElement | null {
   // Synthetic citations (e.g. ContextRail previews) carry score 0 — they are
   // not retrieval hits, so showing a "0%" relevance meter would be misleading.
-  if (score <= 0) return null;
-  const pct = Math.round(score * 100);
+  // Older persisted messages can also carry an unbounded keyword rank (e.g.
+  // 172) as the score. That is not a similarity either, so it gets no meter.
+  const pct = matchPercent(score);
+  if (pct === null) return null;
   // Tiered fill so a strong hit reads as strong at a glance, rather than
   // every passage sharing one accent and leaving the bar length to carry it.
   //

@@ -9,6 +9,7 @@ import {
 import { FileText, ExternalLink, TrendingUp } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { truncateText } from '@/utils/citationParser';
+import { matchPercent } from '@/utils/matchScore';
 import type { AgentCitation } from '@/types/agent-chat';
 
 interface AgentCitationBadgeProps {
@@ -29,7 +30,7 @@ function getScoreBgClass(score: number): string {
 export function AgentCitationBadge({
   citationNumber,
   citation,
-}: AgentCitationBadgeProps) {
+}: AgentCitationBadgeProps): React.ReactElement {
   // HoverCard alone opens on pointer hover (and focus) only, so the source
   // preview was unreachable on touch. Drive it as a controlled popover and let
   // a tap/click toggle it too.
@@ -88,7 +89,7 @@ export function AgentCitationBadge({
 
   if (!citation) return badge;
 
-  const scorePercent = Math.round((citation.score ?? 0) * 100);
+  const scorePercent = matchPercent(citation.score);
   const previewContent = citation.snippet
     ? truncateText(citation.snippet, 150)
     : null;
@@ -117,17 +118,19 @@ export function AgentCitationBadge({
               <h4 className="text-xs font-medium text-foreground leading-snug line-clamp-2">
                 {citation.documentTitle}
               </h4>
-              <div className="flex items-center gap-1.5 mt-1">
-                <span
-                  className={cn(
-                    'inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-mono',
-                    getScoreBgClass(citation.score ?? 0)
-                  )}
-                >
-                  <TrendingUp className="w-2.5 h-2.5" />
-                  {scorePercent}%
-                </span>
-              </div>
+              {scorePercent !== null && (
+                <div className="flex items-center gap-1.5 mt-1">
+                  <span
+                    className={cn(
+                      'inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-mono',
+                      getScoreBgClass(citation.score ?? 0)
+                    )}
+                  >
+                    <TrendingUp className="w-2.5 h-2.5" />
+                    {scorePercent}%
+                  </span>
+                </div>
+              )}
             </div>
           </div>
         </div>
