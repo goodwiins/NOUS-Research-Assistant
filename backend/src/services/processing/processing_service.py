@@ -47,8 +47,9 @@ logger = logging.getLogger(__name__)
 # finalize) but the beat entries did not: cleanup-old-jobs and
 # cleanup-old-evaluations lived only on the duplicate app's conf, which no
 # beat process reads, so those schedules silently never ran. The shared app
-# is imported lazily inside queue_processing_job (module-level would cycle
-# through src.tasks.__init__ → processing_tasks → this module).
+# is imported inside queue_processing_job, so importing this service does not
+# create it. (src.tasks.__init__ no longer loads the task modules, so there is
+# no import cycle to avoid.)
 
 # job_type -> (registered task name, queue) for the document pipeline stages.
 _PIPELINE_TASK_ROUTES: Dict[JobType, Tuple[str, str]] = {
@@ -254,8 +255,7 @@ class ProcessingPipeline:
         task to run (see ``resolve_task_route``) is marked FAILED with the
         reason rather than left PENDING/RETRYING for the stuck-job sweeper.
         """
-        # Lazy: see module-level NOTE — a top-level import cycles through
-        # src.tasks.__init__ back into this module.
+        # Lazy: see module-level NOTE.
         from src.tasks.celery_app import celery_app
 
         try:

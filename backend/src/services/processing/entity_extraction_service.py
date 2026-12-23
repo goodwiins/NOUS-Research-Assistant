@@ -7,9 +7,6 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-import spacy
-from spacy import displacy
-
 from src.models.document import Document
 from src.models.entity import Entity, EntityType, ExtractionMethod
 
@@ -27,6 +24,9 @@ class EntityExtractionService:
     def load_spacy_model(self):
         """Load the spaCy language model"""
         try:
+            # Imported on first use: spaCy also pulls in torch (GOO-1181).
+            import spacy
+
             self.nlp = spacy.load("en_core_web_sm")
             logger.info("Successfully loaded spaCy model en_core_web_sm")
         except Exception as e:

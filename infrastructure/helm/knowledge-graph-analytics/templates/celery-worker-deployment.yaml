@@ -118,10 +118,9 @@ spec:
             failureThreshold: {{ .Values.celeryWorker.livenessProbe.failureThreshold | default 10 }}
           # Same local-node ping as liveness (a stuck consumer stops answering), but
           # with a tiny Redis URL policy wrapper instead of -A: no app import.
-          # `-A src.tasks.celery_app`
-          # runs src/tasks/__init__.py, which loads the task modules, models and DB
-          # engine: several hundred MB and seconds of CPU per probe, too much to add
-          # every minute to a pod sized close to its memory limit. The wrapper
+          # `-A src.tasks.celery_app` imports only the Celery app (about 100 MB and
+          # 1 s per probe), not the task modules; the wrapper is lighter still, in a
+          # pod sized close to its memory limit. The wrapper
           # forces certificate and hostname verification for rediss://, matching
           # the app even when the secret's URL contains insecure query options.
           # `timeout 40` ends a hung ping before the 45 s probe timeout.
