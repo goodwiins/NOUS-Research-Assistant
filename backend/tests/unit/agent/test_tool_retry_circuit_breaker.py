@@ -232,7 +232,7 @@ async def test_exhausted_arxiv_retry_is_blocked_until_next_user_turn(
         message = state["messages"][-1]
         assert message.status == "error"
         assert "exhausted its retry budget" in message.content
-        assert "60 seconds" in message.content
+        assert "overloaded right now (HTTP 429)" in message.content
         assert state["tool_executions"][-1]["capped_from"] == "search-0"
 
         state["messages"].extend(

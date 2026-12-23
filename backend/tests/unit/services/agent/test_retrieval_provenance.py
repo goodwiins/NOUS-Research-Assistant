@@ -71,6 +71,41 @@ def test_completed_kb_chunks_promote_canonical_fields_and_exact_locators() -> No
     ]
 
 
+def _promote(**chunk: Any) -> list[dict[str, Any]]:
+    """Contexts from one completed retrieval that returned a single chunk."""
+    base = {"document_id": str(uuid4()), "title": "Paper", "text": "evidence"}
+    return contexts_from_tool_execution(
+        {
+            "id": "call-score",
+            "tool_name": "do_kb_retrieve",
+            "status": "completed",
+            "result": {"chunks": [{**base, **chunk}]},
+        }
+    )
+
+
+@pytest.mark.parametrize("source_key", ["score_source", "source"])
+def test_keyword_rank_is_not_stored_as_a_similarity(source_key: str) -> None:
+    # The UI renders ``score * 100`` as "% match": a rank of 172 read "17200%".
+    [context] = _promote(score=172.0, **{source_key: "postgres_fulltext"})
+
+    assert context["score"] == 0.0
+    assert context["score_source"] == "postgres_fulltext"
+
+
+@pytest.mark.parametrize("score_source", ["upstream", "cohere", None])
+def test_retrieval_similarity_is_unchanged(score_source: str | None) -> None:
+    [context] = _promote(score=0.83, score_source=score_source)
+
+    assert context["score"] == 0.83
+    assert context["score_source"] == score_source
+
+
+@pytest.mark.parametrize("score", [float("nan"), float("inf"), True, "172", None])
+def test_keyword_chunk_with_an_invalid_score_is_still_rejected(score: Any) -> None:
+    assert _promote(score=score, score_source="postgres_fulltext") == []
+
+
 def test_promoted_title_is_bounded_to_citation_column_after_redaction_expansion() -> (
     None
 ):

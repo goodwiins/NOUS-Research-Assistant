@@ -48,6 +48,31 @@ def _require_org_scope(organization_id: Any) -> str:
         ) from None
 
 
+# Most query terms the any-term coverage floor counts; each one adds SQL.
+_MAX_COVERAGE_TERMS = 24
+
+# PostgreSQL's ``english`` stop words (snowball ``english.stop``). They are
+# dropped before the cap above so the filler that opens a long question does not
+# use up its slots. The SQL still skips any stop word this list misses.
+_ENGLISH_STOP_WORDS = frozenset(
+    "i me my myself we our ours ourselves you your yours yourself yourselves "
+    "he him his himself she her hers herself it its itself they them their "
+    "theirs themselves what which who whom this that these those am is are "
+    "was were be been being have has had having do does did doing a an the "
+    "and but if or because as until while of at by for with about against "
+    "between into through during before after above below to from up down in "
+    "out on off over under again further then once here there when where why "
+    "how all any both each few more most other some such no nor not only own "
+    "same so than too very s t can will just don should now".split()
+)
+
+
+def _require_valid_coverage(coverage: Optional[float]) -> None:
+    """Reject a coverage floor outside (0, 1]; ``None`` means no floor."""
+    if coverage is not None and not 0 < coverage <= 1:
+        raise ValueError("min_any_term_coverage must be in (0, 1]")
+
+
 # ts_headline wraps each hit in these (StartSel/StopSel); the splitter reads them.
 _HIGHLIGHT_PRE_TAG = "<mark>"
 _HIGHLIGHT_POST_TAG = "</mark>"
@@ -148,6 +173,7 @@ class FullTextSearchService:
         query: Optional[str] = None,
         limit: Optional[int] = None,
         use_ranking: bool = False,
+        min_any_term_coverage: Optional[float] = None,
     ) -> SearchResponse | Any:
         """
         Perform full-text search on documents
@@ -157,6 +183,10 @@ class FullTextSearchService:
             user_id: ID of user performing search (for access control)
             organization_id: ID of organization (for filtering)
             db: Database session (optional, will create one if not provided)
+            min_any_term_coverage: Share of the query's terms, in (0, 1], that a
+                document must match when the search falls back to any-term
+                match. ``None`` accepts a match on one term. Not used by the
+                legacy ``query=`` form.
 
         Returns:
             SearchResponse with results and metadata
@@ -177,6 +207,7 @@ class FullTextSearchService:
             user_id=user_id,
             organization_id=organization_id,
             db=db,
+            min_any_term_coverage=min_any_term_coverage,
         )
 
     def _search_response(
@@ -185,8 +216,11 @@ class FullTextSearchService:
         user_id: str = None,
         organization_id: str = None,
         db: Session = None,
+        *,
+        min_any_term_coverage: Optional[float] = None,
     ) -> SearchResponse:
         """Current synchronous search implementation."""
+        _require_valid_coverage(min_any_term_coverage)
         start_time = time.time()
 
         # Validate query
@@ -240,7 +274,12 @@ class FullTextSearchService:
             # count query uses the same mode, so total/has_more stay consistent.
             if not total_count and self._has_multiple_terms(search_request.query):
                 rows, total_count = self._execute_match(
-                    db, search_request, user_id, organization_id, match_any=True
+                    db,
+                    search_request,
+                    user_id,
+                    organization_id,
+                    match_any=True,
+                    min_any_term_coverage=min_any_term_coverage,
                 )
                 logger.debug(
                     "Full-text search fell back to any-term match (%d hits)",
@@ -344,14 +383,23 @@ class FullTextSearchService:
         organization_id: Optional[str],
         *,
         match_any: bool,
+        min_any_term_coverage: Optional[float] = None,
     ) -> Tuple[List[Any], int]:
         """Run the result and count queries with one match mode."""
         search_sql, params = self._build_search_query(
-            search_request, user_id, organization_id, match_any=match_any
+            search_request,
+            user_id,
+            organization_id,
+            match_any=match_any,
+            min_any_term_coverage=min_any_term_coverage,
         )
         rows = db.execute(text(search_sql), params).fetchall()
         count_sql, count_params = self._build_count_query(
-            search_request, user_id, organization_id, match_any=match_any
+            search_request,
+            user_id,
+            organization_id,
+            match_any=match_any,
+            min_any_term_coverage=min_any_term_coverage,
         )
         total_count = db.execute(text(count_sql), count_params).scalar() or 0
         return rows, total_count
@@ -372,6 +420,44 @@ class FullTextSearchService:
             return "replace(plainto_tsquery('english', :query)::text, ' & ', ' | ')::tsquery"
         return "plainto_tsquery('english', :query)"
 
+    def _coverage_clause(
+        self, query: str, min_any_term_coverage: Optional[float]
+    ) -> Tuple[List[str], Dict[str, Any]]:
+        """Predicate "the document matches enough of the query's terms".
+
+        Shared by the result and count queries so the two cannot drift. A term
+        that is only a stop-word yields an empty tsquery and counts neither as
+        matched nor as a term. ``None`` adds nothing.
+        """
+        _require_valid_coverage(min_any_term_coverage)
+        if min_any_term_coverage is None:
+            return [], {}
+        distinct = [
+            term
+            for term in dict.fromkeys(self._prepare_search_terms(query).split())
+            if term.lower() not in _ENGLISH_STOP_WORDS
+        ]
+        params: Dict[str, Any] = {
+            f"cov_term_{i}": term
+            for i, term in enumerate(distinct[:_MAX_COVERAGE_TERMS])
+        }
+        if not params:
+            return [], {}
+        tsqueries = [f"plainto_tsquery('english', :{name})" for name in params]
+        matched = " + ".join(
+            f"CASE WHEN numnode({q}) > 0 AND search_vector @@ {q} THEN 1 ELSE 0 END"
+            for q in tsqueries
+        )
+        lexemes = " + ".join(
+            f"CASE WHEN numnode({q}) > 0 THEN 1 ELSE 0 END" for q in tsqueries
+        )
+        clause = (
+            f"    AND ({matched}) >= "
+            f"CEIL(({lexemes}) * CAST(:min_any_term_coverage AS numeric))"
+        )
+        params["min_any_term_coverage"] = min_any_term_coverage
+        return [clause], params
+
     def _build_search_query(
         self,
         search_request: SearchQuery,
@@ -379,6 +465,7 @@ class FullTextSearchService:
         organization_id: str = None,
         *,
         match_any: bool = False,
+        min_any_term_coverage: Optional[float] = None,
     ) -> Tuple[str, Dict[str, Any]]:
         """Build PostgreSQL full-text search SQL query"""
 
@@ -428,6 +515,12 @@ class FullTextSearchService:
         query_parts.append("    AND d.organization_id = :organization_id")
         params["organization_id"] = _require_org_scope(organization_id)
 
+        coverage_clauses, coverage_params = self._coverage_clause(
+            search_request.query, min_any_term_coverage
+        )
+        query_parts.extend(coverage_clauses)
+        params.update(coverage_params)
+
         # Add additional filters
         if search_request.filters:
             filter_clauses, filter_params = self._build_filter_clauses(
@@ -454,6 +547,7 @@ class FullTextSearchService:
         organization_id: str = None,
         *,
         match_any: bool = False,
+        min_any_term_coverage: Optional[float] = None,
     ) -> Tuple[str, Dict[str, Any]]:
         """Build count query for pagination"""
 
@@ -485,6 +579,12 @@ class FullTextSearchService:
         # Add the same filters as the main query
         query_parts.append("    AND d.organization_id = :organization_id")
         params["organization_id"] = _require_org_scope(organization_id)
+
+        coverage_clauses, coverage_params = self._coverage_clause(
+            search_request.query, min_any_term_coverage
+        )
+        query_parts.extend(coverage_clauses)
+        params.update(coverage_params)
 
         if search_request.filters:
             filter_clauses, filter_params = self._build_filter_clauses(
