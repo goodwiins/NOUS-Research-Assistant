@@ -7,8 +7,9 @@ once via ``AZURE_OPENAI_LIGHTWEIGHT_DEPLOYMENT`` (env/settings).
 
 from __future__ import annotations
 
-import hashlib
+import hmac
 import logging
+import secrets
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
@@ -41,28 +42,24 @@ def resolve_chat_deployment(model_override: str | None = None) -> str:
     return model_override or _main_chat_deployment()
 
 
-def credential_fingerprint() -> str:
-    """Short digest of the endpoint + API key the chat builders will use.
+# Model caches are process-local, so their identifiers can be too.
+_CACHE_KEY = secrets.token_bytes(32)
 
-    Belongs in every LLM cache key. Credentials are settings-derived and so
-    were assumed stable, but they are exactly the settings that DO change
-    without a restart: an Infisical sync can rotate `AZURE_OPENAI_CHAT_API_KEY`
-    while the pods keep running. A cache keyed without them then hands back a
-    client authenticating with the dead key on every subsequent call, and no
-    amount of retrying fixes it. Including the digest makes a rotation miss the
-    cache and rebuild, which is the desired behaviour and costs one hash per
-    build. The value is truncated and never logged.
-    """
+
+def credential_fingerprint(*, direct: bool = False) -> str:
+    """Invalidate cached clients on rotation without storing raw keys in cache IDs."""
     settings = get_settings()
-    if settings.NOUS_LLM_PROVIDER == "openai":
-        return hashlib.sha256(
-            f"{DIRECT_URL}:{settings.OPENAI_API_KEY}".encode()
-        ).hexdigest()[:12]
-    endpoint = (
-        settings.AZURE_OPENAI_CHAT_ENDPOINT or settings.AZURE_OPENAI_ENDPOINT or ""
-    )
-    api_key = settings.AZURE_OPENAI_CHAT_API_KEY or settings.AZURE_OPENAI_API_KEY or ""
-    return hashlib.sha256(f"{endpoint}:{api_key}".encode()).hexdigest()[:12]
+    if direct or settings.NOUS_LLM_PROVIDER == "openai":
+        endpoint = DIRECT_URL
+        api_key = (settings.OPENAI_API_KEY or "").strip()
+    else:
+        endpoint = (
+            settings.AZURE_OPENAI_CHAT_ENDPOINT or settings.AZURE_OPENAI_ENDPOINT or ""
+        )
+        api_key = (
+            settings.AZURE_OPENAI_CHAT_API_KEY or settings.AZURE_OPENAI_API_KEY or ""
+        )
+    return hmac.digest(_CACHE_KEY, f"{endpoint}\0{api_key}".encode(), "sha256").hex()
 
 
 # Cache built chat models keyed by the builder's input args. Constructing a
@@ -136,7 +133,7 @@ def build_fast_path_llm() -> BaseChatModel:
         deployment,
         settings.AGENT_FAST_PATH_MAX_OUTPUT_TOKENS,
         settings.AGENT_FAST_PATH_REQUEST_TIMEOUT,
-        hashlib.sha256(key.encode()).digest() if direct else credential_fingerprint(),
+        credential_fingerprint(direct=direct),
     )
     if cache_key in _FAST_PATH_LLM_CACHE:
         return _FAST_PATH_LLM_CACHE[cache_key]

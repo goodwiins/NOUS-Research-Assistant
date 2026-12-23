@@ -189,9 +189,10 @@ def test_direct_rotation_and_missing_key_never_fall_back(direct_settings: Any) -
             graph._build_llm()
             llm_factory.build_synthesis_llm()
             llm_factory.build_lightweight_llm()
+            llm_factory.build_fast_path_llm()
         assert [
             call.kwargs["api_key"] for call in module.ChatOpenAI.call_args_list
-        ] == ["direct-test"] * 3 + ["rotated-test"] * 3
+        ] == ["direct-test"] * 4 + ["rotated-test"] * 4
         direct_settings.OPENAI_API_KEY = ""
         assert not llm_factory.validate_llm_config()
         with pytest.raises(RuntimeError, match="OPENAI_API_KEY"):
