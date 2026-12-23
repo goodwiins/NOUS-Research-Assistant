@@ -683,6 +683,10 @@ class Settings(BaseSettings):
     CROSSREF_MAILTO: Optional[str] = None
     NCBI_API_KEY: Optional[str] = None
     OPENALEX_API_KEY: Optional[str] = None
+    # Chat search_arxiv asks OpenAlex's index of arXiv first, with arXiv
+    # alongside. False = arXiv only. Without OPENALEX_API_KEY, OpenAlex allows
+    # about 100 searches per day and IP address; after that chat is arXiv only.
+    OPENALEX_CHAT_SEARCH_ENABLED: bool = True
     SEMANTIC_SCHOLAR_API_KEY: Optional[str] = None
 
     # Azure OpenAI Configuration

@@ -33,7 +33,17 @@ so repeated searches and resume do not mistake paper titles for providers.
 
 Optional server settings:
 
-- `OPENALEX_API_KEY`: sent in the Authorization header, never in the URL.
+- `OPENALEX_API_KEY`: sent in the Authorization header, never in the URL. The
+  chat `search_arxiv` tool uses it too. Without a key, OpenAlex allows about
+  100 searches a day per IP address; a free key allows about 1,000.
+- `OPENALEX_CHAT_SEARCH_ENABLED` (default `true`): the chat `search_arxiv` tool
+  asks OpenAlex's index of arXiv first, with arXiv alongside. `false` restores
+  the arXiv-only call. A query with an exclusion (`ANDNOT`, `NOT`), an author
+  or id lookup skips OpenAlex. With a category filter, an explicit
+  `published_after`/`published_before` window, a `recency_days` lookback of 30
+  days or less, or a title (`ti:`) lookup, OpenAlex's papers are used only
+  when arXiv returns none. After an HTTP 429 from OpenAlex, a worker does not
+  ask it again for 60 seconds.
 - `SEMANTIC_SCHOLAR_API_KEY`: sent in the provider's `x-api-key` header.
 - Existing `NCBI_API_KEY` and `CROSSREF_MAILTO` settings remain supported.
 - `REDIS_URL`: coordinates request pacing across research workers. During
