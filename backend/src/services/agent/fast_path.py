@@ -54,7 +54,8 @@ _AWAITS_REPLY_RE = re.compile(
 _AGENT_CAPABILITY_RE = re.compile(
     r"\b(?:"
     r"search|find|lookup|list|show|ingest|upload|add|create|save|delete|remove|"
-    r"arxiv|document|paper|source|citation|bibliograph|knowledge graph|project|"
+    r"arxiv|documents?|papers?|sources?|citations?|bibliograph(?:y|ies)?|bibtex|"
+    r"(?:my|our)\s+library|knowledge graph|projects?|"
     r"summarize this|summarise this|compare"
     r")\b",
     re.IGNORECASE,

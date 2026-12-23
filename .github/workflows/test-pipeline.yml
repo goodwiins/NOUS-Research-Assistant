@@ -638,8 +638,9 @@ jobs:
         # case lacks a cassette.
         run: |
           pytest backend/tests/eval/test_agent_regression.py \
+            backend/tests/eval/test_routing_benchmark.py \
             -c backend/pytest.ini \
-            -m golden \
+            -m "not langsmith" \
             -p no:cacheprovider \
             -v
         env:
