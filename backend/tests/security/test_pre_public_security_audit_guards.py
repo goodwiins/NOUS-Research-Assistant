@@ -173,7 +173,12 @@ def test_tracked_files_do_not_contain_home_directory_paths() -> None:
     result = subprocess.run(
         ["git", "grep", "--no-color", "-nI", "-E", HOME_PATH_PATTERN, "--"],
         # A caller such as a Git hook can point at a different checkout or index.
-        env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+        # Skip the system config: a sandbox can deny reading it, and Git then fails
+        # before it searches.
+        env={
+            **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+            "GIT_CONFIG_NOSYSTEM": "1",
+        },
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,
