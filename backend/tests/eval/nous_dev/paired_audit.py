@@ -6,26 +6,26 @@ from typing import Any
 
 from deep_dev import verify_parent
 from evaluate import SESSION, langsmith
-from grounding import handoff
-from paired import FrozenSearch
+from grounding import NOTES_PREFIX, handoff
+from paired import ARMS, FrozenSearch
 from research_cases import cases
 
 
-def pairs(
-    rows: list[dict[str, Any]], frozen: list[dict[str, Any]]
-) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+def matched_cases(
+    rows: list[dict[str, Any]], frozen: list[dict[str, Any]], arms: tuple[str, ...]
+) -> list[tuple[dict[str, Any], ...]]:
     expected = set(range(len(cases)))
     bank = {x["i"]: x for x in frozen}
     if set(bank) != expected or len(frozen) != len(expected):
         raise ValueError("Missing or duplicate evidence sets")
     index = {(r["i"], r["arm"]): r for r in rows}
     if (
-        set(index) != {(i, arm) for i in expected for arm in ("nous", "deep")}
+        set(index) != {(i, arm) for i in expected for arm in arms}
         or len(rows) != len(index)
         or len({r["id"] for r in rows}) != len(rows)
         or len({r["build"] for r in rows}) != 1
     ):
-        raise ValueError("Expected one matched pair per case on one build")
+        raise ValueError("Expected one result per arm per case on one build")
     for r in rows:
         reference = bank[r["i"]]
         if (
@@ -34,7 +34,13 @@ def pairs(
             or r["calls"] != reference["calls"]
         ):
             raise ValueError("Question or evidence changed")
-    return [(index[i, "nous"], index[i, "deep"]) for i in range(len(cases))]
+    return [tuple(index[i, arm] for arm in arms) for i in range(len(cases))]
+
+
+def pairs(
+    rows: list[dict[str, Any]], frozen: list[dict[str, Any]]
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    return [(a, b) for a, b in matched_cases(rows, frozen, ("nous", "deep"))]
 
 
 def verify_handoff(
@@ -59,6 +65,72 @@ def verify_handoff(
     replaced = handoff(messages, search.evidence)[-1]
     if replaced.content == raw["content"] or replaced.content != t["content"]:
         raise ValueError("Summary was not replaced with matching evidence")
+
+
+def verify_route(
+    row: dict[str, Any], models: list[dict[str, Any]], expected: FrozenSearch
+) -> dict[str, Any]:
+    """Check actual provider/model attribution and the optional Claude note."""
+    from collections import Counter
+
+    arm = row["arm"]
+    ordered = sorted(models, key=lambda m: m["start_time"])
+    final = ordered[-1]
+    route = [
+        (m["custom_metadata"]["ls_provider"], m["custom_metadata"]["ls_model_name"])
+        for m in ordered
+    ]
+    luna = ("openai", "gpt-6-luna")
+    expected_route = [("azure", "gpt-5.6-luna") if arm == "azure" else luna] * len(
+        ordered
+    )
+    if arm == "fast":
+        expected_route = [luna, luna]
+    if arm == "hybrid":
+        expected_route = [luna, ("anthropic", "claude-sonnet-5-6"), luna]
+    if route != expected_route:
+        raise ValueError("Unexpected model route")
+    actual: Counter[tuple[str, str]] = Counter()
+    for model, (_, name) in zip(ordered, route, strict=True):
+        msg = model["outputs"]["generations"][0][0]["message"]["kwargs"]
+        version = msg["response_metadata"]["model_name"]
+        if version != name and not version.startswith(name + "-"):
+            raise ValueError("Model version mismatch")
+        usage = msg["usage_metadata"]
+        for key in ("input_tokens", "output_tokens", "total_tokens"):
+            actual[version, key] += usage[key]
+        for key in ("cache_read", "cache_creation"):
+            actual[version, key] += usage.get("input_token_details", {}).get(key, 0)
+    logged = {
+        (version, key): usage[key]
+        for version, usage in row["usage"].items()
+        for key in ("input_tokens", "output_tokens", "total_tokens")
+    }
+    for version, usage in row["usage"].items():
+        for key in ("cache_read", "cache_creation"):
+            logged[version, key] = usage.get("input_token_details", {}).get(key, 0)
+    if dict(actual) != logged:
+        raise ValueError("Per-model usage mismatch")
+    if arm == "hybrid":
+        reviewer = ordered[1]
+        request = reviewer["inputs"]["messages"][0][-1]["kwargs"]
+        if json.loads(request["content"]) != dict(
+            question=row["question"], evidence=expected.payload
+        ):
+            raise ValueError("Claude received different evidence")
+        response = reviewer["outputs"]["generations"][0][0]["message"]["kwargs"]
+        content = response["content"]
+        note = (
+            content
+            if isinstance(content, str)
+            else "".join(block["text"] for block in content if block["type"] == "text")
+        )
+        messages = final["inputs"]["messages"][0]
+        if not note.strip() or messages[-1]["kwargs"]["content"] != NOTES_PREFIX + note:
+            raise ValueError("Missing analyst handoff")
+        # Validate the original tool messages preceding the verified note.
+        final = dict(final, inputs=dict(messages=[messages[:-1]]))
+    return final
 
 
 def audit(row: dict[str, Any]) -> dict[str, Any]:
@@ -145,6 +217,8 @@ def audit(row: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("Expected both reader and parent")
     if deep:
         verify_handoff(final, tasks[0], expected)
+    if row["arm"] in ARMS:
+        final = verify_route(row, models, expected)
     verify_parent(final, expected.evidence() if deep else expected.payload)
     total = sum((s.get("token_usage") or {}).get("total_tokens", 0) for s in models)
     if not total or total != sum(x["total_tokens"] for x in row["usage"].values()):
@@ -163,6 +237,7 @@ def audit(row: dict[str, Any]) -> dict[str, Any]:
 if __name__ == "__main__":
     with open(sys.argv[1]) as stream:
         fixtures = list(map(json.loads, stream))
-    for pair in pairs(list(map(json.loads, sys.stdin)), fixtures):
-        for record in pair:
+    arms = ARMS if sys.argv[2:] == ["--matrix"] else ("nous", "deep")
+    for group in matched_cases(list(map(json.loads, sys.stdin)), fixtures, arms):
+        for record in group:
             print(json.dumps(audit(record)), flush=True)

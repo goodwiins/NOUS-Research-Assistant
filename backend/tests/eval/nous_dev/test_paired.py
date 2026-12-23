@@ -300,3 +300,73 @@ class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
             json.loads(actual), {"retrieved_papers": [{"abstract": "Original"}]}
         )
         self.assertEqual(summary.content, "Wrong")
+
+
+class MatrixTests(unittest.TestCase):
+    def test_judge_is_independent_of_openai_candidate(self) -> None:
+        from paired_judge import build_judge
+
+        settings = SimpleNamespace(
+            NOUS_LLM_PROVIDER="openai",
+            AZURE_OPENAI_CHAT_ENDPOINT="https://judge.openai.azure.com",
+            AZURE_OPENAI_CHAT_API_KEY="test",
+            AZURE_OPENAI_CHAT_API_VERSION="test",
+        )
+        azure = Mock()
+        with patch.dict(
+            sys.modules,
+            {
+                "src.core.config": SimpleNamespace(get_settings=lambda: settings),
+                "langchain_openai": SimpleNamespace(AzureChatOpenAI=azure),
+            },
+        ):
+            build_judge()
+            self.assertEqual(azure.call_args.kwargs["azure_deployment"], "gpt-5.4-mini")
+            settings.AZURE_OPENAI_CHAT_API_KEY = settings.AZURE_OPENAI_API_KEY = ""
+            with self.assertRaises(ValueError):
+                build_judge()
+
+    def test_matrix_rejects_changed_inputs_and_duplicate_arms(self) -> None:
+        from paired import ARMS
+        from paired_audit import matched_cases
+
+        bank = [fixture(i) for i in range(20)]
+        rows = [
+            dict(r, arm=a, build="one", id=f"{a}-{r['i']}") for a in ARMS for r in bank
+        ]
+        self.assertEqual(len(matched_cases(rows, bank, ARMS)), 20)
+        for bad in (
+            rows[:-1],
+            rows + [rows[0]],
+            rows[:-1] + [dict(rows[-1], calls=[])],
+        ):
+            with self.assertRaises(ValueError):
+                matched_cases(bad, bank, ARMS)
+
+    def test_price_avoids_double_counting_cache_tokens(self) -> None:
+        from matrix_report import estimate
+
+        u: dict[str, Any] = dict(
+            input_tokens=100,
+            output_tokens=5,
+            total_tokens=105,
+            input_token_details=dict(cache_read=60, cache_creation=30),
+        )
+        self.assertAlmostEqual(
+            estimate({"gpt-6-luna": u}) * 1e6,
+            10 * 0.1 + 60 * 0.01 + 30 * 0.125 + 5 * 0.5,
+        )
+        u["input_token_details"]["cache_creation"] = 50
+        with self.assertRaises(ValueError):
+            estimate({"gpt-6-luna": u})
+
+    def test_wrong_provider_and_missing_hybrid_step_are_rejected(self) -> None:
+        from paired_audit import verify_route
+
+        model = dict(
+            start_time="1",
+            custom_metadata=dict(ls_provider="openai", ls_model_name="gpt-6-luna"),
+        )
+        for arm in ("azure", "hybrid", "fast"):
+            with self.assertRaisesRegex(ValueError, "route"):
+                verify_route(dict(arm=arm), [model], FrozenSearch(fixture(0)))

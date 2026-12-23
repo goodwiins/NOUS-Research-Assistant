@@ -119,26 +119,50 @@ def separate_sufficiency(specs: list[dict[str, Any]]) -> dict[str, Any]:
     )
 
 
-async def grade(sources_only: bool = False) -> None:
-    require_dev()
-    logging.disable(logging.CRITICAL)
-    from langchain_core.messages import HumanMessage, SystemMessage
-    from langsmith import tracing_context
+JUDGE = "gpt-5.4-mini"
 
-    from src.services.agent.llm_factory import _build_chat_llm
 
-    specs = json.loads(sys.stdin.readline())
-    if [j["hash"] for j in specs] != list(VERSIONS.values()):
-        raise ValueError("Rubric version drift")
-    rows = [json.loads(line) for line in sys.stdin]
-    model = _build_chat_llm(
-        "gpt-5.4-mini",
-        role_label="judge",
+def build_judge() -> Any:
+    """Use the fixed Azure judge regardless of the candidate's model allowlist."""
+    from langchain_openai import AzureChatOpenAI
+
+    from src.core.config import get_settings
+
+    settings = get_settings()
+    endpoint = settings.AZURE_OPENAI_CHAT_ENDPOINT or settings.AZURE_OPENAI_ENDPOINT
+    key = settings.AZURE_OPENAI_CHAT_API_KEY or settings.AZURE_OPENAI_API_KEY
+    if not endpoint or not key:
+        raise ValueError("Independent Azure judge requires an Azure endpoint and key")
+    options: dict[str, Any] = dict(
+        azure_deployment=JUDGE,
+        azure_endpoint=endpoint,
+        api_key=key,
+        api_version=settings.AZURE_OPENAI_CHAT_API_VERSION
+        or settings.AZURE_OPENAI_API_VERSION,
+        use_responses_api=False,
         max_tokens=1500,
         request_timeout=65,
         max_retries=2,
         reasoning_effort="low",
     )
+    return AzureChatOpenAI(**options)
+
+
+async def grade(sources_only: bool = False, resume: bool = False) -> None:
+    require_dev()
+    logging.disable(logging.CRITICAL)
+    from langchain_core.messages import HumanMessage, SystemMessage
+    from langsmith import tracing_context
+
+    specs = json.loads(sys.stdin.readline())
+    if [j["hash"] for j in specs] != list(VERSIONS.values()):
+        raise ValueError("Rubric version drift")
+    done = set()
+    if resume:
+        for entry in json.loads(sys.stdin.readline()):
+            done.add((entry["id"], entry["judge"], entry["repeat"]))
+    rows = [json.loads(line) for line in sys.stdin]
+    model = build_judge()
     source_schema = separate_sufficiency(specs)
     if sources_only:
         specs = [{"schema": source_schema}]
@@ -157,7 +181,7 @@ async def grade(sources_only: bool = False) -> None:
                 schema, method="json_schema", strict=True, include_raw=True
             )
         )
-    sem = asyncio.Semaphore(4)
+    sem = asyncio.Semaphore(1 if resume else 4)
 
     async def score(row: dict[str, Any], n: int, repeat: int) -> None:
         if sources_only:
@@ -179,6 +203,11 @@ async def grade(sources_only: bool = False) -> None:
             )
         if not isinstance(result, dict):
             raise ValueError("Expected structured judge output")
+        model_name = result["raw"].response_metadata.get("model_name")
+        if not model_name or not (
+            model_name == JUDGE or model_name.startswith(JUDGE + "-")
+        ):
+            raise ValueError("Unexpected judge model")
         scores = result["parsed"]
         if not scores or set(scores) != set(specs[n]["schema"]["required"]):
             raise ValueError("Incomplete judge verdict")
@@ -199,7 +228,8 @@ async def grade(sources_only: bool = False) -> None:
                     **identity,
                     scores=scores,
                     reason=reason,
-                    model=result["raw"].response_metadata.get("model_name"),
+                    model=model_name,
+                    usage=result["raw"].usage_metadata,
                 )
             ),
             flush=True,
@@ -207,6 +237,10 @@ async def grade(sources_only: bool = False) -> None:
 
     repeats = (1,) if sources_only else (1, 2)
     jobs = [(r, n, k) for r in rows for n in range(len(specs)) for k in repeats]
+    if resume:
+        if done - {(r["id"], n, k) for r, n, k in jobs}:
+            raise ValueError("Unrelated completed judgments")
+        jobs = [(r, n, k) for r, n, k in jobs if (r["id"], n, k) not in done]
     random.Random(765).shuffle(jobs)
     with tracing_context(enabled=False):
         results = await asyncio.gather(
@@ -222,6 +256,8 @@ if __name__ == "__main__":
         print(json.dumps(rubrics()))
     elif sys.argv[1:] == ["sufficiency"]:
         asyncio.run(grade(sources_only=True))
+    elif sys.argv[1:] == ["grade", "--resume"]:
+        asyncio.run(grade(resume=True))
     elif sys.argv[1:] == ["grade"]:
         asyncio.run(grade())
     else:

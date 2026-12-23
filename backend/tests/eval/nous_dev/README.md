@@ -150,3 +150,48 @@ docker cp "$container:$dir/selection/targets.jsonl" "$out/targets.jsonl"
 Continue with the `paired.py` invocation above, then audit and grade. Do not regenerate the frozen data or the combined source labels.
 
 The selector ranks overlapping windows of up to 116 words from PDF body pages using terms from the question and a fixed list of related terms for each research aspect. It skips the first page, filters bibliography text and keeps at most one passage per page from the two highest-scoring pages. The frozen record retains the PDF digest and one-based page numbers. Both agents and both judges receive the same text and page numbers. The Deep Agents reader and parent are explicitly allowed to use passages on augmented cases. A missing or mismatched PDF or an empty selection fails the run. Passage coverage measures what these windows establish. A missing fact may still appear elsewhere in the paper.
+
+### Four-way dev comparison
+
+Run this in a disposable dev backend containing the direct-provider migration (tested with PR #2664 at `e62a4ec7b`). Use the isolated interpreter above and the same frozen public research questions and source labels for every arm. The Azure judge uses its own deployment even when the candidate runs on direct OpenAI. Keep dev Azure credentials available to the grading process. It never substitutes an agent model for the judge. The hybrid arm sends the authored research questions and supplied public paper evidence to Anthropic. Do not use private traces for this benchmark.
+
+- `azure` runs the NOUS graph on the configured Azure GPT-5.6 Luna deployment.
+- `direct` runs the same graph on direct GPT-6 Luna.
+- `fast` runs Deep Agents with one GPT-6 Luna tool selection turn and one synthesis turn. Only the search tool is exposed to the model, and synthesis receives the original results.
+- `hybrid` adds an intermediate Claude Sonnet 5.6 review of the same question and evidence. GPT-6 Luna sees the original records and the untrusted review notes.
+
+Use a fresh output directory with `frozen.jsonl` and `sufficiency.jsonl` from the targeted comparison. Set `container` to the disposable backend, and `dir` to its isolated installation above. The runner makes billable requests. Provider overrides apply only to each invocation.
+
+```sh
+set -eu
+for module in paired paired_judge grounding research_cases
+do
+    docker cp "$suite/$module.py" "$container:$dir/"
+done
+for arm in azure direct fast hybrid
+do
+    provider=openai
+    if [ "$arm" = azure ]; then provider=configured; fi
+    docker exec -i -e NOUS_LLM_PROVIDER="$provider" -e AGENT_FAST_PATH_PROVIDER="$provider" \
+        -e OPENAI_AGENT_MODEL=gpt-6-luna "$container" "$dir/venv/bin/python" \
+        "$dir/paired.py" --arm "$arm" < "$out/frozen.jsonl" > "$out/$arm.runs"
+done
+cat "$out/azure.runs" "$out/direct.runs" "$out/fast.runs" "$out/hybrid.runs" > "$out/runs.jsonl"
+python3 "$suite/paired_audit.py" "$out/frozen.jsonl" --matrix < "$out/runs.jsonl" > "$out/verified.jsonl"
+{ python3 "$suite/paired_judge.py" rubrics && cat "$out/runs.jsonl"; } |
+    docker exec -i "$container" "$dir/venv/bin/python" "$dir/paired_judge.py" grade > "$out/verdicts.jsonl"
+python3 "$suite/matrix_report.py" "$out"
+```
+
+If grading stops early, keep the original runs and partial verdicts. Retry just the missing judgments serially. The report rejects missing, duplicate or stale verdicts.
+
+```sh
+{ python3 "$suite/paired_judge.py" rubrics &&
+  python3 -c 'import json, sys; print(json.dumps(list(map(json.loads, sys.stdin))))' < "$out/verdicts.jsonl" &&
+  cat "$out/runs.jsonl"; } |
+    docker exec -i "$container" "$dir/venv/bin/python" "$dir/paired_judge.py" grade --resume > "$out/recovered.jsonl"
+cat "$out/recovered.jsonl" >> "$out/verdicts.jsonl"
+python3 "$suite/matrix_report.py" "$out"
+```
+
+The score compares criteria applicable to all four arms in the same pass. Source sufficiency stays separate. Times cover agent invocation, including replayed tool calls. The estimate uses short-context standard list prices from [Azure](https://azure.microsoft.com/en-us/blog/gpt-5-6-now-available-in-microsoft-foundry/), [OpenAI](https://developers.openai.com/api/docs/pricing) and [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing). It separates cache reads, writes and ordinary input, assumes the default short cache duration, and counts output including reasoning. It excludes judging, initial retrieval, unsuccessful attempts and infrastructure. Compare with actual account billing before budgeting.

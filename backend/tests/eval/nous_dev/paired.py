@@ -1,5 +1,6 @@
 """Run the same authored research questions on two dev graphs over frozen searches."""
 
+import argparse
 import asyncio
 import json
 import logging
@@ -65,7 +66,10 @@ class FrozenSearch:
         return dict(self.payload, searches=self.payload["searches"] + denied)
 
 
-async def main() -> None:
+ARMS = ("azure", "direct", "fast", "hybrid")
+
+
+async def main(arm: str | None = None) -> None:
     require_dev()
     logging.disable(logging.CRITICAL)
     from langchain_core.callbacks import UsageMetadataCallbackHandler
@@ -79,6 +83,21 @@ async def main() -> None:
         _build_research_system_prompt,
     )
     from src.services.agent.tools import TOOL_REGISTRY, search_arxiv
+
+    if arm:
+        from src.core.config import get_settings
+
+        settings = get_settings()
+        expected = "configured" if arm == "azure" else "openai"
+        if (
+            getattr(settings, "NOUS_LLM_PROVIDER", None) != expected
+            or getattr(settings, "AGENT_FAST_PATH_PROVIDER", None) != expected
+            or (
+                arm != "azure"
+                and getattr(settings, "OPENAI_AGENT_MODEL", None) != "gpt-6-luna"
+            )
+        ):
+            raise ValueError("Wrong benchmark provider or agent model")
 
     ctx: ContextVar[FrozenSearch] = ContextVar("frozen_search")
 
@@ -102,16 +121,22 @@ async def main() -> None:
     meta = TOOL_REGISTRY.metadata_snapshot()
     current = graph.build_agent_graph().compile()
     model = build_synthesis_llm(tool_calling=True, max_tokens=1800, request_timeout=60)
-    readers = {
-        use_passages: build_reader(
-            model,
-            tool,
-            lambda: ctx.get().evidence(),
-            search_prompt=_build_research_system_prompt(),
-            use_passages=use_passages,
-        )
-        for use_passages in (False, True)
-    }
+    readers = {}
+    if arm in ("fast", "hybrid"):
+        from grounding import build_fast_reader
+
+        fast = build_fast_reader(model, tool, hybrid=arm == "hybrid")
+    elif arm is None:
+        readers = {
+            use_passages: build_reader(
+                model,
+                tool,
+                lambda: ctx.get().evidence(),
+                search_prompt=_build_research_system_prompt(),
+                use_passages=use_passages,
+            )
+            for use_passages in (False, True)
+        }
     client = Client()
     batch = str(uuid4())
     sem = asyncio.Semaphore(3)
@@ -137,7 +162,8 @@ async def main() -> None:
             "recursion_limit": 42,
         }
         base: dict[str, Any] = {"messages": [HumanMessage(content=row["question"])]}
-        if which == "nous":
+        if which in ("nous", "azure", "direct"):
+            agent: Any = current
             base.update(turn_reset_fields())
             base.update(
                 page_context={},
@@ -155,6 +181,10 @@ async def main() -> None:
                 tool_registry_version=meta["version"],
                 runtime_tool_names=["search_arxiv"],
             )
+        elif which == "deep":
+            agent = readers[search.use_passages]
+        else:
+            agent = fast
         with trace(
             "synthetic:nous-frozen-research",
             project_name=PROJECT,
@@ -165,9 +195,7 @@ async def main() -> None:
         ) as root:
             start = time.monotonic()
             result = await asyncio.wait_for(
-                (current if which == "nous" else readers[search.use_passages]).ainvoke(
-                    base, cfg
-                ),
+                agent.ainvoke(base, cfg),
                 timeout=115,
             )
             elapsed = round(time.monotonic() - start, 3)
@@ -195,8 +223,13 @@ async def main() -> None:
 
     async def pair(row: dict[str, Any]) -> None:
         async with sem:
-            for arm in (["nous", "deep"] if row["i"] % 2 == 0 else ["deep", "nous"]):
+            if arm:
                 await run(row, arm)
+            else:
+                for name in (
+                    ["nous", "deep"] if row["i"] % 2 == 0 else ["deep", "nous"]
+                ):
+                    await run(row, name)
 
     try:
         rows = [json.loads(line) for line in sys.stdin]
@@ -214,4 +247,6 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--arm", choices=ARMS)
+    asyncio.run(main(parser.parse_args().arm))
