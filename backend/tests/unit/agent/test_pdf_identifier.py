@@ -40,10 +40,12 @@ def lookup_state() -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("branch_document_id", [None, "book"])
 async def test_answer_preserves_source_and_citation(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, branch_document_id: str | None
 ) -> None:
     state = lookup_state()
+    state["branch_document_id"] = branch_document_id
     monkeypatch.setattr(
         _nodes_llm,
         "tools_for_runtime_projection",
@@ -75,6 +77,7 @@ def test_distinct_field_names(label: str, value: str) -> None:
     "change",
     [
         {"attachment_ids": ["other"]},
+        {"branch_document_id": "other"},
         {"attachment_ids": ["book", "extra"]},
         {"attachment_status": []},
         {"document_only": False},
