@@ -106,6 +106,15 @@ def report(directory: Path) -> dict[str, Any]:
             stats[f"pass_{repeat}"] = dict(
                 shared=count(ALL),
                 evidence=count(FIELDS[2]),
+                excluding_sufficiency=count(
+                    tuple(k for k in ALL if k != "evidence_sufficiency")
+                ),
+                sufficiency_mismatches=[
+                    left["i"] + 1
+                    for left, right in matched
+                    if scores[left["id"], repeat]["evidence_sufficiency"]
+                    != scores[right["id"], repeat]["evidence_sufficiency"]
+                ],
                 failed_cases={
                     k: [r["i"] + 1 for r in arm if scores[r["id"], repeat][k] == "fail"]
                     for k in ALL

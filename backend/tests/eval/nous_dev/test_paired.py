@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
-from grounding import build_reader
+from grounding import SearchLog, build_reader, search_payload
 from paired import FrozenSearch
 from paired_audit import pairs
 from paired_judge import history
@@ -104,6 +104,25 @@ class PairTests(unittest.TestCase):
 
 
 class MiddlewareTests(unittest.IsolatedAsyncioTestCase):
+    async def test_live_cache_respects_filters_and_logs_denials(self) -> None:
+        execute = AsyncMock(return_value=fixture(0)["calls"][0]["data"])
+        log = SearchLog(execute)
+        await log.lookup({"query": "test"})
+        cached = await log.lookup({"query": 'ti:"Paper 1"'})
+        self.assertEqual([p["title"] for p in cached["papers"]], ["Paper 1"])
+        self.assertEqual(execute.await_count, 1)
+        await log.lookup({"query": 'ti:"Paper 1"', "published_after": "2025-01-01"})
+        self.assertEqual(execute.await_count, 2)
+        execute.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            await log.lookup({"query": "another"})
+        await log.lookup({"query": "denied"})
+        self.assertEqual(execute.await_count, 3)
+        self.assertEqual(
+            [a["error"] for a in search_payload(log.calls)["searches"]][-2:],
+            ["TimeoutError", "Search budget exhausted"],
+        )
+
     async def test_registered_wrapper_replaces_only_parent_input(self) -> None:
         modules = {
             "deepagents": SimpleNamespace(create_deep_agent=lambda **kwargs: kwargs),

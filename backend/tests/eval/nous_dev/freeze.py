@@ -7,6 +7,7 @@ import sys
 from typing import Any
 
 from deep_dev import require_dev
+from grounding import SearchLog
 from research_cases import cases, queries
 
 
@@ -15,6 +16,7 @@ async def collect(index: int) -> dict[str, Any]:
 
     _, count, year, question = cases[index]
     selected: set[str] = set()
+    log = SearchLog(execute_tool)
     calls = []
     for query in queries(index):
         args: dict[str, Any] = dict(
@@ -24,12 +26,15 @@ async def collect(index: int) -> dict[str, Any]:
             args.update(
                 published_after=f"{year}-01-01", published_before=f"{year}-12-31"
             )
-        data = await execute_tool("search_arxiv", args)
-        if not data.get("papers") and query == "mixture of experts":
+        data = await log.lookup(args)
+        simplified = " ".join(
+            word for word in query.split() if word not in {"of", "the", "for"}
+        )
+        if not data.get("papers") and simplified and simplified != query:
             calls.append(dict(args=args, data=data))
-            query = "mixture experts"
+            query = simplified
             args = dict(args, query=query)
-            data = await execute_tool("search_arxiv", args)
+            data = await log.lookup(args)
         if data.get("error"):
             raise RuntimeError(f"Failed search for {query}")
         papers = []
