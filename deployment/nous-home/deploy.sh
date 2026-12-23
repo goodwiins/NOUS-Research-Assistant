@@ -14,7 +14,8 @@
 #                              holds the lock
 #
 # Exit codes: 0 ok (or skipped by --from-poll), 1 failed (rolled back where
-# possible), 2 usage, 75 another deploy or a backup is running. An unexpected
+# possible), 2 usage, 75 another deploy or a backup is running, or the disk is
+# too full to build (--from-poll exits 0 for that: skipped). An unexpected
 # command failure exits with that command's code. A running backup.sh blocks
 # <sha>, --dry-run and --from-poll, but not --rollback, --pause or --resume.
 set -Eeuo pipefail
@@ -108,6 +109,40 @@ refuse_during_backup() {  # call it with the lock held
     log "a backup (pid $pid) is running; try again later"
     exit 75
   fi
+}
+
+require_disk_space() {  # call it before DEPLOYING=1: no status, no failure
+  # A build that fills the Mac's disk breaks the VM's disk and Docker's image
+  # store, the running image included. That is not the commit's fault, so do
+  # not count it: poll.sh tries again at its next poll.
+  # Failed deploys and dry runs leave images and build cache behind, and only a
+  # deploy cleans them up. So clean up here too before refusing, or a disk that
+  # they filled would refuse every later deploy.
+  local dir free why
+  dir="$(vm_disk_dir)"
+  free="$(free_mb "$dir")"
+  if [[ "$NOUS_DEPLOY_MIN_FREE_MB" =~ ^(0|[1-9][0-9]*)$ && "$free" =~ ^[0-9]+$ ]] &&
+    ((free < NOUS_DEPLOY_MIN_FREE_MB)); then
+    log "only $free MB free on the volume of $dir, below $NOUS_DEPLOY_MIN_FREE_MB MB; cleaning up before deciding on ${SHA:0:12}"
+    # Images first: the cache prune leaves alone what an image still uses.
+    prune_images || log "WARNING: could not prune old images"
+    dk image prune -f >/dev/null 2>&1 || true  # dangling layers only
+    reclaim_space
+    free="$(free_mb "$dir")"
+    log "${free:-unknown} MB free after the clean-up"
+  fi
+  if [[ ! "$NOUS_DEPLOY_MIN_FREE_MB" =~ ^(0|[1-9][0-9]*)$ ]]; then
+    why="NOUS_DEPLOY_MIN_FREE_MB must be a number"
+  elif [[ ! "$free" =~ ^[0-9]+$ ]]; then
+    why="could not read the free disk space of $dir"
+  elif ((free < NOUS_DEPLOY_MIN_FREE_MB)); then
+    why="only $free MB free on the volume of $dir; a build needs $NOUS_DEPLOY_MIN_FREE_MB MB (NOUS_DEPLOY_MIN_FREE_MB)"
+  else
+    return 0
+  fi
+  log "NOT DEPLOYING ${SHA:0:12}: $why; the running stack was not changed and no failure is counted"
+  if [[ "$FROM_POLL" == 1 ]]; then exit 0; fi
+  exit 75
 }
 
 release_lock() {
@@ -535,14 +570,64 @@ switch_and_verify() {
 }
 
 prune_images() {
-  local tag kept=0
+  # Never remove the tag of an image that a container uses: it can be the last
+  # name of the live image, for example after a --rollback that moved :local but
+  # could not start it, and Docker's containerd store deletes an image with its
+  # last name. If the containers cannot be read, remove nothing.
+  local tag ids id used="" kept=0
+  [[ "$NOUS_KEEP_IMAGES" =~ ^(0|[1-9][0-9]*)$ ]] || return 1
+  ids="$(dk ps -aq 2>/dev/null)" || return 1
+  if [[ -n "$ids" ]]; then
+    # shellcheck disable=SC2086  # one word per container ID
+    used="$(dk inspect --format '{{.Image}}' $ids 2>/dev/null)" || return 1
+  fi
   while read -r tag; do
     is_sha "$tag" || continue
     kept=$((kept + 1))
     if ((kept > NOUS_KEEP_IMAGES)); then
+      id="$(dk image inspect --format '{{.Id}}' "$NOUS_IMAGE:$tag" 2>/dev/null || true)"
+      [[ -n "$id" ]] || continue
+      case $'\n'"$used"$'\n' in
+        *$'\n'"$id"$'\n'*) continue ;;
+      esac
       dk image rm "$NOUS_IMAGE:$tag" >/dev/null 2>&1 || true
     fi
   done < <(dk image ls "$NOUS_IMAGE" --format '{{.Tag}}' 2>/dev/null || true)
+}
+
+prune_build_cache() {
+  # Least recently used first. Without --all, layers that an image still uses
+  # are neither counted nor removed. buildx by name: "docker builder" is only
+  # an alias for it, and without the plugin that command has other flags.
+  run_limited "$NOUS_RECLAIM_TIMEOUT" dk buildx prune -f \
+    --max-used-space "$NOUS_BUILD_CACHE_KEEP" >/dev/null 2>&1
+}
+
+trim_vm_disk() {
+  # The VM's disk is a sparse file on the Mac. Blocks that Docker freed go back
+  # to macOS only after a trim, which the VM itself runs once a week.
+  local profile
+  if ! profile="$(colima_profile)"; then
+    log "not trimming the VM disk: $NOUS_DOCKER_CONTEXT is not a Colima context"
+    return 0
+  fi
+  if ! command -v colima >/dev/null 2>&1; then
+    log "not trimming the VM disk: colima is not on PATH"
+    return 0
+  fi
+  log "trimming the disk of the Colima profile $profile"
+  # fstrim's own line in the log says how much it trimmed. Into the file, not
+  # $(...): an ssh connection left in the background would keep a pipe open.
+  run_limited "$NOUS_RECLAIM_TIMEOUT" colima ssh -p "$profile" -- \
+    sudo -n fstrim -v /var/lib/docker >>"$NOUS_LOG_FILE" 2>&1
+}
+
+reclaim_space() {  # best-effort: it can only add a warning
+  # Call it with the lock held. Do not release the lock first: on_exit still
+  # drops :pre-build, which could by then belong to another deploy.
+  # The trim comes last: it hands back what the prunes freed.
+  prune_build_cache || log "WARNING: could not prune the build cache (exit $?)"
+  trim_vm_disk || log "WARNING: could not trim the VM disk (exit $?)"
 }
 
 finish() {
@@ -578,6 +663,7 @@ finish() {
   fi
   post_status "$SHA" success "$public$note"
   log "deployed ${SHA:0:12} ($public$note)"
+  reclaim_space
 }
 
 manual_rollback() {
@@ -681,6 +767,7 @@ main() {
       exit 0
     fi
   fi
+  require_disk_space
   DEPLOYING=1
   if [[ ! -f "$NOUS_ENV_FILE" ]]; then
     log "missing env file $NOUS_ENV_FILE"
