@@ -12,6 +12,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional, cast
 from uuid import UUID
 
@@ -86,6 +87,7 @@ def _resolve_arxiv_paper(
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.core.config import settings
 from src.models.citation import Citation
 from src.models.collection import CollectionDocument
 from src.models.document import Document
@@ -108,6 +110,7 @@ from ._tools_kg import (
     _tool_get_graph_stats,
     _tool_search_knowledge_graph,
 )
+from ._tools_paper_search import search_chat_papers
 from .error_recovery import ARXIV_NO_RETRY_SUGGESTION, tool_error_payload
 from .tool_helpers import (
     _escape_like,
@@ -152,7 +155,7 @@ AGENT_TOOLS = [
         "type": "function",
         "function": {
             "name": "search_arxiv",
-            "description": "Search arXiv for academic papers. Use when the user asks to find, search, or look up research papers, academic publications, or scientific articles. Pass clean topic KEYWORDS in `query` (e.g. 'retrieval-augmented generation', 'transformer attention mechanisms') — NOT filler words like 'recent', 'papers', or 'latest'; recency is controlled by `recency_days` and chronological ranking by `chronological`. Default: relevance-ranked results within the last 12 months.",
+            "description": "Search arXiv for academic papers, directly and through OpenAlex's index of arXiv. Use when the user asks to find, search, or look up research papers, academic publications, or scientific articles. Pass clean topic KEYWORDS in `query` (e.g. 'retrieval-augmented generation', 'transformer attention mechanisms') — NOT filler words like 'recent', 'papers', or 'latest'; recency is controlled by `recency_days` and chronological ranking by `chronological`. Default: relevance-ranked results within the last 12 months.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -2377,11 +2380,15 @@ async def _dispatch_tool(
     # call (R8-B1). The operation hash keeps the full validated args.
     args = {key: value for key, value in args.items() if value is not None}
     if tool_name == "search_arxiv":
-        return await _tool_search_arxiv(
+        arxiv_call = partial(
+            _tool_search_arxiv,
             args,
             max_gate_wait_s=_ARXIV_CHAT_GATE_WAIT_SECONDS,
             deadline_s=_ARXIV_CHAT_DEADLINE_SECONDS,
         )
+        if not settings.OPENALEX_CHAT_SEARCH_ENABLED:
+            return await arxiv_call()
+        return await search_chat_papers(args, arxiv_call)
     if tool_name == "ingest_arxiv_papers":
         return await _tool_ingest_arxiv(args, user_id, db, current_user)
     if tool_name == "search_documents":
@@ -2846,6 +2853,23 @@ def _arxiv_window(
     return bounds[0], bounds[1]
 
 
+def _arxiv_recency_days(args: Dict[str, Any]) -> int:
+    """The relative lookback in days, clamped; 0 means no window."""
+    recency_days_raw = args.get("recency_days", 365)
+    try:
+        recency_days = int(recency_days_raw)
+    except (TypeError, ValueError):
+        recency_days = 365
+    # Clamp to [0, _MAX_ARXIV_RECENCY_DAYS]. Negative values silently disable
+    # the filter under the > 0 check, but the contract is "0 disables, positive
+    # caps lookback". The upper bound matters because recency_days is now
+    # LLM-supplied: an oversized window (1000000) makes the timedelta below
+    # raise OverflowError and fails the whole tool call. Clamped here rather
+    # than in the tool wrapper so every caller is covered — the research
+    # subgraph's direct-search fast path builds this args dict itself.
+    return max(0, min(recency_days, _MAX_ARXIV_RECENCY_DAYS))
+
+
 # The agent-facing tools return at most this many arXiv papers per search.
 _ARXIV_TOOL_MAX_RESULTS = 5
 
@@ -3108,19 +3132,7 @@ async def _search_arxiv_once(
     # returns recent results. Trace 019e191a showed default search returning
     # papers from 2018-2024 (relevance-sorted) when user asked for "recent".
     # Pass recency_days=0 to disable the filter.
-    recency_days_raw = args.get("recency_days", 365)
-    try:
-        recency_days = int(recency_days_raw)
-    except (TypeError, ValueError):
-        recency_days = 365
-    # Clamp to [0, _MAX_ARXIV_RECENCY_DAYS]. Negative values silently disable
-    # the filter under the > 0 check, but the contract is "0 disables, positive
-    # caps lookback". The upper bound matters because recency_days is now
-    # LLM-supplied: an oversized window (1000000) makes the timedelta below
-    # raise OverflowError and fails the whole tool call. Clamped here rather
-    # than in the tool wrapper so every caller is covered — the research
-    # subgraph's direct-search fast path builds this args dict itself.
-    recency_days = max(0, min(recency_days, _MAX_ARXIV_RECENCY_DAYS))
+    recency_days = _arxiv_recency_days(args)
     # An absolute window (``published_after`` / ``published_before``, ISO
     # days, inclusive) replaces the relative lookback: it is the same arXiv
     # ``submittedDate`` filter, with the caller's bounds instead of "now minus

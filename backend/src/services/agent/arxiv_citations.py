@@ -118,8 +118,14 @@ def exact_title_answer(messages: list[BaseMessage]) -> AIMessage | None:
     label = re.sub(
         r"([\\`*_{}\[\]()<>!|~])", r"\\\1", " ".join(record["title"].split())
     )
+    # OpenAlex's date can be the journal's, not the day of submission to arXiv.
+    date_label = (
+        "Publication date (from OpenAlex)"
+        if record.get("source") == "openalex"
+        else "Original submission date"
+    )
     return AIMessage(
-        content=f"{label}\n\narXiv ID: {paper_id}\n\nOriginal submission date: {submitted}"
+        content=f"{label}\n\narXiv ID: {paper_id}\n\n{date_label}: {submitted}"
     )
 
 
