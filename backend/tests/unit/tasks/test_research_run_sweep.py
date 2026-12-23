@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -17,6 +18,7 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
+from structlog.testing import capture_logs
 
 import src.models  # noqa: F401 - registers every mapper and foreign-key target
 from src.models.research_run import ResearchRun, RunStatus
@@ -28,12 +30,21 @@ STALE = timedelta(hours=3)
 FRESH = timedelta(minutes=5)
 
 
+def _set_sweepers(monkeypatch: pytest.MonkeyPatch, *, enabled: bool) -> None:
+    monkeypatch.setattr(
+        research_run_tasks,
+        "get_settings",
+        lambda: SimpleNamespace(SWEEPERS_ENABLED=enabled),
+    )
+
+
 @pytest.fixture
 def factory(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
     engine = create_engine("sqlite://", poolclass=StaticPool)
     ResearchRun.__table__.create(engine)  # type: ignore[attr-defined]
     sessions = sessionmaker(bind=engine, autoflush=False)
     monkeypatch.setattr(research_run_tasks, "SessionLocal", sessions)
+    _set_sweepers(monkeypatch, enabled=True)
     yield sessions
     engine.dispose()
 
@@ -97,6 +108,73 @@ def test_stale_run_without_a_manifest_still_gets_a_reason(
     manifest = _snapshot(factory, run_id)["reproducibility_manifest"]
     assert manifest["final_status"] == "failed"
     assert manifest["failure"].startswith("Swept as stale")
+
+
+@pytest.mark.parametrize("stored", [[None, {"_pause_requested": True}], "corrupt"])
+def test_non_object_manifest_does_not_block_the_batch(
+    factory: Any, stored: Any
+) -> None:
+    odd = _seed(factory, RunStatus.RUNNING, STALE, reproducibility_manifest=stored)
+    others = [
+        _seed(factory, RunStatus.RUNNING, STALE + timedelta(hours=offset))
+        for offset in (-0.5, 1)
+    ]
+
+    assert research_run_tasks.sweep_stale_research_runs() == {"swept": 3}
+
+    for run_id in [odd, *others]:
+        run = _snapshot(factory, run_id)
+        assert run["status"] == RunStatus.FAILED.value
+        assert set(run["reproducibility_manifest"]) == {"final_status", "failure"}
+
+
+def test_disabled_sweepers_leave_stale_runs_alone(
+    factory: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = _seed(factory, RunStatus.RUNNING, STALE)
+    before = _snapshot(factory, run_id)
+    _set_sweepers(monkeypatch, enabled=False)
+
+    result = research_run_tasks.sweep_stale_research_runs()
+
+    # Same shape as sweep_stale_agent_runs and sweep_stuck_processing_jobs.
+    assert result == {"skipped": "sweepers-disabled"}
+    assert _snapshot(factory, run_id) == before
+
+
+def test_sweep_logs_run_ids_without_manifest_content(factory: Any) -> None:
+    run_id = _seed(
+        factory,
+        RunStatus.RUNNING,
+        STALE,
+        reproducibility_manifest={"parameters_override": {"q": "private-topic"}},
+    )
+
+    with capture_logs() as logs:
+        research_run_tasks.sweep_stale_research_runs()
+
+    warnings = [entry for entry in logs if entry["log_level"] == "warning"]
+    assert [entry["run_ids"] for entry in warnings] == [[str(run_id)]]
+    assert "private-topic" not in str(logs)
+
+
+def test_one_pass_sweeps_the_oldest_batch_and_the_next_takes_the_rest(
+    factory: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(research_run_tasks, "SWEEP_BATCH_SIZE", 2)
+    # Seeded newest first, so insertion order cannot pass for age order.
+    newest, middle, oldest = [
+        _seed(factory, RunStatus.RUNNING, timedelta(hours=hours)) for hours in (3, 4, 5)
+    ]
+
+    def statuses() -> list[str]:
+        return [_snapshot(factory, r)["status"] for r in (oldest, middle, newest)]
+
+    assert research_run_tasks.sweep_stale_research_runs() == {"swept": 2}
+    assert statuses() == ["failed", "failed", "running"]
+
+    assert research_run_tasks.sweep_stale_research_runs() == {"swept": 1}
+    assert statuses() == ["failed", "failed", "failed"]
 
 
 def test_fresh_and_not_running_runs_are_untouched(factory: Any) -> None:
