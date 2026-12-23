@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -73,13 +74,15 @@ class Metrics:
         self.values[f"{prefix}_last_duration_seconds"] = int(duration)
         self.values[f"{prefix}_last_timestamp_seconds"] = int(time.time())
         message = f"{kind.capitalize()} {sha[:12]} {result}"
+        if kind == "rollback" and not sha:
+            message += ", commit unknown"
         if rollback:
             self.add(f'nous_home_auto_rollbacks_total{{result="{rollback}"}}')
-            message += (
-                ", previous release restored"
-                if rollback == "restored"
-                else ", rollback failed"
-            )
+            message += {
+                "restored": ", previous release restored",
+                "health_only": ", rollback healthy, commit unknown",
+                "failed": ", rollback failed",
+            }[rollback]
         notify(message)
         self.save()
 
@@ -103,12 +106,20 @@ def repair_missing(
     service: str,
     image: str,
     sha: str,
+    state: Path,
 ) -> None:
     spec = config["services"][service]
-    overlay = None
+    # Compose can create volumes belonging to dependencies even with --no-deps.
+    # Treat every named store as external on every repair, including app repairs.
+    volumes = {
+        key: {"name": volume["name"], "external": True}
+        for key, volume in config.get("volumes", {}).items()
+    }
+    overlay = {
+        "volumes": volumes,
+        "services": {service: {"labels": {"io.goodwiinz.recovered": sha}}},
+    }
     if service in STORES:
-        # External volumes make Docker refuse to create an empty replacement,
-        # even if the original volume disappears just before 'up'.
         key = f"{service}_data"
         name = config["volumes"][key]["name"]
         if not any(
@@ -116,9 +127,13 @@ def repair_missing(
         ):
             raise ValueError("unexpected data mount")
         run([*docker, "volume", "inspect", name])
-        overlay = json.dumps({"volumes": {key: {"name": name, "external": True}}})
-        compose = [*compose, "-f", "-"]
     else:
+        # A staged database role change must wait for a coordinated deploy.
+        digest = hashlib.sha256(
+            Path(os.environ["NOUS_ENV_FILE"]).read_bytes()
+        ).hexdigest()
+        if (state / "verified_release").read_text().strip() != f"{sha} {digest}":
+            raise ValueError("deployment configuration changed")
         if spec["image"] != f"{image}:local":
             raise ValueError("unexpected app image")
         env = run(
@@ -136,6 +151,8 @@ def repair_missing(
     run(
         [
             *compose,
+            "-f",
+            "-",
             "up",
             "-d",
             "--no-deps",
@@ -145,7 +162,7 @@ def repair_missing(
             "--no-recreate",
             service,
         ],
-        stdin=overlay,
+        stdin=json.dumps(overlay),
     )
 
 
@@ -164,7 +181,6 @@ def recover(metrics: Metrics, sha: str, image: str, context: str, *args: str) ->
             ","
         ):
             rows.append(row)
-    now = int(time.time())
     values = metrics.values
     for service in (*STORES, *APPS):
         if service not in config["services"]:
@@ -183,20 +199,32 @@ def recover(metrics: Metrics, sha: str, image: str, context: str, *args: str) ->
             continue
         values[healthy] = 0
         # Respect intentional stops and pauses. Docker handles process exits.
-        if row and (row["State"] != "running" or row["Health"] != "unhealthy"):
+        unfinished = (
+            row
+            and row["State"] == "created"
+            and f"io.goodwiinz.recovered={sha}" in row.get("Labels", "").split(",")
+        )
+        if (
+            row
+            and not unfinished
+            and (row["State"] != "running" or row["Health"] != "unhealthy")
+        ):
             continue
+        now = int(time.time())
         if now - values.get(last, 0) < COOLDOWN:
             continue
         if (metrics.path.parent / "paused").exists():
-            break
-        action = "restart" if row else "recreate"
+            continue
+        action = "restart" if row and not unfinished else "recreate"
         values[last] = now
         metrics.save()  # claim the cooldown before issuing a Docker command
         try:
-            if row:
+            if row and not unfinished:
                 run([*docker, "restart", row["ID"]])
             else:
-                repair_missing(docker, compose, config, service, image, sha)
+                repair_missing(
+                    docker, compose, config, service, image, sha, metrics.path.parent
+                )
         except CHECK_ERRORS:
             result = "failed"
         else:
@@ -205,15 +233,17 @@ def recover(metrics: Metrics, sha: str, image: str, context: str, *args: str) ->
             f'nous_home_repairs_total{{service="{service}",action="{action}",result="{result}"}}'
         )
         notify(f"{service} {action} {result}")
-    values["nous_home_check_last_timestamp_seconds"] = now
+    values["nous_home_check_last_timestamp_seconds"] = int(time.time())
 
 
 def main() -> None:
     state, kind, *args = sys.argv[1:]
     metrics = Metrics(Path(state))
-    if kind == "recover":
+    if kind in ("recover", "unavailable"):
         key = "nous_home_check_last_success"
         try:
+            if kind == "unavailable":
+                raise ValueError("recovery prerequisites failed")
             recover(metrics, *args)
         except CHECK_ERRORS:
             if metrics.values.get(key) != 0:

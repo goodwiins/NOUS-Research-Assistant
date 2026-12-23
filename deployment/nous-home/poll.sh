@@ -79,7 +79,7 @@ main() {
 
   # Check the running release even when GitHub is down or the SHA is unchanged.
   # A failed repair must never block a newer green fix or spend its retry budget.
-  if [[ -s "$NOUS_STATE_DIR/deployed_sha" ]]; then
+  if [[ -s "$NOUS_STATE_DIR/deployed_sha" || -s "$NOUS_STATE_DIR/verified_release" ]]; then
     "$SCRIPT_DIR/deploy.sh" --recover || log "stack check deferred or failed (exit $?)"
   fi
 

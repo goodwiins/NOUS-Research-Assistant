@@ -110,7 +110,7 @@ the lock, it re-checks the pause, the failure count and `install.sh`'s marker,
 which may have changed since `poll.sh` looked.
 
 Once the new version is verified live, `deploy.sh` writes `deployed_sha`
-first. A later bookkeeping step that fails (the `:previous` tag, pruning) only
+after recording the verified release for recovery. A later bookkeeping step that fails (the `:previous` tag, pruning) only
 logs a `WARNING` and adds a note such as "rollback target may be stale" to the
 success status.
 
@@ -148,9 +148,14 @@ and object storage. It ignores one-off jobs and `minio-init`. It restarts
 a running container only when Docker reports it unhealthy. A stopped or
 starting container is left alone. If a service is missing, the deployer
 requests only that service, without builds, pulls or dependency restarts.
-The local application image must carry the deployed SHA. Data services
-require their existing named volume, which Compose treats as external
-during recovery. Investigate a missing volume before restoring data.
+A replacement application container requires both the deployed image SHA and
+the same environment file as the last verified switch. The first successful
+deployment after this upgrade enables app recreation. After editing the
+environment, deploy the full release to apply the changes together.
+Every repair marks named volumes external, even when repairing an app that
+depends on a store. A missing volume needs investigation before restoring
+data. If Compose left a container created but never started, only a container
+marked by recovery for the current revision is eligible to resume.
 
 Each service can receive one repair request every 15 minutes, including
 failed attempts. A later poll confirms health. Repair failures do not
@@ -251,6 +256,7 @@ All paths sit under `NOUS_ROOT`, which defaults to `~/nous`.
 | `~/nous/.env.backup` | Optional: the off-box target and its credentials (`chmod 600`, never in Git). Never passed to a container. |
 | `~/nous/deployer/` | The installed scripts that the agents run. |
 | `~/nous/release/` | The deployer's own clone of the repository. |
+| `~/nous/state/verified_release` | Commit and SHA-256 digest of the environment file at the last verified app switch. Recovery can restore a stale deployment record if both the local image and running API confirm this commit. |
 | `~/nous/state/deployed_sha`, `previous_sha` | The live commit, and the commit `--rollback` returns to. |
 | `~/nous/state/failures/<sha>` | Failed deploys of that commit; `2` means it is skipped. |
 | `~/nous/state/paused` | Present after `--rollback` or `--pause`; `poll.sh` does nothing until `--resume`. |

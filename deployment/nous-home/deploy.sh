@@ -43,6 +43,8 @@ VERIFIED=0       # 1 once the new version is verified live: no failure after tha
 FAILING=0        # 1 once fail() has taken over the exit
 ERR_LINE=""
 ROLLBACK=""
+CHECK_SETUP=0
+APP_ENV_DIGEST=""
 
 usage() {
   printf 'usage: deploy.sh [--dry-run] <40-char sha> | --recover | --rollback | --pause [reason] | --resume\n' >&2
@@ -174,7 +176,9 @@ on_exit() {
     if [[ "$DRY_RUN" == 0 ]]; then post_status "$SHA" failure "unexpected error (see log)"; fi
   fi
   if [[ "$TAG_MOVED" == 0 ]]; then drop_pre_build; fi
-  if [[ "$DEPLOYING" == 1 && "$DRY_RUN" == 0 ]]; then
+  if [[ "$CHECK_SETUP" == 1 ]]; then
+    monitor unavailable || true
+  elif [[ "$DEPLOYING" == 1 && "$DRY_RUN" == 0 ]]; then
     monitor deploy "$SHA" "$rc" "$SECONDS" "$ROLLBACK" || log "WARNING: deploy reporting failed"
   elif [[ "$ROLLBACK" == manual ]]; then
     monitor rollback "$PREVIOUS_SHA" "$rc" "$SECONDS" || log "WARNING: rollback reporting failed"
@@ -318,14 +322,26 @@ recover() {
   acquire_lock
   refuse_during_backup
   if [[ -f "$NOUS_STATE_DIR/paused" ]] || install_in_progress; then return 0; fi
-  local deployed
+  CHECK_SETUP=1
+  local deployed verified
   deployed="$(read_state deployed_sha)"
-  is_sha "$deployed" || return 0
+  verified="$(read_state verified_release)"
+  verified="${verified%% *}"
+  # A successful switch can outlive a failed deployed_sha write. Require
+  # both the running backend and the local image before repairing that record.
+  if is_sha "$verified" && [[ "$verified" != "$deployed" ]]; then
+    [[ "$(image_git_sha "$NOUS_IMAGE:local")" == "$verified" &&
+       "$(health_sha "$NOUS_LOCAL_HEALTH_URL")" == "$verified" ]] || return 1
+    write_state deployed_sha "$verified" || return 1
+    deployed="$verified"
+  fi
+  is_sha "$deployed" || return 1
   # Failed builds and dry runs can leave the private clone on another commit.
   # Never discard edits or move a branch to recover containers.
   [[ -d "$NOUS_RELEASE_DIR/.git" && -f "$NOUS_ENV_FILE" ]] || return 1
   git -C "$NOUS_RELEASE_DIR" diff --quiet HEAD -- || return 1
   if [[ "$(git -C "$NOUS_RELEASE_DIR" rev-parse HEAD)" != "$deployed" ]]; then
+    [[ "$(image_git_sha "$NOUS_IMAGE:local")" == "$deployed" ]] || return 1
     git -C "$NOUS_RELEASE_DIR" switch --quiet --detach "$deployed" || return 1
   fi
   check_app_role_env
@@ -334,6 +350,7 @@ recover() {
     return 1
   fi
   app_compose_args
+  CHECK_SETUP=0
   monitor recover "$deployed" "$NOUS_IMAGE" "$NOUS_DOCKER_CONTEXT" "${APP_COMPOSE[@]}"
 }
 
@@ -561,7 +578,15 @@ checkout_rollback_commit() {  # sha
   fi
 }
 
+record_verified_release() {
+  # No environment contents in state. A failed write must not authorize
+  # recreating one service with settings that its siblings never received.
+  write_state verified_release "$1 $APP_ENV_DIGEST" ||
+    log "WARNING: could not record verified release for recovery"
+}
+
 start_app_services() {
+  APP_ENV_DIGEST="$(python3 -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$NOUS_ENV_FILE")" || return 1
   app_compose up -d --no-build --no-deps "${APP_SERVICES[@]}" >>"$NOUS_LOG_FILE" 2>&1
 }
 
@@ -584,8 +609,10 @@ rollback_and_fail() {
   checkout_rollback_commit "$PREVIOUS_SHA"
   start_app_services || true
   if wait_for_live_sha "$PREVIOUS_SHA"; then
-    ROLLBACK=restored
+    ROLLBACK=health_only
     if [[ -n "$PREVIOUS_SHA" ]]; then
+      ROLLBACK=restored
+      record_verified_release "$PREVIOUS_SHA"
       fail "rolled back to ${PREVIOUS_SHA:0:12}$note; $*"
     fi
     log "rollback checked by container health only (the previous commit is unknown)"
@@ -671,6 +698,7 @@ finish() {
   # The new version is verified live. Record that first; every later step
   # is best-effort and can only add a warning, never fail the deploy.
   local public note=""
+  record_verified_release "$SHA"
   write_state deployed_sha "$SHA" || {
     log "WARNING: could not write deployed_sha"
     note="; deployed_sha not written"
@@ -728,10 +756,11 @@ manual_rollback() {
   fi
   if wait_for_live_sha "$PREVIOUS_SHA"; then
     if [[ -n "$PREVIOUS_SHA" ]]; then
+      record_verified_release "$PREVIOUS_SHA"
       write_state deployed_sha "$PREVIOUS_SHA"
       log "rolled back to ${PREVIOUS_SHA:0:12}; auto-deploy paused (deploy.sh --resume)"
     else
-      rm -f "$NOUS_STATE_DIR/deployed_sha"
+      rm -f "$NOUS_STATE_DIR/deployed_sha" "$NOUS_STATE_DIR/verified_release"
       log "rolled back to the previous image (commit unknown; checked by container health only); auto-deploy paused (deploy.sh --resume)"
     fi
     exit 0

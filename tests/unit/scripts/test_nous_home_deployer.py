@@ -14,9 +14,11 @@ still reads as one and any other process does not.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import plistlib
+import runpy
 import signal
 import stat
 import subprocess
@@ -136,6 +138,8 @@ def main(argv):
                 return 1
             sys.stdout.write("PGDMP-fake-dump")
         elif sub == "up":
+            if "--no-recreate" in args:
+                state["overlay"] = json.load(sys.stdin)
             if state.get("fail_up"):
                 return 1
             # up_heads: the release checkout each `up` ran with.
@@ -820,6 +824,10 @@ def test_unknown_previous_sha_rollback_checks_container_health(rig: Rig) -> None
     desc = rig.state()["statuses"][-1]["description"]
     assert "rolled back" in desc and "NOT VERIFIED" not in desc
     assert "container health only" in rig.log()
+    assert 'nous_home_auto_rollbacks_total{result="health_only"} 1' in rig.read_state(
+        "nous_home.prom"
+    )
+    assert "rollback healthy, commit unknown" in rig.log()
 
 
 def test_unknown_previous_sha_is_not_recorded(rig: Rig) -> None:
@@ -2455,9 +2463,16 @@ def test_two_sha_images_are_kept_by_default(rig: Rig) -> None:
 # --- Recovery under the existing deploy lock ---------------------------------
 
 
+def _record_release(rig: Rig, sha: str) -> None:
+    digest = hashlib.sha256((rig.root / ".env.nous-home").read_bytes()).hexdigest()
+    rig.write_state("verified_release", f"{sha} {digest}")
+
+
 def _live_stack(rig: Rig) -> None:
     _git(rig.tmp, "clone", str(rig.origin), str(rig.root / "release"))
+    _git(rig.root / "release", "switch", "--detach", rig.c2)
     rig.write_state("deployed_sha", rig.c2)
+    _record_release(rig, rig.c2)
     rig.update(live=rig.c2, images={f"{IMAGE}:local": rig.c2}, green=rig.c2)
 
 
@@ -2465,8 +2480,8 @@ def _backend_row(health: str, state: str = "running") -> dict[str, str]:
     return {"Service": "backend", "ID": "cid", "State": state, "Health": health}
 
 
-# Mutation checks: monitor.py:180,188,190,219 (confirmation, cooldown, late pause, alert),
-# deploy.sh:319-320 (backup, pause and install checks after taking the lock).
+# Mutation checks: monitor.py:196,214,216,249 (confirmation, cooldown, late pause, alert),
+# deploy.sh:323-324 (backup, pause and install checks after taking the lock).
 # python -m pytest --confcutdir=tests/unit/scripts -q \
 #   tests/unit/scripts/test_nous_home_deployer.py -k recovery
 def test_recovery_cooldown_and_confirmation(rig: Rig) -> None:
@@ -2494,6 +2509,7 @@ def test_recovery_uses_verified_release_with_role_overlay(rig: Rig) -> None:
     _live_stack(rig)
     rig.write_state("deployed_sha", sha)
     (rig.root / ".env.nous-home").write_text(APP_ROLE_ENV)
+    _record_release(rig, sha)
     rig.update(rows=[], images={f"{IMAGE}:local": sha}, green=sha)
     assert rig.run("poll.sh").returncode == 0
     assert len(_ups(rig)) == 1, rig.log()
@@ -2604,3 +2620,110 @@ def test_reporting_failure_preserves_release(rig: Rig) -> None:
     assert rig.read_state("deployed_sha") == rig.c2
     assert "WARNING: deploy reporting failed" in rig.log()
     assert not (rig.root / "state" / "lock").exists()
+
+
+def test_recovery_protects_store_volumes_even_for_app_repairs(rig: Rig) -> None:
+    _live_stack(rig)
+    rig.update(
+        rows=[],
+        config={
+            "services": {
+                "postgres": {
+                    "volumes": [{"type": "volume", "source": "postgres_data"}]
+                },
+                "backend": {"image": f"{IMAGE}:local", "depends_on": {"postgres": {}}},
+            },
+            "volumes": {"postgres_data": {"name": "nous-home_postgres_data"}},
+        },
+        missing_volume=True,
+    )
+    assert rig.run("poll.sh").returncode == 0
+    assert len(_ups(rig)) == 1 and _ups(rig)[0].endswith(" backend")
+    assert rig.state()["overlay"]["volumes"] == {
+        "postgres_data": {"name": "nous-home_postgres_data", "external": True}
+    }
+
+
+def test_recovery_blocks_staged_configuration(rig: Rig) -> None:
+    sha = _commit_app_role_overlay(rig)
+    _live_stack(rig)
+    rig.write_state("deployed_sha", sha)
+    _record_release(rig, sha)
+    (rig.root / ".env.nous-home").write_text(APP_ROLE_ENV)
+    rig.update(rows=[], images={f"{IMAGE}:local": sha}, green=sha)
+    assert rig.run("poll.sh").returncode == 0
+    assert not _ups(rig)
+    assert "notify backend recreate failed" in rig.calls()
+
+
+def test_recovery_reports_dirty_clone_then_resumes(rig: Rig) -> None:
+    _live_stack(rig)
+    assert rig.run("poll.sh").returncode == 0
+    tracked = rig.root / "release" / "README.md"
+    original = tracked.read_text()
+    tracked.write_text("do not overwrite")
+    before = len(rig.calls())
+    for _ in range(2):
+        assert rig.run("poll.sh").returncode == 0
+    assert not any(c.startswith("docker") for c in rig.calls()[before:])
+    assert rig.calls().count("notify Could not check Compose services") == 1
+    assert "nous_home_check_last_success 0" in rig.read_state("nous_home.prom")
+    tracked.write_text(original)
+    assert rig.run("poll.sh").returncode == 0
+    assert "notify Compose checks resumed" in rig.calls()
+
+
+@pytest.mark.parametrize("owned", [True, False])
+def test_recovery_resumes_only_its_own_created_container(rig: Rig, owned: bool) -> None:
+    _live_stack(rig)
+    row = _backend_row("", "created")
+    if owned:
+        row["Labels"] = f"io.goodwiinz.recovered={rig.c2}"
+    rig.update(rows=[row])
+    assert rig.run("poll.sh").returncode == 0
+    assert len(_ups(rig)) == int(owned)
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_recovery_repairs_stale_deployment_record_only_after_confirmation(
+    rig: Rig, confirmed: bool
+) -> None:
+    _live_stack(rig)
+    rig.write_state("deployed_sha", rig.c1)
+    rig.update(live=rig.c2 if confirmed else rig.c1)
+    assert rig.run("deploy.sh", "--recover").returncode == (0 if confirmed else 1)
+    assert rig.read_state("deployed_sha") == (rig.c2 if confirmed else rig.c1)
+    assert _git(rig.root / "release", "rev-parse", "HEAD") == rig.c2
+
+
+def test_recovery_times_attempts_and_completion_separately(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    helpers = runpy.run_path(str(DEPLOYER / "monitor.py"))
+    recover = helpers["recover"]
+    metrics = helpers["Metrics"](tmp_path)
+    rows = [
+        _backend_row("unhealthy"),
+        {**_backend_row("unhealthy"), "Service": "celery-worker", "ID": "worker"},
+    ]
+    now = 1000
+
+    def docker(cmd: list[str]) -> str:
+        nonlocal now
+        if "config" in cmd:
+            return json.dumps({"services": {"backend": {}, "celery-worker": {}}})
+        if "ps" in cmd:
+            return "\n".join(map(json.dumps, rows))
+        assert "restart" in cmd
+        now += 30
+        return ""
+
+    monkeypatch.setitem(recover.__globals__, "run", docker)
+    monkeypatch.setitem(recover.__globals__, "notify", lambda _: None)
+    with monkeypatch.context() as clock:
+        clock.setattr(time, "time", lambda: now)
+        recover(metrics, OLD_SHA, IMAGE, "fixture")
+    prefix = "nous_home_repair_last_timestamp_seconds"
+    assert metrics.values[prefix + '{service="backend"}'] == 1000
+    assert metrics.values[prefix + '{service="celery-worker"}'] == 1030
+    assert metrics.values["nous_home_check_last_timestamp_seconds"] == 1060
