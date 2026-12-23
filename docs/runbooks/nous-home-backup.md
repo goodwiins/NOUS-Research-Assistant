@@ -164,13 +164,25 @@ The container names below are the usual ones. Confirm them first with
    ~/nous/deployer/deploy.sh --pause "restoring a backup"
    ```
 
-2. Stop the nightly run and its recovery job for this login. An error that
-   says the service is not found is fine: the agent was not loaded.
+2. Record each job separately before stopping it for this login. Check
+   that the saved plist exists for each loaded job. Keep this shell open
+   through the restore so you can restart just those jobs afterwards.
 
    ```bash
-   launchctl bootout "gui/$(id -u)/com.nous-home.backup"
-   launchctl bootout "gui/$(id -u)/com.nous-home.backup-recovery"
+   domain="gui/$(id -u)"
+   nightly=com.nous-home.backup
+   recovery=com.nous-home.backup-recovery
+   agents="$HOME/Library/LaunchAgents"
+   nightly_loaded=0
+   recovery_loaded=0
+   if launchctl print "$domain/$nightly" >/dev/null 2>&1; then nightly_loaded=1; fi
+   if launchctl print "$domain/$recovery" >/dev/null 2>&1; then recovery_loaded=1; fi
+   if [ "$nightly_loaded" = 1 ]; then launchctl bootout "$domain/$nightly"; fi
+   if [ "$recovery_loaded" = 1 ]; then launchctl bootout "$domain/$recovery"; fi
    ```
+
+   If either bootout fails, stop here and confirm both jobs are unloaded
+   before proceeding.
 
 3. Take a fresh backup of the current state, however broken it is. If Neo4j is
    the broken part, add `--skip-neo4j`.
@@ -298,11 +310,19 @@ NOUS_ENV_FILE="$HOME/nous/.env.nous-home" docker --context colima-nous-home comp
 
 2. Check `curl -fsS http://127.0.0.1:8000/health`, sign in, and open a restored
    document and thread.
-3. Restore the previous settings. If the nightly job was enabled, run
-   `deployment/nous-home/install.sh --with-backup`. If you added the pause
-   during preparation, run `~/nous/deployer/deploy.sh --resume`. This removes
-   the pause without installing a deployment agent. Leave an earlier pause in
-   place. Enabling automatic deployments on a new host is a separate decision.
+3. On the original Mac, reload each previously loaded job from its saved
+   plist. If recovery was the only active job, the nightly job stays off.
+   Confirm any requested recovery job loaded successfully before continuing.
+
+   ```bash
+   if [ "$recovery_loaded" = 1 ]; then launchctl bootstrap "$domain" "$agents/$recovery.plist"; fi &&
+     if [ "$nightly_loaded" = 1 ]; then launchctl bootstrap "$domain" "$agents/$nightly.plist"; fi
+   ```
+
+   Skip this block on a new Mac. If you added the pause during preparation,
+   run `~/nous/deployer/deploy.sh --resume`. This removes the pause without
+   installing a deployment agent. Leave an earlier pause in place. Enabling
+   jobs on a new host is a separate decision after the restore is verified.
 
 To undo the restore, repeat it for the same stores with `SNAP="$BEFORE"`, the
 snapshot from "Prepare", step 3. For the objects, that puts back every old

@@ -80,7 +80,9 @@ grep -E 'exited|giving up|FAILED|rolled back|deployed' ~/nous/logs/deployer.log
 `--no-load` copies all scripts without writing plists or calling launchctl.
 An already loaded job will use the updated scripts on its next run.
 The backup agent stops Neo4j briefly during each nightly dump. Its recovery
-agent can only restart a container recorded by an interrupted backup.
+agent can only restart a container recorded by an interrupted backup. Its
+first check happens on the two-minute timer so the installer can finish
+loading the nightly job before recovery takes the backup lock.
 
 Each deploy posts a `nous-home/deploy` commit status on GitHub: `pending`,
 then `success` or `failure`.

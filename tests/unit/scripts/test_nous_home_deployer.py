@@ -2040,7 +2040,13 @@ def test_backup_recovery_agent_is_independent_of_deploy(rig: Rig) -> None:
         "/bin/bash",
         str(rig.root / "deployer" / "recover-neo4j.sh"),
     ]
-    assert recovery["RunAtLoad"] is True
+    # Mutation check for deployment/nous-home/com.nous-home.backup-recovery.plist:17.
+    # RunAtLoad=true failed this case. With false restored, it passed.
+    # python -m pytest --confcutdir=tests/unit/scripts -q -p no:cacheprovider --no-cov \
+    #   tests/unit/scripts/test_nous_home_deployer.py::test_backup_recovery_agent_is_independent_of_deploy
+    # An immediate run can claim the backup marker before install.sh has
+    # loaded the nightly agent. Only the periodic timer should trigger it.
+    assert recovery["RunAtLoad"] is False
     assert recovery["StartInterval"] == 120
     assert recovery["EnvironmentVariables"]["NOUS_ROOT"] == str(rig.root)
     assert recovery["ExitTimeOut"] == 180
