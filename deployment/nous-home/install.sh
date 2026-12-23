@@ -126,7 +126,7 @@ if ((!NO_LOAD)); then refuse_during_backup; fi
 mkdir -p "$DEST" "$NOUS_STATE_DIR" "$NOUS_BACKUP_DIR" "$(dirname "$NOUS_LOG_FILE")"
 chmod 700 "$NOUS_BACKUP_DIR"
 files=(lib.sh)
-if ((NO_LOAD || WITH_DEPLOY)); then files+=(deploy.sh poll.sh); fi
+if ((NO_LOAD || WITH_DEPLOY)); then files+=(monitor.py deploy.sh poll.sh); fi
 if ((NO_LOAD || WITH_BACKUP)); then files+=(backup.sh restore-check.sh recover-neo4j.sh); fi
 for file in "${files[@]}"; do
   install -m 0755 "$SCRIPT_DIR/$file" "$DEST/$file"
