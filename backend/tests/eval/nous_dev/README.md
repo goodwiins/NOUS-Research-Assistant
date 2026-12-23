@@ -27,7 +27,7 @@ python3 backend/tests/eval/nous_dev/evaluate.py replay --since "${SINCE:?Set a p
 
 The `verify-live` command verifies the seven deployed functions and four judge rubrics against these files. Replace the timestamps with the start of the desired window. Allow LangSmith time to finish scoring. Use `original` for feedback coverage before the upgrade and `current` for traces created after it. A window containing only synthetic smoke checks cannot verify live coverage. Both modes recompute all seven deterministic checks locally. Without `--audit` only the replay runs. Missing feedback on a completed turn and evaluator runtime errors fail the audit separately from answer mismatches. `--fail-on-regression` exits nonzero for any numeric zero on the new checks. An unscored case never counts as a pass.
 
-Use `research` to audit nested LangGraph `research_subgraph` runs independently of the final parent response. It checks the final answer is present, verifies tool result order and checks project creation where applicable. It reports interrupts separately and fails if no recorded run completed. A `task` delegation needs a matching, nonempty result without an error status before the final answer. Only synthetic fixtures exercise that boundary. This does not test a live LangChain Deep Agents runtime or grade a subagent’s reasoning.
+Use `research` to audit nested LangGraph `research_subgraph` runs independently of the final parent response. It checks the final answer is present, verifies tool result order and checks project creation where applicable. It reports interrupts separately and fails if no recorded run completed. A `task` delegation needs a matching, nonempty result without an error status before the final answer. Use the separate Deep Agents runner below to verify the underlying tool and model calls on live traces.
 
 | Metric | Evidence and boundary |
 | --- | --- |
@@ -55,3 +55,40 @@ python3 backend/tests/eval/nous_dev/evaluate.py publish-calibration
 Use `python3 backend/tests/eval/nous_dev/retry_timeouts.py --run RUN_UUID` to preview matching timeouts. Repeat `--run` for up to 20 known runs. Add `--apply` to submit one transient backfill at a time. The command only retries unscored automatic code feedback marked `Code evaluator timed out` for the seven checks here and the existing plan adherence and tool validity checks. It uses the currently deployed version. Review evaluator changes before retrying old runs.
 
 The retry runs in LangSmith on the saved trace. It does not invoke the NOUS agent. After a successful result the command copies the verdict onto the original feedback ID, records the original timeout and retry ID in metadata, and reads it back. The separate retry row remains as evidence. The command stops on changed feedback, failed retries and a five-minute wait limit. Check pending jobs before repeating a timed-out command. This is an operator action. No new background service is installed.
+
+
+## Live Deep Agents research in dev
+
+The opt-in runner uses the backend's configured synthesis model and the NOUS arXiv service. The parent delegates to a paper reader with a read-only lookup over the case's public paper IDs. Scratch files stay in the default in-memory agent backend. Normal NOUS chat routing stays unchanged.
+
+Run these commands from the repository root against the dev backend container. The environment is isolated from the backend interpreter and lasts until the container is replaced. Recreate it after a rebuild. No host API keys are copied. Each `run` makes billable model calls, reads real abstracts, and triggers the existing graph evaluators in `nous-development`. The prompts are authored test cases, so the roots carry `synthetic=true` and stay out of user-traffic replay.
+
+```sh
+suite=backend/tests/eval/nous_dev
+container=nous-home-backend-1
+docker exec "$container" sh -ec 'test "$ENVIRONMENT" = dev && test "$LANGSMITH_PROJECT" = nous-development' || exit 1
+dir=$(docker exec "$container" mktemp -d /tmp/nous-deep.XXXXXX)
+for file in checks.py calibration.py evaluate.py deep_dev.py requirements-deep-dev.txt
+do
+    docker cp "$suite/$file" "$container:$dir/"
+done
+docker exec "$container" sh -ec '
+    cd "$1"
+    python -m venv --system-site-packages venv
+    python -m pip list --format=freeze | grep -E "^(langgraph|langchain-core|langsmith|langchain-openai)==" > lc.txt
+    venv/bin/python -m pip install -c lc.txt -r requirements-deep-dev.txt
+    venv/bin/python -m pip check
+' sh "$dir"
+for question in retrieval compare limits
+do
+    docker exec "$container" "$dir/venv/bin/python" "$dir/deep_dev.py" run "$question"
+done
+```
+
+Use the printed root IDs on the host with the AWS LangSmith CLI profile. Scoring can take several minutes. The read-only audit fails while any expected verdict is missing. Repeat the audit without rerunning the model.
+
+```sh
+python3 backend/tests/eval/nous_dev/deep_dev.py audit ROOT_ID_1 ROOT_ID_2 ROOT_ID_3
+```
+
+The audit verifies thread identity, successful delegation, model usage in both parent and child, a nested arXiv read that returned the cited excerpts, and citations for all selected papers. It reports inapplicable checks separately. Model judges assess semantic support. Three prompts provide smoke coverage only.
