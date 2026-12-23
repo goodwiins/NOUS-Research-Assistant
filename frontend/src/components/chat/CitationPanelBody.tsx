@@ -14,7 +14,11 @@ import {
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import { paper } from '@/components/elements/surfaces';
-import { Citation, getCitationIdentifier } from '@/utils/citationParser';
+import {
+  Citation,
+  getCitationIdentifier,
+  isRetrievedOnlySet,
+} from '@/utils/citationParser';
 import { stripHighlightTags } from '@/utils/searchHighlight';
 
 export interface CitationPanelBodyProps {
@@ -501,7 +505,9 @@ export function CitationPanelBody({
           </a>
         ) : (
           <p className="text-center text-[11px] text-(--nous-fg-3)">
-            Grounded in your sources
+            {isRetrievedOnlySet(citations)
+              ? 'Retrieved for this answer, not cited in it'
+              : 'Grounded in your sources'}
           </p>
         )}
       </div>

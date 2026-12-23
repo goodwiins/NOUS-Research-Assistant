@@ -348,7 +348,7 @@ describe('AuiAssistantMessage committed-path chrome (ChatBubble parity)', () => 
         {
           id: 'a1',
           role: 'assistant',
-          content: 'Cited answer.',
+          content: 'Cited answer [Doc 1].',
           timestamp: 2,
           citations: [
             {
@@ -368,6 +368,63 @@ describe('AuiAssistantMessage committed-path chrome (ChatBubble parity)', () => 
     expect(screen.queryByText('92%')).toBeNull();
     fireEvent.click(row.closest('button') as HTMLButtonElement);
     expect(onCitationClick).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps sources the answer did not cite out of "Sources", collapsed and reachable', () => {
+    const onCitationClick = vi.fn();
+    renderByIndex(
+      [
+        {
+          id: 'a1',
+          role: 'assistant',
+          content: 'Transformers use attention [Doc 1].',
+          timestamp: 2,
+          citations: [
+            {
+              documentId: 'd1',
+              title: 'Attention Is All You Need',
+              score: 0.9,
+            },
+            { documentId: 'd2', title: 'EJ1172284', score: 172 },
+          ],
+        },
+      ],
+      { onCitationClick }
+    );
+
+    expect(
+      within(screen.getByRole('list')).getAllByRole('listitem')
+    ).toHaveLength(1);
+    const toggle = screen.getByRole('button', {
+      name: /Retrieved, not cited \(1\)/,
+    });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByText('EJ1172284')).not.toBeVisible();
+
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole('button', { name: /EJ1172284/ }));
+
+    const [set, clicked] = onCitationClick.mock.calls[0];
+    expect(clicked).toMatchObject({ documentId: 'd2', retrievedOnly: true });
+    expect(set).toEqual([clicked]);
+  });
+
+  it('does not present attached sources as "Sources" when the answer cites none', () => {
+    renderByIndex([
+      {
+        id: 'a1',
+        role: 'assistant',
+        content: 'arXiv did not answer, so I have no papers to cite.',
+        timestamp: 2,
+        citations: [{ documentId: 'd2', title: 'EJ1172284', score: 172 }],
+      },
+    ]);
+
+    expect(screen.queryByText('Sources')).toBeNull();
+    expect(screen.getByText('EJ1172284')).not.toBeVisible();
+    expect(
+      screen.getByRole('button', { name: /Retrieved, not cited \(1\)/ })
+    ).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('resolves raw Doc positions before applying document-grouped display numbers', () => {

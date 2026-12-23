@@ -26,6 +26,21 @@ export interface Citation {
    * `p. N` locator in the sources list; absent means no locator, never a
    * guessed one. */
   pageNumber?: number;
+  /** Set in the client, never by the backend: the source was attached to the
+   * answer but no inline marker in the answer points at it. Views use it so a
+   * source that was only retrieved is not presented as a source of the
+   * answer. */
+  retrievedOnly?: boolean;
+}
+
+/**
+ * True when every citation in a non-empty set was only retrieved, so the view
+ * showing the set must not title it as the answer's sources.
+ */
+export function isRetrievedOnlySet(citations: Citation[]): boolean {
+  return (
+    citations.length > 0 && citations.every((c) => c.retrievedOnly === true)
+  );
 }
 
 /**

@@ -357,6 +357,46 @@ describe('ArtifactPanel', () => {
     });
   });
 
+  it('titles a set of retrieved-only sources "Retrieved, not cited", not "Sources"', () => {
+    const artifact: Artifact = {
+      kind: 'citations',
+      citations: [
+        {
+          title: 'EJ1172284',
+          documentId: 'doc-3',
+          score: 172,
+          content: 'passage',
+          retrievedOnly: true,
+        },
+      ],
+    };
+    render(<ArtifactPanel artifact={artifact} />);
+
+    expect(
+      screen.getByRole('heading', { name: 'Retrieved, not cited' })
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Sources' })).toBeNull();
+    expect(
+      screen.getByText('Retrieved for this answer, not cited in it')
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Grounded in your sources')).toBeNull();
+  });
+
+  it('keeps the "Sources" title for cited sources', () => {
+    const artifact: Artifact = {
+      kind: 'citations',
+      citations: [
+        { title: 'Paper A', documentId: 'doc-9', score: 0.9, content: 'p' },
+      ],
+    };
+    render(<ArtifactPanel artifact={artifact} />);
+
+    expect(
+      screen.getByRole('heading', { name: 'Sources' })
+    ).toBeInTheDocument();
+    expect(screen.getByText('Grounded in your sources')).toBeInTheDocument();
+  });
+
   it('cite dispatches the append-mode populate-chat-input bridge event', async () => {
     const citations = [
       { title: 'Paper A', documentId: 'doc-9', score: 0.9, content: 'p' },

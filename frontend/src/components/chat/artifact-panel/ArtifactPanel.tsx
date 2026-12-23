@@ -39,7 +39,7 @@ import {
   type Artifact,
 } from '@/store/artifactPanelStore';
 import { useChatStore } from '@/store/chat-store';
-import type { Citation } from '@/utils/citationParser';
+import { isRetrievedOnlySet, type Citation } from '@/utils/citationParser';
 
 // Version suffix included: the backend stores versioned external references
 // (e.g. 2512.14313v1) and the cited revision can differ materially from the
@@ -67,7 +67,11 @@ const KIND_LABEL: Record<Artifact['kind'], string> = {
 };
 
 function artifactTitle(artifact: Artifact): string {
-  return artifact.kind === 'citations' ? 'Sources' : artifact.title;
+  if (artifact.kind !== 'citations') return artifact.title;
+  // Sources the answer did not cite are not titled as its sources.
+  return isRetrievedOnlySet(artifact.citations)
+    ? 'Retrieved, not cited'
+    : 'Sources';
 }
 
 function DocumentArtifactBody({

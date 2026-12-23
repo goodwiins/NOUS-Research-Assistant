@@ -1,0 +1,193 @@
+/**
+ * Sources the answer did not cite.
+ *
+ * "Sources" under a reply means sources an inline marker in the answer points
+ * at. Everything else the backend attached was only retrieved: it stays
+ * reachable, in a collapsed "Retrieved, not cited" group, and is never
+ * numbered or presented as a source of the answer.
+ */
+
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, within } from '@testing-library/react';
+
+import { CitationChips, partitionCitations } from '../CitationChips';
+import type { Citation } from '@/utils/citationParser';
+
+const attention: Citation = {
+  documentId: 'doc-1',
+  title: 'Attention Is All You Need',
+  score: 0.91,
+  content: 'The Transformer follows this overall architecture.',
+};
+const rag: Citation = {
+  documentId: 'doc-2',
+  title: 'Retrieval-Augmented Generation',
+  score: 0.62,
+  content: 'We combine a parametric and a non-parametric memory.',
+};
+const attentionSecondChunk: Citation = {
+  documentId: 'doc-1',
+  title: 'Attention Is All You Need',
+  score: 0.55,
+  content: 'Self-attention layers connect all positions.',
+};
+const unrelated: Citation = {
+  documentId: 'doc-3',
+  title: 'EJ1172284',
+  score: 172,
+  content: 'A study of classroom seating.',
+};
+
+describe('partitionCitations', () => {
+  it('splits attached sources into cited and retrieved-only', () => {
+    const { cited, uncited } = partitionCitations('Transformers [Doc 1].', [
+      attention,
+      rag,
+      unrelated,
+    ]);
+
+    expect(cited).toEqual([attention]);
+    expect(uncited.map((c) => c.documentId)).toEqual(['doc-2', 'doc-3']);
+  });
+
+  it('marks retrieved-only sources so later views do not call them sources of the answer', () => {
+    const { cited, uncited } = partitionCitations('Transformers [Doc 1].', [
+      attention,
+      rag,
+    ]);
+
+    expect(uncited.every((c) => c.retrievedOnly === true)).toBe(true);
+    expect(cited.some((c) => c.retrievedOnly)).toBe(false);
+  });
+
+  it('does not list another passage of a cited document as retrieved-only', () => {
+    const { uncited } = partitionCitations('Transformers [Doc 1].', [
+      attention,
+      rag,
+      attentionSecondChunk,
+    ]);
+
+    expect(uncited.map((c) => c.documentId)).toEqual(['doc-2']);
+  });
+
+  it('keeps one row per retrieved-only document', () => {
+    const { uncited } = partitionCitations('Memory [Doc 2].', [
+      attention,
+      rag,
+      attentionSecondChunk,
+    ]);
+
+    expect(uncited.map((c) => c.documentId)).toEqual(['doc-1']);
+  });
+
+  it('treats every attached source as retrieved-only when the answer cites none', () => {
+    const { cited, uncited } = partitionCitations('No markers here.', [
+      attention,
+      unrelated,
+    ]);
+
+    expect(cited).toEqual([]);
+    expect(uncited.map((c) => c.documentId)).toEqual(['doc-1', 'doc-3']);
+  });
+});
+
+describe('CitationChips retrieved, not cited group', () => {
+  const uncited = partitionCitations('Transformers [Doc 1].', [
+    attention,
+    rag,
+    unrelated,
+  ]).uncited;
+
+  it('keeps retrieved-only sources collapsed below the cited ones', () => {
+    render(<CitationChips citations={[attention]} uncited={uncited} />);
+
+    const toggle = screen.getByRole('button', {
+      name: /Retrieved, not cited \(2\)/,
+    });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByText('EJ1172284')).not.toBeVisible();
+    // The cited list is unchanged: one numbered row.
+    expect(
+      within(screen.getByRole('list')).getAllByRole('listitem')
+    ).toHaveLength(1);
+  });
+
+  it('shows the retrieved-only sources, without numerals, when opened', () => {
+    render(<CitationChips citations={[attention]} uncited={uncited} />);
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Retrieved, not cited/ })
+    );
+
+    const toggle = screen.getByRole('button', { name: /Retrieved, not cited/ });
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    const group = document.getElementById(
+      toggle.getAttribute('aria-controls') as string
+    ) as HTMLElement;
+    expect(group).toBeVisible();
+    const rows = within(group).getAllByRole('listitem');
+    expect(rows).toHaveLength(2);
+    expect(within(rows[1]).getByText('EJ1172284')).toBeVisible();
+    // A numeral belongs to an inline marker; these sources have none.
+    expect(within(group).queryByText(/^\d+$/)).toBeNull();
+  });
+
+  it('collapses again on a second press', () => {
+    render(<CitationChips citations={[attention]} uncited={uncited} />);
+    const toggle = screen.getByRole('button', { name: /Retrieved, not cited/ });
+
+    fireEvent.click(toggle);
+    fireEvent.click(toggle);
+
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByText('EJ1172284')).not.toBeVisible();
+  });
+
+  it('shows no "Sources" heading when the answer cited nothing', () => {
+    const none = partitionCitations('No markers here.', [attention, unrelated]);
+    render(<CitationChips citations={none.cited} uncited={none.uncited} />);
+
+    expect(screen.queryByText('Sources')).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Sources' })).toBeNull();
+    expect(
+      screen.getByRole('button', { name: /Retrieved, not cited \(2\)/ })
+    ).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('opens a retrieved-only source with the retrieved-only set, not the cited one', () => {
+    const onCitationClick = vi.fn();
+    render(
+      <CitationChips
+        citations={[attention]}
+        uncited={uncited}
+        diagnosticsTraceId="trace-1"
+        onCitationClick={onCitationClick}
+      />
+    );
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Retrieved, not cited/ })
+    );
+    fireEvent.click(screen.getByRole('button', { name: /EJ1172284/ }));
+
+    expect(onCitationClick).toHaveBeenCalledWith(
+      uncited,
+      uncited[1],
+      'trace-1'
+    );
+  });
+
+  it('renders no group when every attached source was cited', () => {
+    render(<CitationChips citations={[attention]} uncited={[]} />);
+
+    expect(
+      screen.queryByRole('button', { name: /Retrieved, not cited/ })
+    ).toBeNull();
+  });
+
+  it('renders nothing when there are no sources of either kind', () => {
+    const { container } = render(<CitationChips citations={[]} uncited={[]} />);
+
+    expect(container).toBeEmptyDOMElement();
+  });
+});
