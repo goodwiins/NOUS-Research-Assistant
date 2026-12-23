@@ -61,6 +61,8 @@ The retry runs in LangSmith on the saved trace. It does not invoke the NOUS agen
 
 The opt-in runner uses the backend's configured synthesis model and the NOUS arXiv service. The parent delegates to a paper reader with a read-only lookup over the case's public paper IDs. Scratch files stay in the default in-memory agent backend. Normal NOUS chat routing stays unchanged.
 
+Before the parent answers, [grounding.py](grounding.py) supplies the original abstracts and citation labels in the model input. The saved task response remains available for inspection. The parent must distinguish claims supported by the abstract from interpretations and gaps. For search benchmarks, pass a per-invocation provider such as `lambda: search_sources(calls)` to `build_reader` with the NOUS research prompt. The search adapter preserves versioned IDs, titles, dates, original excerpts and matching queries. Titles identify papers. The prompt requires the parent to support research claims with abstract text. The raw search results remain in the tool trace. The lookup and search tools use the same handoff. Source availability does not guarantee that a claim is supported, so inspect the grounding and citation verdicts separately.
+
 Run these commands from the repository root against the dev backend container. The environment is isolated from the backend interpreter and lasts until the container is replaced. Recreate it after a rebuild. No host API keys are copied. Each `run` makes billable model calls, reads real abstracts, and triggers the existing graph evaluators in `nous-development`. The prompts are authored test cases, so the roots carry `synthetic=true` and stay out of user-traffic replay.
 
 ```sh
@@ -68,7 +70,7 @@ suite=backend/tests/eval/nous_dev
 container=nous-home-backend-1
 docker exec "$container" sh -ec 'test "$ENVIRONMENT" = dev && test "$LANGSMITH_PROJECT" = nous-development' || exit 1
 dir=$(docker exec "$container" mktemp -d /tmp/nous-deep.XXXXXX)
-for file in checks.py calibration.py evaluate.py deep_dev.py requirements-deep-dev.txt
+for file in checks.py calibration.py evaluate.py grounding.py deep_dev.py requirements-deep-dev.txt
 do
     docker cp "$suite/$file" "$container:$dir/"
 done
