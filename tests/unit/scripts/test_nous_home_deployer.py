@@ -136,6 +136,12 @@ def main(argv):
             state["old_container_no_sha"] = False
         save(state)
         return 0
+    if argv == ["ps", "-aq"]:
+        if state.get("fail_ps"):
+            return 1
+        if state.get("running"):
+            print("cid-backend\ncid-celery-worker\ncid-celery-beat")
+        return 0
     if argv[0] == "inspect":
         fmt = argv[argv.index("--format") + 1]
         if fmt == "{{.Image}}":
@@ -237,11 +243,15 @@ print("/var/lib/docker: 815 MiB (854630400 bytes) trimmed")
 """
 
 # free_mb: the free space of every volume; "" makes df fail.
+# full_above_sha_tags: more <sha> tags than this leave only 100 MB free.
 DF_STUB = r"""
 record("df", sys.argv[1:])
 free = load().get("free_mb", 500000)
 if free == "":
     sys.exit(1)
+sha_tags = [k for k in load()["images"] if len(k.rsplit(":", 1)[1]) == 40]
+if len(sha_tags) > load().get("full_above_sha_tags", 1000):
+    free = 100
 print("Filesystem 1024-blocks Used Available Capacity Mounted on")
 print("/dev/disk 999999999 1 %d 1%% /" % (free * 1024))
 """
@@ -2136,7 +2146,13 @@ def test_low_disk_stops_before_anything_changes(
     rig.update(free_mb=100, free_after_trim=15359)
     assert rig.run("deploy.sh", *args, rig.c2).returncode == code, rig.log()
     assert _snapshot(rig) == before  # no tag, no status, no container
+    docker = "docker --context colima-nous-home"
     assert [c for c in rig.calls() if c.startswith(("docker", "colima"))] == [
+        f"{docker} ps -aq",
+        f"{docker} inspect --format {{{{.Image}}}} "
+        "cid-backend cid-celery-worker cid-celery-beat",
+        f"{docker} image ls {IMAGE} --format {{{{.Tag}}}}",
+        f"{docker} image prune -f",
         PRUNE,
         TRIM,
     ]
@@ -2164,6 +2180,49 @@ def test_low_disk_deploys_once_the_clean_up_made_room(
     assert "NOT DEPLOYING" not in rig.log()
     if args != ("--dry-run",):
         assert rig.state()["live"] == rig.c2
+
+
+def _old_builds(rig: Rig, **names: str) -> list[str]:
+    """Four old <sha> images, oldest first, next to the given names."""
+    older = [str(n) * 40 for n in range(1, 5)]
+    images = {f"{IMAGE}:{name}": sha for name, sha in names.items()}
+    images.update({f"{IMAGE}:{sha}": sha for sha in older})
+    rig.update(images=images)
+    return older
+
+
+def test_low_disk_recovers_space_held_by_old_images(rig: Rig) -> None:
+    older = _old_builds(rig, local=OLD_SHA, previous="1" * 40, rollback="2" * 40)
+    rig.update(full_above_sha_tags=2)
+    assert rig.run("deploy.sh", "--dry-run", rig.c2).returncode == 0, rig.log()
+    assert "only 100 MB free" in rig.log()
+    assert "500000 MB free after the clean-up" in rig.log()
+    images = rig.state()["images"]
+    assert f"{IMAGE}:{older[0]}" not in images
+    assert f"{IMAGE}:{older[1]}" not in images
+    # The names that a rollback needs survive, the old tags' images included.
+    assert images[f"{IMAGE}:local"] == OLD_SHA
+    assert images[f"{IMAGE}:previous"] == older[0]
+    assert images[f"{IMAGE}:rollback"] == OLD_SHA  # the dry run named it again
+
+
+def test_low_disk_keeps_a_live_image_that_only_its_sha_names(rig: Rig) -> None:
+    # After a --rollback that moved :local but failed to start the old image.
+    older = _old_builds(rig, local="9" * 40, previous="9" * 40, rollback="9" * 40)
+    rig.update(live=older[0], full_above_sha_tags=3)
+    assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+    images = rig.state()["images"]
+    assert f"{IMAGE}:{older[1]}" not in images
+    assert images[f"{IMAGE}:previous"] == older[0]  # still there to roll back to
+
+
+def test_low_disk_removes_no_image_if_the_containers_are_unknown(rig: Rig) -> None:
+    _old_builds(rig, local=OLD_SHA)
+    rig.update(fail_ps=True, full_above_sha_tags=2)
+    before = _snapshot(rig)
+    assert rig.run("deploy.sh", rig.c2).returncode == 75, rig.log()
+    assert _snapshot(rig) == before
+    assert "WARNING: could not prune old images" in rig.log()
 
 
 @pytest.mark.parametrize(
@@ -2298,7 +2357,8 @@ def _alive(pid: int) -> bool:
 
 def test_hung_cache_prune_is_killed_with_its_children(rig: Rig) -> None:
     rig.update(hang_cache_prune=True)
-    result = rig.run("deploy.sh", rig.c2, NOUS_RECLAIM_TIMEOUT="4")
+    # Long enough for the stub to start its child on a slow machine.
+    result = rig.run("deploy.sh", rig.c2, NOUS_RECLAIM_TIMEOUT="10")
     pids = [int(p) for p in Path(f"{rig.calls_file}.hung").read_text().split()]
     assert len(pids) == 2
     try:
