@@ -48,7 +48,18 @@ NOUS_PUBLIC_HEALTH_URL="${NOUS_PUBLIC_HEALTH_URL:-https://dev-api.goodwiinz.tech
 NOUS_HEALTH_TIMEOUT="${NOUS_HEALTH_TIMEOUT:-180}"
 NOUS_HEALTH_INTERVAL="${NOUS_HEALTH_INTERVAL:-5}"
 NOUS_MAX_FAILURES="${NOUS_MAX_FAILURES:-2}"
-NOUS_KEEP_IMAGES="${NOUS_KEEP_IMAGES:-3}"
+# <sha>-tagged images kept. Two are the live image and the one --rollback
+# returns to; :local, :previous and :rollback name those as well.
+NOUS_KEEP_IMAGES="${NOUS_KEEP_IMAGES:-2}"
+# Do not start a build with less free space than this on the volume that holds
+# the VM's disk: a cold build writes 6-8 GB, and a full disk corrupts Docker's
+# image store. The rest is room for a pg_dump and for macOS itself.
+NOUS_DEPLOY_MIN_FREE_MB="${NOUS_DEPLOY_MIN_FREE_MB:-15360}"
+# BuildKit cache kept after a deploy, not counting layers that an image still
+# uses. Room for two builds of the 2.6 GB dependency layer, the build tools and
+# a download cache mount. BuildKit's own limit on this VM is about 74 GiB.
+NOUS_BUILD_CACHE_KEEP="${NOUS_BUILD_CACHE_KEEP:-10gb}"
+NOUS_RECLAIM_TIMEOUT="${NOUS_RECLAIM_TIMEOUT:-300}"  # seconds for each clean-up after a deploy
 NOUS_LOG_MAX_BYTES="${NOUS_LOG_MAX_BYTES:-20971520}"  # poll.sh rotates the log past this
 NOUS_STATUS_CONTEXT="nous-home/deploy"
 NOUS_COMPOSE_FILE="config/docker-compose/docker-compose.nous-home.yml"
@@ -96,6 +107,46 @@ age_seconds() {  # path -> whole seconds since its last change; fails if missing
 
 ceil_div() {  # a b -> ceil(a / b), at least 1; a and b may be fractions
   awk -v a="$1" -v b="$2" 'BEGIN { n = a / b; c = int(n); if (c < n) c++; if (c < 1) c = 1; print c }'
+}
+
+vm_disk_dir() {  # -> a directory on the Mac volume that holds the VM's disk
+  local dir="${COLIMA_HOME:-$HOME/.colima}"
+  if [[ -d "$dir" ]]; then printf '%s\n' "$dir"; else printf '%s\n' "$HOME"; fi
+}
+
+free_mb() {  # path -> whole MB free on its volume, or nothing
+  df -Pk "$1" 2>/dev/null | awk 'NR == 2 {print int($4 / 1024)}' || true
+}
+
+colima_profile() {  # -> the Colima profile behind the Docker context; fails if none
+  case "$NOUS_DOCKER_CONTEXT" in
+    colima) printf 'default\n' ;;
+    colima-?*) printf '%s\n' "${NOUS_DOCKER_CONTEXT#colima-}" ;;
+    *) return 1 ;;
+  esac
+}
+
+run_limited() {  # seconds command...: its exit code, or 124 once stopped
+  # macOS may have no timeout(1). Run the command as a process group, so that
+  # it can be stopped as a whole, and look at it between short sleeps.
+  local deadline=$((SECONDS + $1)) pid rc=0
+  shift
+  set -m
+  "$@" </dev/null &
+  pid=$!
+  set +m
+  while kill -0 "$pid" 2>/dev/null; do
+    if ((SECONDS >= deadline)); then
+      kill -TERM -- "-$pid" 2>/dev/null || true
+      sleep 1
+      kill -KILL -- "-$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      return 124
+    fi
+    sleep 0.2
+  done
+  wait "$pid" || rc=$?
+  return "$rc"
 }
 
 install_in_progress() {  # true while a live install.sh marker exists

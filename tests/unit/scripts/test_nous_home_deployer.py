@@ -188,10 +188,32 @@ def main(argv):
     if argv[:2] == ["image", "rm"]:
         images.pop(argv[-1], None)
         save(state)
+    if argv[:2] == ["builder", "prune"] and state.get("fail_cache_prune"):
+        return 1
     return 0
 
 sys.exit(main(sys.argv[1:]))
 '''
+
+# The deployer uses colima only to trim the VM's disk after a deploy.
+COLIMA_STUB = r"""
+import time
+record("colima", sys.argv[1:])
+time.sleep(load().get("trim_seconds", 0))
+if load().get("fail_trim"):
+    sys.exit(1)
+print("/var/lib/docker: 815 MiB (854630400 bytes) trimmed")
+"""
+
+# free_mb: the free space of every volume; "" makes df fail.
+DF_STUB = r"""
+record("df", sys.argv[1:])
+free = load().get("free_mb", 500000)
+if free == "":
+    sys.exit(1)
+print("Filesystem 1024-blocks Used Available Capacity Mounted on")
+print("/dev/disk 999999999 1 %d 1%% /" % (free * 1024))
+"""
 
 CURL_STUB = r"""
 argv = sys.argv[1:]
@@ -321,6 +343,8 @@ class Rig:
         bin_dir.mkdir()
         stubs = {
             "docker": DOCKER_STUB,
+            "colima": COLIMA_STUB,
+            "df": DF_STUB,
             "gh": GH_STUB,
             "curl": CURL_STUB,
             "launchctl": LAUNCHCTL_STUB,
@@ -773,7 +797,7 @@ def test_prune_keeps_the_newest_sha_tags(rig: Rig) -> None:
     assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
     tags = {k.split(":", 1)[1] for k in rig.state()["images"]}
     sha_tags = {t for t in tags if len(t) == 40}
-    assert sha_tags == {rig.c2, older[3], older[2]}
+    assert sha_tags == {rig.c2, older[3]}
     assert {"local", "previous"} <= tags
 
 
@@ -2050,3 +2074,167 @@ def test_backup_recovery_agent_is_independent_of_deploy(rig: Rig) -> None:
     assert recovery["StartInterval"] == 120
     assert recovery["EnvironmentVariables"]["NOUS_ROOT"] == str(rig.root)
     assert recovery["ExitTimeOut"] == 180
+
+
+# --- disk space ------------------------------------------------------------
+
+
+def _snapshot(rig: Rig) -> dict[str, Any]:
+    """What a deploy may change: tags, containers, statuses, migrations."""
+    state = rig.state()
+    state.pop("free_mb", None)
+    return state
+
+
+@pytest.mark.parametrize(
+    ("args", "code"), [((), 75), (("--dry-run",), 75), (("--from-poll",), 0)]
+)
+def test_low_disk_stops_before_anything_changes(
+    rig: Rig, args: tuple[str, ...], code: int
+) -> None:
+    before = _snapshot(rig)
+    rig.update(free_mb=15359)
+    assert rig.run("deploy.sh", *args, rig.c2).returncode == code, rig.log()
+    assert _snapshot(rig) == before  # no tag, no status, no container
+    assert not any(c.startswith("docker") for c in rig.calls())
+    assert "NOT DEPLOYING" in rig.log()
+    assert "only 15359 MB free" in rig.log()
+    assert not (rig.root / "state" / "lock").exists()
+    # One more MB is enough.
+    rig.update(free_mb=15360)
+    assert rig.run("deploy.sh", *args, rig.c2).returncode == 0, rig.log()
+    assert any(" build " in c for c in rig.calls())
+
+
+def test_low_disk_never_spends_the_failure_budget(rig: Rig) -> None:
+    rig.update(green=rig.c2, free_mb=100)
+    for _ in range(3):
+        assert rig.run("poll.sh").returncode == 0
+    assert rig.log().count("NOT DEPLOYING") == 3
+    assert rig.read_state(f"failures/{rig.c2}") == ""
+    assert rig.state()["statuses"] == []
+    # The same commit deploys once there is room.
+    rig.update(free_mb=500000)
+    assert rig.run("poll.sh").returncode == 0
+    assert rig.read_state("deployed_sha") == rig.c2, rig.log()
+
+
+@pytest.mark.parametrize(
+    ("free", "limit"), [("", "15360"), (500000, "15 GB")], ids=["df fails", "bad knob"]
+)
+def test_disk_check_that_cannot_run_stops_the_deploy(
+    rig: Rig, free: object, limit: str
+) -> None:
+    rig.update(free_mb=free)
+    result = rig.run("deploy.sh", rig.c2, NOUS_DEPLOY_MIN_FREE_MB=limit)
+    assert result.returncode == 75
+    assert "NOT DEPLOYING" in rig.log()
+    assert rig.state()["statuses"] == []
+
+
+def test_disk_check_reads_the_volume_of_the_vm_disk(rig: Rig) -> None:
+    assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+    colima_home = rig.tmp / "colima home"
+    colima_home.mkdir()
+    env = {"COLIMA_HOME": str(colima_home)}
+    assert rig.run("deploy.sh", rig.c3, **env).returncode == 0, rig.log()
+    checks = [c for c in rig.calls() if c.startswith("df ")]
+    # Without a Colima directory: the home volume.
+    assert checks == [f"df -Pk {rig.env['HOME']}", f"df -Pk {colima_home}"]
+
+
+def test_low_disk_does_not_block_rollback_pause_or_resume(rig: Rig) -> None:
+    assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+    rig.update(free_mb=0)
+    assert rig.run("deploy.sh", "--rollback").returncode == 0, rig.log()
+    assert rig.state()["live"] == OLD_SHA
+    assert rig.run("deploy.sh", "--resume").returncode == 0
+    assert rig.run("deploy.sh", "--pause").returncode == 0
+    assert "NOT DEPLOYING" not in rig.log()
+
+
+def _reclaims(rig: Rig) -> list[str]:
+    return [c for c in rig.calls() if c.startswith("colima ") or " builder prune " in c]
+
+
+def test_verified_deploy_prunes_the_cache_and_then_trims(rig: Rig) -> None:
+    assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+    assert _reclaims(rig) == [
+        "docker --context colima-nous-home builder prune -f --max-used-space 10gb",
+        "colima ssh -p nous-home -- sudo -n fstrim -v /var/lib/docker",
+    ]
+    calls = rig.calls()
+    # Only once the new version is live and old images are pruned.
+    assert calls.index(_reclaims(rig)[0]) > next(
+        i for i, c in enumerate(calls) if c.endswith("image prune -f")
+    )
+    assert "815 MiB (854630400 bytes) trimmed" in rig.log()
+    assert "WARNING" not in rig.log()
+
+
+def test_build_cache_budget_is_a_setting(rig: Rig) -> None:
+    result = rig.run("deploy.sh", rig.c2, NOUS_BUILD_CACHE_KEEP="3gb")
+    assert result.returncode == 0, rig.log()
+    assert _reclaims(rig)[0].endswith("--max-used-space 3gb")
+
+
+def test_dry_run_and_failed_deploy_reclaim_nothing(rig: Rig) -> None:
+    assert rig.run("deploy.sh", "--dry-run", rig.c2).returncode == 0, rig.log()
+    rig.update(crash_sha=rig.c2)
+    assert rig.run("deploy.sh", rig.c2).returncode == 1
+    assert _reclaims(rig) == []
+
+
+def test_failed_reclaim_only_warns(rig: Rig) -> None:
+    rig.update(fail_cache_prune=True, fail_trim=True)
+    assert rig.run("deploy.sh", rig.c2).returncode == 0, rig.log()
+    state = rig.state()
+    assert state["live"] == rig.c2
+    assert rig.read_state("deployed_sha") == rig.c2
+    assert [s["state"] for s in state["statuses"]] == ["pending", "success"]
+    assert "WARNING: could not prune the build cache (exit 1)" in rig.log()
+    assert "WARNING: could not trim the VM disk (exit 1)" in rig.log()
+
+
+def test_hung_trim_is_stopped(rig: Rig) -> None:
+    rig.update(trim_seconds=60)
+    started = time.monotonic()
+    # 2 s, not less: the same limit covers the stubbed cache prune.
+    result = rig.run("deploy.sh", rig.c2, NOUS_RECLAIM_TIMEOUT="2")
+    assert result.returncode == 0, rig.log()
+    assert time.monotonic() - started < 50
+    assert "WARNING: could not trim the VM disk (exit 124)" in rig.log()
+    assert not (rig.root / "state" / "lock").exists()
+
+
+@pytest.mark.parametrize(
+    ("context", "profile"),
+    [("colima", "default"), ("colima-other", "other"), ("desktop-linux", None)],
+)
+def test_trim_uses_the_colima_profile_of_the_context(
+    rig: Rig, context: str, profile: str | None
+) -> None:
+    result = rig.run("deploy.sh", rig.c2, NOUS_DOCKER_CONTEXT=context)
+    assert result.returncode == 0, rig.log()
+    trims = [c for c in rig.calls() if c.startswith("colima ")]
+    if profile is None:
+        assert trims == []
+        assert "desktop-linux is not a Colima context" in rig.log()
+    else:
+        assert [c.split()[1:4] for c in trims] == [["ssh", "-p", profile]]
+    assert "WARNING" not in rig.log()
+
+
+def test_two_sha_images_are_kept_by_default(rig: Rig) -> None:
+    for sha in (rig.c1, rig.c2, rig.c3):
+        assert rig.run("deploy.sh", sha).returncode == 0, rig.log()
+    images = rig.state()["images"]
+    assert {t for t in images if len(t.rsplit(":", 1)[1]) == 40} == {
+        f"{IMAGE}:{rig.c2}",
+        f"{IMAGE}:{rig.c3}",
+    }
+    # Still a full rollback pair.
+    assert images[f"{IMAGE}:local"] == rig.c3
+    assert images[f"{IMAGE}:previous"] == rig.c2
+    assert rig.run("deploy.sh", "--rollback").returncode == 0, rig.log()
+    assert rig.state()["live"] == rig.c2
