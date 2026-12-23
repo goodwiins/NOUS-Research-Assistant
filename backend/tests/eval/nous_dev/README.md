@@ -21,10 +21,11 @@ Use an authenticated LangSmith CLI profile named `aws`. No new agent requests, t
 python3 backend/tests/eval/nous_dev/evaluate.py verify-live
 python3 backend/tests/eval/nous_dev/evaluate.py research --since 2026-12-23T06:15:30Z
 python3 backend/tests/eval/nous_dev/evaluate.py replay --since 2026-12-23T06:15:30Z --audit original
-python3 backend/tests/eval/nous_dev/evaluate.py replay --since 2026-12-23T17:35:00Z --audit current --fail-on-regression
+# Set SINCE to a post-upgrade timestamp with recorded traffic on both routes.
+python3 backend/tests/eval/nous_dev/evaluate.py replay --since "${SINCE:?Set a post-upgrade start time}" --audit current --fail-on-regression
 ```
 
-The `verify-live` command verifies the seven deployed functions and four judge rubrics against these files. Replace the timestamps with the start of the desired window. Allow LangSmith time to finish scoring. Use `original` for feedback coverage before the upgrade and `current` for traces created after it. Both modes recompute all seven deterministic checks locally. Without `--audit` only the replay runs. Missing feedback on a completed turn and evaluator runtime errors fail the audit separately from answer mismatches. `--fail-on-regression` exits nonzero for any numeric zero on the new checks. An unscored case never counts as a pass.
+The `verify-live` command verifies the seven deployed functions and four judge rubrics against these files. Replace the timestamps with the start of the desired window. Allow LangSmith time to finish scoring. Use `original` for feedback coverage before the upgrade and `current` for traces created after it. A window containing only synthetic smoke checks cannot verify live coverage. Both modes recompute all seven deterministic checks locally. Without `--audit` only the replay runs. Missing feedback on a completed turn and evaluator runtime errors fail the audit separately from answer mismatches. `--fail-on-regression` exits nonzero for any numeric zero on the new checks. An unscored case never counts as a pass.
 
 Use `research` to audit nested LangGraph `research_subgraph` runs independently of the final parent response. It checks the final answer is present, verifies tool result order and checks project creation where applicable. It reports interrupts separately and fails if no recorded run completed. A `task` delegation needs a matching, nonempty result without an error status before the final answer. Only synthetic fixtures exercise that boundary. This does not test a live LangChain Deep Agents runtime or grade a subagent’s reasoning.
 

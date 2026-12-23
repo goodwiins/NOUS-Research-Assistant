@@ -42,10 +42,12 @@ class EvaluatorTests(unittest.TestCase):
     def test_coverage_separates_missing_judges_from_pauses(self) -> None:
         run = calibration.graph("Hello", "Hello")
         run.update(run_id="example", feedback_stats={})
-        with contextlib.redirect_stdout(io.StringIO()):
+        with contextlib.redirect_stdout(io.StringIO()) as log:
             self.assertEqual(evaluate.coverage([run], [], True), ["example"])
+            self.assertIn("partial_completed", log.getvalue())
             run["outputs"]["messages"].pop()
             self.assertFalse(evaluate.coverage([run], [], True))
+            self.assertIn("partial_incomplete", log.getvalue())
             run["feedback_stats"]["privacy"] = {"errors": 1}
             self.assertEqual(evaluate.coverage([run], [], True), ["example"])
 

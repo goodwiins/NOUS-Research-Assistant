@@ -172,9 +172,11 @@ def coverage(
             )
             counts["incomplete" if incomplete else "completed"] += 1
             if missing or errors:
-                counts["partial"] += 1
+                category = "partial_incomplete" if incomplete else "partial_completed"
+                counts[category] += 1
                 print(
                     run["run_id"],
+                    category,
                     "missing",
                     sorted(missing),
                     "evaluator errors",
@@ -233,7 +235,8 @@ def replay(since: str, audit: str | None = None) -> list[tuple[str, str]]:
     luna = [r for r in models if r["trace_id"] in ids]
     if not graph or not luna:
         raise RuntimeError(
-            "Both graph and direct chat runs are required for this replay."
+            f"Found {len(graph)} graph and {len(luna)} direct chat runs after filtering. "
+            "Choose a --since window with recorded traffic on both routes."
         )
     failures = []
     for name in NAMES:
