@@ -6,7 +6,6 @@ import { useAgentChatStore } from '@/store/agentChatStore';
 import { useProjectStore } from '@/store/projectStore';
 import { useProjectChatStore } from '@/store/projectChatStore';
 import { usePipelineStore } from '@/store/pipelineStore';
-import { useCitationStore } from '@/store/citationStore';
 import { useArtifactPanelStore } from '@/store/artifactPanelStore';
 import { useAgentActivityStore } from '@/store/agentActivityStore';
 import { useResearchEngineStore } from '@/store/research-engine-store';
@@ -21,7 +20,6 @@ import {
 import { api } from '@/services/api-client';
 import { projectService } from '@/services/projectService';
 import { projectChatService } from '@/services/projectChatService';
-import { citationService } from '@/services/citationService';
 import * as scispaceService from '@/services/scispaceService';
 import { uploadService } from '@/services/uploadService';
 
@@ -67,9 +65,6 @@ vi.mock('@/services/projectChatService', () => ({
     linkThreadToProject: vi.fn(),
     startChatFromProject: vi.fn(),
   },
-}));
-vi.mock('@/services/citationService', () => ({
-  citationService: { getCitationsForMessage: vi.fn() },
 }));
 vi.mock('@/services/scispaceService', () => ({ getPipeline: vi.fn() }));
 
@@ -117,7 +112,6 @@ beforeEach(async () => {
   useAgentChatStore.getState().reset();
   useProjectStore.getState().reset();
   useProjectChatStore.getState().reset();
-  useCitationStore.getState().clearCitations();
   usePipelineStore.setState({ pipeline: null, error: null, loading: false });
   queryClient = new QueryClient();
   setAppQueryClient(queryClient);
@@ -158,10 +152,6 @@ function seedPrivateState(): void {
   usePipelineStore.setState({
     pipeline: { project_id: 'A-only-project' } as never,
   });
-  useCitationStore.setState({
-    citations: [{ id: 'A-only-citation' } as never],
-    citationsByMessage: { 'A-only-message': [] },
-  });
   useAgentActivityStore
     .getState()
     .startRun('A-only-thread', 'A-only-run', 'A-only-task');
@@ -193,10 +183,6 @@ function assertEmptyPrivateState(): void {
   });
   expect(useProjectChatStore.getState().linkedThreads).toEqual({});
   expect(usePipelineStore.getState().pipeline).toBeNull();
-  expect(useCitationStore.getState()).toMatchObject({
-    citations: [],
-    citationsByMessage: {},
-  });
   expect(useAgentActivityStore.getState().runs).toEqual({});
   expect(useNotificationStore.getState().notifications).toEqual([]);
   expect(useArtifactPanelStore.getState().artifact).toBeNull();
@@ -456,7 +442,6 @@ describe('private account lifetime', () => {
       'link',
       'startChat',
       'pipeline',
-      'citations',
     ].flatMap((kind) =>
       ['success', 'rejection'].map((outcome) => ({ kind, outcome }))
     )
@@ -533,14 +518,6 @@ describe('private account lifetime', () => {
           );
           return usePipelineStore.getState().fetchPipeline('shared-id');
         },
-        citations: () => {
-          vi.mocked(citationService.getCitationsForMessage).mockReturnValueOnce(
-            pending.promise
-          );
-          return useCitationStore
-            .getState()
-            .fetchCitationsForMessage('A-only-message');
-        },
       };
       const old = operations[kind as keyof typeof operations]();
       // A rejected stale mutation is allowed, but must not publish A's result.
@@ -554,7 +531,6 @@ describe('private account lifetime', () => {
         useProjectStore.getState(),
         useProjectChatStore.getState(),
         usePipelineStore.getState(),
-        useCitationStore.getState(),
       ];
       const payloads: Record<string, unknown> = {
         projects: { projects: [{ id: 'A-only-project' }], total: 1 },
@@ -567,7 +543,6 @@ describe('private account lifetime', () => {
         link: { thread_id: 'A-only-thread' },
         startChat: { thread_id: 'A-only-thread' },
         pipeline: { project_id: 'A-only-project' },
-        citations: [{ id: 'A-only-citation' }],
       };
       const listCalls = vi.mocked(projectChatService.listProjectThreads).mock
         .calls.length;
@@ -578,7 +553,6 @@ describe('private account lifetime', () => {
         useProjectStore.getState(),
         useProjectChatStore.getState(),
         usePipelineStore.getState(),
-        useCitationStore.getState(),
       ]).toEqual(snapshots);
       expect(projectChatService.listProjectThreads).toHaveBeenCalledTimes(
         listCalls

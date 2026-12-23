@@ -108,7 +108,6 @@ writers reconcile cached data.
 | `pipelineStore.ts` | yes | Research pipeline state (`/research/projects/{id}/pipeline`) | none | none |
 | `research-engine-store.ts` | selection only | `activeProject` and `activeRunId` | Query owns project and run reads through `useResearchEngine` | none |
 | `authStore.ts` | yes | Signed-in user and organization profile (`/auth/me`) plus the Supabase session flags; the sanctioned owner of the profile (see its verdict below) | none | none |
-| `citationStore.ts` | yes | Citations per chat message (`/citations?message_id=`) | yes, in effect: chat-store messages carry the same citations in `message.citations` (message payload and SSE); the store itself has no reader (only `authStore` clears it) | citationStore: remove the unused citation cache |
 | `analyticsStore.ts` | no | Analytics dashboard UI state: time range, filters, selected metrics, chart view and refresh settings (client only). The RAG triad real-time metrics live only in Query `['real-time-metrics']` (`useRealTimeMetrics`) | — | none |
 | `notificationStore.ts` | no | In-app notifications built client-side from `agentChatStore` events (`useNotificationBridge`) | — | none |
 | `artifactPanelStore.ts` | no | Which artifact the chat panel shows; content is fetched by Query keyed on artifact identity | — | none |

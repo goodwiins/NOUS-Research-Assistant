@@ -276,3 +276,25 @@ def test_bare_turn_honors_context_budget(text):
     )
     assert not decision.eligible
     assert decision.reason == "context_budget_exceeded"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "How many papers are in my library?",
+        "What's in our library?",
+        "Export my citations as BibTeX.",
+        "Download the bibliography.",
+        "Which sources support this?",
+        "Which documents mention fungi?",
+    ],
+)
+def test_library_and_citation_requests_need_graph(content: str) -> None:
+    assert not _decide(content).eligible
+
+
+@pytest.mark.parametrize(
+    "content", ["Explain a Python library.", "Write a poem about paperclips."]
+)
+def test_similar_unrelated_words_stay_on_luna(content: str) -> None:
+    assert _decide(content).eligible
