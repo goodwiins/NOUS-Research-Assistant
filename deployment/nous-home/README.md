@@ -22,12 +22,18 @@ that a copy restores. Setup, checks and a live restore:
 | `lib.sh` | Settings (most are overridable by env, such as `NOUS_ROOT`) and helpers that the other scripts source. |
 | `backup.sh` | The backup agent runs it daily at 04:30. It writes one snapshot (PostgreSQL, the objects, Neo4j) to `~/nous/backups/nightly/`, keeps the newest 7 full ones (and 7 of each incomplete kind), and pushes it off-box with `restic` if `~/nous/.env.backup` exists. Neo4j is down while it is dumped; `--skip-neo4j` avoids that and leaves Neo4j out. |
 | `restore-check.sh` | Restores a snapshot into throwaway containers and compares it with the snapshot's manifest. It never touches the live stack. |
-| `install.sh` | Copies the five scripts above to `~/nous/deployer/`, writes both LaunchAgents, and loads the deployer's. It loads the backup agent only with `--with-backup`. |
-| `com.nous-home.deployer.plist`, `com.nous-home.backup.plist` | The LaunchAgent templates. `install.sh` fills in `NOUS_ROOT`. |
+| `recover-neo4j.sh` | The recovery agent checks every 120 seconds for a stopped Neo4j container after an interrupted backup. It works without a deployer. |
+| `install.sh` | Copies the selected scripts and shared library to `~/nous/deployer/`. Writes and reloads only the requested agents. |
+| `com.nous-home.*.plist` | Templates for the deployer, nightly backup and backup recovery agents. The installer fills in `NOUS_ROOT`. |
 
-The agents run the installed copy in `~/nous/deployer/`, not this checkout.
-A change to these scripts takes effect only after `install.sh` runs again. A
-change to the backup plist takes effect only after `install.sh --with-backup`.
+The agents run the installed copies in `~/nous/deployer/`. Choose a mode each
+time you install. A bare `install.sh` or `--force` alone exits 2. Use
+`--with-deploy` for the former deployer-only command. Use both flags if you
+previously relied on `--with-backup` to enable deployment too. Each mode leaves
+unselected agents and their saved plists alone. On a machine set up with the
+old installer, check for existing plists even if the agents are unloaded.
+A saved plist can start its job at the next login.
+
 Tests: `tests/unit/scripts/test_nous_home_deployer.py`,
 `test_nous_home_backup.py` and `test_nous_home_restore_check.py`.
 
@@ -54,8 +60,9 @@ deployment/nous-home/install.sh --no-load                   # install only; neve
 ~/nous/deployer/deploy.sh --rollback                         # previous image; pauses auto-deploy
 ~/nous/deployer/deploy.sh --pause "restoring a backup"       # pause, then wait for a running deploy
 ~/nous/deployer/deploy.sh --resume                           # let poll.sh deploy again
-deployment/nous-home/install.sh                              # install and (re)load the deployer agent
-deployment/nous-home/install.sh --with-backup                # also (re)load the nightly backup agent
+deployment/nous-home/install.sh --with-deploy                # auto-deploy only
+deployment/nous-home/install.sh --with-backup                # nightly backup and recovery only
+deployment/nous-home/install.sh --with-backup --with-deploy  # enable both
 ~/nous/deployer/backup.sh                                    # back up now; Neo4j is down for its dump
 ~/nous/deployer/backup.sh --skip-neo4j                       # back up now without Neo4j
 ~/nous/deployer/backup.sh --no-prune                         # delete no older snapshot: use before a restore
@@ -63,11 +70,19 @@ deployment/nous-home/install.sh --with-backup                # also (re)load the
 ~/nous/deployer/restore-check.sh --offbox                    # test the newest full off-box snapshot
 launchctl print "gui/$(id -u)/com.nous-home.deployer"        # is the deployer agent loaded?
 launchctl print "gui/$(id -u)/com.nous-home.backup"          # is the backup agent loaded?
+launchctl print "gui/$(id -u)/com.nous-home.backup-recovery" # is recovery loaded?
 launchctl bootout "gui/$(id -u)/com.nous-home.deployer"      # stop the deployer agent
 launchctl bootout "gui/$(id -u)/com.nous-home.backup"        # stop the nightly backups
 tail -f ~/nous/logs/deployer.log
 grep -E 'exited|giving up|FAILED|rolled back|deployed' ~/nous/logs/deployer.log
 ```
+
+`--no-load` copies all scripts without writing plists or calling launchctl.
+An already loaded job will use the updated scripts on its next run.
+The backup agent stops Neo4j briefly during each nightly dump. Its recovery
+agent can only restart a container recorded by an interrupted backup. Its
+first check happens on the two-minute timer so the installer can finish
+loading the nightly job before recovery takes the backup lock.
 
 Each deploy posts a `nous-home/deploy` commit status on GitHub: `pending`,
 then `success` or `failure`.
@@ -77,7 +92,7 @@ then `success` or `failure`.
 | Script | 0 | 1 | 2 | 75 |
 | --- | --- | --- | --- | --- |
 | `deploy.sh` | deployed (warnings after the switch included), dry run passed, rolled back by hand, paused with no deploy running, resumed, or skipped by `--from-poll` | failed (rolled back where possible), or a `--rollback` that failed halfway | usage, including a SHA that is not 40 hex characters | another deploy holds the lock, or is just taking it; a backup runs (`--dry-run` included, `--rollback` not); or `--pause` timed out while a deploy still runs (auto-deploy stays paused) |
-| `install.sh` | installed (and loaded) | `launchctl bootstrap` failed twice, so the agent that the message names is not loaded; or `NOUS_ROOT` contains `& < > \| \` | usage, including `--no-load` with `--with-backup` | a deploy holds the lock or a backup runs, so it refused to reload and changed nothing |
+| `install.sh` | selected jobs installed or scripts copied | `launchctl bootstrap` failed twice, so the agent that the message names is not loaded; or `NOUS_ROOT` contains `& < > \| \` | missing mode, unknown flag or `--no-load` combined with another mode or `--force` | a deploy holds the lock or a backup runs, so the installer refused the reload |
 | `poll.sh` | always | | | |
 | `backup.sh` | the snapshot is there, and pushed if off-box is set up | failed; no new snapshot | usage | another backup or its push is running, or a deploy still ran after 60 minutes |
 | `restore-check.sh` | every check passed (a store that the snapshot lacks is reported as `SKIPPED`) | a check failed, or could not run | usage | |
@@ -101,8 +116,8 @@ success status.
 Reloading the deployer agent kills a running `poll.sh` and its `deploy.sh`,
 even in the middle of the switch. Reloading the backup agent kills its running
 `backup.sh`. Without `--force`, `install.sh` therefore refuses to reload while
-a deploy, a backup or its push runs. `install.sh --force` reloads anyway, and what the
-agent was running is killed. `--no-load` is always safe. While it reloads, `install.sh`
+a deploy, a backup or its push runs. Adding `--force` reloads the selected
+agents even if doing so kills a running job. During a deployer reload, the installer
 holds `~/nous/state/installing`, so no poll starts a deploy in between. It
 removes the marker on every exit, and `poll.sh` removes one older than 10
 minutes (`NOUS_INSTALL_STALE`), which a crashed install left behind.
@@ -126,7 +141,7 @@ run again.
 | `deploy.sh` exits with anything but 0 or 75 | `poll.sh` logs `deploy.sh <sha> exited <rc>; failure N/2` and writes `~/nous/state/failures/<sha>`. It tries the commit once more, then logs `giving up on <sha>`. A newer green commit is still deployed. | To retry a commit it gave up on: `rm ~/nous/state/failures/<sha>`. |
 | `deploy.sh --rollback` | First writes `~/nous/state/paused` and marks the current commit failed twice. Then it starts the `:previous` image and checks `/health` for the commit that image was built from. If that fails halfway, it logs `ROLLBACK FAILED`, exits 1 and stays paused. | `deploy.sh --resume` once a fix is on `develop`. |
 | `deploy.sh --pause [reason]` | Writes `~/nous/state/paused` without a lock, then waits until no deploy runs: 0 once idle, or 75 after `NOUS_PAUSE_WAIT` (1800 s), still paused. It changes nothing else. | `deploy.sh --resume`. |
-| Paused | `poll.sh` does nothing. | `deploy.sh --resume`. |
+| Paused | `poll.sh` checks for interrupted backups and skips deployment. | `deploy.sh --resume`. |
 | The backend already runs the commit being deployed (a redeploy, or a deploy killed after the switch) | `deploy.sh` keeps `:previous` and `previous_sha` as they are, so a rollback never "returns" to the same commit. | Nothing. |
 | A power loss or SIGKILL during a deploy | The deploy stops where it was. `:local` may point at an untested build; the next deploy clears a stale lock. | Before any manual `compose up`, run `deploy.sh <deployed_sha>` or `deploy.sh --rollback`. A manual `compose up` without `-f config/docker-compose/docker-compose.nous-home.app-role.yml` starts the app services on the owner login. |
 | The running backend's image is gone: Docker deleted it after it lost its last name (Docker's containerd image store does that even while containers run it) | `deploy.sh` fails before building, and the status reads `the running image is gone`. Nothing changes. | Deploy once by hand without a rollback target: `NOUS_ALLOW_NO_ROLLBACK=1 ~/nous/deployer/deploy.sh <sha>`. Later deploys name the running image first and keep it. |
@@ -134,7 +149,7 @@ run again.
 | GitHub is unreachable, or a deploy or a backup is already running | `poll.sh` logs it and tries again next poll. No failure is counted. | Nothing. |
 | The green commit is not on `develop` (a force-push or abandoned history), older than the deployed one, or not a descendant of it | `poll.sh` skips it for good. When the deployed commit is not on `develop` (a PR branch, or a rollback target), any newer green `develop` commit replaces it. | Nothing. |
 | A backup fails (exit 1), its push fails (3), or the snapshot is incomplete or Neo4j needs attention (4) | `backup.sh` logs `FAILED` or `ERROR`. After exit 1 it removes the unfinished snapshot; after 3 or 4 the snapshot stays. It starts Neo4j again on every exit path; if that does not work, it logs `CRITICAL`. Snapshots that lack a store are pruned separately, by what they lack, so they never push out the last ones that hold it. Nothing sends an alert. | `grep '\[backup\]' ~/nous/logs/deployer.log`, then the [backup runbook](../../docs/runbooks/nous-home-backup.md). |
-| A power loss or SIGKILL during a backup | The marker's pid is dead, so it blocks nothing. If Neo4j was left stopped, the next `poll.sh` starts it, also while paused. The next `backup.sh` removes the unfinished snapshot. | Only if the deployer agent is not loaded: `docker --context colima-nous-home start nous-home-neo4j-1`. |
+| A power loss or SIGKILL during a backup | The marker's pid is dead, so it blocks nothing. If Neo4j was left stopped, the recovery agent starts it again. An installed deploy poller also checks for this while paused. The next `backup.sh` removes the unfinished snapshot. | If neither recovery nor the deployer is loaded, check the container before starting it manually with `docker --context colima-nous-home start nous-home-neo4j-1`. |
 
 ## State on the Mac mini
 
@@ -150,9 +165,9 @@ All paths sit under `NOUS_ROOT`, which defaults to `~/nous`.
 | `~/nous/state/failures/<sha>` | Failed deploys of that commit; `2` means it is skipped. |
 | `~/nous/state/paused` | Present after `--rollback` or `--pause`; `poll.sh` does nothing until `--resume`. |
 | `~/nous/state/lock/pid` | The pid of the running `deploy.sh`. A lock whose pid is not a running `deploy.sh` is stale. A lock with no valid pid is stale only after 30 s (`NOUS_LOCK_STALE`), because a deploy may have just made it. A stale lock is renamed aside, then removed. |
-| `~/nous/state/installing` | Present while `install.sh` reloads an agent. |
+| `~/nous/state/installing` | Present during a deployer reload. |
 | `~/nous/state/backing-up`, `backup-pushing` | The pid of `backup.sh` while it uses the stack, and while it only pushes off-box. A marker whose pid is not a running `backup.sh` is stale and blocks nothing. |
-| `~/nous/state/backup-stopped-neo4j` | The Neo4j container that `backup.sh` has stopped. If it outlives the backup, `poll.sh` starts that container again. |
+| `~/nous/state/backup-stopped-neo4j` | The Neo4j container that `backup.sh` has stopped. The backup recovery agent and any installed poller check this marker. |
 | `~/nous/state/last_backup`, `last_offbox_backup` | The name of the last full snapshot, and of the last full one pushed off-box. |
 | `~/nous/state/last_incomplete_backup` | The name of the last snapshot that lacks the objects or Neo4j, `--skip-neo4j` included. |
 | `~/nous/state/last_restore_check` | Time, source, snapshot and result of the last `restore-check.sh`. |
@@ -160,7 +175,7 @@ All paths sit under `NOUS_ROOT`, which defaults to `~/nous`.
 | `~/nous/backups/` | `pre-<sha12>-<time>.dump` files (`pg_dump -Fc`) taken before each migration. `backup.sh` never deletes these. |
 | `~/nous/backups/nightly/<YYYYmmddTHHMMSSZ>/` | One snapshot each (UTC). A name ending in `.partial` is unfinished. |
 | `~/nous/logs/deployer.log` | The log of all these scripts. `poll.sh` moves it to `deployer.log.1` past 20 MB (`NOUS_LOG_MAX_BYTES`), but never during a deploy or a backup. |
-| `~/nous/logs/deployer.launchd.log`, `backup.launchd.log` | Each agent's stdout and stderr. |
+| `~/nous/logs/deployer.launchd.log`, `backup.launchd.log`, `backup-recovery.launchd.log` | Each agent's stdout and stderr. |
 
 ## Restoring a pre-migration backup
 
