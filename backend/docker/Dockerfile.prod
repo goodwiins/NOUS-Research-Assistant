@@ -67,17 +67,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get clean
 
-# uv installs the lock in parallel. /usr/bin is not copied out of this stage, so
-# uv never reaches the final image. The digest is the multi-platform index.
-COPY --from=ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f /uv /usr/bin/uv
-
-# uv cannot hardlink from the cache mount into site-packages. It also writes no
-# bytecode by default, and the runtime never does (PYTHONDONTWRITEBYTECODE), so
-# every start would recompile. Each uv install compiles only what it installed,
-# so this must hold for all of them.
-ENV UV_LINK_MODE=copy \
-    UV_COMPILE_BYTECODE=1
-
 # When true, install CPU-only PyTorch (saves ~5GB, used in CI)
 ARG TORCH_CPU_ONLY=false
 
@@ -88,36 +77,26 @@ COPY backend/requirements.txt backend/requirements-cpu-lock.txt ./
 #
 # The cache mount keeps downloaded wheels between builds, outside every image
 # layer, so a lock bump downloads only what changed. A cold cache works too.
-RUN --mount=type=cache,target=/root/.cache/uv \
+# PIP_NO_CACHE_DIR turns the cache off even when set to 0, so unset it here.
+RUN --mount=type=cache,target=/root/.cache/pip \
+    unset PIP_NO_CACHE_DIR && \
     pip install --upgrade pip wheel && \
-    LOCK="" && TORCH_BACKEND="" && \
     if [ "$TORCH_CPU_ONLY" = "true" ] && [ "$(uname -m)" = "aarch64" ]; then \
         # requirements-cpu-lock.txt pins an x86_64 torch wheel. Install the same
         # lock with that line swapped for the same torch version's aarch64 CPU
         # wheel, so nous-home runs the dependency set CI tested.
         TV="$(sed -n 's|^torch @ .*/torch-\([0-9.]*\)%2Bcpu-.*|\1|p' requirements-cpu-lock.txt)" && \
         test -n "$TV" && \
-        LOCK=/tmp/requirements-cpu-lock-aarch64.txt && \
-        grep -v '^torch @ ' requirements-cpu-lock.txt > "$LOCK" && \
-        echo "torch==${TV}+cpu" >> "$LOCK" && \
-        # Take only the torch packages from the PyTorch index. It also carries
-        # old copies of other pinned packages, and uv stops at the first index
-        # that has a package, so --extra-index-url fails to resolve.
-        TORCH_BACKEND="--torch-backend=cpu"; \
+        grep -v '^torch @ ' requirements-cpu-lock.txt > /tmp/requirements-cpu-lock-aarch64.txt && \
+        echo "torch==${TV}+cpu" >> /tmp/requirements-cpu-lock-aarch64.txt && \
+        pip install --extra-index-url https://download.pytorch.org/whl/cpu \
+            -r /tmp/requirements-cpu-lock-aarch64.txt && \
+        rm /tmp/requirements-cpu-lock-aarch64.txt && \
+        python -c 'import torch; assert torch.version.cuda is None, torch.__version__'; \
     elif [ "$TORCH_CPU_ONLY" = "true" ]; then \
-        LOCK=requirements-cpu-lock.txt; \
-    fi && \
-    if [ -n "$LOCK" ]; then \
-        uv pip install --system $TORCH_BACKEND -r "$LOCK" && \
-        # opencv-python and opencv-python-headless both ship cv2/, and uv
-        # installs in parallel, so either could win. Reinstall opencv-python so
-        # that its files always win, as they did with pip.
-        uv pip install --system $TORCH_BACKEND --no-deps \
-            --reinstall-package opencv-python -r "$LOCK" && \
-        rm -f /tmp/requirements-cpu-lock-aarch64.txt && \
+        pip install -r requirements-cpu-lock.txt && \
         python -c 'import torch; assert torch.version.cuda is None, torch.__version__'; \
     else \
-        # requirements.txt is not a lock, so pip keeps resolving it.
         pip install -r requirements.txt; \
     fi && \
     # pybtex once needed pkg_resources, which setuptools 81+ no longer ships;
@@ -128,7 +107,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     # Download the model version compatible with the pinned spaCy release.  Do
     # not let the model's installer re-resolve the already validated application
     # requirements.
-    uv pip install --system --no-deps \
+    pip install --no-deps \
         https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
 
 # Stage 3: Build with minimal dependencies. Everything here depends only on the
