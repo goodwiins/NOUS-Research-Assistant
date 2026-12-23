@@ -415,7 +415,8 @@ async def test_exact_ids_use_search_dispatch_and_separate_cache_keys(
     result = await ti.execute_tool(
         "search_arxiv", {"query": query, "max_results": 2, "recency_days": 0}
     )
-    lookup.assert_awaited_once_with(["2005.11401", "2005.11401v4"])
+    lookup.assert_awaited_once()
+    assert lookup.await_args.args == (["2005.11401", "2005.11401v4"],)
     assert result["total"] == 1 and result["papers"][0]["id"] == "2005.11401v4"
     assert "warning" not in result
     assert ti._arxiv_redis_key(
