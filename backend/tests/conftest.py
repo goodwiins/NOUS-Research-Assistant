@@ -856,3 +856,19 @@ def pytest_runtest_makereport(item, call):
                 f"PostgreSQL ({REQUIRE_POSTGRES_TESTS}=1); the database is "
                 f"most likely missing or unreachable. Skip reason: {reason}"
             )
+
+
+@pytest.fixture
+def isolated_langsmith_env():
+    """Restore flags written directly by configure_langsmith and clear SDK caches."""
+    from unittest.mock import patch
+
+    from langsmith import utils
+
+    with patch.dict(os.environ):
+        for name in list(os.environ):
+            if name.startswith(("LANGCHAIN_", "LANGSMITH_")):
+                os.environ.pop(name)
+        utils.get_env_var.cache_clear()
+        yield
+    utils.get_env_var.cache_clear()

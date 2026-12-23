@@ -1,6 +1,7 @@
 """Allow-listed, bounded identifiers attached to root agent traces."""
 
 import os
+import re
 from enum import Enum
 from typing import Any
 
@@ -69,6 +70,7 @@ def build_trace_metadata(
         "user_message_id": user_message_id,
         "client_message_id": client_message_id,
         "deployment_sha": git_sha or app_version,
+        "revision_id": git_sha if re.fullmatch(r"[0-9a-f]{40}", git_sha) else None,
         "image_tag": image_tag,
     }
     metadata: dict[str, str] = {}
