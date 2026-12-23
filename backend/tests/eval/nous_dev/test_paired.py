@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
+from freeze import expand_abstracts
 from grounding import SearchLog, build_reader, search_payload
 from paired import FrozenSearch
 from paired_audit import pairs
@@ -154,6 +155,49 @@ class PairTests(unittest.TestCase):
         self.assertEqual(
             [r["cached"] for r in search.attempts[:4]], [False, True, True, True]
         )
+
+
+class FullAbstractTests(unittest.IsolatedAsyncioTestCase):
+    async def test_expand_exact_versions_and_preserve_all_other_fields(self) -> None:
+        row = fixture(0)
+        row["calls"].append(dict(args={"query": "empty"}, data={"papers": []}))
+        old = source_key(row)
+        expected = json.loads(json.dumps(row))
+        papers = expected["calls"][0]["data"]["papers"]
+        for paper in papers:
+            paper["abstract"] += "\nFull text"
+        service = AsyncMock()
+        service.__aenter__.return_value = service
+        service.get_papers_by_ids.return_value = list(reversed(papers))
+        module = SimpleNamespace(ArXivIngestionService=lambda: service)
+        with patch.dict(sys.modules, {"src.services.arxiv.arxiv_service": module}):
+            await expand_abstracts([row])
+        self.assertEqual(row, expected)
+        self.assertNotEqual(source_key(row), old)
+        service.get_papers_by_ids.assert_awaited_once_with([p["id"] for p in papers])
+
+    async def test_reject_partial_or_changed_evidence_before_mutating(self) -> None:
+        row = fixture(0)
+        first, last = row["calls"][0]["data"]["papers"]
+        service = AsyncMock()
+        service.__aenter__.return_value = service
+        module = SimpleNamespace(ArXivIngestionService=lambda: service)
+        with patch.dict(sys.modules, {"src.services.arxiv.arxiv_service": module}):
+            for other in (
+                [],
+                [first],
+                [dict(last, id="2401.00002v2")],
+                [dict(last, abstract="different")],
+                [dict(last, title="other")],
+                [dict(last, published="2023-01-01")],
+            ):
+                service.get_papers_by_ids.return_value = [
+                    dict(first, abstract="Evidence 1 continued"),
+                    *other,
+                ]
+                with self.assertRaises(ValueError):
+                    await expand_abstracts([row])
+                self.assertEqual(row, fixture(0))
 
 
 class MiddlewareTests(unittest.IsolatedAsyncioTestCase):

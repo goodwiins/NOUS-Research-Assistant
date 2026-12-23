@@ -97,9 +97,9 @@ The audit verifies thread identity, successful delegation, model usage in both p
 
 ## Paired research benchmark
 
-This measures synthesis under controlled retrieval. The 20 authored questions are the same eight comparisons, six dual-topic requests and six date windows as the open-search run. The dev arXiv service supplies the first two distinct eligible records in rank order, one per topic for dual requests. Every agent lookup returns that case's complete frozen set. The search log includes empty results and retries. Repeated lookups consume the four-attempt budget and never fetch papers again. A fifth attempt is logged and denied. This design cannot rank search strategies or measure live search latency.
+This measures synthesis under controlled retrieval. The 20 authored questions are the same eight comparisons, six dual-topic requests and six date windows as the open-search run. The dev arXiv service supplies the first two distinct eligible records in rank order, one per topic for dual requests. The full-abstract step fetches those exact versions in one batch and checks every title, submission timestamp and excerpt prefix. It keeps all search outcomes, including empty results. This changes benchmark inputs only. Every agent lookup returns that case's complete frozen set. The search log includes empty results and retries. Repeated lookups consume the four-attempt budget and never fetch papers again. A fifth attempt is logged and denied. This design cannot rank search strategies or measure live search latency.
 
-Start with the isolated dev environment above and its shell variables. The host audit needs the AWS LangSmith profile and a Python environment with langchain-core. Use a fresh output directory. To repeat a comparison on the same inputs, reuse both `frozen.jsonl` and `sufficiency.jsonl` from that comparison and skip the two commands that generate them. Agent runs, source grading and both answer grading passes make billable calls. The judges use three pinned private rubric versions, request short verdict justifications and treat the search as a requested operation. No online rules change.
+Start with the isolated dev environment above and its shell variables. The host audit needs the AWS LangSmith profile and a Python environment with langchain-core. Use a fresh output directory. To repeat a comparison on the same inputs, reuse both `frozen.jsonl` and `sufficiency.jsonl` from that comparison and skip both collection steps and source grading. For a controlled comparison against an earlier excerpt run, use its original frozen file as `excerpts.jsonl`, skip the initial search command and regenerate sufficiency labels for the full abstracts. Agent runs, source grading and both answer grading passes make billable calls. The judges use three pinned private rubric versions, request short verdict justifications and treat the search as a requested operation. No online rules change.
 
 ```sh
 set -eu
@@ -108,7 +108,8 @@ for module in freeze research_cases paired paired_judge
 do
     docker cp "$suite/$module.py" "$container:$dir/"
 done
-docker exec "$container" "$dir/venv/bin/python" "$dir/freeze.py" > "$out/frozen.jsonl"
+docker exec "$container" "$dir/venv/bin/python" "$dir/freeze.py" > "$out/excerpts.jsonl"
+docker exec -i "$container" "$dir/venv/bin/python" "$dir/freeze.py" --full-abstracts < "$out/excerpts.jsonl" > "$out/frozen.jsonl"
 { python3 "$suite/paired_judge.py" rubrics && cat "$out/frozen.jsonl"; } |
     docker exec -i "$container" "$dir/venv/bin/python" "$dir/paired_judge.py" sufficiency > "$out/sufficiency.jsonl"
 docker exec -i "$container" "$dir/venv/bin/python" "$dir/paired.py" < "$out/frozen.jsonl" > "$out/runs.jsonl"
@@ -122,6 +123,6 @@ The audit requires 40 unique traces from one dev build. It compares tool results
 
 The report returns pass counts and denominators for each grading pass. Only paired pass/fail verdicts count. Inapplicable fields are excluded for both agents, missing grades fail the report and disagreements remain visible. The answer judges independently grade 13 criteria twice. Use `excluding_sufficiency` to compare agents.
 
-Sufficiency measures whether the excerpts contain the facts needed to answer the whole question, even when a careful answer would acknowledge missing facts. Its judge sees only the question, versioned paper IDs, titles, dates and original excerpts in stable order. One decision per unique question and evidence set is saved and shared by both agents and both passes. Missing, duplicated or stale decisions fail the report. Reuse this file to keep labels fixed across reruns. Regenerating it requests new model judgments.
+Sufficiency measures whether the supplied abstracts contain the facts needed to answer the whole question, even when a careful answer would acknowledge missing facts. Its judge sees only the question, versioned paper IDs, titles, dates and abstract text in stable order. One decision per unique question and evidence set is saved and shared by both agents and both passes. Missing, duplicated or stale decisions fail the report. Reuse this file to keep labels fixed across reruns. Regenerating it requests new model judgments.
 
 The 14-criterion total and six evidence criteria include this shared decision for continuity. Count it once per question when assessing retrieval quality. Length and search-budget violations are separate from the judge scores. Treat the question as the unit of comparison. Repeated judgments and criteria on the same answer are correlated.
