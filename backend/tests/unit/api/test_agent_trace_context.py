@@ -1,5 +1,9 @@
+import pytest
+
 from src.api.agent.trace_context import build_trace_payload
 from src.services.agent.observability import get_langsmith_base_url
+
+pytestmark = pytest.mark.usefixtures("isolated_langsmith_env")
 
 
 def test_build_trace_payload_includes_ids_and_optional_url() -> None:

@@ -588,10 +588,8 @@ async def test_luna_failure_persists_streamed_partial_as_stopped(
             for update in client.updated
             if str(update.get("run_id")) == str(root_id)
         ]
-        assert any(
-            "model stream broke" in (update.get("error") or "")
-            for update in root_updates
-        )
+        assert any(update.get("error") == "internal" for update in root_updates)
+        assert all("model stream broke" not in str(update) for update in root_updates)
 
 
 async def test_fast_path_disconnect_terminalizes_before_resistant_pull_cleanup(

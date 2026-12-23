@@ -927,10 +927,11 @@ async def _stream_luna_fast_path(
             durable_stop_requested,
             lambda: cancel_fast_path(reason="user_requested"),
         )
+        category = _stream_failure_category(exc)
         if not stop_acknowledged:
             yield await emitter.emit(
                 AgentStreamEvent.ERROR,
-                error_frame_payload(exc, category=_stream_failure_category(exc)),
+                error_frame_payload(exc, category=category),
             )
             await emitter.finish()
         try:
@@ -940,7 +941,9 @@ async def _stream_luna_fast_path(
             while getattr(root_run, "parent_run", None) is not None:
                 root_run = root_run.parent_run
             if root_run is not None:
-                root_run.error = repr(exc)
+                # I/O masking does not cover the independent LangSmith error field.
+                root_run.error = category.value
+                root_run.add_metadata({"error_category": category.value})
         except Exception:
             logger.debug("Failed to mark Luna trace root failed", exc_info=True)
         return
@@ -2563,6 +2566,7 @@ async def stream_event_generator(
         ):
             from langsmith.run_helpers import trace
 
+            _bootstrap_langsmith()
             emitter.set_context(route="luna")
             trace_metadata = build_trace_metadata(
                 trace_source=TraceSource.NON_GRAPH,

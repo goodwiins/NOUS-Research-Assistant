@@ -103,8 +103,69 @@ def _normalize_deploy_env() -> Optional[str]:
     return _DEPLOY_ENV_ALIASES.get(_raw_deploy_env())
 
 
+def _configure_legacy_project() -> str:
+    """Preserve project routing for deployments that have not moved to agents."""
+    norm_env = _normalize_deploy_env()
+    override = os.environ.get("LANGSMITH_PROJECT_OVERRIDE")
+    if override:
+        project = override
+    elif norm_env:
+        project = f"rag-agent-{norm_env}"
+    else:
+        project = (
+            os.environ.get("LANGSMITH_PROJECT")
+            or os.environ.get("LANGCHAIN_PROJECT")
+            or "rag-agent-dev"
+        )
+    # Force (not setdefault) so the derived value overrides a stale injected one.
+    os.environ["LANGSMITH_PROJECT"] = project
+    os.environ["LANGCHAIN_PROJECT"] = project
+
+    return project
+
+
+def _disable_agent_tracing() -> None:
+    from langsmith import utils
+
+    for key in ("LANGSMITH_TRACING", "LANGSMITH_TRACING_V2", "LANGCHAIN_TRACING_V2"):
+        os.environ[key] = "false"
+    utils.get_env_var.cache_clear()
+
+
+def _configure_agent_address() -> Optional[str]:
+    """Select one LangSmith environment without falling back to another project."""
+    from langsmith import address, utils
+
+    agent = os.getenv("LANGSMITH_AGENT_ID", "")
+    target = os.getenv("LANGSMITH_AGENT_ENVIRONMENT", "").lower()
+    expected = {"dev": "development", "prod": "production", "staging": "staging"}.get(
+        _normalize_deploy_env() or ""
+    )
+    if target != (expected or "development"):
+        logger.warning(
+            "LangSmith disabled: agent environment does not match deployment"
+        )
+        return None
+    try:
+        address.agent_address(agent, target)
+    except utils.LangSmithUserError:
+        logger.warning("LangSmith disabled: invalid agent address")
+        return None
+
+    # The SDK rejects simultaneous agent and project destinations.
+    for key in (
+        "LANGSMITH_PROJECT",
+        "LANGCHAIN_PROJECT",
+        "LANGSMITH_SESSION",
+        "LANGCHAIN_SESSION",
+        "LANGSMITH_PROJECT_OVERRIDE",
+    ):
+        os.environ.pop(key, None)
+    return f"{agent}/{target}"
+
+
 def configure_langsmith(*, hide_io: Optional[bool] = None) -> None:
-    """Configure LangSmith tracing if an API key is available.
+    """Configure tracing with a service key or an explicit local agent profile.
 
     Accepts either the modern ``LANGSMITH_*`` names (preferred by the current
     ``langsmith`` SDK) or the legacy ``LANGCHAIN_*`` names. Whichever is
@@ -117,8 +178,20 @@ def configure_langsmith(*, hide_io: Optional[bool] = None) -> None:
     ``scripts/synthetic_traffic.py`` only: its runs belong to the synthetic
     org, and the LangSmith judges need their inputs and outputs to score them.
     """
+    from langsmith import utils
+
     api_key = os.environ.get("LANGSMITH_API_KEY") or os.environ.get("LANGCHAIN_API_KEY")
-    if not api_key:
+    agent_mode = bool(
+        os.getenv("LANGSMITH_AGENT_ID") or os.getenv("LANGSMITH_AGENT_ENVIRONMENT")
+    )
+    profile = (
+        agent_mode
+        and os.getenv("LANGSMITH_PROFILE")
+        and _normalize_deploy_env() not in {"staging", "prod"}
+    )
+    if not api_key and not profile:
+        if agent_mode:
+            _disable_agent_tracing()
         logger.debug(
             "LangSmith tracing disabled (no LANGSMITH_API_KEY / LANGCHAIN_API_KEY)"
         )
@@ -136,39 +209,39 @@ def configure_langsmith(*, hide_io: Optional[bool] = None) -> None:
         "yes",
         "on",
     }:
-        for name in ("LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2"):
+        for name in (
+            "LANGSMITH_TRACING",
+            "LANGSMITH_TRACING_V2",
+            "LANGCHAIN_TRACING_V2",
+        ):
             os.environ.pop(name, None)
+        utils.get_env_var.cache_clear()
         logger.debug("LangSmith tracing disabled for ordinary pytest execution")
         return
 
-    os.environ.setdefault("LANGSMITH_API_KEY", api_key)
-    os.environ.setdefault("LANGCHAIN_API_KEY", api_key)
+    if api_key:
+        os.environ.setdefault("LANGSMITH_API_KEY", api_key)
+        os.environ.setdefault("LANGCHAIN_API_KEY", api_key)
 
-    # Project name is derived authoritatively from the deploy environment so a
-    # stale externally-injected value (e.g. an old Infisical
-    # LANGSMITH_PROJECT=rag-agent-dev-local) can't fragment or mis-route traces.
-    # For a recognised deploy env we force rag-agent-{dev|staging|prod}; an
-    # explicit LANGSMITH_PROJECT_OVERRIDE always wins (escape hatch for one-off
-    # namespaces); otherwise we fall back to any provided value or rag-agent-dev.
-    norm_env = _normalize_deploy_env()
-    override = os.environ.get("LANGSMITH_PROJECT_OVERRIDE")
-    if override:
-        project = override
-    elif norm_env:
-        project = f"rag-agent-{norm_env}"
+    if agent_mode:
+        destination = _configure_agent_address()
+        if not destination:
+            _disable_agent_tracing()
+            return
     else:
-        project = (
-            os.environ.get("LANGSMITH_PROJECT")
-            or os.environ.get("LANGCHAIN_PROJECT")
-            or "rag-agent-dev"
-        )
-    # Force (not setdefault) so the derived value overrides a stale injected one.
-    os.environ["LANGSMITH_PROJECT"] = project
-    os.environ["LANGCHAIN_PROJECT"] = project
+        destination = _configure_legacy_project()
 
-    # Both SDK generations read their own flag; set both to "true" by default.
-    os.environ.setdefault("LANGCHAIN_TRACING_V2", "true")
-    os.environ.setdefault("LANGSMITH_TRACING", "true")
+    # An explicit opt-out must win even with both generations of flags set.
+    enabled = (
+        "false"
+        if any(
+            os.getenv(k, "").lower() in {"false", "0", "off"}
+            for k in ("LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2")
+        )
+        else "true"
+    )
+    os.environ["LANGSMITH_TRACING"] = enabled
+    os.environ["LANGCHAIN_TRACING_V2"] = enabled
 
     # PII guard: do NOT upload run inputs/outputs (user prompts, RAG chunks,
     # tool args) to LangSmith — tags, metadata, latency, and token usage still
@@ -197,17 +270,24 @@ def configure_langsmith(*, hide_io: Optional[bool] = None) -> None:
     endpoint = os.environ.get("LANGSMITH_ENDPOINT") or os.environ.get(
         "LANGCHAIN_ENDPOINT"
     )
+    # Explicit regional settings take precedence over the NOUS AWS default.
+    if agent_mode and not endpoint:
+        endpoint = "https://aws.api.smith.langchain.com"
     if endpoint:
-        os.environ.setdefault("LANGSMITH_ENDPOINT", endpoint)
-        os.environ.setdefault("LANGCHAIN_ENDPOINT", endpoint)
+        os.environ["LANGSMITH_ENDPOINT"] = endpoint
+        os.environ["LANGCHAIN_ENDPOINT"] = endpoint
 
+    # LangSmith caches environment reads, including legacy project names.
+    utils.get_env_var.cache_clear()
     if hide_io:
         _enforce_io_on_client(hide=True)
     elif caller_opt_in:
         _enforce_io_on_client(hide=False)
 
     logger.info(
-        "LangSmith tracing enabled (project: %s, hide_io: %s)", project, hide_io
+        "LangSmith tracing configured (destination: %s, hide_io: %s)",
+        destination,
+        hide_io,
     )
 
 
@@ -227,8 +307,11 @@ def _enforce_io_on_client(*, hide: bool) -> None:
 
     ls_utils.get_env_var.cache_clear()
     client = run_trees._CLIENT  # noqa: SLF001 - langsmith exposes no getter
+    # A worker may have cached a client before the regional endpoint was set.
+    endpoint = os.getenv("LANGSMITH_ENDPOINT", "").rstrip("/")
     if client is None or (
-        getattr(client, "_hide_inputs", None) is hide
+        (not endpoint or client.api_url.rstrip("/") == endpoint)
+        and getattr(client, "_hide_inputs", None) is hide
         and getattr(client, "_hide_outputs", None) is hide
     ):
         return
