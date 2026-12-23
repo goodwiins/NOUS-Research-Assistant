@@ -3651,6 +3651,9 @@ async def _tool_search_documents(
 # was enough: a seven-term query on RAG hallucination returned an unrelated
 # document for "generations". Half still allows natural-language questions,
 # whose filler words are rarely all in the document.
+#
+# It applies to topical search only. A document the user named is already the
+# right one, so its passages are evidence even when they share one term.
 _LOCAL_FULLTEXT_MIN_TERM_COVERAGE = 0.5
 
 
@@ -3660,12 +3663,15 @@ async def _local_fulltext_chunks(
     current_user: User,
     top_k: int,
     document_ids: Optional[list[UUID]] = None,
+    min_term_coverage: Optional[float] = _LOCAL_FULLTEXT_MIN_TERM_COVERAGE,
 ) -> list[Dict[str, Any]]:
     """Org-scoped PostgreSQL full-text read shaped as ``do_kb_retrieve`` chunks.
 
     ``organization_id`` is always applied by the search service (fail closed);
     ``document_ids``, when given, narrows further and must already be
-    authorized by the caller. Errors propagate so callers can report them.
+    authorized by the caller. ``min_term_coverage`` is the floor on the
+    any-term fallback; ``None`` turns it off. Errors propagate so callers can
+    report them.
     """
     from src.models.search_schemas import (
         SearchFilter,
@@ -3694,7 +3700,7 @@ async def _local_fulltext_chunks(
         search_request=request,
         user_id=str(current_user.id),
         organization_id=str(current_user.organization_id),
-        min_any_term_coverage=_LOCAL_FULLTEXT_MIN_TERM_COVERAGE,
+        min_any_term_coverage=min_term_coverage,
     )
 
     from src.services.search.fulltext_search_service import (
@@ -3750,11 +3756,14 @@ async def _local_scoped_fulltext_retrieve(
     PostgreSQL still applies both the organization predicate and those IDs, so
     this AWS-side fallback cannot widen a named-source request.
     """
+    # No floor: the user named these documents, so a passage that shares one
+    # term with the question is still evidence from the right source.
     chunks = await _local_fulltext_chunks(
         query=query,
         current_user=current_user,
         top_k=top_k,
         document_ids=document_ids,
+        min_term_coverage=None,
     )
 
     if not chunks:
