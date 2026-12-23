@@ -193,3 +193,17 @@ def test_explicit_opt_out_wins(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LANGCHAIN_TRACING_V2", "false")
     configure_langsmith()
     assert not utils.tracing_is_enabled()
+
+
+@pytest.mark.usefixtures("agent_env")
+@pytest.mark.parametrize("modern", [None, "https://aws.api.smith.langchain.com"])
+def test_agent_endpoint_preserves_explicit_cloud(
+    monkeypatch: pytest.MonkeyPatch, modern: str | None
+) -> None:
+    legacy = "https://api.smith.langchain.com"
+    monkeypatch.setenv("LANGCHAIN_ENDPOINT", legacy)
+    if modern:
+        monkeypatch.setenv("LANGSMITH_ENDPOINT", modern)
+    configure_langsmith()
+    assert os.environ["LANGSMITH_ENDPOINT"] == (modern or legacy)
+    assert os.environ["LANGCHAIN_ENDPOINT"] == (modern or legacy)

@@ -161,7 +161,6 @@ def _configure_agent_address() -> Optional[str]:
         "LANGSMITH_PROJECT_OVERRIDE",
     ):
         os.environ.pop(key, None)
-    os.environ.setdefault("LANGSMITH_ENDPOINT", "https://aws.api.smith.langchain.com")
     return f"{agent}/{target}"
 
 
@@ -271,12 +270,14 @@ def configure_langsmith(*, hide_io: Optional[bool] = None) -> None:
     endpoint = os.environ.get("LANGSMITH_ENDPOINT") or os.environ.get(
         "LANGCHAIN_ENDPOINT"
     )
+    # Explicit regional settings take precedence over the NOUS AWS default.
+    if agent_mode and not endpoint:
+        endpoint = "https://aws.api.smith.langchain.com"
     if endpoint:
-        os.environ.setdefault("LANGSMITH_ENDPOINT", endpoint)
-        os.environ.setdefault("LANGCHAIN_ENDPOINT", endpoint)
+        os.environ["LANGSMITH_ENDPOINT"] = endpoint
+        os.environ["LANGCHAIN_ENDPOINT"] = endpoint
 
     # LangSmith caches environment reads, including legacy project names.
-
     utils.get_env_var.cache_clear()
     if hide_io:
         _enforce_io_on_client(hide=True)
@@ -306,8 +307,11 @@ def _enforce_io_on_client(*, hide: bool) -> None:
 
     ls_utils.get_env_var.cache_clear()
     client = run_trees._CLIENT  # noqa: SLF001 - langsmith exposes no getter
+    # A worker may have cached a client before the regional endpoint was set.
+    endpoint = os.getenv("LANGSMITH_ENDPOINT", "").rstrip("/")
     if client is None or (
-        getattr(client, "_hide_inputs", None) is hide
+        (not endpoint or client.api_url.rstrip("/") == endpoint)
+        and getattr(client, "_hide_inputs", None) is hide
         and getattr(client, "_hide_outputs", None) is hide
     ):
         return

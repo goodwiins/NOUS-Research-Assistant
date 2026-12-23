@@ -218,3 +218,27 @@ def test_stale_env_cache_cannot_defeat_a_client_built_later(
     client = get_client()
     assert client._hide_inputs is True
     assert client._hide_outputs is True
+
+
+def test_agent_replaces_client_cached_for_another_cloud(
+    monkeypatch: pytest.MonkeyPatch, _isolated_langsmith_client
+) -> None:
+    from langsmith import utils
+
+    _configure_env(monkeypatch, deploy_env="development")
+    monkeypatch.setenv("LANGSMITH_AGENT_ID", "nous")
+    monkeypatch.setenv("LANGSMITH_AGENT_ENVIRONMENT", "development")
+    monkeypatch.setenv("LANGSMITH_ENDPOINT", "https://api.smith.langchain.com")
+    configure_langsmith()
+    get_client = _isolated_langsmith_client.get_cached_client
+    original = get_client()
+    assert original.api_url == "https://api.smith.langchain.com"
+
+    monkeypatch.setenv("LANGSMITH_ENDPOINT", "https://aws.api.smith.langchain.com")
+    configure_langsmith()
+    current = get_client()
+    assert current.api_url == "https://aws.api.smith.langchain.com"
+    assert current._hide_inputs and current._hide_outputs
+    assert utils.get_env_var("ENDPOINT") == current.api_url
+    configure_langsmith()
+    assert get_client() is current
