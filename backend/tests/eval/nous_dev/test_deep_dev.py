@@ -1,5 +1,6 @@
 """Offline checks for the live research runner and trace audit."""
 
+import json
 import os
 import unittest
 from typing import Any
@@ -59,7 +60,12 @@ class DeepAgentTests(unittest.TestCase):
             m("tool", "Result", tool_call_id="c"),
         ]
         root["outputs"]["retrieved_contexts"] = [
-            dict(source=ids[0], content="paper text")
+            dict(
+                source=ids[0],
+                title="wrapped\ntitle",
+                abstract="paper text",
+                content="wrapped\ntitle\npaper text",
+            )
         ]
 
         def row(
@@ -77,7 +83,7 @@ class DeepAgentTests(unittest.TestCase):
                     synthetic=True,
                     thread_id="t",
                 ),
-                end_time="done",
+                end_time="2026-01-01",
                 **extra,
             )
 
@@ -87,8 +93,20 @@ class DeepAgentTests(unittest.TestCase):
             "child",
             "tool",
             "read_papers",
-            outputs={"output": {"content": "paper text"}},
+            outputs={"output": {"content": "wrapped\ntitle\npaper text"}},
         )
+        evidence = {
+            "retrieved_papers": [
+                dict(
+                    source=ids[0],
+                    label="[Doc 1]",
+                    title="wrapped\ntitle",
+                    abstract="paper text",
+                )
+            ]
+        }
+        tool = dict(type="tool", tool_call_id="c", content=json.dumps(evidence))
+        inputs = {"messages": [[{"kwargs": {"type": "human"}}, {"kwargs": tool}]]}
         rows = [
             parent,
             row(
@@ -96,10 +114,28 @@ class DeepAgentTests(unittest.TestCase):
             ),
             row("child", "task", "chain", "paper-reader"),
             read,
-            row("model", "root", "llm", "model", token_usage={"total_tokens": 20}),
+            row(
+                "model",
+                "root",
+                "llm",
+                "model",
+                inputs=inputs,
+                start_time="2026-01-02",
+                token_usage={"total_tokens": 20},
+            ),
             row("reader", "child", "llm", "model", token_usage={"total_tokens": 30}),
         ]
         self.assertIs(deep_dev.verify_trace("root", rows), parent)
+        for field in (
+            {"content": "summary only"},
+            {"content": "{}"},
+            {"tool_call_id": "another"},
+        ):
+            with patch.dict(tool, field), self.assertRaises(ValueError):
+                deep_dev.verify_trace("root", rows)
+        for model_change in (dict(inputs={}), dict(start_time="2025-01-01")):
+            with patch.dict(rows[-2], model_change), self.assertRaises(ValueError):
+                deep_dev.verify_trace("root", rows)
         for change in (
             dict(parent_run_id="root"),
             dict(outputs={"output": {"content": "other"}}),

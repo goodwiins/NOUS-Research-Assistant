@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import json
 import os
 from typing import Any
 from uuid import UUID, uuid4
@@ -48,6 +49,46 @@ def require_dev() -> None:
         raise RuntimeError("Conflicting trace destination")
 
 
+def document_payload(docs: list[dict[str, str]]) -> dict[str, Any]:
+    return {
+        "retrieved_papers": [
+            dict(
+                label=f"[Doc {i}]",
+                source=d["source"],
+                title=d["title"],
+                abstract=d["abstract"],
+            )
+            for i, d in enumerate(docs, 1)
+        ]
+    }
+
+
+def verify_parent(
+    model: dict[str, Any], expected: dict[str, Any], task_id: str | None = None
+) -> None:
+    """Require the exact structured tool payload in the final LLM request."""
+    batches = (model.get("inputs") or {}).get("messages") or []
+    if len(batches) != 1:
+        raise ValueError("Missing final model input")
+    messages = [m.get("kwargs", m) for m in batches[0]]
+    human = max(
+        (i for i, m in enumerate(messages) if m.get("type") == "human"), default=-1
+    )
+    tools = [
+        m
+        for m in messages[human + 1 :]
+        if m.get("type") == "tool"
+        and (task_id is None or m.get("tool_call_id") == task_id)
+    ]
+    if human < 0 or not tools or (task_id is not None and len(tools) != 1):
+        raise ValueError("Missing or ambiguous parent model evidence")
+    for tool in tools:
+        if json.loads(tool.get("content") or "null") != expected:
+            raise ValueError(
+                "Expected original evidence in the final parent model input"
+            )
+
+
 async def probe(case: str, client: Any) -> None:
     from grounding import build_reader
     from langsmith import trace
@@ -67,7 +108,12 @@ async def probe(case: str, client: Any) -> None:
             if any(i not in by_id or not by_id[i]["abstract"] for i in ids):
                 raise RuntimeError("Incomplete arXiv response")
             contexts[:] = [
-                {"source": p["id"], "content": f"{p['title']}\n{p['abstract']}"}
+                {
+                    "source": p["id"],
+                    "title": p["title"],
+                    "abstract": p["abstract"],
+                    "content": f"{p['title']}\n{p['abstract']}",
+                }
                 for p in (by_id[i] for i in ids)
             ]
         return "\n\n".join(
@@ -79,15 +125,7 @@ async def probe(case: str, client: Any) -> None:
     agent = build_reader(
         model,
         read_papers,
-        lambda: [
-            dict(
-                label=f"[Doc {i}]",
-                source=c["source"],
-                abstract=c["content"].partition("\n")[2],
-                title=c["content"].partition("\n")[0],
-            )
-            for i, c in enumerate(contexts, 1)
-        ],
+        lambda: document_payload(contexts),
     )
     thread = str(uuid4())
     metadata = dict(
@@ -167,6 +205,11 @@ def verify_trace(uid: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
     if (
         request != question
         or [d["source"].split("v")[0] for d in docs] != list(ids)
+        or any(
+            not d.get("abstract")
+            or d.get("content") != f"{d.get('title')}\n{d['abstract']}"
+            for d in docs
+        )
         or checks.citation_integrity(root).get("score") != 1
         or any(
             f"[Doc {n}]" not in (checks._final(turn) or "")
@@ -222,6 +265,20 @@ def verify_trace(uid: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
     ]
     if {under(r, child) for r in models} != {True, False}:
         raise ValueError("Require recorded model usage in both parent and child")
+    parent = max(
+        (r for r in models if not under(r, child)), key=lambda r: r["start_time"]
+    )
+    if parent["start_time"] < tasks[0]["end_time"]:
+        raise ValueError("Missing post-task parent model call")
+    task_ids = [
+        c["id"]
+        for m in root["outputs"]["messages"]
+        for c in m.get("tool_calls", [])
+        if c["name"] == "task"
+    ]
+    if len(task_ids) != 1:
+        raise ValueError("Missing task identifier")
+    verify_parent(parent, document_payload(docs), task_ids[0])
     return root
 
 

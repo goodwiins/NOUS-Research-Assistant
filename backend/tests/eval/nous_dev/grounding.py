@@ -17,7 +17,10 @@ For each, put its exact reference beside a narrow factual claim, using a short
 verbatim phrase from that paper's abstract as support. Do not add uncited
 mechanisms, findings, numbers or author details. Distinguish inference from
 evidence. Explain the supported comparison and the specific missing evidence.
-If the records are empty or insufficient, say exactly what is missing.
+Report failed or empty searches when relevant. If evidence is insufficient,
+say exactly what is missing. A comparison must address the requested aspect
+for each paper, even if the excerpt cannot answer it. Never attribute an aim
+or approach found only in a title, even under an inference heading.
 Check each claim against its own source before answering. Keep within any
 requested word limit including headings. Do not describe your internal process."""
 
@@ -54,38 +57,66 @@ def search_sources(calls: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     return list(sources.values())
 
 
-def handoff(
-    messages: list[Any], sources: Callable[[], list[dict[str, Any]]]
-) -> list[Any]:
-    """Replace only successful task results in the model input. Preserve trace state."""
-    tasks: set[str] = set()
+def search_payload(calls: list[dict[str, Any]]) -> dict[str, Any]:
+    """Preserve unsuccessful attempts even when there are no citable records."""
+    searches = []
+    for call in calls:
+        data = call.get("data") or {"error": "No search response"}
+        searches.append(
+            dict(
+                query=call["args"]["query"],
+                count=len(data.get("papers") or []),
+                error=data.get("error"),
+            )
+        )
+    return dict(retrieved_papers=search_sources(calls), searches=searches)
+
+
+def handoff(messages: list[Any], sources: Callable[[], dict[str, Any]]) -> list[Any]:
+    """One reader per turn. Never let a stray human message hide a pending result."""
     result = list(messages)
-    for start in range(len(messages) - 1, -1, -1):
-        if getattr(messages[start], "type", None) == "human":
-            break
-    else:
-        start = 0
-    for i, message in enumerate(messages[start:], start=start):
+    task = None
+    pending = None
+    for i, message in enumerate(messages):
+        kind = getattr(message, "type", None)
+        if kind == "human":
+            if pending is not None:
+                raise ValueError("Human message interrupted paper-reader synthesis")
+            task = None
+        elif (
+            kind == "ai"
+            and not getattr(message, "tool_calls", [])
+            and getattr(message, "content", None)
+        ):
+            pending = None
         for call in getattr(message, "tool_calls", []):
             if (
                 call.get("name") == "task"
-                and call.get("id")
                 and (call.get("args") or {}).get("subagent_type") == "paper-reader"
             ):
-                tasks.add(call["id"])
+                if task is not None or not call.get("id"):
+                    raise ValueError(
+                        "Expected exactly one identified paper-reader task"
+                    )
+                task = call["id"]
         if (
-            getattr(message, "tool_call_id", None) in tasks
+            task is not None
+            and getattr(message, "tool_call_id", None) == task
             and getattr(message, "status", None) == "success"
         ):
-            payload = json.dumps({"retrieved_papers": sources()}, ensure_ascii=False)
-            result[i] = message.model_copy(update={"content": payload})
+            if pending is not None:
+                raise ValueError("Duplicate paper-reader result")
+            pending = i
+    if pending is not None:
+        payload = json.dumps(sources(), ensure_ascii=False)
+        result[pending] = messages[pending].model_copy(update={"content": payload})
     return result
 
 
 def build_reader(
     model: Any,
     tool: Any,
-    sources: Callable[[], list[dict[str, Any]]],
+    sources: Callable[[], dict[str, Any]],
     *,
     search_prompt: str = "",
 ) -> Any:
@@ -99,7 +130,7 @@ def build_reader(
         return await handler(request.override(messages=messages))
 
     citations = (
-        "Cite each selected paper with its full versioned arXiv ID. Use the date field for submission dates."
+        "Cite each selected paper with its full versioned arXiv ID. Use the published date for submissions."
         if search_prompt
         else "Cite each claim using the corresponding [Doc N] label. Use all selected sources."
     )

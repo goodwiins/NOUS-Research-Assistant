@@ -1,0 +1,204 @@
+"""Run the same authored research questions on two dev graphs over frozen searches."""
+
+import asyncio
+import json
+import logging
+import os
+import sys
+import time
+from contextvars import ContextVar
+from typing import Any
+from unittest.mock import patch
+from uuid import uuid4
+
+from deep_dev import require_dev
+from evaluate import PROJECT
+from grounding import build_reader, search_payload
+from research_cases import cases
+
+
+class FrozenSearch:
+    """One immutable case per invocation. No new retrieval or title refetches."""
+
+    def __init__(self, row: dict[str, Any]):
+        bundle = search_payload(row["calls"])
+        papers = [
+            dict(
+                id=p["source"],
+                title=p["title"],
+                published=p["date"],
+                abstract=p["abstract"],
+                queries=p["queries"],
+            )
+            for p in bundle["retrieved_papers"]
+        ]
+        self.payload: dict[str, Any] = dict(
+            papers=papers,
+            total=len(papers),
+            searches=bundle["searches"],
+            scope="Fixed benchmark evidence. All requested topic searches are included. Further calls return the same records.",
+        )
+        self.attempts: list[dict[str, Any]] = []
+        if row["question"] != cases[row["i"]][3] or len(self.payload["papers"]) != 2:
+            raise ValueError("Invalid case or paper count")
+
+    def lookup(self, args: dict[str, Any]) -> dict[str, Any]:
+        attempt: dict[str, Any] = dict(args=args, cached=bool(self.attempts))
+        self.attempts.append(attempt)
+        if len(self.attempts) > 4:
+            attempt["error"] = "Search budget exhausted"
+            return {"error": attempt["error"]}
+        return self.payload
+
+    def evidence(self) -> dict[str, Any]:
+        if not self.attempts:
+            raise ValueError("Reader did not use search_arxiv")
+        denied = [
+            dict(query=a["args"]["query"], count=0, error=a["error"])
+            for a in self.attempts
+            if "error" in a
+        ]
+        return dict(self.payload, searches=self.payload["searches"] + denied)
+
+
+async def main() -> None:
+    require_dev()
+    logging.disable(logging.CRITICAL)
+    from langchain_core.callbacks import UsageMetadataCallbackHandler
+    from langchain_core.messages import HumanMessage
+    from langsmith import Client, trace, traceable
+
+    from src.services.agent import graph
+    from src.services.agent.llm_factory import build_synthesis_llm
+    from src.services.agent.runtime_snapshot import turn_reset_fields
+    from src.services.agent.subgraphs.research_agent import (
+        _build_research_system_prompt,
+    )
+    from src.services.agent.tools import TOOL_REGISTRY, search_arxiv
+
+    ctx: ContextVar[FrozenSearch] = ContextVar("frozen_search")
+
+    @traceable(name="frozen_arxiv_lookup", run_type="tool")
+    async def lookup(args: dict[str, Any]) -> dict[str, Any]:
+        return ctx.get().lookup(args)
+
+    async def only_search(
+        tool_name: str, args: dict[str, Any], **kw: Any
+    ) -> dict[str, Any]:
+        if tool_name != "search_arxiv":
+            raise ValueError("Read-only search benchmark")
+        return await lookup(args)
+
+    async def deep_search(**kwargs: Any) -> dict[str, Any]:
+        return await lookup(kwargs)
+
+    tool = search_arxiv.model_copy(update={"coroutine": deep_search})
+    meta = TOOL_REGISTRY.metadata_snapshot()
+    current = graph.build_agent_graph().compile()
+    model = build_synthesis_llm(tool_calling=True, max_tokens=1800, request_timeout=60)
+    deep = build_reader(
+        model,
+        tool,
+        lambda: ctx.get().evidence(),
+        search_prompt=_build_research_system_prompt(),
+    )
+    client = Client()
+    batch = str(uuid4())
+    sem = asyncio.Semaphore(3)
+
+    async def run(row: dict[str, Any], which: str) -> None:
+        search = FrozenSearch(row)
+        ctx.set(search)
+        i = row["i"]
+        tid = str(uuid4())
+        metadata = dict(
+            thread_id=tid,
+            synthetic=True,
+            trace_source="research_benchmark",
+            case=i + 1,
+            arm=which,
+            batch=batch,
+        )
+        cb = UsageMetadataCallbackHandler()
+        cfg = {
+            "callbacks": [cb],
+            "configurable": {"thread_id": tid},
+            "metadata": metadata,
+            "recursion_limit": 42,
+        }
+        base: dict[str, Any] = {"messages": [HumanMessage(content=row["question"])]}
+        if which == "nous":
+            base.update(turn_reset_fields())
+            base.update(
+                page_context={},
+                attachment_ids=[],
+                thread_id=tid,
+                thread_persistence="ephemeral",
+                user_id="",
+                use_rag=False,
+                project_memories=[],
+                model=None,
+                reasoning_effort=None,
+                document_only=False,
+                runtime_snapshot_id=tid,
+                tool_registry_hash=meta["hash"],
+                tool_registry_version=meta["version"],
+                runtime_tool_names=["search_arxiv"],
+            )
+        with trace(
+            "synthetic:nous-frozen-research",
+            project_name=PROJECT,
+            client=client,
+            inputs={"question": row["question"]},
+            metadata=metadata,
+            tags=["frozen-research", which],
+        ) as root:
+            start = time.monotonic()
+            result = await asyncio.wait_for(
+                (current if which == "nous" else deep).ainvoke(base, cfg), timeout=115
+            )
+            elapsed = round(time.monotonic() - start, 3)
+            ms = result["messages"]
+            if (
+                not search.attempts
+                or ms[-1].type != "ai"
+                or ms[-1].tool_calls
+                or not ms[-1].text
+            ):
+                raise ValueError("Missing search or answer")
+            outputs = dict(answer=ms[-1].text, attempts=search.attempts)
+            root.end(outputs=outputs)
+            record = dict(
+                row,
+                arm=which,
+                id=str(root.id),
+                batch=batch,
+                build=os.environ["GIT_SHA"],
+                elapsed=elapsed,
+                usage=cb.usage_metadata,
+                **outputs,
+            )
+            print(json.dumps(record, default=str), flush=True)
+
+    async def pair(row: dict[str, Any]) -> None:
+        async with sem:
+            for arm in (["nous", "deep"] if row["i"] % 2 == 0 else ["deep", "nous"]):
+                await run(row, arm)
+
+    try:
+        rows = [json.loads(line) for line in sys.stdin]
+        if len(set(r["i"] for r in rows)) != len(rows):
+            raise ValueError("Duplicate cases")
+        with patch.object(graph, "execute_tool", only_search):
+            statuses = await asyncio.gather(
+                *(pair(row) for row in rows), return_exceptions=True
+            )
+        for status in statuses:
+            if isinstance(status, BaseException):
+                raise status
+    finally:
+        client.flush()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

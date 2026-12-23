@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
-from grounding import handoff, search_sources
+from grounding import handoff, search_payload, search_sources
 
 
 class GroundingTests(unittest.TestCase):
@@ -29,6 +29,13 @@ class GroundingTests(unittest.TestCase):
             ),
             dict(args={"query": "unfinished"}),
         ]
+        calls.append(dict(args={"query": "empty"}, data={"papers": []}))
+        attempts = search_payload(calls)["searches"]
+        self.assertEqual(
+            [a["error"] for a in attempts],
+            [None, None, "timeout", "No search response", None],
+        )
+        self.assertEqual(attempts[-1], dict(query="empty", count=0, error=None))
         records = search_sources(calls)
         self.assertEqual([r["source"] for r in records], [paper["id"], later["id"]])
         self.assertEqual(records[0]["title"], paper["title"])
@@ -55,12 +62,22 @@ class GroundingTests(unittest.TestCase):
             return SimpleNamespace(**{**vars(original), **update})
 
         original.model_copy = copy_result
-        result = handoff([request, original], lambda: [record])
+        human = SimpleNamespace(type="human")
+        previous = SimpleNamespace(type="ai", content="Previous response")
+        turn = [human, request, original]
+        history = [*turn, previous, *turn]
+        payload = {"retrieved_papers": [record]}
+        result = handoff(history, lambda: payload)
+        self.assertIs(result[2], original)
+        self.assertNotEqual(result[-1].content, original.content)
+        for extra in ([human], [request], [original]):
+            with self.assertRaises(ValueError):
+                handoff([*turn, *extra], lambda: payload)
         self.assertEqual(json.loads(result[-1].content), {"retrieved_papers": [record]})
         self.assertEqual(result[-1].tool_call_id, "read")
         self.assertEqual(original.content, "Accuracy improved 90%.")
         self.assertEqual(
-            json.loads(handoff([request, original], list)[-1].content),
+            json.loads(handoff(turn, lambda: {"retrieved_papers": []})[-1].content),
             {"retrieved_papers": []},
         )
 
@@ -81,6 +98,13 @@ class GroundingTests(unittest.TestCase):
                 dict(name="task", id="other", args={"subagent_type": "other-reader"})
             ]
         )
-        history = [request, stale, SimpleNamespace(type="human"), unrelated, other]
+        history = [
+            request,
+            stale,
+            SimpleNamespace(type="ai", content="Answered"),
+            SimpleNamespace(type="human"),
+            unrelated,
+            other,
+        ]
         self.assertEqual(handoff(history, source), history)
         source.assert_not_called()

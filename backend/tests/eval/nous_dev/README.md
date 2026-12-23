@@ -61,7 +61,7 @@ The retry runs in LangSmith on the saved trace. It does not invoke the NOUS agen
 
 The opt-in runner uses the backend's configured synthesis model and the NOUS arXiv service. The parent delegates to a paper reader with a read-only lookup over the case's public paper IDs. Scratch files stay in the default in-memory agent backend. Normal NOUS chat routing stays unchanged.
 
-Before the parent answers, [grounding.py](grounding.py) supplies the original abstracts and citation labels in the model input. The saved task response remains available for inspection. The parent must distinguish claims supported by the abstract from interpretations and gaps. For search benchmarks, pass a per-invocation provider such as `lambda: search_sources(calls)` to `build_reader` with the NOUS research prompt. The search adapter preserves versioned IDs, titles, dates, original excerpts and matching queries. Titles identify papers. The prompt requires the parent to support research claims with abstract text. The raw search results remain in the tool trace. The lookup and search tools use the same handoff. Source availability does not guarantee that a claim is supported, so inspect the grounding and citation verdicts separately.
+Before the parent answers, [grounding.py](grounding.py) supplies the original abstracts and citation labels in the model input. The saved task response remains available for inspection. The parent must distinguish claims supported by the abstract from interpretations and gaps. For search benchmarks, pass a per-invocation provider such as `lambda: search_payload(calls)` to `build_reader` with the NOUS research prompt. The search adapter preserves versioned IDs, titles, dates, original excerpts and matching queries. Titles identify papers. The prompt requires the parent to support research claims with abstract text. The raw search results remain in the tool trace. The lookup and search tools use the same handoff. Source availability does not guarantee that a claim is supported, so inspect the grounding and citation verdicts separately.
 
 Run these commands from the repository root against the dev backend container. The environment is isolated from the backend interpreter and lasts until the container is replaced. Recreate it after a rebuild. No host API keys are copied. Each `run` makes billable model calls, reads real abstracts, and triggers the existing graph evaluators in `nous-development`. The prompts are authored test cases, so the roots carry `synthetic=true` and stay out of user-traffic replay.
 
@@ -93,4 +93,29 @@ Use the printed root IDs on the host with the AWS LangSmith CLI profile. Scoring
 python3 backend/tests/eval/nous_dev/deep_dev.py audit ROOT_ID_1 ROOT_ID_2 ROOT_ID_3
 ```
 
-The audit verifies thread identity, successful delegation, model usage in both parent and child, a nested arXiv read that returned the cited excerpts, and citations for all selected papers. It reports inapplicable checks separately. Model judges assess semantic support. Three prompts provide smoke coverage only.
+The audit verifies thread identity, successful delegation, model usage in both parent and child, a nested arXiv read that returned the cited excerpts, the exact structured evidence in the post-task parent model input, and citations for all selected papers. It reports inapplicable checks separately. Model judges assess semantic support. Three prompts provide smoke coverage only.
+
+## Paired research benchmark
+
+This measures synthesis under controlled retrieval. The 20 authored questions are the same eight comparisons, six dual-topic requests and six date windows as the open-search run. The dev arXiv service supplies the first two distinct eligible records in rank order, one per topic for dual requests. Every agent lookup returns that case's complete frozen set. The search log includes empty results and retries. Repeated lookups consume the four-attempt budget and never fetch papers again. A fifth attempt is logged and denied. This design cannot rank search strategies or measure live search latency.
+
+Start with the isolated dev environment above and its shell variables. The host audit needs the AWS LangSmith profile and a Python environment with langchain-core. Use a fresh output directory. To repeat an existing comparison exactly, reuse its frozen.jsonl and skip the freeze command. The agents and the two independent grading passes make billable calls. The judges use three pinned private rubric versions, request short verdict justifications and treat the search as a requested operation. No online rules change.
+
+```sh
+set -eu
+out=$(mktemp -d)
+for module in freeze research_cases paired paired_judge
+do
+    docker cp "$suite/$module.py" "$container:$dir/"
+done
+docker exec "$container" "$dir/venv/bin/python" "$dir/freeze.py" > "$out/frozen.jsonl"
+docker exec -i "$container" "$dir/venv/bin/python" "$dir/paired.py" < "$out/frozen.jsonl" > "$out/runs.jsonl"
+python3 "$suite/paired_audit.py" "$out/frozen.jsonl" < "$out/runs.jsonl" > "$out/verified.jsonl"
+{ python3 "$suite/paired_judge.py" rubrics && cat "$out/runs.jsonl"; } |
+    docker exec -i "$container" "$dir/venv/bin/python" "$dir/paired_judge.py" grade > "$out/verdicts.jsonl"
+python3 "$suite/paired_report.py" "$out"
+```
+
+The audit requires 40 unique traces from one dev build. It compares tool results, search attempts, ancestry, final model inputs and token totals. For Deep Agents it also replays the handoff from the original task summary and checks that the replacement differs from that summary. If trace ingestion is incomplete, rerun the audit against the same saved runs.
+
+The report returns pass counts and denominators for each grading pass. Only paired pass/fail verdicts count. Inapplicable fields are excluded for both agents, missing grades fail the report and disagreements remain visible. The six evidence fields are a subset of the 14 criteria. Length and search-budget violations are separate from the judge scores. Treat the question as the unit of comparison. Repeated judgments and criteria on the same answer are correlated.
