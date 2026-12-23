@@ -23,6 +23,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from src.services.agent import tools_impl as ti
 
@@ -71,6 +72,66 @@ def _sent_query() -> str:
     return str(_FakeArxiv.sent[-1]["query"])
 
 
+async def test_agent_dispatch_preserves_the_requested_month() -> None:
+    # Calling the implementation directly misses the model-facing schema,
+    # which used to discard both bounds and search the last 365 days.
+    result = await ti.execute_tool(
+        "search_arxiv",
+        {
+            "query": "retrieval augmented",
+            "published_after": "2020-05-01",
+            "published_before": "2020-05-31",
+        },
+    )
+    assert result["total"] == 1
+    assert _sent_query() == (
+        "(all:retrieval AND all:augmented) AND submittedDate:[202005010000 TO 202005312359]"
+    )
+
+
+async def test_title_field_and_explicit_month_survive_agent_dispatch() -> None:
+    title = 'ti:"Retrieval-Augmented Generation"'
+    await ti.execute_tool(
+        "search_arxiv",
+        {
+            "query": title,
+            "published_after": "2020-05-01",
+            "published_before": "2020-05-31",
+        },
+    )
+    assert _sent_query() == (
+        f"({title}) AND submittedDate:[202005010000 TO 202005312359]"
+    )
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        {"published_after": "2025-02-29"},
+        {"published_before": "20250201"},
+        {"published_before": "2025-03-31", "published_after": "2025-04-01"},
+    ],
+)
+def test_agent_rejects_invalid_bounds_instead_of_silently_widening(
+    bounds: dict[str, str],
+) -> None:
+    with pytest.raises(ValidationError):
+        ti._validated_tool_arguments("search_arxiv", {"query": "rag", **bounds})
+
+
+def test_calendar_bounds_are_available_in_both_tool_schemas() -> None:
+    function = next(
+        tool["function"]
+        for tool in ti.AGENT_TOOLS
+        if tool["function"]["name"] == "search_arxiv"
+    )
+    day = "2024-02-29"
+    bounds = {"published_after": day, "published_before": day}
+    assert bounds.keys() <= function["parameters"]["properties"].keys()
+    validated = ti._validated_tool_arguments("search_arxiv", {"query": "rag", **bounds})
+    assert validated["published_after"] == validated["published_before"] == day
+
+
 async def test_both_bounds_become_an_inclusive_submitted_date_filter() -> None:
     result = await ti._tool_search_arxiv(
         {
@@ -88,9 +149,13 @@ async def test_both_bounds_become_an_inclusive_submitted_date_filter() -> None:
 
 
 async def test_one_open_bound_uses_the_arxiv_floor_or_ceiling() -> None:
-    await ti._tool_search_arxiv({"query": "rag", "published_after": "2021-06-15"})
+    await ti.execute_tool(
+        "search_arxiv", {"query": "rag", "published_after": "2021-06-15"}
+    )
     assert _sent_query().endswith("submittedDate:[202106150000 TO 999912312359]")
-    await ti._tool_search_arxiv({"query": "rag", "published_before": "2019-03-01"})
+    await ti.execute_tool(
+        "search_arxiv", {"query": "rag", "published_before": "2019-03-01"}
+    )
     assert _sent_query().endswith("submittedDate:[199001010000 TO 201903012359]")
 
 
@@ -195,3 +260,50 @@ async def test_results_of_different_depths_are_cached_apart() -> None:
     await ti._tool_search_arxiv({"query": "rag", "max_results": 30})  # the public 5
 
     assert [call["max_results"] for call in _FakeArxiv.sent] == [30, 5]
+
+
+@pytest.mark.parametrize(
+    ("ending", "kind"),
+    [
+        ("This survey organizes related work into two paradigms.", "survey"),
+        ("This paper organizes the literature into three paradigms.", "review"),
+        ("We present a systematic review of prior approaches.", "review"),
+        ("In this tutorial, we demonstrate training.", "tutorial"),
+        (
+            "The goal of this article is to offer a complete survey of methods.",
+            "survey",
+        ),
+        ("The tutorial offers an overview of image segmentation.", "tutorial"),
+        ("In this book we will discuss agentic systems.", "book"),
+        ("This book review compares two textbooks.", None),
+        ("We use exercises from this book to evaluate the model.", None),
+        ("We conducted a survey of 200 participants.", None),
+        ("We survey 50 physicians and compare their responses.", None),
+        ("Unlike prior surveys, we present a new dataset.", None),
+        ("We train a model on product reviews and tutorial videos.", None),
+        ("We review the training pipeline before each run.", None),
+        ("We review prior work and propose a new method.", None),
+        ("We review the literature on agents. We then propose our own model.", None),
+        ("This paper surveys prior studies and introduces a new benchmark.", None),
+        ("We present a review dataset for sentiment analysis.", None),
+        ("We conduct a survey of 300 clinicians.", None),
+        ("This survey of 100 developers measures tool usage.", None),
+    ],
+)
+async def test_full_abstract_type_survives_bounded_excerpt_and_cache(
+    monkeypatch: pytest.MonkeyPatch, ending: str, kind: str | None
+) -> None:
+    from unittest.mock import AsyncMock
+
+    abstract = "A long introduction. " * 30 + ending
+    search = AsyncMock(
+        return_value=[
+            {"id": "2401.12345v1", "title": "Neutral title", "abstract": abstract}
+        ]
+    )
+    monkeypatch.setattr(_FakeArxiv, "search_papers", search)
+    for _ in range(2):
+        paper = (await ti._tool_search_arxiv({"query": "networks"}))["papers"][0]
+        assert paper["abstract"] == abstract[:250]
+        assert paper.get("article_type") == kind
+    search.assert_awaited_once()

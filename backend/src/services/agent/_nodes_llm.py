@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
@@ -86,6 +87,23 @@ def normalize_ai_content(response: AIMessage) -> AIMessage:
         if isinstance(block, dict) and block.get("type") == "text"
     )
     return response.model_copy(update={"content": text})
+
+
+async def invoke_agent_model(
+    model: Any, messages: list, config: RunnableConfig, state: AgentState
+) -> AIMessage:
+    """Keep candidate citations private until the full response is checked."""
+    from src.services.agent.arxiv_citations import (
+        VERIFY_TAG,
+        check_citations,
+        search_ids,
+    )
+
+    ids = search_ids(state["messages"])
+    if ids is not None:
+        config = {**config, "tags": [*(config.get("tags") or []), VERIFY_TAG]}
+    response = normalize_ai_content(await model.ainvoke(messages, config=config))
+    return response if ids is None else check_citations(response, ids)
 
 
 def tools_for_runtime_snapshot(base_tools: list, state: AgentState) -> list:
@@ -459,10 +477,9 @@ async def llm_node(state: AgentState, config: RunnableConfig) -> dict:
     )
     try:
         response = await asyncio.wait_for(
-            llm_with_tools.ainvoke(messages, config=invoke_config),
+            invoke_agent_model(llm_with_tools, messages, invoke_config, state),
             timeout=AGENT_LLM_TIMEOUT_SECONDS,
         )
-        response = normalize_ai_content(response)
         response = freeze_destructive_tool_calls(response, page_context)
     except asyncio.TimeoutError:
         logger.warning(
@@ -473,6 +490,7 @@ async def llm_node(state: AgentState, config: RunnableConfig) -> dict:
         return {
             "messages": [
                 AIMessage(
+                    response_metadata={"deferred_final": True},
                     content=(
                         "The model took too long to respond. Please try again "
                         "or rephrase your request."
@@ -580,10 +598,9 @@ async def force_synthesis_node(state: AgentState, config: RunnableConfig) -> dic
     )
     try:
         response = await asyncio.wait_for(
-            llm.ainvoke(full, config=invoke_config),
+            invoke_agent_model(llm, full, invoke_config, state),
             timeout=AGENT_LLM_TIMEOUT_SECONDS,
         )
-        response = normalize_ai_content(response)
     except asyncio.TimeoutError:
         logger.warning(
             "force_synthesis_node: LLM exceeded %ds; emitting fallback",
@@ -596,6 +613,7 @@ async def force_synthesis_node(state: AgentState, config: RunnableConfig) -> dic
         # (the phantom-search failure mode).
         tool_count = state.get("tool_loop_count", 0)
         response = AIMessage(
+            response_metadata={"deferred_final": True},
             content=(
                 "I ran my tool calls but the final summary step timed out "
                 f"({AGENT_LLM_TIMEOUT_SECONDS}s) before producing an answer. "

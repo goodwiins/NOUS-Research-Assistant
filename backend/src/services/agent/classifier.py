@@ -139,7 +139,7 @@ def _build_classifier_llm():
 # System prompt with few-shot examples
 # ---------------------------------------------------------------------------
 
-ROUTING_RUBRIC_VERSION = "2026-09-17-v1"
+ROUTING_RUBRIC_VERSION = "2026-12-22-v1"
 
 _CLASSIFIER_SYSTEM_PROMPT = """Choose the branch that can perform the user's requested
 action, using the supplied conversation context and the available tools.
@@ -152,6 +152,8 @@ A request to create a project named X, attach a paper, write a note and list its
 documents can use research. Creating a saved draft or exporting a bibliography
 requires writing; Python requires research; entity extraction and paths require
 knowledge_graph. External-database discovery can use general.
+Choose research for finding papers and comparing the search results in chat.
+Choose writing for comparing library documents or producing a saved draft.
 If several branches work, prefer the branch matching the requested end result.
 If no branch fits or context is insufficient, abstain when the schema allows it;
 otherwise choose the best available branch with low confidence. Never claim that
@@ -160,8 +162,8 @@ If query_truncated or tool_batch_truncated is true, treat the evidence as incomp
 """
 
 _INTENT_DESCRIPTIONS = {
-    "research": "Retrieve evidence, search/ingest papers, organize projects or run Python.",
-    "writing": "Write or revise saved drafts, summarize/compare documents, export references.",
+    "research": "Retrieve evidence, search and compare paper results, ingest papers, organize projects or run Python.",
+    "writing": "Write or revise saved drafts, summarize/compare library documents, export references.",
     "knowledge_graph": "Extract entities, inspect relationships or find paths in the graph.",
     "general": "Conversation, explanations, and supported general tools including external databases.",
 }

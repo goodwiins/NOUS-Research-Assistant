@@ -241,9 +241,9 @@ async def writing_llm_node(state: AgentState, config: RunnableConfig) -> dict:
         *reflection_revision_messages(state),
     ]
     from src.services.agent._nodes_llm import (
-        normalize_ai_content as _normalize_ai_content,
+        invoke_agent_model,
+        tools_for_runtime_projection,
     )
-    from src.services.agent._nodes_llm import tools_for_runtime_projection
 
     bound_tools = (
         []
@@ -262,10 +262,9 @@ async def writing_llm_node(state: AgentState, config: RunnableConfig) -> dict:
     )
     try:
         response = await asyncio.wait_for(
-            llm_with_tools.ainvoke(messages, config=invoke_config),
+            invoke_agent_model(llm_with_tools, messages, invoke_config, state),
             timeout=AGENT_LLM_TIMEOUT_SECONDS,
         )
-        response = _normalize_ai_content(response)
         from src.services.agent._nodes_tools import freeze_destructive_tool_calls
 
         response = freeze_destructive_tool_calls(
@@ -279,6 +278,7 @@ async def writing_llm_node(state: AgentState, config: RunnableConfig) -> dict:
         return {
             "messages": [
                 AIMessage(
+                    response_metadata={"deferred_final": True},
                     content=(
                         "The writing model took too long to respond. Please "
                         "try again with a shorter or more specific request."

@@ -158,7 +158,7 @@ AGENT_TOOLS = [
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "Topic keywords for arXiv search (e.g., 'retrieval-augmented generation'). Omit filler words like 'recent', 'papers', 'latest' — use recency_days for time-bounding.",
+                        "description": "Topic keywords only. Use published_after and published_before for calendar windows or recency_days for relative lookback.",
                     },
                     "max_results": {
                         "type": "integer",
@@ -174,6 +174,16 @@ AGENT_TOOLS = [
                         "type": "integer",
                         "description": "Only return papers submitted within the last N days. Default 365. Pass 0 to disable the date filter and search all-time.",
                         "default": 365,
+                    },
+                    "published_after": {
+                        "type": "string",
+                        "format": "date",
+                        "description": "First submission day (YYYY-MM-DD, inclusive). Overrides recency_days.",
+                    },
+                    "published_before": {
+                        "type": "string",
+                        "format": "date",
+                        "description": "Last submission day (YYYY-MM-DD, inclusive). Overrides recency_days.",
                     },
                     "chronological": {
                         "type": "boolean",
@@ -2498,7 +2508,9 @@ _ARXIV_SEARCH_CACHE: Dict[tuple, tuple[float, Dict[str, Any]]] = {}
 _ARXIV_CACHE_FRESH_TTL = 600.0  # 10 min: served as a fresh cache hit
 _ARXIV_CACHE_STALE_TTL = 1800  # 30 min: kept in Redis for the 429 stale fallback
 _ARXIV_SEARCH_CACHE_MAX = 64
-_ARXIV_CACHE_REDIS_PREFIX = "arxiv:search:"  # own namespace; NOT tenant-scoped search:
+_ARXIV_CACHE_REDIS_PREFIX = (
+    "arxiv:search:v2:"  # own namespace; NOT tenant-scoped search:
+)
 # ~100 years. arXiv's first submission was 1991, so anything beyond this is a
 # nonsense window; the cap exists because ``timedelta(days=...)`` past ~2700
 # years raises OverflowError when subtracted from now().
@@ -2645,6 +2657,10 @@ def _sanitize_arxiv_query(q: str) -> str:
     # ('"A', 'on') together with the quote and left an unbalanced phrase.
     # Curly quotes are not arXiv phrase syntax; normalize them first.
     normalized = q.replace("\u201c", '"').replace("\u201d", '"')
+    # Splitting off the quoted span would insert a space after the field
+    # prefix, changing an exact title search into a different query.
+    if re.fullmatch(r'ti:"[^"]+"', normalized.strip()):
+        return normalized.strip()
     for part in _ARXIV_QUOTED_SPAN_RE.split(normalized):
         if _ARXIV_QUOTED_SPAN_RE.fullmatch(part):
             if part.strip('" '):
@@ -2711,6 +2727,10 @@ def _normalize_cache_query(q: str) -> str:
     lowercase, keep alnum/hyphen tokens, drop stopwords (incl 'arxiv'). Collapses
     'Search arXiv for recent papers on X.' and 'recent papers on X' to the same
     key so real + synthetic phrasings share one cache entry."""
+    if q.strip().lower().startswith("ti:"):
+        # Title phrases must retain stopwords, punctuation and word order.
+        # Keep the field prefix distinct from an ordinary keyword cache key.
+        return q.strip().lower()
     tokens = re.findall(r"[a-z0-9-]+", q.lower())
     kept = [t for t in tokens if t not in _ARXIV_CACHE_KEY_STOPWORDS]
     return " ".join(kept) or q.strip().lower()
@@ -2922,6 +2942,47 @@ async def _tool_search_arxiv(
     }
 
 
+# Label the paper before truncation. A mere mention of another survey,
+# product reviews or a participant questionnaire is not evidence of a review.
+_ARTICLE_DECLARATION = re.compile(
+    r"\b(?:this (?:paper|work|article) (?:presents|provides|offers|is)|"
+    r"(?:the )?(?:aim|goal|purpose) of this (?:paper|work|article) is to (?:provide|present|offer)|"
+    r"we (?:present|provide|offer|conduct)|this is) (?:an? )?"
+    r"(?:(?:systematic|comprehensive|complete|critical|literature|scoping|narrative|in-depth) ){0,3}"
+    r"(?P<kind>survey|review|tutorial)(?=[.,:;]|$| (?:of|on|covering|that|to|for|about|in|which)\b)"
+    r"|\b(?:in )?this (?P<self>survey|review|tutorial|book)\b"
+    r"(?=,| (?:we|organizes|presents|covers|summarizes|examines|provides|reviews|synthesizes)\b)",
+    re.IGNORECASE,
+)
+# Reviewing prior work can be the preamble to an original contribution.
+# Require a synthesis claim instead of treating a background section as a review.
+_LITERATURE_SYNTHESIS = re.compile(
+    r"\b(?:this (?:paper|work|article) (?:organizes|synthesizes)"
+    r"|we (?:organize|synthesize)) (?:the )?"
+    r"(?:(?:existing|prior|recent|relevant) )?(?:literature|research|studies|works)\b",
+    re.IGNORECASE,
+)
+
+
+def _arxiv_article_type(abstract: str) -> str | None:
+    """Return a high-confidence type hint, leaving ambiguous papers unlabelled."""
+    text = " ".join(abstract.split())
+    if re.search(
+        r"\bthe tutorial (?:offers|provides|gives) an overview of\b", text, re.I
+    ):
+        return "tutorial"
+    for match in _ARTICLE_DECLARATION.finditer(text):
+        kind = (match["kind"] or match["self"]).lower()
+        if kind == "survey" and re.match(
+            r" (?:of|with|among|involving) (?:\d|participants|respondents|users|students|patients|developers)",
+            text[match.end() :],
+            re.IGNORECASE,
+        ):
+            continue
+        return kind
+    return "review" if _LITERATURE_SYNTHESIS.search(text) else None
+
+
 async def _search_arxiv_once(
     args: Dict[str, Any],
     *,
@@ -3075,12 +3136,15 @@ async def _search_arxiv_once(
             )
             results = []
             for p in papers[:max_results]:
+                abstract = p.get("abstract") or ""
+                article_type = _arxiv_article_type(abstract)
                 results.append(
                     {
                         "id": p.get("id", ""),
                         "title": p.get("title", ""),
                         "authors": p.get("authors", [])[:3],
-                        "abstract": (p.get("abstract", "") or "")[:250],
+                        "abstract": abstract[:250],
+                        **({"article_type": article_type} if article_type else {}),
                         "published": str(p.get("published", "")),
                         "categories": p.get("categories", []),
                         "pdf_url": p.get("pdf_url", ""),

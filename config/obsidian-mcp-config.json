@@ -5,7 +5,7 @@
       "args": [
         "-y",
         "obsidian-mcp",
-        "/Users/goodwiinz/Documents/Mysynic"
+        "${OBSIDIAN_VAULT_PATH}"
       ],
       "env": {
         "OBSIDIAN_API_KEY": "${OBSIDIAN_API_KEY}"

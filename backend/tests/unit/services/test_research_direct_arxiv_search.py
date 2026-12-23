@@ -64,6 +64,9 @@ async def test_explicit_arxiv_search_emits_tool_call_without_llm(monkeypatch):
         "look up arxiv papers 2015-2020",
         "search arxiv for papers in 2020",
         "search arxiv for papers during 2020",
+        "search arxiv for transformers submitted in February",
+        "search arxiv for retrieval in May",
+        "search arxiv for speech papers from Sept",
     ],
 )
 def test_explicit_time_window_skips_fast_path(content: str) -> None:
@@ -142,6 +145,7 @@ def test_narrow_standalone_forms_take_fast_path(content: str) -> None:
         _DECOMPOSED_MARK_COUNT_QUERY,
         "search arxiv for transformer papers published yesterday",
         "search arxiv for those papers",
+        "search arxiv for transformers compare approaches",
         "search arxiv for the same topic",
         "search arxiv for transformers?",
         "search arxiv for transformers\nthen save a draft",

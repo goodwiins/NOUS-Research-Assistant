@@ -346,7 +346,7 @@ def test_replay_cases_have_valid_capability_contracts() -> None:
     from tests.eval.replay_intent_routing import load_cases
 
     cases = load_cases(Path(__file__).parents[2] / "eval" / "intent_routing_cases.json")
-    assert len(cases) == 20
+    assert len(cases) == 22
     assert sum(case.unsupported for case in cases) == 1
     revise = next(case for case in cases if case.id == "revise-draft")
     assert revise.required_tools == ["revise_draft"]

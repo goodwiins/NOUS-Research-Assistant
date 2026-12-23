@@ -138,7 +138,7 @@
         "/tmp/nous-linear-review/actionlint-1.7.7/actionlint",
         "-version"
       ],
-      "cwd": "/Users/goodwiinz/.codex/worktrees/linear-r8-release-chain/RAG_system",
+      "cwd": "~/.codex/worktrees/linear-r8-release-chain/RAG_system",
       "started_at": "2026-10-16T19:36:25.000441+00:00",
       "finished_at": "2026-10-16T19:36:25.018996+00:00",
       "exit_code": 0,
@@ -150,7 +150,7 @@
       "argv": [
         "/tmp/nous-linear-review/actionlint-1.7.7/actionlint"
       ],
-      "cwd": "/Users/goodwiinz/.codex/worktrees/linear-r8-release-chain/RAG_system",
+      "cwd": "~/.codex/worktrees/linear-r8-release-chain/RAG_system",
       "started_at": "2026-10-16T19:36:25.019374+00:00",
       "finished_at": "2026-10-16T19:36:25.335497+00:00",
       "exit_code": 0,
@@ -160,7 +160,7 @@
     {
       "label": "ci-unit",
       "argv": [
-        "/Users/goodwiinz/development/RAG_system/backend/.venv/bin/python",
+        "<repo-root>/backend/.venv/bin/python",
         "-m",
         "pytest",
         "tests/unit/ci",
@@ -168,7 +168,7 @@
         "-ra",
         "--junitxml=/tmp/nous-linear-review/registry-v2-ci-unit.xml"
       ],
-      "cwd": "/Users/goodwiinz/.codex/worktrees/linear-r8-release-chain/RAG_system/backend",
+      "cwd": "~/.codex/worktrees/linear-r8-release-chain/RAG_system/backend",
       "started_at": "2026-10-16T19:36:25.335936+00:00",
       "finished_at": "2026-10-16T19:37:06.090248+00:00",
       "exit_code": 0,
@@ -182,7 +182,7 @@
         "check",
         "backend/tests/unit/ci/test_migration_check_workflow.py"
       ],
-      "cwd": "/Users/goodwiinz/.codex/worktrees/linear-r8-release-chain/RAG_system",
+      "cwd": "~/.codex/worktrees/linear-r8-release-chain/RAG_system",
       "started_at": "2026-10-16T19:37:06.090879+00:00",
       "finished_at": "2026-10-16T19:37:06.145875+00:00",
       "exit_code": 0,
@@ -196,7 +196,7 @@
         "--check",
         "backend/tests/unit/ci/test_migration_check_workflow.py"
       ],
-      "cwd": "/Users/goodwiinz/.codex/worktrees/linear-r8-release-chain/RAG_system",
+      "cwd": "~/.codex/worktrees/linear-r8-release-chain/RAG_system",
       "started_at": "2026-10-16T19:37:06.146203+00:00",
       "finished_at": "2026-10-16T19:37:06.282448+00:00",
       "exit_code": 0,
@@ -210,7 +210,7 @@
         "--check-only",
         "backend/tests/unit/ci/test_migration_check_workflow.py"
       ],
-      "cwd": "/Users/goodwiinz/.codex/worktrees/linear-r8-release-chain/RAG_system",
+      "cwd": "~/.codex/worktrees/linear-r8-release-chain/RAG_system",
       "started_at": "2026-10-16T19:37:06.282805+00:00",
       "finished_at": "2026-10-16T19:37:06.347137+00:00",
       "exit_code": 0,
