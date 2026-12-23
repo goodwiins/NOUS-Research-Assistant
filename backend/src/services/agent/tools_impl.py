@@ -108,7 +108,7 @@ from ._tools_kg import (
     _tool_get_graph_stats,
     _tool_search_knowledge_graph,
 )
-from .error_recovery import tool_error_payload
+from .error_recovery import ARXIV_NO_RETRY_SUGGESTION, tool_error_payload
 from .tool_helpers import (
     _escape_like,
     _reject_invalid_arxiv_ids,
@@ -2377,7 +2377,11 @@ async def _dispatch_tool(
     # call (R8-B1). The operation hash keeps the full validated args.
     args = {key: value for key, value in args.items() if value is not None}
     if tool_name == "search_arxiv":
-        return await _tool_search_arxiv(args)
+        return await _tool_search_arxiv(
+            args,
+            max_gate_wait_s=_ARXIV_CHAT_GATE_WAIT_SECONDS,
+            deadline_s=_ARXIV_CHAT_DEADLINE_SECONDS,
+        )
     if tool_name == "ingest_arxiv_papers":
         return await _tool_ingest_arxiv(args, user_id, db, current_user)
     if tool_name == "search_documents":
@@ -2845,6 +2849,16 @@ def _arxiv_window(
 # The agent-facing tools return at most this many arXiv papers per search.
 _ARXIV_TOOL_MAX_RESULTS = 5
 
+# The chat agent's ``search_arxiv`` call answers within this long, whatever
+# arXiv does. Trace 68f23296: one call spent 33.9 s and then failed. arXiv's
+# search is capacity-limited upstream (fast 429s, 14 s answers or hangs), so
+# waiting longer rarely helps and the user sees nothing meanwhile. The shared
+# rate gate may use at most half of it, so a request still has time to answer.
+_ARXIV_CHAT_DEADLINE_SECONDS = 8.0
+_ARXIV_CHAT_GATE_WAIT_SECONDS = 4.0
+# With less than this left, the "widen once when empty" retry is not started.
+_ARXIV_MIN_WIDEN_SECONDS = 1.0
+
 
 async def _arxiv_stale_payload(
     cache_key: tuple, redis_key: str
@@ -2887,6 +2901,7 @@ async def _tool_search_arxiv(
     max_results_cap: int = _ARXIV_TOOL_MAX_RESULTS,
     or_terms: Optional[str] = None,
     max_gate_wait_s: Optional[float] = None,
+    deadline_s: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Search arXiv; widen an implicit recency window once when it is empty.
 
@@ -2898,12 +2913,20 @@ async def _tool_search_arxiv(
     window), an empty result is retried once over all time. The retry passes
     ``recency_days=0`` explicitly, so it never widens again. See
     ``_search_arxiv_once`` for the search itself.
+
+    ``deadline_s`` is one deadline for both searches: the retry gets the time
+    that is left, and is skipped when that is under
+    ``_ARXIV_MIN_WIDEN_SECONDS``. ``None`` sets no deadline.
     """
+    import time
+
+    started = time.monotonic()
     result = await _search_arxiv_once(
         args,
         max_results_cap=max_results_cap,
         or_terms=or_terms,
         max_gate_wait_s=max_gate_wait_s,
+        deadline_s=deadline_s,
     )
     # The default window counts as implicit whether omitted or passed as
     # 365: the research prompt teaches the model to pass recency_days=365,
@@ -2921,11 +2944,22 @@ async def _tool_search_arxiv(
     )
     if not implicit_window or "error" in result or result.get("papers"):
         return result
+    # A stale result means this search just failed or was gated. It may be an
+    # empty one (empty results are cached too), and widening would then send a
+    # second request to an arXiv that refused the first.
+    if result.get("stale"):
+        return result
+    remaining_s: Optional[float] = None
+    if deadline_s is not None:
+        remaining_s = deadline_s - (time.monotonic() - started)
+        if remaining_s < _ARXIV_MIN_WIDEN_SECONDS:
+            return result
     widened = await _search_arxiv_once(
         {**args, "recency_days": 0},
         max_results_cap=max_results_cap,
         or_terms=or_terms,
         max_gate_wait_s=max_gate_wait_s,
+        deadline_s=remaining_s,
     )
     if "error" in widened or not widened.get("papers"):
         return result
@@ -2983,18 +3017,39 @@ def _arxiv_article_type(abstract: str) -> str | None:
     return "review" if _LITERATURE_SYNTHESIS.search(text) else None
 
 
+async def _arxiv_failure_payload(
+    exc: Exception, query: str, cache_key: tuple, redis_key: str
+) -> Dict[str, Any]:
+    """The last known result for a failed search, or a client-safe error."""
+    logger.error("ArXiv search tool failed", exc_info=exc)
+    # On 429 or other failure, serve the last known result so the LLM can
+    # proceed instead of looping: L1 any-age (bypasses the fresh check),
+    # then L2 stale (entries live STALE_TTL past the fresh window).
+    stale_payload = await _arxiv_stale_payload(cache_key, redis_key)
+    if stale_payload is not None:
+        return {
+            **stale_payload,
+            "cached": True,
+            "stale": True,
+            "warning": "ArXiv is unavailable; returned cached results.",
+        }
+    return {**tool_error_payload("search_arxiv", exc), "query": query}
+
+
 async def _search_arxiv_once(
     args: Dict[str, Any],
     *,
     max_results_cap: int = _ARXIV_TOOL_MAX_RESULTS,
     or_terms: Optional[str] = None,
     max_gate_wait_s: Optional[float] = None,
+    deadline_s: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Search arXiv for papers (one request, no recency widening).
 
     The keyword arguments are Python arguments, not tool arguments, so a model
     cannot set them. Every agent and read-tool caller leaves them at their
-    defaults; ``discover_papers`` uses all three.
+    defaults; ``discover_papers`` uses the first three. The chat dispatch sets
+    ``max_gate_wait_s`` and ``deadline_s``.
 
     ``max_results_cap`` is the most papers one call may return (default
     ``_ARXIV_TOOL_MAX_RESULTS``); ``discover_papers`` passes a larger one to read
@@ -3011,6 +3066,12 @@ async def _search_arxiv_once(
     result is served before the gate is asked. When the wait would exceed the
     budget nothing is sent: the last known result is returned (``stale``), or
     an ``error_type="rate_gated"`` payload when there is none.
+
+    ``deadline_s`` bounds the whole upstream exchange (gate wait, request and
+    the service's own retry). When it passes, the last known result is returned
+    (``stale``), or a "transient" error payload when there is none. Neither is
+    cached. A busy gate is reported the same way to a caller with a deadline:
+    that is the chat agent, whose tool node knows "transient", not "rate_gated".
     """
     from datetime import datetime, timedelta, timezone
 
@@ -3124,8 +3185,11 @@ async def _search_arxiv_once(
     gate: Dict[str, Any] = (
         {} if max_gate_wait_s is None else {"max_gate_wait_s": max_gate_wait_s}
     )
+    # Only the upstream exchange is timed: papers that arrived in time are kept
+    # even when the cache write after it is slow. ``timeout(None)`` never expires.
+    deadline = asyncio.timeout(deadline_s)
     try:
-        async with ArXivIngestionService() as service:
+        async with deadline, ArXivIngestionService() as service:
             papers = await service.search_papers(
                 query=query,
                 max_results=max_results,
@@ -3134,38 +3198,38 @@ async def _search_arxiv_once(
                 sort_order="descending",
                 **gate,
             )
-            results = []
-            for p in papers[:max_results]:
-                abstract = p.get("abstract") or ""
-                article_type = _arxiv_article_type(abstract)
-                results.append(
-                    {
-                        "id": p.get("id", ""),
-                        "title": p.get("title", ""),
-                        "authors": p.get("authors", [])[:3],
-                        "abstract": abstract[:250],
-                        **({"article_type": article_type} if article_type else {}),
-                        "published": str(p.get("published", "")),
-                        "categories": p.get("categories", []),
-                        "pdf_url": p.get("pdf_url", ""),
-                    }
-                )
-            payload = {
-                "papers": results,
-                "total": len(results),
-                "query": query,
-            }
-            if not results:
-                payload["warning"] = (
-                    "No arXiv papers matched the query within the "
-                    "recency window. Tell the user the search returned no "
-                    "results — do not claim a search was performed without "
-                    "naming that it was empty. Suggest broadening the "
-                    "query, widening recency_days, or removing categories."
-                )
-            _arxiv_cache_set(cache_key, payload)
-            await _arxiv_redis_set(redis_key, payload)
-            return payload
+        results = []
+        for p in papers[:max_results]:
+            abstract = p.get("abstract") or ""
+            article_type = _arxiv_article_type(abstract)
+            results.append(
+                {
+                    "id": p.get("id", ""),
+                    "title": p.get("title", ""),
+                    "authors": p.get("authors", [])[:3],
+                    "abstract": abstract[:250],
+                    **({"article_type": article_type} if article_type else {}),
+                    "published": str(p.get("published", "")),
+                    "categories": p.get("categories", []),
+                    "pdf_url": p.get("pdf_url", ""),
+                }
+            )
+        payload = {
+            "papers": results,
+            "total": len(results),
+            "query": query,
+        }
+        if not results:
+            payload["warning"] = (
+                "No arXiv papers matched the query within the "
+                "recency window. Tell the user the search returned no "
+                "results — do not claim a search was performed without "
+                "naming that it was empty. Suggest broadening the "
+                "query, widening recency_days, or removing categories."
+            )
+        _arxiv_cache_set(cache_key, payload)
+        await _arxiv_redis_set(redis_key, payload)
+        return payload
     except ArxivRateGated:
         # Not a failure: the shared rate gate is busier than the caller's
         # budget, and nothing was sent. The last known result is still better
@@ -3181,25 +3245,40 @@ async def _search_arxiv_once(
                 "stale": True,
                 "warning": "ArXiv is busy; returned cached results.",
             }
+        busy = "arXiv is busy; its rate gate would delay this search."
+        if deadline_s is not None:
+            return {
+                "error": busy,
+                "error_type": "transient",
+                "suggestion": ARXIV_NO_RETRY_SUGGESTION,
+                "query": query,
+            }
         return {
-            "error": "arXiv is busy; its rate gate would delay this search.",
+            "error": busy,
             "error_type": "rate_gated",
             "query": query,
         }
-    except Exception as e:
-        logger.error("ArXiv search tool failed", exc_info=e)
-        # On 429 or other failure, serve the last known result so the LLM can
-        # proceed instead of looping: L1 any-age (bypasses the fresh check),
-        # then L2 stale (entries live STALE_TTL past the fresh window).
+    except TimeoutError as e:
+        if not deadline.expired():
+            # A timeout from inside the service, not this call's deadline.
+            return await _arxiv_failure_payload(e, query, cache_key, redis_key)
+        logger.warning("ArXiv search passed its %ss deadline", deadline_s)
         stale_payload = await _arxiv_stale_payload(cache_key, redis_key)
         if stale_payload is not None:
             return {
                 **stale_payload,
                 "cached": True,
                 "stale": True,
-                "warning": "ArXiv is unavailable; returned cached results.",
+                "warning": "ArXiv did not answer in time; returned cached results.",
             }
-        return {**tool_error_payload("search_arxiv", e), "query": query}
+        return {
+            "error": f"arXiv search did not answer within {deadline_s:g} seconds.",
+            "error_type": "transient",
+            "suggestion": ARXIV_NO_RETRY_SUGGESTION,
+            "query": query,
+        }
+    except Exception as e:
+        return await _arxiv_failure_payload(e, query, cache_key, redis_key)
 
 
 async def _tool_ingest_arxiv(
@@ -3567,6 +3646,14 @@ async def _tool_search_documents(
         return tool_error_payload("search_documents", e)
 
 
+# A library fallback hit must match at least half of the query's terms. When no
+# document has every term the search retries with any term, and one shared stem
+# was enough: a seven-term query on RAG hallucination returned an unrelated
+# document for "generations". Half still allows natural-language questions,
+# whose filler words are rarely all in the document.
+_LOCAL_FULLTEXT_MIN_TERM_COVERAGE = 0.5
+
+
 async def _local_fulltext_chunks(
     *,
     query: str,
@@ -3607,6 +3694,7 @@ async def _local_fulltext_chunks(
         search_request=request,
         user_id=str(current_user.id),
         organization_id=str(current_user.organization_id),
+        min_any_term_coverage=_LOCAL_FULLTEXT_MIN_TERM_COVERAGE,
     )
 
     from src.services.search.fulltext_search_service import (

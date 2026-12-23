@@ -26,6 +26,12 @@ _DECLARABLE_CATEGORIES: frozenset[str] = frozenset(
     {"recoverable", "user_fixable", "fatal"}
 )
 
+# arXiv's 429 carried no Retry-After when probed on 2026-12-23, and an
+# overloaded or silent search rarely recovers within a turn.
+ARXIV_NO_RETRY_SUGGESTION = (
+    "Do not retry arXiv this turn. Use existing sources or another database."
+)
+
 # Maps (tool_name, error_keyword) -> (category, suggestion)
 TOOL_ERROR_HINTS: dict[tuple[str, str], tuple[ErrorCategory, str]] = {
     ("add_document_to_project", "not found"): (
@@ -62,6 +68,17 @@ TOOL_ERROR_HINTS: dict[tuple[str, str], tuple[ErrorCategory, str]] = {
     ("search_arxiv", "no results"): (
         "recoverable",
         "No results found. Try broader search terms or different keywords.",
+    ),
+    # The chat deadline and a busy shared rate gate are upstream failures. Kept
+    # here because tools may not declare "transient" (_DECLARABLE_CATEGORIES)
+    # and neither message has a transient keyword, so both would be fatal.
+    ("search_arxiv", "did not answer within"): (
+        "transient",
+        ARXIV_NO_RETRY_SUGGESTION,
+    ),
+    ("search_arxiv", "rate gate would delay"): (
+        "transient",
+        ARXIV_NO_RETRY_SUGGESTION,
     ),
     ("search_documents", "no results"): (
         "recoverable",
@@ -134,11 +151,15 @@ class ToolError:
 
 
 def _arxiv_rate_limit_error() -> ToolError:
-    # Matches the arXiv client's cooldown without exposing raw exception text.
+    # Stable copy without raw exception text. It must keep "HTTP 429": the tool
+    # node classifies the returned payload again from this message.
     return ToolError(
         category="transient",
-        message="ArXiv is rate limited. Wait at least 60 seconds before retrying.",
-        suggestion="Do not retry arXiv this turn. Use existing sources or another database.",
+        message=(
+            "arXiv's search service is overloaded right now (HTTP 429). "
+            "This is on arXiv's side and affects every client."
+        ),
+        suggestion=ARXIV_NO_RETRY_SUGGESTION,
     )
 
 

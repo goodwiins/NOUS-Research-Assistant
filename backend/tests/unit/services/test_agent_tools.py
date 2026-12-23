@@ -962,7 +962,7 @@ class TestSearchArxivRecencyParams:
 
         captured: dict = {}
 
-        async def fake_tool_search_arxiv(args):
+        async def fake_tool_search_arxiv(args, **_limits):
             captured.update(args)
             return {"results": []}
 

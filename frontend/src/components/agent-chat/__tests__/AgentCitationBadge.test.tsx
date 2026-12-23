@@ -47,6 +47,31 @@ describe('AgentCitationBadge', () => {
     expect(badge).toHaveAttribute('aria-expanded', 'true');
   });
 
+  it('shows a similarity score as a percentage', () => {
+    render(
+      <AgentCitationBadge
+        citationNumber={1}
+        citation={{ ...citation, score: 0.83 }}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^Citation 1/ }));
+
+    expect(screen.getByText('83%')).toBeInTheDocument();
+  });
+
+  it.each([172, 0, undefined])('shows no percentage for score %s', (score) => {
+    render(
+      <AgentCitationBadge
+        citationNumber={1}
+        citation={{ ...citation, score }}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^Citation 1/ }));
+
+    expect(screen.getByText('Attention Is All You Need')).toBeInTheDocument();
+    expect(screen.queryByText(/%/)).toBeNull();
+  });
+
   it('stays inert when the index resolves to no source', () => {
     render(<AgentCitationBadge citationNumber={7} />);
 
