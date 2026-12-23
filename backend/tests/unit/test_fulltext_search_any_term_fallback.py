@@ -326,3 +326,36 @@ async def test_agent_library_fallback_asks_for_half_the_terms(
     assert chunks == []
     assert search.call_args.kwargs["min_any_term_coverage"] == 0.5
     assert search.call_args.kwargs["organization_id"] == str(user.organization_id)
+
+
+@pytest.mark.asyncio
+async def test_named_document_fallback_keeps_any_term_matches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A document the user named is searched without the floor.
+
+    The floor keeps unrelated library documents out of a topical search. A
+    named document is already the right one, so a passage that shares one
+    term with the question ("contributions" for "key contributions and
+    limitations") is still evidence.
+    """
+    from src.services.agent import tools_impl
+    from src.services.search import fulltext_search_service as module
+
+    search = MagicMock(return_value=SimpleNamespace(results=[]))
+    monkeypatch.setattr(module.fulltext_search_service, "search", search)
+    user: Any = SimpleNamespace(id=uuid4(), organization_id=uuid4())
+    document_id = uuid4()
+
+    payload = await tools_impl._local_scoped_fulltext_retrieve(
+        query="key contributions and limitations",
+        document_ids=[document_id],
+        current_user=user,
+        top_k=5,
+    )
+
+    assert payload["reason"] == "no_scoped_chunks"
+    assert search.call_args.kwargs["min_any_term_coverage"] is None
+    assert search.call_args.kwargs["organization_id"] == str(user.organization_id)
+    request = search.call_args.kwargs["search_request"]
+    assert request.filters.document_ids == [str(document_id)]
