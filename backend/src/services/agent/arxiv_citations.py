@@ -210,3 +210,60 @@ def check_citations(response: AIMessage, ids: set[str]) -> AIMessage:
             "response_metadata": {**response.response_metadata, "arxiv_checked": True},
         }
     )
+
+
+_DOUBLE_QUOTE = re.compile(r'"([^"“”]+)"|“([^"“”]+)”')
+
+
+def _verbatim_line(line: str, abstracts: dict[str, str]) -> bool:
+    """One cited paper per line. Never borrow a quote from another hit."""
+    identifiers = {m["id"].lower() for m in _PAPER_ID.finditer(line)}
+    if not identifiers:
+        return not any(mark in line for mark in '"“”')
+    if len(identifiers) != 1:
+        return False
+    abstract = abstracts.get(identifiers.pop(), "")
+    quotes = list(_DOUBLE_QUOTE.finditer(line))
+    unmatched = _DOUBLE_QUOTE.sub("", line)
+    if not quotes or any(mark in unmatched for mark in '"“”'):
+        return False
+    for match in quotes:
+        quote = " ".join((match[1] or match[2]).split())
+        if not quote or quote not in abstract:
+            return False
+    return True
+
+
+def check_reader_quotes(response: AIMessage, messages: list[BaseMessage]) -> AIMessage:
+    """Check the reader's evidence against its paired, successful search."""
+    from src.services.agent.runtime_context import iter_arxiv_papers
+
+    text = response.text
+    if not _PAPER_ID.search(text) and not any(mark in text for mark in '"“”'):
+        # A no-evidence answer (or the existing ID rejection) verifies no quotes.
+        return response
+
+    abstracts: dict[str, str] = {}
+    for paper in iter_arxiv_papers(messages):
+        identifier = _paper_id(paper.get("id"))
+        abstract = paper.get("abstract")
+        if not identifier or not isinstance(abstract, str):
+            continue
+        key = identifier.lower()
+        body = " ".join(abstract.split())
+        for alias in {key, re.sub(r"v\d+$", "", key)}:
+            # Conflicting revisions cannot support an ambiguous bare ID.
+            abstracts[alias] = body if abstracts.get(alias, body) == body else ""
+
+    verified = all(_verbatim_line(line, abstracts) for line in text.splitlines())
+    if not verified:
+        text = "I couldn’t verify the quotations against the cited arXiv abstracts."
+    return response.model_copy(
+        update={
+            "content": text,
+            "response_metadata": {
+                **response.response_metadata,
+                "arxiv_quotes_verified": verified,
+            },
+        }
+    )

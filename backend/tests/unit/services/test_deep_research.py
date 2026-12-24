@@ -1,6 +1,7 @@
 """Exercise the optional research path without network calls or provider keys."""
 
 import asyncio
+import json
 import sys
 from types import SimpleNamespace
 from typing import Any, cast
@@ -68,7 +69,6 @@ def test_requires_explicit_dev_configuration(
         dict(reasoning_effort="high"),
         dict(page_context={"project_id": "p"}),
         dict(retrieved_contexts=["private"]),
-        dict(user_memories=[{"value": "Answer in French"}]),
         dict(project_memories=[{"value": "Use APA citations"}]),
         dict(project_skill_catalog=["skill"]),
         dict(document_only=True),
@@ -120,6 +120,22 @@ def test_topics_naming_tools_can_use_reader(turn: AgentState, topic: str) -> Non
     assert deep_research.eligible(turn)
 
 
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "Search arXiv for papers related to our earlier conversation.",
+        "Search arXiv for more papers like those we discussed.",
+        "Search arXiv for papers based on saved preferences.",
+        "Search arXiv for papers about my interests.",
+        "Search arXiv for papers like the last one.",
+    ],
+)
+def test_personalized_search_stays_on_nous(turn: AgentState, request_text: str) -> None:
+    turn["user_memories"] = [{"value": {"query": "private topic"}}]
+    turn["messages"] = [HumanMessage(content=request_text)]
+    assert not deep_research.eligible(turn)
+
+
 def action(tool: str = "search_arxiv") -> AIMessage:
     return AIMessage(
         content="hidden",
@@ -145,6 +161,9 @@ async def test_stop_before_tools_and_verify_final(
     turn: AgentState, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The NOUS tool executor owns every read. The UI receives checked text."""
+    memories = [{"value": {"query": "private topic", "intent": "insight"}}]
+    turn["user_memories"] = memories
+    assert deep_research.eligible(turn)
     invoke = AsyncMock()
     monkeypatch.setattr(
         _nodes_llm, "tools_for_runtime_projection", lambda *a, **k: [search_arxiv]
@@ -170,6 +189,7 @@ async def test_stop_before_tools_and_verify_final(
     assert call.content == ""
     assert call.response_metadata["deep_research"]
     assert invoke.await_args is not None
+    assert "private topic" not in str(invoke.await_args.args[0])
     assert invoke.await_args.kwargs["interrupt_before"] == ["tools"]
     assert VERIFY_TAG in invoke.await_args.kwargs["config"]["tags"]
     tool = ToolMessage(
@@ -196,6 +216,45 @@ async def test_stop_before_tools_and_verify_final(
     answer = (await research_llm_node(turn, {}))["messages"][0]
     assert answer.response_metadata["arxiv_checked"]
     assert "2401.99999" not in answer.text
+    tool.content = json.dumps(
+        {
+            "papers": [
+                {
+                    "id": "2301.12345v2",
+                    "title": "Visual tokens",
+                    "abstract": "A new\ncontrastive objecti",
+                },
+                {
+                    "id": "2302.54321",
+                    "title": "Other",
+                    "abstract": "A contrastive objective",
+                },
+            ]
+        }
+    )
+    for bad in [
+        "arXiv:2301.12345 “contrastive objective”",
+        'arXiv:2301.12345 "A contrastive objective"',
+        "arXiv:2301.12345 “new contrastive” and “a false claim”",
+        "arXiv:2301.12345, arXiv:2302.54321 “A contrastive objective”",
+        "“A contrastive objective”",
+        "arXiv:2301.12345 “new contrastive",
+        "arXiv:2301.12345 Unsupported claim",
+    ]:
+        invoke.return_value = {"messages": [AIMessage(content=bad)]}
+        rejected = (await research_llm_node(turn, {}))["messages"][0]
+        assert rejected.response_metadata["arxiv_quotes_verified"] is False
+        assert "2301.12345" not in rejected.text
+        assert bad not in rejected.text
+    good = (
+        'arXiv:2301.12345 “new contrastive”\narXiv:2302.54321 "A contrastive objective"'
+    )
+    invoke.return_value = {"messages": [AIMessage(content=good)]}
+    verified = (await research_llm_node(turn, {}))["messages"][0]
+    assert verified.text == good
+    assert verified.response_metadata["arxiv_quotes_verified"] is True
+    assert "private topic" not in str(invoke.await_args.args[0])
+    assert turn["user_memories"] == memories
     invoke.return_value = {"messages": [action()]}
     assert await deep_research.deep_turn(turn, {}) is None
     for invalid_tool in [

@@ -241,8 +241,15 @@ return all requests to the standard path.
 
 The reader handles only explicit standalone arXiv requests on the research
 branch. The direct listing and exact title shortcuts keep precedence.
-Attachments, project context, saved memories, model overrides and follow-ups
-use NOUS. The reader gets at most half of the model step timeout, and a
+Automatic user memory recall does not disqualify a standalone search. Only
+the current question, tool call and result are sent to the reader. Requests
+referencing saved preferences or prior conversations, attachments, project
+context, model overrides and follow-ups use NOUS.
+For a cited answer, check for `arxiv_quotes_verified=true`. The reader cites
+one paper per line with double-quoted evidence. NOUS withholds the answer
+if a quotation does not match that paper's abstract excerpt after whitespace
+normalization. A response without citations or quotes has no quote verdict.
+The reader gets at most half of the model step timeout, and a
 fallback uses what remains.
 The outer graph controls tool access, execution, interrupts, and the final
 citation check. A missing overlay, unsupported action or reader error falls
