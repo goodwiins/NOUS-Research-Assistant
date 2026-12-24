@@ -249,3 +249,17 @@ citation check. A missing overlay, unsupported action or reader error falls
 back to the normal research node. The reader receives the existing chat
 search payload, which can contain excerpts. Frozen full-abstract benchmarks
 measure synthesis under controlled evidence and exclude live search latency.
+
+### Mac mini dev image
+
+The nous-home Compose build reads `AGENT_DEEP_RESEARCH_ENABLED` from its
+environment file. The default is false. When enabled, the build installs
+the reader pins and their [additional dependencies](../../../requirements-deep-home.txt)
+under `/opt/nous-deep`. Only the backend service selects that Python user site.
+The image build checks the combined dependency set and reader imports.
+Rebuild and recreate through the home deployer after changing the flag.
+
+The runtime still requires dev, the direct OpenAI provider, and GPT-6 Luna.
+The provider setting also routes ordinary chat and background generation.
+Confirm that scope before changing it on a shared instance. Disabling the
+reader alone leaves provider routing unchanged.
