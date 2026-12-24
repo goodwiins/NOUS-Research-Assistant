@@ -8,6 +8,7 @@ import { CitationLink } from './CitationLink';
 import {
   Citation,
   parseMessageWithCitations,
+  citationMarkerLimit,
   getCitationByIndex,
 } from '@/utils/citationParser';
 import { citationKey } from './shared/CitationChips';
@@ -94,7 +95,7 @@ export function CitationRenderer({
   freshTail = false,
   citationNumbers,
 }: CitationRendererProps): React.ReactElement {
-  const citationCount = citations.length;
+  const citationCount = citationMarkerLimit(citations);
   const citationPlugin = useMemo(
     () => createCitationPlugin(citationCount),
     [citationCount]
@@ -107,9 +108,14 @@ export function CitationRenderer({
 
         const citationIndex = Number(match[1]);
         const citation = getCitationByIndex(citations, citationIndex);
-        const displayNumber =
-          (citation && citationNumbers?.get(citationKey(citation))) ??
-          citationIndex;
+        // A marker whose source is gone has no row in the renumbered list
+        // under the reply. Its own number could equal another source's row
+        // number there, so it shows none.
+        const displayNumber = citation
+          ? (citationNumbers?.get(citationKey(citation)) ?? citationIndex)
+          : citationNumbers
+            ? null
+            : citationIndex;
         return (
           <CitationLink
             citationNumber={displayNumber}

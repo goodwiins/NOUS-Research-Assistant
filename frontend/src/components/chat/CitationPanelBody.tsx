@@ -14,7 +14,11 @@ import {
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import { paper } from '@/components/elements/surfaces';
-import { Citation, getCitationIdentifier } from '@/utils/citationParser';
+import {
+  Citation,
+  getCitationIdentifier,
+  isRetrievedOnlySet,
+} from '@/utils/citationParser';
 import { matchPercent } from '@/utils/matchScore';
 import { stripHighlightTags } from '@/utils/searchHighlight';
 
@@ -401,7 +405,9 @@ export function CitationPanelBody({
     return grouped;
   }, [citations, searchQuery, sortBy]);
 
-  // Expand the active document (or the top one) when the source set changes.
+  // Expand the active document (or the top one) when the source set changes,
+  // and the newly picked one when only the pick changes: every row of one
+  // reply opens the panel with the same array.
   // Adjusted during render rather than in an effect: setState inside an
   // effect triggers a second render pass (react-hooks/set-state-in-effect).
   // Search/sort changes deliberately leave the expansion alone, so the key
@@ -409,13 +415,23 @@ export function CitationPanelBody({
   // Sentinel start so the FIRST render expands too — mount is exactly when
   // the user needs the active source already open.
   const [lastCitations, setLastCitations] = useState<Citation[] | null>(null);
-  if (citations !== lastCitations) {
-    setLastCitations(citations);
+  const [lastActiveId, setLastActiveId] = useState<string | undefined>(
+    undefined
+  );
+  if (citations !== lastCitations || activeCitationId !== lastActiveId) {
     const activeGroup = activeCitationId
       ? groups.find((g) => g.key === activeCitationId)
       : undefined;
-    setExpandedKey(activeGroup?.key ?? groups[0]?.key ?? null);
+    if (citations !== lastCitations) {
+      setExpandedKey(activeGroup?.key ?? groups[0]?.key ?? null);
+    } else if (activeGroup) {
+      setExpandedKey(activeGroup.key);
+    }
+    setLastCitations(citations);
+    setLastActiveId(activeCitationId);
   }
+
+  const retrievedOnly = isRetrievedOnlySet(citations);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -492,9 +508,16 @@ export function CitationPanelBody({
         )}
       </div>
 
-      {/* Footer: retrieval trace */}
-      <div className="border-t border-(--nous-border-1) bg-(--nous-bg-2) px-4 py-2.5">
-        {diagnosticsTraceId ? (
+      {/* Footer: what this set of sources is, and its retrieval trace */}
+      <div className="space-y-1.5 border-t border-(--nous-border-1) bg-(--nous-bg-2) px-4 py-2.5">
+        {(retrievedOnly || !diagnosticsTraceId) && (
+          <p className="text-center text-[11px] text-(--nous-fg-3)">
+            {retrievedOnly
+              ? 'Retrieved for this answer, not cited in it'
+              : 'Grounded in your sources'}
+          </p>
+        )}
+        {diagnosticsTraceId && (
           <a
             href={`/diagnostics?trace=${encodeURIComponent(diagnosticsTraceId)}`}
             className="flex items-center justify-center gap-1.5 text-[11px] text-(--nous-fg-3) transition-colors hover:text-(--nous-fg-accent-safe)"
@@ -502,10 +525,6 @@ export function CitationPanelBody({
             <Activity className="h-3 w-3" />
             View retrieval trace
           </a>
-        ) : (
-          <p className="text-center text-[11px] text-(--nous-fg-3)">
-            Grounded in your sources
-          </p>
         )}
       </div>
     </div>

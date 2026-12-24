@@ -2,20 +2,18 @@
 
 import { cn } from '@/lib/utils';
 import { completeStreamingMarkdown } from '@/lib/markdown-utils';
-import { getReferencedCitations, type Citation } from '@/utils/citationParser';
-import {
-  Check,
-  Clock,
-  Copy,
-  RefreshCw,
-  Sparkles,
-} from 'lucide-react';
+import type { Citation } from '@/utils/citationParser';
+import { Check, Clock, Copy, RefreshCw, Sparkles } from 'lucide-react';
 import { m, useReducedMotion } from 'framer-motion';
 import React, { useMemo, useState } from 'react';
 import { CitationRenderer } from '../CitationRenderer';
 import { ChatInlinePlan } from './ChatInlinePlan';
 import { ToolStrip } from './ToolStrip';
-import { CitationChips } from './CitationChips';
+import {
+  CitationChips,
+  numberCitations,
+  partitionCitations,
+} from './CitationChips';
 import { ThinkingMatrix } from './ThinkingMatrix';
 import { AuiToolParts } from '@/components/chat/aui/AuiToolParts';
 import { useChatStore } from '@/store/chat-store';
@@ -113,19 +111,25 @@ export const ChatBubble = React.memo(function ChatBubble({
 
   const allCitations = message.citations ?? [];
 
-  const inlineCitations = useMemo(
-    () => getReferencedCitations(message.content, allCitations),
+  // "Sources" is what an inline marker points at. Everything else the backend
+  // attached was only retrieved: it goes to the collapsed "Retrieved, not
+  // cited" group, never under the "Sources" heading.
+  const { cited, uncited } = useMemo(
+    () => partitionCitations(message.content, allCitations),
     [message.content, allCitations]
   );
 
-  // Show inline-referenced citations when available, otherwise fall back
-  // to all attached citations so footer chips + tool strip always render
-  // when the backend attached sources — even if the AI didn't use [Doc N].
-  const visibleCitations =
-    inlineCitations.length > 0 ? inlineCitations : allCitations;
+  // An inline marker carries the number of its row in the list below.
+  const citationNumbers = useMemo(
+    () => numberCitations(cited).indexByKey,
+    [cited]
+  );
 
   const stripSourcesCount =
-    message.metadata?.sourcesCount ?? visibleCitations.length;
+    message.metadata?.sourcesCount ??
+    // Unchanged count: cited sources, or every attached one when the answer
+    // cited none.
+    (cited.length > 0 ? cited.length : allCitations.length);
   // Prefer committed metadata; fall back to toolExecutions labels so the strip
   // never shows "0 tools" when executions are present but metadata wasn't set.
   const stripToolsUsed =
@@ -272,10 +276,11 @@ export const ChatBubble = React.memo(function ChatBubble({
                 <CitationRenderer
                   content={message.content}
                   citations={message.citations as Citation[]}
+                  citationNumbers={citationNumbers}
                   onCitationClick={(citation) => {
                     if (onCitationClick) {
                       onCitationClick(
-                        visibleCitations,
+                        cited,
                         citation,
                         message.diagnosticsTraceId
                       );
@@ -289,11 +294,12 @@ export const ChatBubble = React.memo(function ChatBubble({
 
         {/* Citations footer chips */}
         {!isUser &&
-          visibleCitations.length > 0 &&
+          (cited.length > 0 || uncited.length > 0) &&
           !isStreaming &&
           !isTyping && (
             <CitationChips
-              citations={visibleCitations}
+              citations={cited}
+              uncited={uncited}
               diagnosticsTraceId={message.diagnosticsTraceId}
               onCitationClick={onCitationClick}
             />

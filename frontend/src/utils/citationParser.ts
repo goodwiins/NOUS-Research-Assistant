@@ -27,6 +27,21 @@ export interface Citation {
    * `p. N` locator in the sources list; absent means no locator, never a
    * guessed one. */
   pageNumber?: number;
+  /** Set in the client, never by the backend: the source was attached to the
+   * answer but no inline marker in the answer points at it. Views use it so a
+   * source that was only retrieved is not presented as a source of the
+   * answer. */
+  retrievedOnly?: boolean;
+}
+
+/**
+ * True when every citation in a non-empty set was only retrieved, so the view
+ * showing the set must not title it as the answer's sources.
+ */
+export function isRetrievedOnlySet(citations: Citation[]): boolean {
+  return (
+    citations.length > 0 && citations.every((c) => c.retrievedOnly === true)
+  );
 }
 
 /**
@@ -364,13 +379,53 @@ export function getReferencedItemsByCitationIndex<T>(
 }
 
 /**
+ * The `[Doc N]` number a citation was written with, when it carries one.
+ *
+ * The backend numbers the sources once, when the answer is written, and keeps
+ * that number on each citation as `sourcePosition`. A reloaded message can
+ * come back without some of them (a deleted document, or one the viewer may no
+ * longer open), so a citation's place in the array is not its marker number:
+ * with sources 1-3 attached and source 1 gone, `[Doc 2]` is the first item.
+ */
+function markerNumber(citation: Citation | undefined): number | undefined {
+  // A draft's list is indexed by citation number and can have empty places.
+  const position = citation?.sourcePosition;
+  return typeof position === 'number' &&
+    Number.isInteger(position) &&
+    position >= 1
+    ? position
+    : undefined;
+}
+
+/**
+ * The highest `[Doc N]` number that can resolve against these citations. The
+ * renderer and the source selection both parse markers with it, so they agree
+ * on which bare bracketed numbers are citations.
+ */
+export function citationMarkerLimit(citations: readonly Citation[]): number {
+  const numbers = Array.from(citations, markerNumber);
+  const highest = Math.max(0, ...numbers.filter((n) => n !== undefined));
+  // A source without a number (an older message, or one attached by hand) is
+  // reached by its place in the list, so the list length counts too.
+  return numbers.includes(undefined)
+    ? Math.max(citations.length, highest)
+    : highest;
+}
+
+/**
  * Return only the citations referenced inline in the assistant content.
  */
 export function getReferencedCitations(
   content: string,
   citations: Citation[]
 ): Citation[] {
-  return getReferencedItemsByCitationIndex(content, citations);
+  // Nothing can resolve against an empty list, so skip the parse. Callers
+  // such as ChatBubble pass a fresh `[]` on every render.
+  if (citations.length === 0) return [];
+
+  return extractRenderedCitationIndices(content, citationMarkerLimit(citations))
+    .map((index) => getCitationByIndex(citations, index))
+    .filter((citation): citation is Citation => citation !== undefined);
 }
 
 /**
@@ -387,18 +442,26 @@ export function getVisibleCitations(
 }
 
 /**
- * Get citation by index from citations array
+ * Get the citation a `[Doc N]` marker points at.
  *
  * @param citations - Array of citations from message
  * @param index - 1-based citation index
- * @returns The citation at the given index, or undefined
+ * @returns The citation written as source `index`, or undefined when the list
+ *   does not hold it
  */
 export function getCitationByIndex(
-  citations: Citation[],
+  citations: readonly Citation[],
   index: number
 ): Citation | undefined {
-  // Citations array is 0-indexed, but [Doc N] uses 1-based indexing
-  return citations[index - 1];
+  const numbered = citations.find(
+    (citation) => markerNumber(citation) === index
+  );
+  if (numbered) return numbered;
+  // Citations array is 0-indexed, but [Doc N] uses 1-based indexing. Only a
+  // source without a number is matched by its place: a numbered source in
+  // that place was written under another number.
+  const placed = citations[index - 1];
+  return placed && markerNumber(placed) === undefined ? placed : undefined;
 }
 
 /**

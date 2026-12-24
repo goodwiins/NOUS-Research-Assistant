@@ -12,6 +12,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import { CitationRenderer } from '../CitationRenderer';
 import { completeStreamingMarkdown } from '@/lib/markdown-utils';
 import type { Citation } from '@/utils/citationParser';
+import { numberCitations, partitionCitations } from '../shared/CitationChips';
 
 // The syntax highlighter is loaded via next/dynamic (ssr: false); replace it
 // with a synchronous stub so fenced-code assertions don't race React.lazy.
@@ -346,6 +347,94 @@ describe('CitationRenderer — citation-segmented path', () => {
     screen.getByText('1').click();
     expect(onClick).toHaveBeenCalledWith(
       expect.objectContaining({ documentId: 'doc-1' })
+    );
+  });
+});
+
+describe('CitationRenderer — a list with missing sources', () => {
+  // Sources 1-3 were attached; source 1 was deleted, so the reloaded list
+  // holds sources 2 and 3 with the numbers they were written with.
+  const WITHOUT_FIRST: Citation[] = [
+    { documentId: 'doc-2', title: 'Second', score: 0.8, sourcePosition: 2 },
+    { documentId: 'doc-3', title: 'Third', score: 0.7, sourcePosition: 3 },
+  ];
+
+  it('opens the source a marker was written for, not the one in its place', () => {
+    const onClick = vi.fn();
+    render(
+      <CitationRenderer
+        content={'See [Doc 2] and [Doc 3].'}
+        citations={WITHOUT_FIRST}
+        onCitationClick={onClick}
+      />
+    );
+
+    screen.getByText('2').click();
+    expect(onClick).toHaveBeenLastCalledWith(
+      expect.objectContaining({ documentId: 'doc-2' })
+    );
+    screen.getByText('3').click();
+    expect(onClick).toHaveBeenLastCalledWith(
+      expect.objectContaining({ documentId: 'doc-3' })
+    );
+  });
+
+  it('renders the marker of a missing source as a disabled chip', () => {
+    const onClick = vi.fn();
+    render(
+      <CitationRenderer
+        content={'See [Doc 1].'}
+        citations={WITHOUT_FIRST}
+        onCitationClick={onClick}
+      />
+    );
+
+    const chip = screen.getByRole('button', { name: 'Source 1' });
+    expect(chip).toBeDisabled();
+    chip.click();
+    expect(onClick).not.toHaveBeenCalled();
+  });
+
+  it('gives the marker of a missing source no number when the list is renumbered', () => {
+    // The answer cited sources 1 and 2. Only source 2 is left, so the list
+    // under the reply shows it as 1. The marker of the missing source must not
+    // also read 1: its claim would look supported by source 2.
+    const { indexByKey } = numberCitations(
+      partitionCitations('A [Doc 1]. B [Doc 2].', WITHOUT_FIRST).cited
+    );
+    render(
+      <CitationRenderer
+        content={'A [Doc 1]. B [Doc 2].'}
+        citations={WITHOUT_FIRST}
+        citationNumbers={indexByKey}
+      />
+    );
+
+    expect(
+      screen.getByRole('button', { name: /^Source 1: Second/ })
+    ).toBeEnabled();
+    const missing = screen.getByRole('button', {
+      name: 'Source not available',
+    });
+    expect(missing).toBeDisabled();
+    expect(missing).toHaveTextContent('?');
+    expect(missing).toHaveAttribute('title', 'Source not available');
+    expect(screen.getAllByText('1')).toHaveLength(1);
+  });
+
+  it('treats a bare number up to the highest remaining source as a marker', () => {
+    const onClick = vi.fn();
+    render(
+      <CitationRenderer
+        content={'As shown [3].'}
+        citations={WITHOUT_FIRST}
+        onCitationClick={onClick}
+      />
+    );
+
+    screen.getByText('3').click();
+    expect(onClick).toHaveBeenCalledWith(
+      expect.objectContaining({ documentId: 'doc-3' })
     );
   });
 });

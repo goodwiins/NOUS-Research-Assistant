@@ -97,7 +97,7 @@ describe('ChatBubble', () => {
     );
   });
 
-  it('renders citation chips even when the assistant text has no inline citations', () => {
+  it('keeps attached sources reachable, as retrieved-only, when the assistant text has no inline citations', () => {
     render(
       <ChatBubble
         message={{
@@ -114,6 +114,12 @@ describe('ChatBubble', () => {
         }}
         index={0}
       />
+    );
+
+    // Not under "Sources": the answer cited nothing.
+    expect(screen.queryByText('Sources')).toBeNull();
+    fireEvent.click(
+      screen.getByRole('button', { name: /Retrieved, not cited \(1\)/ })
     );
 
     expect(

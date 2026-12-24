@@ -41,6 +41,7 @@ import { ChatInlinePlan } from '@/components/chat/shared/ChatInlinePlan';
 import {
   CitationChips,
   numberCitations,
+  partitionCitations,
 } from '@/components/chat/shared/CitationChips';
 import { formatStreamingElapsed } from '@/components/chat/shared/formatStreamingElapsed';
 import { InlineAgentSummary } from '@/components/chat/shared/InlineAgentSummary';
@@ -63,7 +64,7 @@ import { cn } from '@/lib/utils';
 import { useChatStore } from '@/store/chat-store';
 import { useAgentActivityStore } from '@/store/agentActivityStore';
 import { normalizeCitation } from '@/utils/citationNormalizer';
-import { getVisibleCitations, type Citation } from '@/utils/citationParser';
+import type { Citation } from '@/utils/citationParser';
 import { stripHighlightTags } from '@/utils/searchHighlight';
 import { toToolCallParts } from './convertMessage';
 import {
@@ -780,19 +781,19 @@ export function AuiAssistantMessage({
     [message?.citations]
   );
 
-  // Inline-referenced citations when available, else all attached ones —
-  // footer chips + tool strip must render whenever the backend attached
-  // sources, even if the AI didn't use [Doc N] markers.
-  const visibleCitations = useMemo(
-    () => getVisibleCitations(message?.content ?? '', allCitations),
+  // "Sources" is what an inline marker points at. Everything else the backend
+  // attached was only retrieved: it goes to the collapsed "Retrieved, not
+  // cited" group, never under the "Sources" heading.
+  const { cited, uncited } = useMemo(
+    () => partitionCitations(message?.content ?? '', allCitations),
     [message?.content, allCitations]
   );
 
   // One numbering for the whole turn: the inline superscripts and the sources
   // list below the reply must agree, so both read it off the same map.
   const citationNumbers = useMemo(
-    () => numberCitations(visibleCitations).indexByKey,
-    [visibleCitations]
+    () => numberCitations(cited).indexByKey,
+    [cited]
   );
 
   const executionByToolCallId = message?.toolExecutions?.length
@@ -817,11 +818,7 @@ export function AuiAssistantMessage({
         citationNumbers={citationNumbers}
         onCitationClick={(citation) => {
           if (onCitationClick) {
-            onCitationClick(
-              visibleCitations,
-              citation,
-              message.diagnosticsTraceId
-            );
+            onCitationClick(cited, citation, message.diagnosticsTraceId);
           }
         }}
       />
@@ -916,7 +913,14 @@ export function AuiAssistantMessage({
         ) : null}
         {/* Tool strip — tools/sources/time/tokens/stopped */}
         {message && (
-          <ToolStrip {...getToolStripProps(message, visibleCitations.length)} />
+          <ToolStrip
+            {...getToolStripProps(
+              message,
+              // Unchanged count: cited sources, or every attached one when
+              // the answer cited none.
+              cited.length > 0 ? cited.length : allCitations.length
+            )}
+          />
         )}
         <MessageAttachments />
         <div className="nous-chat-body max-w-[720px] space-y-2">
@@ -935,9 +939,10 @@ export function AuiAssistantMessage({
         />
         <MessageError />
         {/* Citations footer chips — provenance over assertion */}
-        {visibleCitations.length > 0 && (
+        {(cited.length > 0 || uncited.length > 0) && (
           <CitationChips
-            citations={visibleCitations}
+            citations={cited}
+            uncited={uncited}
             diagnosticsTraceId={message?.diagnosticsTraceId}
             onCitationClick={onCitationClick}
           />
