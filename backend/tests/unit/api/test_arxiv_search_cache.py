@@ -9,6 +9,8 @@ stale L2 entry; (4) Redis-down still performs the live call.
 
 from __future__ import annotations
 
+import time
+
 from src.services.agent import tools_impl as ti
 
 
@@ -118,11 +120,57 @@ async def test_redis_down_still_does_live_call(monkeypatch):
     monkeypatch.setattr(ti, "_get_arxiv_redis", no_redis)
     _patch_arxiv(
         monkeypatch,
-        papers=[{"id": "2", "title": "live", "authors": [], "abstract": "x"}],
+        papers=[
+            {
+                "id": "2",
+                "title": "live",
+                "authors": list("ABCDE"),
+                "abstract": "word " * 49 + "longword",
+            },
+            {"id": "3", "authors": list("ABC"), "abstract": "x" * 250},
+            {"id": "4", "abstract": "x" * 251},
+        ],
     )
 
     out = await ti._tool_search_arxiv({"query": "rag"})
-    assert "error" not in out and out["papers"][0]["title"] == "live"
+    assert "error" not in out
+    long, complete, unbroken = out["papers"]
+    assert long["title"] == "live"
+    assert long["authors"] == complete["authors"] == ["A", "B", "C"]
+    assert long["author_count"] == 5
+    assert complete["author_count"] == 3
+    assert long["authors_truncated"] is True
+    assert complete["authors_truncated"] is False
+    assert long["abstract"] == ("word " * 49).rstrip() + "…"
+    assert long["abstract_truncated"] is True
+    assert complete["abstract"] == "x" * 250
+    assert complete["abstract_truncated"] is False
+    assert unbroken["abstract"] == "x" * 249 + "…"
+    assert unbroken["abstract_truncated"] is True
+
+
+async def test_legacy_redis_results_are_not_served(monkeypatch):
+    _clear_l1()
+    digest = ti._arxiv_redis_key("rag", 5, None, 365, False).rsplit(":", 1)[1]
+    legacy_key = f"arxiv:search:v2:{digest}"
+    legacy = {"papers": [{"id": "1", "title": "legacy"}], "total": 1}
+
+    async def fake_redis():
+        return object()
+
+    async def fake_cache_get(_client, key):
+        if key == legacy_key:
+            return {"payload": legacy, "cached_at": time.time()}
+        return None
+
+    monkeypatch.setattr(ti, "_get_arxiv_redis", fake_redis)
+    monkeypatch.setattr("src.services.core.cache.cache_get", fake_cache_get)
+    _patch_arxiv(monkeypatch, raise_exc=Exception("ArXiv rate limited (HTTP 429)"))
+
+    out = await ti._tool_search_arxiv({"query": "rag"})
+
+    assert not out.get("papers")
+    assert not out.get("cached")
 
 
 async def _noop_set(*_a, **_k):

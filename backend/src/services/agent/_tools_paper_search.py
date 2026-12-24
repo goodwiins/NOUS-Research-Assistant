@@ -379,7 +379,7 @@ def _paper_from_work(work: Any) -> Optional[Paper]:
     """
     from src.services.research_engine.connectors.openalex_connector import work_document
 
-    from .tools_impl import _arxiv_article_type
+    from .tools_impl import _arxiv_article_type, _paper_excerpt_fields
 
     try:
         paper_id = _arxiv_id_from_work(work)
@@ -401,8 +401,7 @@ def _paper_from_work(work: Any) -> Optional[Paper]:
     return {
         "id": paper_id,
         "title": title,
-        "authors": authors[:3],
-        "abstract": abstract[:250],
+        **_paper_excerpt_fields(authors, abstract),
         **({"article_type": article_type} if article_type else {}),
         "published": str(document.metadata.get("publication_date") or ""),
         "categories": [],
