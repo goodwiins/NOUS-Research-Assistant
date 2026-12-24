@@ -1093,3 +1093,50 @@ class TestCreationClaims:
             ),
         )
         assert (_detect_fabricated_tool_success(state) is not None) == flagged
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            'Here is the result:\n{\n  "project_id": "fake-id",\n'
+            '  "name": "NLP Research"\n}',
+            "Project details:\n- project_id: abc-123\n- status: active",
+            "Your note\nhas been saved.",
+            "I added the paper\nto the project.",
+            "I've created the project. Would you like me to add papers?",
+        ],
+    )
+    def test_claim_spread_over_lines_or_next_to_an_offer_is_flagged(self, answer):
+        state = _make_state(messages=[AIMessage(content=answer)], tool_executions=[])
+        assert _detect_fabricated_tool_success(state) is not None
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            "I've added a summary of the paper below. "
+            "Would you like me to save it as a note?",
+            "I've created an outline for you.\n\n"
+            "Would you like me to save it as a draft?",
+            "Open the note\nSaved searches appear in the sidebar",
+            "### Note\nSaved searches appear in the sidebar.",
+        ],
+    )
+    def test_offer_or_separate_line_is_not_a_creation_claim(self, answer):
+        state = _make_state(messages=[AIMessage(content=answer)], tool_executions=[])
+        assert _detect_fabricated_tool_success(state) is None
+
+    def test_supported_first_person_note_claim_is_not_flagged_twice(self):
+        messages = [
+            HumanMessage(content="Save the synthesis as a note."),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "create_project_note", "args": {}, "id": "save"}],
+            ),
+            ToolMessage(
+                content='{"status": "success", "note_id": "note-42"}',
+                tool_call_id="save",
+            ),
+            HumanMessage(content="Give me an update."),
+            AIMessage(content="I've saved the note. Note ID: note-42"),
+        ]
+        state = _make_state(messages=messages, tool_executions=[])
+        assert _detect_fabricated_tool_success(state) is None
