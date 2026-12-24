@@ -1,5 +1,7 @@
 # Agent Service — LangGraph Orchestration Core
 
+Changing something here? The [agent graph map](../../../../docs/CODEMAPS/agent/README.md) shows what each part connects to and what a change hits.
+
 This package is the brain of every NOUS conversation. It receives a user message from the FastAPI `/api/v1/agent/` endpoints, routes it through a LangGraph `StateGraph`, executes tools against PostgreSQL (including its full-text search) and Neo4j, and streams results back via SSE or a polled job. Everything from intent classification and RAG retrieval through HITL interrupts, context compaction, and durable checkpointing lives here.
 
 ---
@@ -9,7 +11,7 @@ This package is the brain of every NOUS conversation. It receives a user message
 | File                                | Purpose                                                                                                                                                                                                                                                                                     |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `graph.py`                          | Public façade; re-exports every node and builder so existing callers don't break. Start here when tracing the request flow.                                                                                                                                                                 |
-| `_builders.py`                      | Wires the `StateGraph`: all nodes, conditional edges, and subgraph embeddings. Contains `compile_agent_graph`, `create_graph` (langgraph.json entry point), and soft circuit-breaker constants `MAX_TOOL_LOOPS = 4`, `MAX_ERRORS = 3`.                                                      |
+| `_builders.py`                      | Wires the `StateGraph`: all nodes, conditional edges, and subgraph embeddings. Contains `compile_agent_graph`, `create_graph` (langgraph.json entry point), and soft circuit-breaker constants `MAX_TOOL_LOOPS = 6`, `MAX_ERRORS = 3`.                                                      |
 | `state.py`                          | `AgentState` TypedDict — the single object threaded through every node. Defines all fields including `intent`, `plan`, `reflection_count`, `pending_confirmation`, and `current_project_id`.                                                                                                |
 | `checkpointer.py`                   | Builds the `AsyncPostgresSaver` singleton over a shared connection pool; normalises the DB URI scheme; falls back to `MemorySaver` in dev/test only.                                                                                                                                        |
 | `_nodes_classify.py`                | `preprocessing_node` (runs RAG retrieval + intent classification + memory recall in parallel), `route_by_intent`, and the weighted-keyword classifier logic.                                                                                                                                |
@@ -70,7 +72,7 @@ START
               ├─► writing_subgraph   ─┤─► memory_save_node ─► END
               ├─► data_subgraph      ─┘
               └─► planner_node ─► llm_node
-                                    ├─► tool_node ─► compactor_node ─► llm_node  (loop, max 4)
+                                    ├─► tool_node ─► compactor_node ─► llm_node  (loop, max 6)
                                     ├─► interrupt_node  (HITL pause)
                                     │     └─► [confirmed] ─► tool_node
                                     │     └─► [denied]    ─► reflection_gate

@@ -54,7 +54,7 @@ src/
 
 | Module | Key class | Purpose |
 |---|---|---|
-| `services/agent/_builders.py` (`graph.py` facade) | `create_graph()` | LangGraph StateGraph; see AGENT.md |
+| `services/agent/_builders.py` (`graph.py` facade) | `create_graph()` | LangGraph StateGraph; see the [agent graph map](agent/README.md) |
 | `services/knowledge_graph/` | `KnowledgeGraphService` | Neo4j CRUD and traversal (about 2,700 LOC) |
 | `services/search/` | `FullTextSearchService`, `HybridSearchService` | PostgreSQL full-text search; see the module README |
 | `services/documents/` | document services | Ingestion pipeline coordination |

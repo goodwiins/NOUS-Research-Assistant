@@ -98,7 +98,7 @@ class AgentState(TypedDict):
     retrieved_contexts: list                 # RAG results
     tool_executions: list                    # Execution history
     thread_id: str                           # Conversation persistence
-    tool_loop_count: int                     # Loop tracking (max 10)
+    tool_loop_count: int                     # Loop tracking (capped per path)
     error_count: int                         # Error threshold (max 3)
     last_error: str
     pending_confirmation: dict               # Human-in-the-loop
@@ -648,7 +648,7 @@ Decorator: `@track_node_execution(node_name)` for timing & error tracking.
 
 - **Max errors**: 3 accumulated errors → graph stops gracefully
 - **Tool timeout**: 30 seconds per tool
-- **Max tool loops**: 10 per session (prevents infinite loops)
+- **Max tool loops**: per turn, 6 on the main path, 5 in research, 8 in writing and 8 in data (prevents infinite loops)
 - **Savepoint transactions**: Nested `async with db.begin_nested()` for tool side-effects survive rollbacks
 - **Job cleanup**: OrderedDict with max 500 jobs (FIFO eviction)
 

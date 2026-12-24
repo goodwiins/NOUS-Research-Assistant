@@ -13,15 +13,15 @@ Each subgraph is a self-contained LangGraph `StateGraph` compiled as a node insi
 | `knowledge_graph` | `data_subgraph`               |
 | anything else     | `planner_node` (general path) |
 
-The general path is not a subgraph file; it lives in `graph.py` / `_nodes_llm.py` and uses the full tool set with LLM routing.
+The general path is not a subgraph file; it lives in `graph.py` / `_nodes_llm.py` and binds the tools that the registry lists for the turn's intent.
 
 ## Subgraphs
 
 | File                | Intent            | Tools                                                                                                                                                               | Tool-loop ceiling                                       |
 | ------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| `research_agent.py` | `research`        | `search_arxiv`, `ingest_arxiv_papers`, `search_documents`, `do_kb_retrieve`, `create_project`, `list_projects`, `add_document_to_project`, `list_project_documents` | 5 (lowered from 8 after runaway fan-out trace 019e18f0) |
-| `writing_agent.py`  | `writing`         | `create_draft`, `revise_draft`, `create_project_note`, `export_bibliography`, `summarize_document`, `compare_documents`, `search_arxiv`, `ingest_arxiv_papers`      | 8                                                       |
-| `data_agent.py`     | `knowledge_graph` | `extract_entities`, `search_knowledge_graph`, `explore_entity_neighborhood`, `find_entity_paths`, `get_graph_stats`, `search_documents`, `list_project_documents`   | 8                                                       |
+| `research_agent.py` | `research`        | `search_arxiv`, `ingest_arxiv_papers`, `search_documents`, `do_kb_retrieve`, `create_project`, `list_projects`, `add_document_to_project`, `list_project_documents`, `create_project_note`, `execute_code` | 5 (lowered from 8 after runaway fan-out trace 019e18f0) |
+| `writing_agent.py`  | `writing`         | `create_draft`, `create_project_note`, `export_bibliography`, `summarize_document`, `compare_documents`, `search_arxiv`, `ingest_arxiv_papers`, `list_projects`, `list_project_documents`, `create_project`, `add_document_to_project`, `search_external_database`, `list_external_databases`, `revise_draft`, `get_current_draft`, `search_documents`, `do_kb_retrieve` | 8                                                       |
+| `data_agent.py`     | `knowledge_graph` | `extract_entities`, `search_knowledge_graph`, `explore_entity_neighborhood`, `find_entity_paths`, `get_graph_stats`, `search_documents`, `list_project_documents`, `list_projects`, `do_kb_retrieve` | 8                                                       |
 
 `search_arxiv` and `ingest_arxiv_papers` appear in the writing subgraph because the agent needs to resolve a paper title to an arXiv id before it can summarize or note it.
 
@@ -65,7 +65,7 @@ Each subgraph loads its driver protocol from a co-located markdown file via `age
 
 ## Adding a new subgraph
 
-1. Create `<intent>_agent.py` following the node pattern above. Define `BUILD_<INTENT>_TOOL_LOOPS`, `<INTENT>_TOOLS`, `<INTENT>_DESTRUCTIVE_TOOLS` (if any), and a `build_<intent>_subgraph() -> StateGraph` function.
+1. Create `<intent>_agent.py` following the node pattern above. Define `MAX_<INTENT>_TOOL_LOOPS`, `<INTENT>_TOOLS`, `<INTENT>_DESTRUCTIVE_TOOLS` (if any), and a `build_<intent>_subgraph() -> StateGraph` function.
 2. Add `AGENTS_<intent>.md` alongside it with the driver protocol.
 3. Register the new intent in `agents_md_loader._VALID_SUBGRAPHS`.
 4. In `_builders.py`, import `build_<intent>_subgraph`, add `graph.add_node("<intent>_subgraph", build_<intent>_subgraph().compile())`, wire it from `route_by_intent`, and add an edge from `<intent>_subgraph` to `memory_save_node`.
