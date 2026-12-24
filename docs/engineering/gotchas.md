@@ -53,7 +53,7 @@ These are hard-won invariants — verify against code before assuming one has ch
 - Checkpoint URL must be `postgresql://` (psycopg v3), not `postgresql+asyncpg://`.
 - Every AIMessage with tool_calls must have matching ToolMessages (sanitizer adds placeholders).
 - DraftGenerationService uses a fresh `AsyncSessionLocal()` to avoid rollback conflicts.
-- Destructive tools (ingest, create_note, create_draft) trigger `interrupt()` for human confirmation.
+- Destructive tools (ingest, create_project_note, create_draft) trigger `interrupt()` for human confirmation.
 - `ThreadSummarizationService` uses the **sync** SQLAlchemy API (`db.query`/`db.commit`) and is shared with the Celery task — drive it from a worker thread (`SessionLocal()` + `asyncio.run`), never hand it the request's `AsyncSession` (`'AsyncSession' has no attribute 'query'` → 500).
 
 ## Observability
