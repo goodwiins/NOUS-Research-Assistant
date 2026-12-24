@@ -13,6 +13,7 @@ prompt, the direct-arxiv fast path, and the LLM node.
 import asyncio
 import logging
 import re
+import time
 import unicodedata
 from collections.abc import Mapping
 from uuid import uuid4
@@ -447,6 +448,26 @@ async def research_llm_node(state: AgentState, config: RunnableConfig) -> dict:
     if title_answer is not None:
         return {"messages": [title_answer]}
 
+    from src.services.agent.deep_research import deep_turn, eligible
+    from src.services.agent.graph import AGENT_LLM_TIMEOUT_SECONDS
+
+    # The optional reader and the standard call share one step budget. The
+    # reader gets at most half, so a stall leaves time for the standard call.
+    step_timeout: float = AGENT_LLM_TIMEOUT_SECONDS
+    if eligible(state):
+        reader_started = time.monotonic()
+        try:
+            answer = await asyncio.wait_for(
+                deep_turn(state, config), timeout=step_timeout / 2
+            )
+            if answer is not None:
+                return {"messages": [answer]}
+        except Exception as exc:
+            logger.warning(
+                "Deep research unavailable (%s), using NOUS", type(exc).__name__
+            )
+        step_timeout -= time.monotonic() - reader_started
+
     sanitized = _sanitize_messages(state["messages"])
     static_prompt = _build_research_system_prompt()
 
@@ -465,11 +486,7 @@ async def research_llm_node(state: AgentState, config: RunnableConfig) -> dict:
 
     # Hoisted above the branch: _build_llm is used inside it, so importing
     # after would NameError.
-    from src.services.agent.graph import (
-        AGENT_LLM_TIMEOUT_SECONDS,
-        _build_llm,
-        _merge_run_config,
-    )
+    from src.services.agent.graph import _build_llm, _merge_run_config
 
     if use_lightweight_synthesis:
         from src.services.agent.llm_factory import (
@@ -538,7 +555,7 @@ async def research_llm_node(state: AgentState, config: RunnableConfig) -> dict:
     try:
         response = await asyncio.wait_for(
             invoke_agent_model(llm_with_tools, messages, invoke_config, state),
-            timeout=AGENT_LLM_TIMEOUT_SECONDS,
+            timeout=step_timeout,
         )
         from src.services.agent._nodes_tools import freeze_destructive_tool_calls
 

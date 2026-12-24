@@ -844,6 +844,7 @@ class Settings(BaseSettings):
     # a ToolMessage) use the lightweight deployment instead of the main one.
     # Cuts ~5-15s/turn on read-heavy queries like arxiv search results.
     AGENT_LIGHTWEIGHT_SYNTHESIS: bool = True
+    AGENT_DEEP_RESEARCH_ENABLED: bool = False
 
     # Run the insight-extraction pass every N user turns inside memory_save_node.
     # 0 disables. Default 5: cheap enough to not bloat token spend, frequent
