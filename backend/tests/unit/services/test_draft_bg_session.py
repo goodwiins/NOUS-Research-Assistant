@@ -114,7 +114,7 @@ def _make_document(title: str) -> MagicMock:
     )
 
 
-def _make_bg_session(documents, *, repair=False):
+def _make_bg_session(documents, *, repair=False, rejected=False):
     """A MagicMock session with just the async methods the background task
     calls actually mocked as AsyncMock (add() is sync on AsyncSession)."""
     session = MagicMock()
@@ -152,6 +152,8 @@ def _make_bg_session(documents, *, repair=False):
                 if repair
                 else []
             ),
+            # A rejected repair is retained after one more locked scope check.
+            *([docs_result, review_lock_result, docs_result] if rejected else []),
             version_result,
             update_result,
         ]
@@ -515,7 +517,8 @@ async def test_long_themes_do_not_overflow_title_column():
 )
 async def test_one_grounded_repair_only_promotes_rechecked_content(outcome):
     documents = [_make_document("Doc A"), _make_document("Doc B")]
-    session = _make_bg_session(documents, repair=True)
+    rejected = outcome in ("dropped_source", "uncited")
+    session = _make_bg_session(documents, repair=not rejected, rejected=rejected)
     service = DraftGenerationService(MagicMock())
     service._openai_client = MagicMock()
     original = "Unsupported [Doc 1]. Observed [Doc 2]."
@@ -586,3 +589,154 @@ async def test_one_grounded_repair_only_promotes_rechecked_content(outcome):
     else:
         assert not drafts
         assert service.get_status(task_id)["status"] == DraftGenerationStatus.FAILED
+
+
+_REPAIR_ORIGINAL = "Unsupported [Doc 1]. Observed [Doc 2]."
+
+
+def _failed_claims_review(*claims):
+    """A complete review of ``_REPAIR_ORIGINAL`` that blocks on Doc 1."""
+    return {
+        "coverage": {"complete": True},
+        "verdicts": [
+            {
+                "doc_index": 1,
+                "verdict": "major",
+                "identity": "match",
+                "checks": {"support": {"status": "major"}},
+                "evidence": "REVIEWER PROSE",
+                "location": "source excerpt",
+                "claims": [
+                    {"text": text, "verdict": verdict, "evidence": "REVIEWER PROSE"}
+                    for text, verdict in claims
+                ],
+            },
+            {
+                "doc_index": 2,
+                "verdict": "exact",
+                "identity": "match",
+                "checks": {"support": {"status": "exact"}},
+                "evidence": "Source evidence",
+                "location": "document summary",
+            },
+        ],
+    }
+
+
+async def _run_rejected_repair(corrected, *, require_editor=None):
+    documents = [_make_document("Doc A"), _make_document("Doc B")]
+    session = _make_bg_session(documents, rejected=True)
+    service = DraftGenerationService(MagicMock())
+    service._openai_client = MagicMock()
+    service._build_draft_content = AsyncMock(return_value=(_REPAIR_ORIGINAL, False))
+    service._build_revision_with_llm = AsyncMock(return_value=corrected)
+    service._review_citations = AsyncMock(
+        return_value=_failed_claims_review(("Unsupported [Doc 1].", "not_found"))
+    )
+    if require_editor is not None:
+        service._require_live_editor = require_editor
+    task_id = f"repair-rejected-{uuid4()}"
+    patcher = _patch_session_factory(session)
+    try:
+        await _run(service, task_id)
+    finally:
+        patcher.stop()
+    writes = [call.args[0] for call in session.add.call_args_list]
+    assert not any(isinstance(row, GeneratedDraft) for row in writes)
+    (review,) = [row for row in writes if isinstance(row, DraftReview)]
+    return review, service.get_status(task_id), session
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("corrected", "reason", "message"),
+    [
+        (_REPAIR_ORIGINAL, "unchanged", "did not change the text"),
+        ("Corrected [Doc 1].", "sources_changed", "changed which sources are cited"),
+        (
+            "Moved out. Also moved. Corrected [Doc 1]. Observed [Doc 2].",
+            "uncited_added",
+            "added 2 sentences without a citation",
+        ),
+        ("I can't help with [Doc 1].", "invalid_revision", "refusal"),
+    ],
+)
+async def test_rejected_repair_records_why_and_keeps_the_rejected_text(
+    corrected, reason, message
+):
+    review, status, session = await _run_rejected_repair(corrected)
+
+    assert status["status"] == DraftGenerationStatus.FAILED
+    assert status["current_step"].startswith(
+        "Error: Citation review blocked persistence: the automatic correction"
+    )
+    assert message in status["current_step"]
+    assert review.outcome == "blocked"
+    assert review.candidate_content == _REPAIR_ORIGINAL
+    assert review.review["verdicts"], "the original findings must survive"
+    assert review.review["repair"]["outcome"] == "rejected"
+    assert review.review["repair"]["reason"] == reason
+    assert review.review["repair"]["candidate_content"] == corrected
+    assert session.mock_calls[-1][0] == "commit"
+
+
+@pytest.mark.asyncio
+async def test_rejected_repair_is_not_retained_after_access_is_revoked():
+    revoked = ValueError("Draft actor is unavailable")
+    review, status, _session = await _run_rejected_repair(
+        "Corrected [Doc 1].",
+        require_editor=AsyncMock(side_effect=[None, None, None, None, revoked]),
+    )
+
+    assert "repair" not in review.review
+    assert "Draft actor is unavailable" in status["current_step"]
+
+
+@pytest.mark.asyncio
+async def test_repair_receives_failed_claims_with_their_own_passages():
+    deep = "Aggregation by intersection lowers attack success on both benchmarks."
+    claim = "Intersection aggregation lowers attack success [Doc 1]."
+    wrong = "Benchmarks show no change [Doc 1]."
+    first = _make_document("Doc A")
+    first.content_text = (
+        "[Page 1]\n"
+        + "\n\n".join(f"theme a background {i}. " + "Prose. " * 120 for i in range(30))
+        + f"\n[Page 9]\n{deep}"
+    )
+    documents = [first, _make_document("Doc B")]
+    session = _make_bg_session(documents, repair=True)
+    service = DraftGenerationService(MagicMock())
+    service._openai_client = MagicMock()
+    service._build_draft_content = AsyncMock(
+        return_value=(f"{claim} {wrong} Kept [Doc 1]. Observed [Doc 2].", False)
+    )
+    service._build_revision_with_llm = AsyncMock(
+        return_value="Fixed [Doc 1]. Kept [Doc 1]. Observed [Doc 2]."
+    )
+    blocked = _failed_claims_review(
+        (claim, "not_found"), (wrong, "contradicted"), ("Kept [Doc 1].", "exact")
+    )
+    passing = _failed_claims_review()
+    passing["verdicts"][0].update(verdict="exact", location="Page 9")
+    service._review_citations = AsyncMock(side_effect=[blocked, passing])
+    patcher = _patch_session_factory(session)
+    try:
+        await _run(service, "repair-evidence")
+    finally:
+        patcher.stop()
+
+    assert (
+        service.get_status("repair-evidence")["status"]
+        == DraftGenerationStatus.COMPLETED
+    )
+    sent = service._build_revision_with_llm.await_args.kwargs
+    evidence = sent["document_context"]
+    assert claim in evidence and wrong in evidence
+    assert "not found in the source" in evidence
+    assert "contradicted by the source" in evidence
+    assert deep in evidence
+    assert "Kept [Doc 1]." not in evidence
+    # Draft and reviewer text is untrusted: it never becomes an instruction.
+    assert "[Doc 1]" in sent["instructions"]
+    assert claim not in sent["instructions"]
+    assert "REVIEWER PROSE" not in sent["instructions"] + evidence
