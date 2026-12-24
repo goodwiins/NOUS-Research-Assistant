@@ -15,6 +15,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.core.direct_openai import message_text
 from src.services.agent._pii_redact import redact_pii
 from src.services.agent.trace_metadata import internal_llm_config
 
@@ -144,7 +145,7 @@ async def extract_insights(
         )
 
         # Parse numbered lines into a list
-        raw = result.content if isinstance(result.content, str) else str(result.content)
+        raw = message_text(result.content)
         insights = []
         for line in raw.strip().split("\n"):
             line = line.strip()

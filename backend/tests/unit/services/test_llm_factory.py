@@ -155,3 +155,51 @@ class TestBuilderCaching:
 
         assert calls[0]["streaming"] is False
         assert calls[1]["streaming"] is True
+
+
+def test_direct_fast_path_uses_only_openai_and_rotates(monkeypatch):
+    from unittest.mock import patch
+
+    from src.core.config import get_settings
+    from src.services.agent import llm_factory
+
+    settings = get_settings()
+    monkeypatch.setattr(llm_factory, "_FAST_PATH_LLM_CACHE", {})
+    monkeypatch.setattr(settings, "AGENT_FAST_PATH_PROVIDER", "openai")
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "direct-test")
+    monkeypatch.setattr(settings, "AZURE_OPENAI_CHAT_API_KEY", "azure-test")
+    monkeypatch.setattr(settings, "AZURE_OPENAI_CHAT_ENDPOINT", "https://azure.invalid")
+    with patch("langchain_openai.ChatOpenAI", side_effect=[object(), object()]) as ctor:
+        first = llm_factory.build_fast_path_llm()
+        assert first is llm_factory.build_fast_path_llm()
+        kwargs = ctor.call_args.kwargs
+        assert kwargs["base_url"] == "https://api.openai.com/v1"
+        assert kwargs["model"] == "gpt-6-luna"
+        assert kwargs["api_key"] == "direct-test"
+        assert kwargs["reasoning"] == {"effort": "none"}
+        assert kwargs["use_responses_api"] and kwargs["streaming"]
+        assert kwargs["store"] is False
+        assert "temperature" not in kwargs
+        monkeypatch.setattr(settings, "OPENAI_API_KEY", "rotated-test")
+        assert llm_factory.build_fast_path_llm() is not first
+        assert ctor.call_args.kwargs["api_key"] == "rotated-test"
+        monkeypatch.setattr(settings, "OPENAI_API_KEY", None)
+        with pytest.raises(RuntimeError, match="OPENAI_API_KEY"):
+            llm_factory.build_fast_path_llm()
+        monkeypatch.setattr(settings, "AGENT_FAST_PATH_PROVIDER", "configured")
+        with patch.object(llm_factory, "_build_chat_llm") as configured:
+            assert llm_factory.build_fast_path_llm() is configured.return_value
+            assert configured.call_args.args[0] == settings.AGENT_FAST_PATH_DEPLOYMENT
+
+
+def test_direct_fast_path_validates_key_only_when_enabled():
+    from pydantic import ValidationError
+
+    from src.core.config import Settings
+
+    options = dict(AGENT_FAST_PATH_PROVIDER="openai", OPENAI_API_KEY=" ")
+    Settings(AGENT_FAST_PATH_ENABLED=False, **options)
+    with pytest.raises(
+        ValidationError, match="Direct fast replies require OPENAI_API_KEY"
+    ):
+        Settings(AGENT_FAST_PATH_ENABLED=True, **options)

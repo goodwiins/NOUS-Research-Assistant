@@ -16,7 +16,7 @@ const agentRequest = z.object({
     client_message_id: uuid.optional(),
   })).min(1).max(50).refine(messages => messages.some(m => m.role === 'user')),
   page_context: z.object({ type: z.string().max(64) }).catchall(z.unknown()).optional(),
-  model: z.enum(['', 'model-router', 'gpt-5-mini', 'gpt-5.6-luna']).optional(),
+  model: z.enum(['', 'model-router', 'gpt-5-mini', 'gpt-5.6-luna', 'gpt-6-luna', 'gpt-6.2-sol']).optional(),
   use_rag: z.boolean().optional(),
   max_context_docs: z.number().int().min(1).max(10).optional(),
   thread_id: uuid.optional(),

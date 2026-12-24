@@ -432,9 +432,12 @@ def _runtime_model_line(model_override: str | None) -> str:
     nothing is configured the line is omitted; the static rule in
     ``SHARED_AGENT_RULES`` still steers the agent away from guessing.
     """
+    from src.core.config import get_settings
     from src.services.agent.llm_factory import resolve_chat_deployment
 
     deployment = resolve_chat_deployment(model_override)
+    if get_settings().NOUS_LLM_PROVIDER == "openai":
+        return f"Runtime model: OpenAI `{deployment}`."
     if not deployment:
         return ""
     if deployment == "model-router":

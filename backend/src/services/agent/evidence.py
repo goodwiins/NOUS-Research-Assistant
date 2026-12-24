@@ -7,6 +7,7 @@ import re
 import time
 from typing import Any
 
+from src.core.direct_openai import message_text
 from src.services.agent.llm_factory import build_lightweight_llm
 from src.services.agent.trace_metadata import internal_llm_config
 
@@ -61,9 +62,7 @@ def _parse_evidence(outcome: Any, chunk_text: str) -> dict | None:
     if isinstance(outcome, BaseException):
         return None
 
-    text = getattr(outcome, "content", outcome)
-    if not isinstance(text, str):
-        text = str(text)
+    text = message_text(getattr(outcome, "content", outcome))
 
     try:
         data = json.loads(text)

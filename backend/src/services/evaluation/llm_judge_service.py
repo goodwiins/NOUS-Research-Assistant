@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional
 from openai import AzureOpenAI, OpenAI
 
 from src.core.config import settings
+from src.core.direct_openai import DIRECT_URL, LUNA, completed_text, response_options
 from src.core.openai_endpoint import classify_openai_endpoint
 
 logger = logging.getLogger(__name__)
@@ -91,6 +92,11 @@ class LLMJudgeService:
             or settings.AZURE_OPENAI_CHAT_DEPLOYMENT_NAME
             or "gpt-4o-mini"
         )
+        self.direct = settings.NOUS_LLM_PROVIDER == "openai"
+        if self.direct:
+            self.endpoint = DIRECT_URL
+            self.api_key = settings.OPENAI_API_KEY
+            self.deployment_name = LUNA
         self.api_version = api_version
 
         self.client = None
@@ -350,7 +356,14 @@ Respond with ONLY valid JSON:
                 else False
             )
 
-            if is_gpt5:
+            if self.direct:
+                response = await asyncio.to_thread(
+                    self.client.responses.create,
+                    **response_options(LUNA),
+                    input=prompt,
+                    max_output_tokens=2000,
+                )
+            elif is_gpt5:
                 response = self.client.chat.completions.create(
                     model=self.deployment_name,
                     messages=[{"role": "user", "content": prompt}],
@@ -365,7 +378,11 @@ Respond with ONLY valid JSON:
                     max_tokens=200,
                 )
 
-            content = response.choices[0].message.content.strip()
+            content = (
+                completed_text(response)
+                if self.direct
+                else response.choices[0].message.content
+            ).strip()
 
             # Parse JSON response
             try:

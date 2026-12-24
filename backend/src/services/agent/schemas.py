@@ -147,7 +147,9 @@ class PageContextRequest(BaseModel):
         return cleaned
 
 
-SupportedModel = Literal["", "model-router", "gpt-5-mini", "gpt-5.6-luna"]
+SupportedModel = Literal[
+    "", "model-router", "gpt-5-mini", "gpt-5.6-luna", "gpt-6-luna", "gpt-6.2-sol"
+]
 SUPPORTED_MODELS: frozenset[str] = frozenset(
     value for value in get_args(SupportedModel) if isinstance(value, str)
 )
@@ -186,7 +188,7 @@ class AgentExecuteRequest(BaseModel):
     model: SupportedModel = Field(
         default="",
         description=(
-            "Azure deployment name to route the chat to. Empty string uses the "
+            "Chat model. Direct IDs must match the server setting. Empty uses the "
             "server-configured deployment. See SUPPORTED_MODELS for the allow-list."
         ),
     )
@@ -194,7 +196,7 @@ class AgentExecuteRequest(BaseModel):
     reasoning_effort: Optional[ReasoningEffort] = Field(
         default=None,
         description=(
-            "Per-turn answer reasoning override for document-only NOUS GPT-5 "
+            "Per-turn answer reasoning override for document-only NOUS "
             "execution. Requires the configured Responses API. Null retains "
             "server defaults; supported values are low, medium, and high."
         ),
@@ -210,6 +212,16 @@ class AgentExecuteRequest(BaseModel):
 
     @model_validator(mode="after")
     def _reasoning_capability(self) -> "AgentExecuteRequest":
+        from src.core.config import get_settings
+        from src.core.direct_openai import DIRECT_MODELS
+
+        if self.model in DIRECT_MODELS:
+            settings = get_settings()
+            if (
+                settings.NOUS_LLM_PROVIDER != "openai"
+                or self.model != settings.OPENAI_AGENT_MODEL
+            ):
+                raise ValueError("Direct model is not enabled on this server")
         validate_reasoning_override(
             self.reasoning_effort, model=self.model, document_only=self.document_only
         )

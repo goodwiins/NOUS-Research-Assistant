@@ -23,6 +23,7 @@ from langchain_core.messages import (
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.runnables import RunnableConfig
 
+from src.core.direct_openai import message_text
 from src.services.agent.arxiv_citations import retain_search_evidence
 from src.services.agent.identity_ledger import harvest_legacy_tool_messages
 from src.services.agent.llm_factory import build_lightweight_llm
@@ -353,11 +354,7 @@ async def compact_messages(
             )
             return None
 
-        summary = (
-            response.content
-            if isinstance(response.content, str)
-            else str(response.content)
-        )
+        summary = message_text(response.content)
         summary = validate_and_fix_compacted(summary, original_ids)
 
         return ToolMessage(

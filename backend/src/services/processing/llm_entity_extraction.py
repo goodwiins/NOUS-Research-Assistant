@@ -20,6 +20,7 @@ import tiktoken
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from src.core.circuit_breaker import circuit_breakers
+from src.core.direct_openai import message_text
 from src.services.agent.llm_factory import build_lightweight_llm
 
 logger = logging.getLogger(__name__)
@@ -504,7 +505,7 @@ class LLMEntityExtractionService:
                 ]
                 response = await self._llm.ainvoke(messages)
                 self._breaker.record_success()
-                return parse_llm_response(response.content)
+                return parse_llm_response(message_text(response.content))
             except Exception:
                 self._breaker.record_failure()
                 raise

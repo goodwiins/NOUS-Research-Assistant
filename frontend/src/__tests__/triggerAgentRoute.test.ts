@@ -51,6 +51,14 @@ describe('Trigger agent admission', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it.each(['gpt-6-luna', 'gpt-6.2-sol'])('requires backend admission for %s', async model => {
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 422 }));
+    const response = await post({ ...validBody, model });
+    expect(response.status).toBe(400);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).model).toBe(model);
+  });
+
   it('does not create a Trigger run when backend validation fails', async () => {
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 422 }));
     const response = await post(validBody);

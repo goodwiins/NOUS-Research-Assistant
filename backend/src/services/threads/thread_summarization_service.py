@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 from sqlalchemy.orm import Session
 
 from src.core.config import settings
+from src.core.direct_openai import DIRECT_URL, LUNA, completion_text
 from src.models.chat_message import ChatMessage, MessageRole
 from src.models.thread import Thread
 
@@ -312,7 +313,7 @@ class ThreadSummarizationService:
                     return summary
 
             # Fallback to Anthropic if available
-            if settings.ANTHROPIC_API_KEY:
+            if settings.NOUS_LLM_PROVIDER != "openai" and settings.ANTHROPIC_API_KEY:
                 summary = await self._generate_with_anthropic(messages_text, timeout)
                 if summary:
                     self._persist_summary(thread, thread_id, summary, inflight_token)
@@ -351,11 +352,21 @@ class ThreadSummarizationService:
             import openai
 
             async with openai.AsyncOpenAI(
-                api_key=settings.OPENAI_API_KEY
+                api_key=settings.OPENAI_API_KEY,
+                **(
+                    {"base_url": DIRECT_URL}
+                    if settings.NOUS_LLM_PROVIDER == "openai"
+                    else {}
+                ),
             ) as client:  # R2-L14: close per-call client
-                response = await asyncio.wait_for(
-                    client.chat.completions.create(
-                        model="gpt-3.5-turbo",
+                summary = await asyncio.wait_for(
+                    completion_text(
+                        client,
+                        model=(
+                            LUNA
+                            if settings.NOUS_LLM_PROVIDER == "openai"
+                            else "gpt-3.5-turbo"
+                        ),
                         messages=[
                             {
                                 "role": "system",
@@ -374,12 +385,11 @@ class ThreadSummarizationService:
                     timeout=timeout,
                 )
 
-                if not response.choices or not response.choices[0].message.content:
+                if not summary:
                     logger.warning("OpenAI returned empty response")
                     return None
 
-                summary = response.choices[0].message.content.strip()
-                return self._clean_summary(summary)
+                return self._clean_summary(summary.strip())
 
         except ImportError:
             logger.debug("OpenAI package not installed")

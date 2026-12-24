@@ -543,7 +543,11 @@ async def chat_completions(
         if use_cache and not retrieval_error:
             cached_response = await llm_response_cache.get(
                 query=cache_query,
-                model=request.model,
+                model=(
+                    settings.OPENAI_AGENT_MODEL
+                    if settings.NOUS_LLM_PROVIDER == "openai"
+                    else request.model
+                ),
                 temperature=request.temperature,
                 use_semantic=not request.use_rag,  # Disable semantic for RAG (context-dependent)
                 organization_id=cache_tenant_scope,
@@ -699,11 +703,19 @@ async def list_available_models(current_user: User = Depends(get_current_user)):
         deployment = azure_openai_service.get_chat_deployment()
         models.append(
             {
-                "id": "gpt-4o",
-                "name": "GPT-4O",
-                "provider": "azure_openai",
+                "id": (
+                    deployment if settings.NOUS_LLM_PROVIDER == "openai" else "gpt-4o"
+                ),
+                "name": (
+                    deployment if settings.NOUS_LLM_PROVIDER == "openai" else "GPT-4O"
+                ),
+                "provider": (
+                    "openai"
+                    if settings.NOUS_LLM_PROVIDER == "openai"
+                    else "azure_openai"
+                ),
                 "deployment": deployment,
-                "description": "OpenAI flagship model with superior reasoning and multimodal capabilities",
+                "description": "Configured research chat model",
                 "available": True,
                 "supports_rag": True,
             }

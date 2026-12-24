@@ -100,6 +100,39 @@ class TestClaudeProvider:
     """Test ClaudeProvider with mocked Anthropic client."""
 
     @pytest.mark.asyncio
+    async def test_sonnet_reads_only_text_and_omits_temperature(self):
+        provider = ClaudeProvider(ProviderConfig("claude", "claude-sonnet-5-6"))
+        response = MagicMock(
+            stop_reason="end_turn",
+            content=[
+                MagicMock(type="thinking", text="hidden"),
+                MagicMock(type="text", text="First"),
+                MagicMock(type="text", text=" second"),
+            ],
+        )
+        provider.client = AsyncMock()
+        provider.client.messages.create.return_value = response
+        result = await provider.complete(LLMRequest(prompt="Hello"))
+        assert result.content == "First second"
+        assert "temperature" not in provider.client.messages.create.call_args.kwargs
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stop", ["max_tokens", "refusal", "end_turn"])
+    async def test_sonnet_rejects_incomplete_or_thinking_only(self, stop):
+        provider = ClaudeProvider(ProviderConfig("claude", "claude-sonnet-5-6"))
+        provider.client = AsyncMock()
+        provider.client.messages.create.return_value = MagicMock(
+            stop_reason=stop,
+            content=[
+                MagicMock(
+                    type="thinking" if stop == "end_turn" else "text", text="partial"
+                )
+            ],
+        )
+        with pytest.raises(RuntimeError, match="Claude"):
+            await provider.complete(LLMRequest(prompt="Hello"))
+
+    @pytest.mark.asyncio
     async def test_complete_passes_correct_params(self):
         config = ProviderConfig(
             provider_type="claude",
@@ -110,6 +143,7 @@ class TestClaudeProvider:
         provider = ClaudeProvider(config)
 
         mock_content_block = MagicMock()
+        mock_content_block.type = "text"
         mock_content_block.text = "Test response"
 
         mock_usage = MagicMock()
@@ -117,6 +151,7 @@ class TestClaudeProvider:
         mock_usage.output_tokens = 5
 
         mock_response = MagicMock()
+        mock_response.stop_reason = "end_turn"
         mock_response.content = [mock_content_block]
         mock_response.usage = mock_usage
         mock_response.model = "claude-3-opus-20240229"
@@ -150,11 +185,13 @@ class TestClaudeProvider:
         provider = ClaudeProvider(config)
 
         mock_content_block = MagicMock()
+        mock_content_block.type = "text"
         mock_content_block.text = "Response"
         mock_usage = MagicMock()
         mock_usage.input_tokens = 5
         mock_usage.output_tokens = 3
         mock_response = MagicMock()
+        mock_response.stop_reason = "end_turn"
         mock_response.content = [mock_content_block]
         mock_response.usage = mock_usage
         mock_response.model = "claude-3-opus-20240229"
@@ -197,6 +234,54 @@ class TestClaudeProvider:
 
 class TestOpenAIProvider:
     """Test OpenAIProvider with mocked OpenAI client."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "model,effort", [("gpt-6-luna", "none"), ("gpt-6.2-sol", "low")]
+    )
+    async def test_responses_models(self, model, effort):
+        provider = OpenAIProvider(ProviderConfig("openai", model))
+        provider.client = AsyncMock()
+        provider.client.responses.create.return_value = MagicMock(
+            status="completed",
+            output_text="{}",
+            model=model,
+            usage=MagicMock(input_tokens=14, output_tokens=2),
+        )
+        schema = {"name": "result", "schema": {"type": "object"}}
+        result = await provider.complete(
+            LLMRequest(
+                prompt="Hello",
+                system_prompt="Respond in JSON",
+                max_tokens=100,
+                response_format={"type": "json_schema", "json_schema": schema},
+            )
+        )
+        provider.client.responses.create.assert_awaited_once_with(
+            model=model,
+            input="Hello",
+            instructions="Respond in JSON",
+            max_output_tokens=100,
+            store=False,
+            reasoning={"effort": effort},
+            text={"format": {"type": "json_schema", **schema}},
+        )
+        assert result.content == "{}"
+        assert result.total_tokens == 16
+        assert result.seed is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "status,text", [("incomplete", "partial"), ("completed", "")]
+    )
+    async def test_responses_rejects_truncated_and_empty_output(self, status, text):
+        provider = OpenAIProvider(ProviderConfig("openai", "gpt-6-luna"))
+        provider.client = AsyncMock()
+        provider.client.responses.create.return_value = MagicMock(
+            status=status, output_text=text
+        )
+        with pytest.raises(RuntimeError, match="incomplete"):
+            await provider.complete(LLMRequest(prompt="Hello"))
 
     @pytest.mark.asyncio
     async def test_complete_passes_correct_params(self):
