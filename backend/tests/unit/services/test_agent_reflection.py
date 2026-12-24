@@ -1149,6 +1149,8 @@ class TestCreationClaims:
             "Added Smith et al. to the project.",
             "Added Attention Is All You Need (v2.0) to the project.",
             "Added 'BERT: Pre-training vs. fine-tuning' to the project.",
+            "Added Dr. Smith's paper to the project.",
+            "Added J. Smith 2020 to the project.",
             # The note is still the subject after "and" or a comma.
             "Your note is written and saved.",
             "The note has been drafted and saved to your project.",
@@ -1170,14 +1172,65 @@ class TestCreationClaims:
     @pytest.mark.parametrize(
         "answer",
         [
-            "Open the note and saved searches will appear.",
-            "In the note, saved drafts are listed first.",
-            "I wrote a note about the method, and created a diagram below.",
+            # A title or a second subject between the note and the verb.
+            "The note 'Cats and Dogs' was saved.",
+            "The note on RAG and agents was saved.",
+            "The note 'A, B' was created.",
+            "Your note and draft were created.",
+            "Your note is done and it was saved.",
+            # Anything may follow the verb.
+            "Your note is written and saved \u2705",
+            "Your note is written and saved \u2014 open it any time.",
+            "Your note is written and saved (ID: abc).",
+            "**Your note is written and saved**",
+            "Your note, **RAG survey**, was **saved**.",
+            # A "no" that belongs to another noun.
+            "There were no issues when the note was saved.",
+            "No errors occurred as your note was saved.",
+            "No conflicts were found (the note was saved).",
+            "With no errors the note was saved.",
+            "No duplicates found \u2192 your note was saved.",
         ],
     )
-    def test_saved_or_created_before_a_noun_is_not_a_note_claim(self, answer):
+    def test_note_claim_with_title_markup_or_other_no_is_flagged(self, answer):
+        state = _make_state(messages=[AIMessage(content=answer)], tool_executions=[])
+        assert _detect_fabricated_tool_success(state) is not None
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            "The note is written but has not been saved.",
+            "The note has not yet been saved.",
+            "The note was never saved.",
+            "I haven't yet created the project.",
+            "No note or draft was created.",
+            # "note" as a verb.
+            "I created a table to note the differences.",
+            "I saved this summary so you can note the gaps.",
+        ],
+    )
+    def test_negated_claim_is_not_a_creation_claim(self, answer):
         state = _make_state(messages=[AIMessage(content=answer)], tool_executions=[])
         assert _detect_fabricated_tool_success(state) is None
+
+    def test_supported_note_claim_does_not_hide_another_claim(self):
+        messages = [
+            HumanMessage(content="Save the synthesis as a note."),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "create_project_note", "args": {}, "id": "save"}],
+            ),
+            ToolMessage(
+                content='{"status": "success", "note_id": "note-42"}',
+                tool_call_id="save",
+            ),
+            HumanMessage(content="Give me an update."),
+            AIMessage(
+                content="I saved the note and created the project. Note ID: note-42"
+            ),
+        ]
+        state = _make_state(messages=messages, tool_executions=[])
+        assert _detect_fabricated_tool_success(state) is not None
 
     def test_earlier_note_id_does_not_support_a_second_note(self):
         messages = [

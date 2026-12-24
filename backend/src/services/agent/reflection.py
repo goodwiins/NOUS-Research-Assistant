@@ -686,24 +686,25 @@ _CREATE_SUCCESS_CLAIM_RE = re.compile(
     r"\bproject\s+created\b"  # "project created"
     r"|\bcreating\s+the\s+project\b"  # "Creating the project …"
     r"|\bcreated\s+(the\s+)?project\b"  # "created the project"
-    r"|(?P<note>\bnote\b(?:(?!\b(?:and|but|yet)\b)[^!?;,\r\n]){0,25}"
-    r"\b(?:created|saved)\b"
-    # "note is written and saved", "note, 'title', was saved": the note is still
-    # the subject after a comma or a conjunction, unless the verb describes the
-    # noun after it ("the note and saved searches").
-    r"|\bnote\b[^!?;\r\n]{0,20}?(?:\b(?:and|but|yet)\b|,)[ \t]+"
-    r"(?:(?:is|was|were|has|have|had|been|now|also|then|already|successfully)"
-    r"[ \t]+){0,3}(?:created|saved)\b"
-    r"(?=[ \t]*(?:$|[.!?;:,)\]]"
-    r"|(?:to|in|into|as|for|under|with|at|on|there|here|now|earlier|already"
-    r"|successfully)\b))"
-    r"|\bi(?:['’]ve|[ \t]+have)?[ \t]+(?:just[ \t]+)?(?:created|saved)[ \t]+"
-    r"(?:(?!\b(?:project|draft|and|but)\b)[^.!?;,\r\n]){0,40}\bnote\b)"
-    r"|\bnote\b[^.!?;,\r\n]{0,25}\badded\b"
+    r"|\bnote\b.{0,25}?\badded\b"
     r"|\badded[ \t]+[^!?\r\n]{0,40}\bto[ \t]+(the[ \t]+)?project\b"
     r"|\bi(?:'ve|\s+have)?\s+saved\s+(?:the\s+)?revision(?:\s+v?\d+)?\b"
     r"|\brevision(?:\s+v?\d+)?\s+(?:was\s+|has\s+been\s+)?saved\b"
     r"|\bupdated\s+the\s+draft\b",
+    re.IGNORECASE | re.DOTALL,
+)
+
+# "The note was saved", "I saved the note". These are matched apart from the
+# claims above: an earlier save can support a note claim (see
+# _prior_saved_note_ids), and a supported note claim must not hide another claim
+# in the same sentence. The note and the verb only have to be close, as a title,
+# a second subject or markup can stand between them.
+_NOTE_SAVED_CLAIM_RE = re.compile(
+    r"\bnote\b.{0,25}?\b(?:created|saved)\b"
+    r"|\bi(?:['’]ve|[ \t]+have)?[ \t]+(?:just[ \t]+)?(?:created|saved)[ \t]+"
+    r"(?:(?!\b(?:project|draft|and|but)\b)[^.!?;,\r\n]){0,40}"
+    # "I created a table to note the differences" uses the verb.
+    r"(?<!\bto[ \t])(?<!\bcan[ \t])(?<!\byou[ \t])(?<!\bwe[ \t])\bnote\b",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -724,10 +725,12 @@ _CREATE_FAILURE_DISCLOSURE_RE = re.compile(
 )
 
 
-# A sentence ends at ". " before a new sentence. After an abbreviation, or before
-# a digit or a lower-case word ("et al. 2020", "vs. the"), it goes on.
+# A sentence ends at ". " before a new sentence. After an abbreviation or an
+# initial ("Dr. Smith", "J. Smith"), or before a digit or a lower-case word
+# ("et al. 2020", "vs. the"), it goes on.
 _CREATE_SENTENCE_END_RE = re.compile(
     r"(?<!\bal\.)(?<!\bvs\.)(?<!\bcf\.)(?<!\be\.g\.)(?<!\bi\.e\.)"
+    r"(?<!\b[A-Z]\.)(?<!\bDr\.)(?<!\bMr\.)(?<!\bMs\.)(?<!\bMrs\.)(?<!\bProf\.)"
     r"(?<=[.!?])[ \t]+(?![ \ta-z0-9])"
 )
 # Characters that end a sentence, a label or a table row.
@@ -740,12 +743,16 @@ _UNSUPPORTED_CREATION_ISSUE = (
 )
 _NONASSERTED_CREATION_RE = re.compile(
     r"\b(?:(?:can|could|may|might|must|should|will|would)[ \t]+(?:have[ \t]+)?"
-    r"(?:be|been)[ \t]+|to[ \t]+be[ \t]+|not[ \t]+(?:have[ \t]+(?:been[ \t]+)?|be[ \t]+)?"
-    r"|(?:have|has|had|was|were|is|are)n['’]t[ \t]+(?:been[ \t]+)?"
-    # "No new note was created". The "no" must reach the verb inside one clause:
-    # "No problem - your note was saved" is still a claim.
-    r"|(?:no|nothing)\b(?:(?!\b(?:and|but|yet|because|since|so|while|though)\b"
-    r"|[ \t]-[ \t])[^.!?\r\n,;:—–]){0,80}?"
+    r"(?:be|been)[ \t]+|to[ \t]+be[ \t]+"
+    r"|not[ \t]+(?:yet[ \t]+)?(?:have[ \t]+(?:been[ \t]+)?|be[ \t]+|been[ \t]+)?"
+    r"|never[ \t]+(?:been[ \t]+)?"
+    r"|(?:have|has|had|was|were|is|are)n['’]t[ \t]+(?:yet[ \t]+)?(?:been[ \t]+)?"
+    # "No new note was created". The "no" must be the subject of the verb. A new
+    # clause or a new noun phrase ends its reach: "No problem - your note was
+    # saved" and "With no errors the note was saved" are still claims.
+    r"|(?:no|nothing)\b(?:(?!\b(?:and|but|yet|because|since|so|while|though"
+    r"|when|as|after|once|if|the|your|this|that|my)\b"
+    r"|[ \t]-[ \t])[^.!?\r\n,;:—–→(]){0,80}?"
     r"[ \t]+(?:was|were|has been|have been)[ \t]+)"
     r"(?:created|saved|added)\b",
     re.IGNORECASE,
@@ -860,9 +867,11 @@ def _detect_fabricated_tool_success(state: dict) -> Optional[str]:
     count_unnamed_claims = len(asserted) == len(sentences)
     for index, sentence in asserted:
         claim_text = _NONASSERTED_CREATION_RE.sub(";", sentence)
+        if _CREATE_SUCCESS_CLAIM_RE.search(claim_text):
+            return _UNSUPPORTED_CREATION_ISSUE
         supported: list[tuple[int, int]] = []
-        for claim in _CREATE_SUCCESS_CLAIM_RE.finditer(claim_text):
-            if claim.group("note") and not _CURRENT_CREATION_RE.search(sentence):
+        for claim in _NOTE_SAVED_CLAIM_RE.finditer(claim_text):
+            if not _CURRENT_CREATION_RE.search(sentence):
                 note_ids = _NOTE_ID_RE.findall(sentence)
                 if not note_ids and index + 1 < len(sentences):
                     next_line = sentences[index + 1].lstrip(" *-\t")
@@ -1280,6 +1289,7 @@ def make_reflection_gate(
                 _m = (
                     _FABRICATED_RESULT_RE.search(_text)
                     or _CREATE_SUCCESS_CLAIM_RE.search(_text)
+                    or _NOTE_SAVED_CLAIM_RE.search(_text)
                     or _UNNAMED_CREATION_CLAIM_RE.search(_text)
                 )
                 _matched = _m.group(0).replace("\n", " ") if _m else ""
