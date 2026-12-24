@@ -78,6 +78,45 @@ def test_other_requests_stay_on_nous(turn: AgentState, context: dict[str, Any]) 
     assert not deep_research.eligible(cast(AgentState, {**turn, **context}))
 
 
+@pytest.mark.parametrize(
+    "follow_up",
+    [
+        ". Run Python to plot their publication years.",
+        " and plot their publication years",
+        ", then compute the median year",
+        ". Can you calculate how many appeared each year?",
+        ". Chart the results by year.",
+        ". Show me a bar chart of the years.",
+        " using Python",
+        ". Check the knowledge base for related work.",
+        ". Write a note about the best one.",
+    ],
+)
+def test_requests_needing_other_tools_stay_on_nous(
+    turn: AgentState, follow_up: str
+) -> None:
+    """The reader only has search_arxiv, so it cannot finish these requests."""
+    turn["messages"] = [
+        HumanMessage(content=f"Search arXiv for papers on visual tokens{follow_up}")
+    ]
+    assert not deep_research.eligible(turn)
+
+
+@pytest.mark.parametrize(
+    "topic",
+    [
+        "Python code generation",
+        "chart understanding and graph neural networks",
+        "plot generation in stories",
+        "knowledge base completion",
+        "how to compute attention efficiently. Compare two results.",
+    ],
+)
+def test_topics_naming_tools_can_use_reader(turn: AgentState, topic: str) -> None:
+    turn["messages"] = [HumanMessage(content=f"Search arXiv for papers on {topic}")]
+    assert deep_research.eligible(turn)
+
+
 def action(tool: str = "search_arxiv") -> AIMessage:
     return AIMessage(
         content="hidden",
@@ -136,6 +175,20 @@ async def test_stop_before_tools_and_verify_final(
     )
     turn["messages"].extend([call, tool])
     assert deep_research.eligible(turn)
+    # The Responses API reports truncation here instead of in finish_reason.
+    for metadata in [
+        {"status": "incomplete"},
+        {"incomplete_details": {"reason": "max_output_tokens"}},
+        {"status": "failed"},
+        {"status": "cancelled"},
+        {"finish_reason": "length"},
+    ]:
+        partial = AIMessage(content="Cut off mid", response_metadata=metadata)
+        invoke.return_value = {"messages": [partial]}
+        assert await deep_research.deep_turn(turn, {}) is None, metadata
+    complete = AIMessage(content="Done.", response_metadata={"status": "completed"})
+    invoke.return_value = {"messages": [complete]}
+    assert await deep_research.deep_turn(turn, {}) is not None
     invoke.return_value = {"messages": [AIMessage(content="arXiv:2401.99999")]}
     answer = (await research_llm_node(turn, {}))["messages"][0]
     assert answer.response_metadata["arxiv_checked"]

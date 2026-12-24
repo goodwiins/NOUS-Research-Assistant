@@ -29,6 +29,18 @@ _OTHER = re.compile(
     r"\b(?:add|save|ingest|upload|import|delete|create|draft|project|my|notebook|attach|send|export|library|workspace|documents|this document|the document)\b",
     re.I,
 )
+# Follow-up work for other research tools (code, knowledge base, notes), which
+# this reader cannot call. Match requests rather than topics that name a tool.
+# A false match only selects the standard path.
+_OTHER_TOOLS = re.compile(
+    r"(?:[.;,!?\n]\s*|\b(?:and|then|also|please|you(?: +to)?) +)"
+    r"(?:run|execute|plot|chart(?= +(?:the|their|its|how|each))|compute|calculate|simulate|visuali[sz]e)\b"
+    r"|\b(?:use|using|with|via|run|execute) +(?:python|matplotlib|pandas|numpy|execute_code)\b"
+    r"|\b(?:draw|make|generate|produce|show|build)(?: +me)? +an? +(?:\w+ +)?(?:plot|chart|histogram|graph)\b"
+    r"|\b(?:our|the) +(?:knowledge +base|kb)\b"
+    r"|\b(?:write|take|make|leave) +(?:an? +|some +)?notes?\b",
+    re.I,
+)
 
 
 def eligible(state: AgentState) -> bool:
@@ -74,6 +86,7 @@ def eligible(state: AgentState) -> bool:
         or len(text) > 1200
         or not _SCOPE.match(text.strip())
         or _OTHER.search(text)
+        or _OTHER_TOOLS.search(text)
     ):
         return False
     if len(ms) == 1:
@@ -167,8 +180,12 @@ async def deep_turn(state: AgentState, config: RunnableConfig) -> AIMessage | No
         RunnableLambda(step), state["messages"], cfg, state
     )
     calls = response.tool_calls
+    meta = response.response_metadata
     if (
-        response.response_metadata.get("finish_reason") in ("length", "content_filter")
+        meta.get("finish_reason") in ("length", "content_filter")
+        # The Responses API reports truncation here and omits finish_reason.
+        or meta.get("status") in ("incomplete", "failed", "cancelled")
+        or meta.get("incomplete_details")
         or response.invalid_tool_calls
         or (
             planning
@@ -184,7 +201,5 @@ async def deep_turn(state: AgentState, config: RunnableConfig) -> AIMessage | No
     if planning:
         response = response.model_copy(update={"content": ""})
     return response.model_copy(
-        update={
-            "response_metadata": {**response.response_metadata, "deep_research": True}
-        }
+        update={"response_metadata": {**meta, "deep_research": True}}
     )
