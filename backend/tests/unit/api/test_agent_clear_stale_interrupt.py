@@ -12,9 +12,16 @@ Since the return type changed from ``bool`` to ``Optional[list[str]]``:
 """
 
 from types import SimpleNamespace
+from typing import TypedDict
 from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
 
 import pytest
+from langchain_core.tracers.context import collect_runs
+from langchain_core.tracers.run_collector import RunCollectorCallbackHandler
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import interrupt
 
 from src.services.agent.agent_execution_service import _clear_stale_pending_confirmation
 
@@ -73,6 +80,57 @@ class TestClearStalePendingConfirmation:
                 "error_count": 0,
                 "reflection_count": 0,
             },
+        )
+
+    async def test_fresh_turn_keeps_reserved_stream_trace(self) -> None:
+        class State(TypedDict, total=False):
+            message: str
+            user_confirmed: bool
+
+        def respond(state: State) -> State:
+            if state["message"] == "request approval":
+                interrupt({"tools": [{"name": "create_project"}]})
+            return {"message": "Fresh response"}
+
+        builder = StateGraph(State)
+        builder.add_node("respond", respond)
+        builder.add_conditional_edges(START, lambda state: "respond", ["respond"])
+        builder.add_edge("respond", END)
+        graph = builder.compile(checkpointer=MemorySaver())
+        checkpoint_config = {"configurable": {"thread_id": "abandoned-thread"}}
+        await graph.ainvoke({"message": "request approval"}, checkpoint_config)
+
+        stream_run_id = uuid4()
+        stream_tracer = RunCollectorCallbackHandler()
+        config = {
+            **checkpoint_config,
+            "run_id": stream_run_id,
+            "run_name": "agent:stream",
+            "callbacks": [stream_tracer],
+        }
+
+        with collect_runs() as tracer:
+            cleared = await _clear_stale_pending_confirmation(graph, config)
+        events = [
+            event
+            async for event in graph.astream_events(
+                {"message": "fresh request"}, config, version="v2"
+            )
+        ]
+
+        assert cleared == ["create_project"]
+        (checkpoint_run,) = tracer.traced_runs
+        assert checkpoint_run.name == "LangGraphUpdateState"
+        assert checkpoint_run.id != stream_run_id
+        (stream_run,) = stream_tracer.traced_runs
+        assert stream_run.id == stream_run_id
+        assert stream_run.name == "agent:stream"
+        assert events[-1]["event"] == "on_chain_end"
+        assert events[-1]["run_id"] == str(stream_run_id)
+        assert events[-1]["data"]["output"]["message"] == "Fresh response"
+        assert any(
+            event["name"] == "respond" and event["parent_ids"] == [str(stream_run_id)]
+            for event in events
         )
 
     async def test_noop_when_pending_confirmation_empty(self) -> None:
@@ -145,7 +203,9 @@ class TestClearStalePendingConfirmation:
 
         import logging
 
-        with caplog.at_level(logging.WARNING, logger="src.services.agent.agent_execution_service"):
+        with caplog.at_level(
+            logging.WARNING, logger="src.services.agent.agent_execution_service"
+        ):
             result = await _clear_stale_pending_confirmation(graph, config)
 
         # Returned list contains the tool name.
