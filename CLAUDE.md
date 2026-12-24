@@ -6,12 +6,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Rules live in `AGENTS.md` files plus `docs/engineering/`, and this file is the map. Read the closest contract before editing.
 
-Claude Code skips `AGENTS.md` files in a repo that has a `CLAUDE.md`, so the root contract is imported here:
+Claude Code skips `AGENTS.md` files in a repo that has a `CLAUDE.md`, so the root contract and the task routing table are imported here:
 
 @AGENTS.md
+@CONTEXT.md
 
 - Root `AGENTS.md` → `docs/engineering/README.md`, then `{backend,frontend,testing,api-contracts,gotchas}.md`. Each rule there names the test or CI gate that enforces it.
-- Most top-level directories have their own `AGENTS.md` (`backend/`, `frontend/`, `tests/`, `docs/`, `src/`, ...; not `terminal/` or `packages/`). None of them load automatically: read the nearest one before editing in that directory. It adds to the root file and never overrides it.
+- Most top-level directories have their own `AGENTS.md` (`backend/`, `frontend/`, `tests/`, `docs/`, `src/`, ...; not `terminal/` or `packages/`). Each has a one-line `CLAUDE.md` beside it that imports it, so Claude Code loads it when you first read a file in that directory. Codex loads only those between the root and the folder it was started in, so there read the nearest one before editing. It adds to the root file and never overrides it.
 - "NOUS loop" / "self-improvement tick" requests: read `docs/engineering/nous-loop.md` completely first. It is the canonical workflow, with its own evidence, review and terminal-outcome (`merged` / `ready-for-human` / `dry`) gates.
 - `docs/plans/`, `docs/audits/`, `docs/archive/` and `evals/baselines/` are dated records, not live contracts. Don't edit history to match new code; add a dated amendment.
 - Some READMEs are stale and may still describe removed systems such as Qdrant. Check the code before trusting one.

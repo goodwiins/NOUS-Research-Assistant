@@ -5,6 +5,9 @@ Repository context and engineering commands live in `docs/engineering/`
 `docs/engineering/gotchas.md`). Directory-specific `AGENTS.md` files add
 narrower rules and never override the root ones.
 
+**Start every task at [`CONTEXT.md`](CONTEXT.md).** It names the files to open
+and the check to run for each kind of change.
+
 ## Branching and worktrees
 
 - The live integration branch is `develop`. Always cut new branches from
