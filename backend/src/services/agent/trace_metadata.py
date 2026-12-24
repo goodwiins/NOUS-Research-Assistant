@@ -7,6 +7,7 @@ from typing import Any
 
 MAX_TRACE_METADATA_VALUE_CHARS = 128
 TRACE_SOURCE_METADATA_KEY = "trace_source"
+TRAFFIC_METADATA_KEY = "traffic"
 
 try:  # exported by langsmith >= 0.9; older versions accept the literal key
     from langsmith import LS_MESSAGE_VIEW_EXCLUDE  # type: ignore[attr-defined]
@@ -40,6 +41,19 @@ class TraceSource(str, Enum):
     NON_GRAPH = "non_graph"
 
 
+def _traffic(user_id: Any) -> str | None:
+    """Label synthetic QA accounts so their traces can be told from real chats.
+
+    The list comes from server configuration, never from the request, so a
+    client cannot choose its own label. An unknown user gets no label.
+    """
+    user = str(user_id).strip().lower() if user_id is not None else ""
+    if not user:
+        return None
+    listed = (os.getenv("EVAL_QA_USER_IDS") or "").lower().split(",")
+    return "qa" if user in {entry.strip() for entry in listed} else "user"
+
+
 def build_trace_metadata(
     *,
     trace_source: TraceSource,
@@ -62,6 +76,7 @@ def build_trace_metadata(
     image_tag = (os.getenv("IMAGE_TAG") or "").strip()
     values = {
         TRACE_SOURCE_METADATA_KEY: trace_source.value,
+        TRAFFIC_METADATA_KEY: _traffic(user_id),
         "user_id": user_id,
         "org_id": org_id,
         "thread_id": thread_id,
@@ -88,6 +103,7 @@ __all__ = [
     "internal_llm_config",
     "MAX_TRACE_METADATA_VALUE_CHARS",
     "TRACE_SOURCE_METADATA_KEY",
+    "TRAFFIC_METADATA_KEY",
     "TraceSource",
     "build_trace_metadata",
 ]

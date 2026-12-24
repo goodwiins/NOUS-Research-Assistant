@@ -15,7 +15,7 @@ python3 backend/tests/eval/nous_dev/evaluate.py local
 
 ## Read-only replay and configuration checks
 
-Use an authenticated LangSmith CLI profile named `aws`. No new agent requests, tool executions, feedback writes or judge calls occur during replay. The program reports run IDs and verdict counts without printing conversations. It excludes marked synthetic runs. Select a small window containing graph and Luna runs. A window with 500 or more roots or non-graph model calls is rejected to prevent silent truncation.
+Use an authenticated LangSmith CLI profile named `aws`. No new agent requests, tool executions, feedback writes or judge calls occur during replay. The program reports run IDs and verdict counts without printing conversations. It excludes marked synthetic runs. It counts QA chats (`qa`), real chats (`user`) and older traces without a label (`unlabelled`) apart. The backend sets that `traffic` label from the user IDs in its `EVAL_QA_USER_IDS` setting, never from the request. In LangSmith, filter on `metadata.traffic:"qa"` or `metadata.traffic:"user"`. Select a small window containing graph and Luna runs. A window with 500 or more roots or non-graph model calls is rejected to prevent silent truncation.
 
 ```sh
 python3 backend/tests/eval/nous_dev/evaluate.py verify-live

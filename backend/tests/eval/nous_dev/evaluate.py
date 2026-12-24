@@ -197,6 +197,12 @@ def recorded_runs(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+def by_traffic(run: dict[str, Any], label: int | str | None) -> str:
+    """Count QA and real chats apart. Older traces carry no traffic label."""
+    traffic = (run.get("custom_metadata") or {}).get("traffic") or "unlabelled"
+    return f"{traffic} {label}"
+
+
 def replay(since: str, audit: str | None = None) -> list[tuple[str, str]]:
     roots = langsmith(
         "traces",
@@ -243,7 +249,7 @@ def replay(since: str, audit: str | None = None) -> list[tuple[str, str]]:
         counts: collections.Counter[int | str | None] = collections.Counter()
         for r in luna if name == "luna_contract" else graph:
             label = verdict({"metric": name, "run": r})
-            counts[label] += 1
+            counts[by_traffic(r, label)] += 1
             if label == 0:
                 failures.append((r["run_id"], name))
         print(name, dict(counts))
