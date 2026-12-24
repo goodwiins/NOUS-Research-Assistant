@@ -574,7 +574,7 @@ AGENT_TOOLS = [
         "type": "function",
         "function": {
             "name": "create_draft",
-            "description": "Generate a literature review draft for a project based on themes. Use when the user wants to create a draft, write a review, or synthesize research.",
+            "description": "Generate a literature review draft with canonical [Doc N] source markers. Use when the user wants to create a draft, write a review, or synthesize research.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -599,7 +599,7 @@ AGENT_TOOLS = [
                     },
                     "instructions": {
                         "type": "string",
-                        "description": "Optional writing constraints, up to 8,000 characters.",
+                        "description": "Optional writing constraints, up to 8,000 characters. Omit citation formats such as title-and-UUID, links, or author-year.",
                     },
                 },
                 "required": ["themes"],
