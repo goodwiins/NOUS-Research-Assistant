@@ -304,6 +304,7 @@ async def test_full_abstract_type_survives_bounded_excerpt_and_cache(
     monkeypatch.setattr(_FakeArxiv, "search_papers", search)
     for _ in range(2):
         paper = (await ti._tool_search_arxiv({"query": "networks"}))["papers"][0]
-        assert paper["abstract"] == abstract[:250]
+        assert paper["abstract_truncated"] is True
+        assert paper["abstract"] == "A long introduction. " * 11 + "A long…"
         assert paper.get("article_type") == kind
     search.assert_awaited_once()

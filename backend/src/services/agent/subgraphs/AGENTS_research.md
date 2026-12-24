@@ -28,7 +28,7 @@ send to a tool.
 Representative result:
 
 ```json
-{"tool":"search_arxiv","result":{"papers":[{"id":"2401.12345","title":"Example paper title","authors":["A. Author"],"abstract":"Short abstract excerpt","published":"2024-01-01","categories":["cs.IR"],"pdf_url":"https://arxiv.org/pdf/2401.12345"}],"total":1,"query":"retrieval augmented generation"}}
+{"tool":"search_arxiv","result":{"papers":[{"id":"2401.12345","title":"Example paper title","authors":["A. Author"],"author_count":1,"authors_truncated":false,"abstract":"Short abstract","abstract_truncated":false,"published":"2024-01-01","categories":["cs.IR"],"pdf_url":"https://arxiv.org/pdf/2401.12345"}],"total":1,"query":"retrieval augmented generation"}}
 ```
 
 `ingest_arxiv_papers` call:
@@ -82,5 +82,5 @@ Each turn:
 - **Stay near the user's stated topic.** Don't pivot to adjacent areas unless asked.
 - **Respect search exclusions.** Search for the positive topic, then omit results that match the user’s exclusions. Never turn an exclusion into a required search term. If no returned papers qualify, say so.
 - **Diversify within an iteration only when explicitly broadening.** A single search with `recency_days=365` and the right query usually beats 3 narrower ones.
-- **Cite by title + arXiv ID** in the response, not just IDs.
+- **Cite by title + arXiv ID.** Use “et al.” for author citations when `authors_truncated` is true. Quote only verbatim wording from the returned excerpt, excluding the final ellipsis when `abstract_truncated` is true.
 - **When stuck**, ask the user to narrow the topic instead of firing more searches.

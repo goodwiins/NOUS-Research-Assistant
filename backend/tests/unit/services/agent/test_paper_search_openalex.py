@@ -352,8 +352,15 @@ async def test_the_api_key_is_a_bearer_header_and_never_logged(
 
 
 async def test_a_work_is_mapped_to_the_arxiv_paper_shape(openalex: _OpenAlex) -> None:
-    words = {f"w{i}": [i] for i in range(200)}
-    openalex.returns(_work("2601.02993v2", "T", abstract_inverted_index=words))
+    words = {"word": list(range(49)), "longword": [49]}
+    openalex.returns(
+        _work(
+            "2601.02993v2",
+            "T",
+            authorships=[{"author": {"display_name": name}} for name in "ABCDE"],
+            abstract_inverted_index=words,
+        )
+    )
 
     papers, status = await ps.search_openalex_arxiv({"query": "rag"})
 
@@ -363,7 +370,10 @@ async def test_a_work_is_mapped_to_the_arxiv_paper_shape(openalex: _OpenAlex) ->
             "id": "2601.02993",
             "title": "T",
             "authors": ["A", "B", "C"],
-            "abstract": " ".join(f"w{i}" for i in range(200))[:250],
+            "author_count": 5,
+            "authors_truncated": True,
+            "abstract": ("word " * 49).rstrip() + "…",
+            "abstract_truncated": True,
             "published": "2026-06-01",
             "categories": [],
             "pdf_url": "https://arxiv.org/pdf/2601.02993",
@@ -372,7 +382,7 @@ async def test_a_work_is_mapped_to_the_arxiv_paper_shape(openalex: _OpenAlex) ->
 
 
 async def test_only_real_author_names_are_kept(openalex: _OpenAlex) -> None:
-    names = [5, " ", ["x"], "A", "B"]
+    names = [5, " ", ["x"], "A", "B", "C"]
     openalex.returns(
         _work(
             "2601.00001", authorships=[{"author": {"display_name": n}} for n in names]
@@ -381,7 +391,11 @@ async def test_only_real_author_names_are_kept(openalex: _OpenAlex) -> None:
 
     papers, _ = await ps.search_openalex_arxiv({"query": "rag"})
 
-    assert papers[0]["authors"] == ["A", "B"]
+    assert papers[0]["authors"] == ["A", "B", "C"]
+    assert papers[0]["author_count"] == 3
+    assert papers[0]["authors_truncated"] is False
+    assert papers[0]["abstract"] == "Hello world"
+    assert papers[0]["abstract_truncated"] is False
 
 
 async def test_article_type_comes_from_the_whole_abstract(openalex: _OpenAlex) -> None:
@@ -1174,7 +1188,14 @@ async def test_openalex_data_never_reaches_the_arxiv_caches(
     cached = [payload for _, payload in ti._ARXIV_SEARCH_CACHE.values()]
     ti._ARXIV_SEARCH_CACHE.clear()
     assert len(writes) == 1 and cached == writes
-    assert writes[0]["papers"] == [_arxiv_paper("2601.00001v1")]
+    assert writes[0]["papers"] == [
+        {
+            **_arxiv_paper("2601.00001v1"),
+            "author_count": 1,
+            "authors_truncated": False,
+            "abstract_truncated": False,
+        }
+    ]
     assert "sources" not in writes[0]
 
 

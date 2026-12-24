@@ -2520,7 +2520,7 @@ _ARXIV_CACHE_FRESH_TTL = 600.0  # 10 min: served as a fresh cache hit
 _ARXIV_CACHE_STALE_TTL = 1800  # 30 min: kept in Redis for the 429 stale fallback
 _ARXIV_SEARCH_CACHE_MAX = 64
 _ARXIV_CACHE_REDIS_PREFIX = (
-    "arxiv:search:v2:"  # own namespace; NOT tenant-scoped search:
+    "arxiv:search:v3:"  # own namespace; NOT tenant-scoped search:
 )
 # ~100 years. arXiv's first submission was 1991, so anything beyond this is a
 # nonsense window; the cap exists because ``timedelta(days=...)`` past ~2700
@@ -3041,6 +3041,24 @@ def _arxiv_article_type(abstract: str) -> str | None:
     return "review" if _LITERATURE_SYNTHESIS.search(text) else None
 
 
+def _paper_excerpt_fields(authors: list[str], abstract: str) -> Dict[str, Any]:
+    author_count = len(authors)
+    abstract_truncated = len(abstract) > 250
+    if abstract_truncated:
+        prefix = abstract[:249]
+        boundary = re.search(r"\s+\S*\Z", abstract[:250])
+        if boundary and boundary.start():
+            prefix = abstract[: boundary.start()]
+        abstract = prefix + "…"
+    return {
+        "authors": authors[:3],
+        "author_count": author_count,
+        "authors_truncated": author_count > 3,
+        "abstract": abstract,
+        "abstract_truncated": abstract_truncated,
+    }
+
+
 async def _arxiv_failure_payload(
     exc: Exception, query: str, cache_key: tuple, redis_key: str
 ) -> Dict[str, Any]:
@@ -3218,8 +3236,7 @@ async def _search_arxiv_once(
                 {
                     "id": p.get("id", ""),
                     "title": p.get("title", ""),
-                    "authors": p.get("authors", [])[:3],
-                    "abstract": abstract[:250],
+                    **_paper_excerpt_fields(p.get("authors", []), abstract),
                     **({"article_type": article_type} if article_type else {}),
                     "published": str(p.get("published", "")),
                     "categories": p.get("categories", []),
