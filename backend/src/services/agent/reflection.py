@@ -686,12 +686,21 @@ _CREATE_SUCCESS_CLAIM_RE = re.compile(
     r"\bproject\s+created\b"  # "project created"
     r"|\bcreating\s+the\s+project\b"  # "Creating the project …"
     r"|\bcreated\s+(the\s+)?project\b"  # "created the project"
-    r"|(?P<note>\bnote\b(?:(?!\b(?:and|but|yet)\b)[^.!?;,\r\n]){0,25}"
+    r"|(?P<note>\bnote\b(?:(?!\b(?:and|but|yet)\b)[^!?;,\r\n]){0,25}"
     r"\b(?:created|saved)\b"
+    # "note is written and saved", "note, 'title', was saved": the note is still
+    # the subject after a comma or a conjunction, unless the verb describes the
+    # noun after it ("the note and saved searches").
+    r"|\bnote\b[^!?;\r\n]{0,20}?(?:\b(?:and|but|yet)\b|,)[ \t]+"
+    r"(?:(?:is|was|were|has|have|had|been|now|also|then|already|successfully)"
+    r"[ \t]+){0,3}(?:created|saved)\b"
+    r"(?=[ \t]*(?:$|[.!?;:,)\]]"
+    r"|(?:to|in|into|as|for|under|with|at|on|there|here|now|earlier|already"
+    r"|successfully)\b))"
     r"|\bi(?:['’]ve|[ \t]+have)?[ \t]+(?:just[ \t]+)?(?:created|saved)[ \t]+"
     r"(?:(?!\b(?:project|draft|and|but)\b)[^.!?;,\r\n]){0,40}\bnote\b)"
     r"|\bnote\b[^.!?;,\r\n]{0,25}\badded\b"
-    r"|\badded[ \t]+[^.!?\r\n]{0,40}\bto[ \t]+(the[ \t]+)?project\b"
+    r"|\badded[ \t]+[^!?\r\n]{0,40}\bto[ \t]+(the[ \t]+)?project\b"
     r"|\bi(?:'ve|\s+have)?\s+saved\s+(?:the\s+)?revision(?:\s+v?\d+)?\b"
     r"|\brevision(?:\s+v?\d+)?\s+(?:was\s+|has\s+been\s+)?saved\b"
     r"|\bupdated\s+the\s+draft\b",
@@ -715,9 +724,14 @@ _CREATE_FAILURE_DISCLOSURE_RE = re.compile(
 )
 
 
-_CREATE_SENTENCE_END_RE = re.compile(r"(?<=[.!?])[ \t]+")
-# A heading, or a line that ends a sentence, a label or a table row.
-_CLOSED_LINE_RE = re.compile(r"^#|[.!?:|]$")
+# A sentence ends at ". " before a new sentence. After an abbreviation, or before
+# a digit or a lower-case word ("et al. 2020", "vs. the"), it goes on.
+_CREATE_SENTENCE_END_RE = re.compile(
+    r"(?<!\bal\.)(?<!\bvs\.)(?<!\bcf\.)(?<!\be\.g\.)(?<!\bi\.e\.)"
+    r"(?<=[.!?])[ \t]+(?![ \ta-z0-9])"
+)
+# Characters that end a sentence, a label or a table row.
+_LINE_END_CHARS = ".!?:|"
 _UNSUPPORTED_CREATION_ISSUE = (
     "Assistant claims a project/note/draft was created or added, but no "
     "creation tool completed this turn and no matching earlier result "
@@ -728,7 +742,10 @@ _NONASSERTED_CREATION_RE = re.compile(
     r"\b(?:(?:can|could|may|might|must|should|will|would)[ \t]+(?:have[ \t]+)?"
     r"(?:be|been)[ \t]+|to[ \t]+be[ \t]+|not[ \t]+(?:have[ \t]+(?:been[ \t]+)?|be[ \t]+)?"
     r"|(?:have|has|had|was|were|is|are)n['’]t[ \t]+(?:been[ \t]+)?"
-    r"|(?:no|nothing)\b(?:(?!\b(?:and|but|yet)\b)[^.!?\r\n,;]){0,80}?"
+    # "No new note was created". The "no" must reach the verb inside one clause:
+    # "No problem - your note was saved" is still a claim.
+    r"|(?:no|nothing)\b(?:(?!\b(?:and|but|yet|because|since|so|while|though)\b"
+    r"|[ \t]-[ \t])[^.!?\r\n,;:—–]){0,80}?"
     r"[ \t]+(?:was|were|has been|have been)[ \t]+)"
     r"(?:created|saved|added)\b",
     re.IGNORECASE,
@@ -737,7 +754,9 @@ _NOTE_ID_RE = re.compile(
     r"\bnote[ _]+id[*_` \t]*:[*_` \t]*([a-z0-9][a-z0-9_-]*)\b", re.IGNORECASE
 )
 _CURRENT_CREATION_RE = re.compile(
-    r"\b(?:just|now|this turn|this time|a new|another)\b", re.IGNORECASE
+    r"\b(?:just|now|this turn|this time|new|another|second|third|additional"
+    r"|as requested|as you asked)\b",
+    re.IGNORECASE,
 )
 
 
@@ -749,23 +768,21 @@ def _creation_claim_sentences(text: str) -> list[str]:
     lower case under an unfinished line: that is one sentence wrapped over two
     lines.
     """
-    blocks: list[str] = []
+    blocks: list[list[str]] = []
+    heading = False
+    unfinished = False
     for raw_line in text.splitlines():
         line = raw_line.strip()
-        previous = blocks[-1] if blocks else ""
-        if (
-            line
-            and line[0].islower()
-            and previous
-            and not _CLOSED_LINE_RE.search(previous)
-        ):
-            blocks[-1] = f"{previous} {line}"
+        if unfinished and line and line[0].islower():
+            blocks[-1].append(line)
         else:
-            blocks.append(line)
+            blocks.append([line])
+            heading = line.startswith("#")
+        unfinished = bool(line) and not heading and line[-1] not in _LINE_END_CHARS
     return [
         sentence
         for block in blocks
-        for sentence in _CREATE_SENTENCE_END_RE.split(block)
+        for sentence in _CREATE_SENTENCE_END_RE.split(" ".join(block))
         if sentence
     ]
 

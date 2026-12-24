@@ -1140,3 +1140,82 @@ class TestCreationClaims:
         ]
         state = _make_state(messages=messages, tool_executions=[])
         assert _detect_fabricated_tool_success(state) is None
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            # An abbreviation or a version number does not end the sentence.
+            "Added Smith et al. 2020 to the project.",
+            "Added Smith et al. to the project.",
+            "Added Attention Is All You Need (v2.0) to the project.",
+            "Added 'BERT: Pre-training vs. fine-tuning' to the project.",
+            # The note is still the subject after "and" or a comma.
+            "Your note is written and saved.",
+            "The note has been drafted and saved to your project.",
+            "Your note is ready and has been saved.",
+            "Note formatted, tagged, and saved.",
+            'Your note, "RAG survey", was saved.',
+            "Your note (v1.2) was saved.",
+            # A "no" about something else does not negate the claim.
+            "No problem — your note was saved.",
+            "No issues: the note was saved.",
+            "No errors were hit - the note has been saved.",
+            "No new note was needed because the existing note was saved.",
+        ],
+    )
+    def test_claim_with_abbreviation_list_or_unrelated_no_is_flagged(self, answer):
+        state = _make_state(messages=[AIMessage(content=answer)], tool_executions=[])
+        assert _detect_fabricated_tool_success(state) is not None
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            "Open the note and saved searches will appear.",
+            "In the note, saved drafts are listed first.",
+            "I wrote a note about the method, and created a diagram below.",
+        ],
+    )
+    def test_saved_or_created_before_a_noun_is_not_a_note_claim(self, answer):
+        state = _make_state(messages=[AIMessage(content=answer)], tool_executions=[])
+        assert _detect_fabricated_tool_success(state) is None
+
+    def test_earlier_note_id_does_not_support_a_second_note(self):
+        messages = [
+            HumanMessage(content="Save the synthesis as a note."),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "create_project_note", "args": {}, "id": "save"}],
+            ),
+            ToolMessage(
+                content='{"status": "success", "note_id": "note-42"}',
+                tool_call_id="save",
+            ),
+            HumanMessage(content="Save a second note."),
+            AIMessage(
+                content="The second note was created as requested.\nNote ID: note-42"
+            ),
+        ]
+        state = _make_state(messages=messages, tool_executions=[])
+        assert _detect_fabricated_tool_success(state) is not None
+
+    def test_long_wrapped_answer_is_split_in_linear_time(self):
+        import statistics
+        import time
+
+        def seconds(lines: int) -> float:
+            answer = "\n".join(["wrapped line without an end"] * lines)
+            state = _make_state(
+                messages=[AIMessage(content=answer)], tool_executions=[]
+            )
+            started = time.perf_counter()
+            assert _detect_fabricated_tool_success(state) is None
+            return time.perf_counter() - started
+
+        # Four times the lines costs about 4x when linear and 16x when each
+        # line is joined to a growing string. Sizes are interleaved so a slow
+        # moment on the machine hits both.
+        small, large = [], []
+        for _ in range(5):
+            small.append(seconds(4000))
+            large.append(seconds(16000))
+        assert statistics.median(large) / statistics.median(small) < 9
