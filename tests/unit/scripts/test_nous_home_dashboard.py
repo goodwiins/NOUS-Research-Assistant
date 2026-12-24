@@ -181,3 +181,37 @@ def test_durations_need_a_matching_start(root: Path) -> None:
         "2026-12-23T20:00:05Z [monitor] Deploy aaaaaaaaaaaa failure\n"
     )
     assert [event["duration"] for event in snapshot(root)["events"]] == [37, 50, None]
+
+
+def test_serve_listener_requires_its_own_host_and_owner(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(snapshot.__globals__, "sample_host", lambda _: {})
+    host = "mini.example.ts.net:9443"
+    login = "owner@example.org"
+    with pytest.raises(ValueError):
+        SERVER["Dashboard"](root, 0, serve=(host, ""))
+    with SERVER["Dashboard"](root, 0, serve=(host, login)) as server:
+        assert server.server_address[0] == "127.0.0.1"
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for path in ["/", "/dashboard.js", "/dashboard.css", "/api/status"]:
+                for authority, who, expected in [
+                    (host, None, 403),
+                    (host, "other@example.org", 403),
+                    ("localhost", login, 403),
+                    (host, login, 200),
+                ]:
+                    conn = HTTPConnection("127.0.0.1", server.server_port, timeout=10)
+                    headers = {"Host": authority}
+                    if who:
+                        headers["Tailscale-User-Login"] = who
+                    try:
+                        conn.request("GET", path, headers=headers)
+                        assert conn.getresponse().status == expected
+                    finally:
+                        conn.close()
+        finally:
+            server.shutdown()
+            thread.join(3)

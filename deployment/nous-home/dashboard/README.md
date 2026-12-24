@@ -16,6 +16,27 @@ on that Mac. Substitute the mini's SSH name and account as needed.
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8765:127.0.0.1:8765 user@mini.local
 ```
 
+## Private phone and tablet access
+
+The Mini also has a separate login agent, `com.nous-home.dashboard-tailnet`.
+It runs the installed server with `--port 18766 --serve-config` followed
+by the absolute path to `~/nous/dashboard/serve.json`. This private file
+holds the exact HTTPS authority including port as `host` and the owner's
+Tailscale account name as `login`. Keep it outside Git with mode 600.
+
+[Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) on
+HTTPS port 9443 forwards to this second loopback listener. The listener
+requires both the configured host and the Serve-provided identity for
+every request. Never forward to the unguarded desktop port 8765. Only
+trust the identity header behind Serve on loopback.
+
+On a device signed into the same Tailscale account, enable Tailscale and
+open the HTTPS URL for port 9443 reported by `tailscale serve status`.
+After updating the installed server, reload the separate agent with
+`launchctl kickstart -k "gui/$(id -u)/com.nous-home.dashboard-tailnet"`.
+To remove just the dashboard route, use `tailscale serve --https=9443 off`.
+The local installer does not create or change Tailscale routes.
+
 ## Run and install
 
 From this directory, preview with `/usr/bin/python3 -I -B server.py --port 18765`.

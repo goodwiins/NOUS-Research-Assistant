@@ -283,7 +283,10 @@ def sample_host(root: Path) -> Record:
 
 
 class Dashboard(ThreadingHTTPServer):
-    def __init__(self, root: Path, port: int):
+    def __init__(self, root: Path, port: int, *, serve: tuple[str, str] | None = None):
+        if serve is not None and not all(serve):
+            raise ValueError("Both Serve host and owner are required")
+        self.serve = serve
         self.root = root
         self.sampling = threading.Lock()
         self.updated = float("-inf")
@@ -307,10 +310,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         port = self.server.server_port
-        if self.headers.get_all("Host") not in (
-            [f"127.0.0.1:{port}"],
-            [f"localhost:{port}"],
-        ):
+        hosts = self.headers.get_all("Host")
+        if self.server.serve is None:
+            allowed = hosts in ([f"127.0.0.1:{port}"], [f"localhost:{port}"])
+        else:
+            # Dedicated loopback listener behind Tailscale Serve. It strips
+            # client identity headers and supplies the authenticated login.
+            host, owner = self.server.serve
+            allowed = hosts == [host] and self.headers.get_all(
+                "Tailscale-User-Login"
+            ) == [owner]
+        if not allowed:
             self.send_error(403)
             return
         if self.path != "/" and self.headers.get("Sec-Fetch-Site") not in (
@@ -348,6 +358,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.home() / "nous")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument(
+        "--serve-config",
+        type=Path,
+        help="Private JSON file specifying the HTTPS host and Tailscale login",
+    )
     args = parser.parse_args()
-    with Dashboard(args.root, args.port) as server:
+    serve = None
+    if args.serve_config is not None:
+        config = json.loads(args.serve_config.read_text())
+        serve = (config["host"], config["login"])
+    with Dashboard(args.root, args.port, serve=serve) as server:
         server.serve_forever()
