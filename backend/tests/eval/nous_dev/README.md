@@ -241,7 +241,9 @@ return all requests to the standard path.
 
 The reader handles only explicit standalone arXiv requests on the research
 branch. The direct listing and exact title shortcuts keep precedence.
-Attachments, project context, model overrides and follow-ups use NOUS.
+Attachments, project context, saved memories, model overrides and follow-ups
+use NOUS. The reader gets at most half of the model step timeout, and a
+fallback uses what remains.
 The outer graph controls tool access, execution, interrupts, and the final
 citation check. A missing overlay, unsupported action or reader error falls
 back to the normal research node. The reader receives the existing chat

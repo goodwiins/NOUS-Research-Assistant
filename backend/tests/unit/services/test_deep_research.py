@@ -1,5 +1,6 @@
 """Exercise the optional research path without network calls or provider keys."""
 
+import asyncio
 import sys
 from types import SimpleNamespace
 from typing import Any, cast
@@ -67,6 +68,8 @@ def test_requires_explicit_dev_configuration(
         dict(reasoning_effort="high"),
         dict(page_context={"project_id": "p"}),
         dict(retrieved_contexts=["private"]),
+        dict(user_memories=[{"value": "Answer in French"}]),
+        dict(project_memories=[{"value": "Use APA citations"}]),
         dict(project_skill_catalog=["skill"]),
         dict(document_only=True),
         dict(pending_confirmation=True),
@@ -206,3 +209,45 @@ async def test_stop_before_tools_and_verify_final(
     turn["messages"][-1] = tool
     turn["messages"][1] = action()
     assert not deep_research.eligible(turn)
+
+
+@pytest.mark.asyncio
+async def test_stalled_reader_shares_the_model_step_deadline(
+    turn: AgentState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hung provider costs one step budget, not one for each path."""
+    from src.services.agent import graph
+    from src.services.agent.subgraphs import research_agent
+
+    clock = [100.0]
+    timeouts: list[float] = []
+
+    async def stall(awaitable: Any, timeout: float) -> None:
+        awaitable.close()
+        timeouts.append(timeout)
+        clock[0] += timeout
+        raise asyncio.TimeoutError
+
+    monkeypatch.setattr(graph, "AGENT_LLM_TIMEOUT_SECONDS", 50)
+    monkeypatch.setattr(
+        graph, "_build_llm", lambda **kw: SimpleNamespace(bind_tools=lambda *a, **k: a)
+    )
+    monkeypatch.setattr(
+        research_agent,
+        "asyncio",
+        SimpleNamespace(wait_for=stall, TimeoutError=asyncio.TimeoutError),
+    )
+    monkeypatch.setattr(
+        research_agent,
+        "time",
+        SimpleNamespace(monotonic=lambda: clock[0]),
+        raising=False,
+    )
+
+    result = await research_llm_node(turn, {})
+
+    assert result["last_error"] == "research_llm_timeout"
+    assert len(timeouts) == 2
+    # Both paths get usable time, and together they fit one step.
+    assert min(timeouts) >= 20
+    assert sum(timeouts) == pytest.approx(50)

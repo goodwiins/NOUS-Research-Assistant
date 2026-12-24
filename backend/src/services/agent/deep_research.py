@@ -71,6 +71,7 @@ def eligible(state: AgentState) -> bool:
             "pending_confirmation",
             "pending_skill_prerequisite",
             "capability_limitation",
+            "user_memories",
             "project_memories",
             "reflection_count",
             "_reflection_result",
