@@ -52,6 +52,7 @@ PARTIAL=""        # snapshot directory while it is incomplete
 FAILED_STORES=""  # stores that should be in the snapshot and are not
 NEO4J_ALERT=0     # 1 if Neo4j did not come back as it should
 NEO4J_CID=""
+DUMP_STDERR=""    # pending Neo4j diagnostics until the dump finishes or is interrupted
 NEO4J_DOWN=0      # 1 from just before the stop until Neo4j runs again
 NEO4J_STOPPING=0  # 1 while the stop command has not returned
 
@@ -119,6 +120,15 @@ remove_helper() {
   HELPER=""
 }
 
+log_dump_stderr() {
+  # A signal can end run_child before the normal log step. Only read dump
+  # stderr here: .out also holds database results and object names.
+  local pending="$DUMP_STDERR"
+  DUMP_STDERR=""
+  [[ -n "$pending" && -s "$pending" ]] || return 0
+  grep -v '^Files: ' "$pending" >>"$NOUS_LOG_FILE" || true
+}
+
 on_signal() {  # name
   SIGNALLED=1
   if [[ "$PUSHING" == 1 ]]; then
@@ -139,6 +149,7 @@ on_exit() {
     rc=1
   fi
   stop_child
+  log_dump_stderr
   remove_helper
   # One more try. rc is not 0 here: main exits with 4 or 3 when Neo4j is still
   # down at its end, and any other way to this line is a failure or a signal.
@@ -163,24 +174,31 @@ busy() {  # message
   finish_with 75
 }
 
-replace_stale_marker() {  # new-file stale-pid: fails if the marker changed
-  # One rename, under a kernel lock that ends with this process. So of two
-  # backups that clear the same stale marker only one succeeds, and a live
-  # marker is never away, not even for the moment in which deploy.sh looks.
-  python3 -I - "$1" "$NOUS_BACKUP_MARKER" "$2" <<'PY'
+claim_marker() {  # new-file [stale-pid]: publish only if the marker is unchanged
+  # Serialize both first claims and stale replacements on the state directory.
+  # One rename publishes a complete pid even where hard links are unavailable.
+  local rc=0
+  python3 -I - "$NOUS_BACKUP_MARKER" "$@" <<'PY' || rc=$?
 import fcntl, os, sys
 
-mine, marker, stale = sys.argv[1:]
+marker, mine = sys.argv[1:3]
+expected = sys.argv[3] if len(sys.argv) == 4 else None
 folder = os.open(os.path.dirname(marker), os.O_RDONLY)
 fcntl.flock(folder, fcntl.LOCK_EX)
 try:
     with open(marker, encoding="utf-8", errors="surrogateescape") as fh:
-        if fh.read().rstrip("\n") != stale:
-            sys.exit(1)
+        current = fh.read().rstrip("\n")
 except FileNotFoundError:
-    sys.exit(1)
+    current = None
+if current != expected:
+    sys.exit(75)
 os.replace(mine, marker)
 PY
+  if ((rc != 0 && rc != 75)); then
+    rm -f "$1"
+    fail "could not claim the backup marker"
+  fi
+  return "$rc"
 }
 
 take_marker() {
@@ -192,12 +210,11 @@ take_marker() {
     i=$((i + 1))
     sleep 1
   done
-  # A hard link appears in one step, with the pid already in it.
   printf '%s\n' "$$" >"$mine"
-  if ! ln "$mine" "$NOUS_BACKUP_MARKER" 2>/dev/null; then
+  if ! claim_marker "$mine"; then
     stale="$(cat "$NOUS_BACKUP_MARKER" 2>/dev/null || true)"
     if is_script_pid "$stale" backup.sh; then busy "another backup (pid $stale) is running"; fi
-    replace_stale_marker "$mine" "$stale" || busy "lost a race for the backup marker"
+    claim_marker "$mine" "$stale" || busy "lost a race for the backup marker"
     log "cleared a stale backup marker (pid ${stale:-none})"
   fi
   rm -f "$mine"
@@ -550,13 +567,15 @@ dump_neo4j() {  # fails without a good dump; the caller then drops the file
     # Plain docker run on the same volume and image: it needs no secret and no
     # network. The image's entrypoint runs the server as neo4j and gives /data
     # to that user, so the dump runs as neo4j too and leaves no root files.
-    # The grep drops the progress lines.
+    # The builder cannot reopen process substitutions through /dev/fd.
     HELPER="$PROJECT-backup-neo4j-$$"
+    DUMP_STDERR="$PARTIAL/.neo4j-stderr"
     run_child "$STEP_LIMIT" dk run --rm --init --name "$HELPER" --label "$DUMP_LABEL=$PROJECT" \
       --pull never --network none --hostname localhost --memory 1g --user neo4j:neo4j \
       -v "$volume:/data" --entrypoint neo4j-admin "$image" \
       database dump neo4j --to-stdout \
-      >"$PARTIAL/neo4j.dump" 2> >(grep -v '^Files: ' >>"$NOUS_LOG_FILE") || rc=$?
+      >"$PARTIAL/neo4j.dump" 2>"$DUMP_STDERR" || rc=$?
+    log_dump_stderr
     remove_helper
     if ((rc != 0)); then
       log "ERROR: the Neo4j dump failed (exit $rc)"
@@ -807,7 +826,7 @@ main() {
     if [[ -n "$state" && "$state" != "running healthy" ]]; then NEO4J_ALERT=1; fi
   fi
 
-  rm -f "$PARTIAL/.out"
+  rm -f "$PARTIAL/.out" "$PARTIAL/.neo4j-stderr"
   write_manifest "$created" 2>>"$NOUS_LOG_FILE" || fail "could not write the manifest"
   # The container that copied the objects has its own umask.
   find "$PARTIAL" -type d -exec chmod 700 {} +
