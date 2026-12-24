@@ -3,9 +3,11 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from src.services.agent.reflection import (
     ReflectionResult,
+    _detect_fabricated_tool_success,
     _detect_ingest_success_lie,
     _ingest_zero_count,
     _should_skip_reflection,
@@ -29,8 +31,6 @@ def _make_state(
     tests that exercise the reflection LLM path. Tests that want the skip
     behaviour pass shorter content / empty ``tool_executions`` explicitly.
     """
-    from langchain_core.messages import AIMessage, HumanMessage
-
     if messages is None:
         messages = [
             HumanMessage(content="Find papers on transformers"),
@@ -998,3 +998,277 @@ async def test_writing_reflection_preserves_ending_and_labels_partial_views(size
         assert "middle evidence" not in prompt
         assert "omitted" in system["content"]
         assert len(prompt) < 12500
+
+
+class TestCreationClaims:
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            "The papers must be imported before they can be added to a project.\n\n"
+            "### 4. Add them to the project",
+            "The paper must be added to the project after import.",
+            "The note can be saved from the editor.",
+            "Open the note. Saved searches appear in the sidebar.",
+            "No new draft or revised note was created in this turn.",
+            "Nothing was saved to the project.",
+            "The note was not created.",
+            "I have not created the project.",
+            "I haven't created the project.",
+        ],
+    )
+    def test_instruction_or_disclosure_is_not_a_creation_claim(self, answer):
+        state = _make_state(messages=[AIMessage(content=answer)], tool_executions=[])
+        assert _detect_fabricated_tool_success(state) is None
+
+    @pytest.mark.parametrize(
+        ("answer", "result_id", "result", "failed_attempt", "flagged"),
+        [
+            (
+                "I saved the synthesis note earlier.\n**Note ID:** note-42",
+                "save",
+                "success",
+                False,
+                False,
+            ),
+            ("The note was saved. Note ID: note-42", "save", "success", False, False),
+            ("The note was saved. Note ID: note-43", "save", "success", False, True),
+            ("The note was saved. Note ID: note-42", "save", "failed", False, True),
+            ("The note was saved. Note ID: note-42", "other", "success", False, True),
+            ("The note was saved. Note ID: note-42", None, None, False, True),
+            ("The note was saved. Note ID: note-42", "save", "success", True, True),
+            ("I just saved the note. Note ID: note-42", "save", "success", False, True),
+            (
+                "I've added the note to a different project. Note ID: note-42",
+                "save",
+                "success",
+                False,
+                True,
+            ),
+            ("I've created the project.", None, None, False, True),
+            ("I've created the project.", "save", "success", False, True),
+            ("I've created the project.", "save", "success", True, True),
+            (
+                "The note was saved. Note ID: note-42. I've created the project.",
+                "save",
+                "success",
+                False,
+                True,
+            ),
+            (
+                "No new note was created, but I've created the project.",
+                "save",
+                "success",
+                False,
+                True,
+            ),
+            ("Nothing was saved. I've created the project.", None, None, False, True),
+        ],
+    )
+    def test_creation_claim_needs_matching_evidence(
+        self, answer, result_id, result, failed_attempt, flagged
+    ):
+        messages = [HumanMessage(content="Save the synthesis as a note.")]
+        messages.append(
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "create_project_note", "args": {}, "id": "save"}],
+            )
+        )
+        if result_id:
+            messages.append(
+                ToolMessage(
+                    content=f'{{"status": "{result}", "note_id": "note-42"}}',
+                    tool_call_id=result_id,
+                )
+            )
+        messages.extend(
+            [HumanMessage(content="Give me an update."), AIMessage(content=answer)]
+        )
+        state = _make_state(
+            messages=messages,
+            tool_executions=(
+                [{"tool_name": "create_project_note", "status": "failed"}]
+                if failed_attempt
+                else []
+            ),
+        )
+        assert (_detect_fabricated_tool_success(state) is not None) == flagged
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            'Here is the result:\n{\n  "project_id": "fake-id",\n'
+            '  "name": "NLP Research"\n}',
+            "Project details:\n- project_id: abc-123\n- status: active",
+            "Your note\nhas been saved.",
+            "I added the paper\nto the project.",
+            "I've created the project. Would you like me to add papers?",
+        ],
+    )
+    def test_claim_spread_over_lines_or_next_to_an_offer_is_flagged(self, answer):
+        state = _make_state(messages=[AIMessage(content=answer)], tool_executions=[])
+        assert _detect_fabricated_tool_success(state) is not None
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            "I've added a summary of the paper below. "
+            "Would you like me to save it as a note?",
+            "I've created an outline for you.\n\n"
+            "Would you like me to save it as a draft?",
+            "Open the note\nSaved searches appear in the sidebar",
+            "### Note\nSaved searches appear in the sidebar.",
+        ],
+    )
+    def test_offer_or_separate_line_is_not_a_creation_claim(self, answer):
+        state = _make_state(messages=[AIMessage(content=answer)], tool_executions=[])
+        assert _detect_fabricated_tool_success(state) is None
+
+    def test_supported_first_person_note_claim_is_not_flagged_twice(self):
+        messages = [
+            HumanMessage(content="Save the synthesis as a note."),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "create_project_note", "args": {}, "id": "save"}],
+            ),
+            ToolMessage(
+                content='{"status": "success", "note_id": "note-42"}',
+                tool_call_id="save",
+            ),
+            HumanMessage(content="Give me an update."),
+            AIMessage(content="I've saved the note. Note ID: note-42"),
+        ]
+        state = _make_state(messages=messages, tool_executions=[])
+        assert _detect_fabricated_tool_success(state) is None
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            # An abbreviation or a version number does not end the sentence.
+            "Added Smith et al. 2020 to the project.",
+            "Added Smith et al. to the project.",
+            "Added Attention Is All You Need (v2.0) to the project.",
+            "Added 'BERT: Pre-training vs. fine-tuning' to the project.",
+            "Added Dr. Smith's paper to the project.",
+            "Added J. Smith 2020 to the project.",
+            # The note is still the subject after "and" or a comma.
+            "Your note is written and saved.",
+            "The note has been drafted and saved to your project.",
+            "Your note is ready and has been saved.",
+            "Note formatted, tagged, and saved.",
+            'Your note, "RAG survey", was saved.',
+            "Your note (v1.2) was saved.",
+            # A "no" about something else does not negate the claim.
+            "No problem — your note was saved.",
+            "No issues: the note was saved.",
+            "No errors were hit - the note has been saved.",
+            "No new note was needed because the existing note was saved.",
+        ],
+    )
+    def test_claim_with_abbreviation_list_or_unrelated_no_is_flagged(self, answer):
+        state = _make_state(messages=[AIMessage(content=answer)], tool_executions=[])
+        assert _detect_fabricated_tool_success(state) is not None
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            # A title or a second subject between the note and the verb.
+            "The note 'Cats and Dogs' was saved.",
+            "The note on RAG and agents was saved.",
+            "The note 'A, B' was created.",
+            "Your note and draft were created.",
+            "Your note is done and it was saved.",
+            # Anything may follow the verb.
+            "Your note is written and saved \u2705",
+            "Your note is written and saved \u2014 open it any time.",
+            "Your note is written and saved (ID: abc).",
+            "**Your note is written and saved**",
+            "Your note, **RAG survey**, was **saved**.",
+            # A "no" that belongs to another noun.
+            "There were no issues when the note was saved.",
+            "No errors occurred as your note was saved.",
+            "No conflicts were found (the note was saved).",
+            "With no errors the note was saved.",
+            "No duplicates found \u2192 your note was saved.",
+        ],
+    )
+    def test_note_claim_with_title_markup_or_other_no_is_flagged(self, answer):
+        state = _make_state(messages=[AIMessage(content=answer)], tool_executions=[])
+        assert _detect_fabricated_tool_success(state) is not None
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            "The note is written but has not been saved.",
+            "The note has not yet been saved.",
+            "The note was never saved.",
+            "I haven't yet created the project.",
+            "No note or draft was created.",
+            # "note" as a verb.
+            "I created a table to note the differences.",
+            "I saved this summary so you can note the gaps.",
+        ],
+    )
+    def test_negated_claim_is_not_a_creation_claim(self, answer):
+        state = _make_state(messages=[AIMessage(content=answer)], tool_executions=[])
+        assert _detect_fabricated_tool_success(state) is None
+
+    def test_supported_note_claim_does_not_hide_another_claim(self):
+        messages = [
+            HumanMessage(content="Save the synthesis as a note."),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "create_project_note", "args": {}, "id": "save"}],
+            ),
+            ToolMessage(
+                content='{"status": "success", "note_id": "note-42"}',
+                tool_call_id="save",
+            ),
+            HumanMessage(content="Give me an update."),
+            AIMessage(
+                content="I saved the note and created the project. Note ID: note-42"
+            ),
+        ]
+        state = _make_state(messages=messages, tool_executions=[])
+        assert _detect_fabricated_tool_success(state) is not None
+
+    def test_earlier_note_id_does_not_support_a_second_note(self):
+        messages = [
+            HumanMessage(content="Save the synthesis as a note."),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "create_project_note", "args": {}, "id": "save"}],
+            ),
+            ToolMessage(
+                content='{"status": "success", "note_id": "note-42"}',
+                tool_call_id="save",
+            ),
+            HumanMessage(content="Save a second note."),
+            AIMessage(
+                content="The second note was created as requested.\nNote ID: note-42"
+            ),
+        ]
+        state = _make_state(messages=messages, tool_executions=[])
+        assert _detect_fabricated_tool_success(state) is not None
+
+    def test_long_wrapped_answer_is_split_in_linear_time(self):
+        import statistics
+        import time
+
+        def seconds(lines: int) -> float:
+            answer = "\n".join(["wrapped line without an end"] * lines)
+            state = _make_state(
+                messages=[AIMessage(content=answer)], tool_executions=[]
+            )
+            started = time.perf_counter()
+            assert _detect_fabricated_tool_success(state) is None
+            return time.perf_counter() - started
+
+        # Four times the lines costs about 4x when linear and 16x when each
+        # line is joined to a growing string. Sizes are interleaved so a slow
+        # moment on the machine hits both.
+        small, large = [], []
+        for _ in range(5):
+            small.append(seconds(4000))
+            large.append(seconds(16000))
+        assert statistics.median(large) / statistics.median(small) < 9

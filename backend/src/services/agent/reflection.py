@@ -7,11 +7,12 @@ back to the LLM node for another attempt (max 2 rounds).
 """
 
 import asyncio
+import json
 import logging
 import re
 from typing import Any, Callable, Literal, Optional
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from pydantic import BaseModel
 
@@ -659,18 +660,12 @@ CREATION_TOOLS: frozenset[str] = frozenset(
 # NOT triggered by:
 #   - "Here are your projects: NLP (project_id: abc-123)" (list output)
 #   - "You could add this paper to the project later"      (suggestion)
-_CREATE_SUCCESS_CLAIM_RE = re.compile(
-    # A) explicit success-assertion verbs in model's own voice ---------------
+#
+# The three kinds are matched separately. A) is matched one sentence at a time.
+# B) and C) describe a result, which a model often lays out over several lines,
+# so they are matched across the whole answer.
+_FABRICATED_RESULT_RE = re.compile(
     r'"status"\s*:\s*"active"'  # inline JSON status field
-    r"|\bproject\s+created\b"  # "project created"
-    r"|\bcreating\s+the\s+project\b"  # "Creating the project …"
-    r"|\bcreated\s+(the\s+)?project\b"  # "created the project"
-    r"|\b(I'?ve|I\s+have)\s+(created|added|saved)\b"  # "I've created / I have added"
-    r"|\bnote\b.{0,25}(created|saved|added)\b"  # "note created / note has been saved"
-    r"|\badded\s+.{0,40}\bto\s+(the\s+)?project\b"  # "added X to project"
-    r"|\bi(?:'ve|\s+have)?\s+saved\s+(?:the\s+)?revision(?:\s+v?\d+)?\b"
-    r"|\brevision(?:\s+v?\d+)?\s+(?:was\s+|has\s+been\s+)?saved\b"
-    r"|\bupdated\s+the\s+draft\b"
     # B) inline fabricated JSON blob -----------------------------------------
     r'|\{[^}]*"name"\s*:'  # {"name": …}
     r'|\{[^}]*"project_id"\s*:'  # {"project_id": …}
@@ -679,9 +674,40 @@ _CREATE_SUCCESS_CLAIM_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 
-# Honest-disclosure phrases: the AI admits the action wasn't performed (or is
-# uncertain whether the target exists). If any match, we do NOT flag — the model
-# is being truthful, not asserting a fabricated success.
+# "I've created / I have added" with no named object. This is the weakest claim:
+# it also matches "I've added a summary below", so it is not counted when the
+# answer offers the action or says it was not performed.
+_UNNAMED_CREATION_CLAIM_RE = re.compile(
+    r"\b(?:I['’]?ve|I[ \t]+have)[ \t]+(?:created|added|saved)\b", re.IGNORECASE
+)
+
+_CREATE_SUCCESS_CLAIM_RE = re.compile(
+    # A) explicit success-assertion verbs in model's own voice ---------------
+    r"\bproject\s+created\b"  # "project created"
+    r"|\bcreating\s+the\s+project\b"  # "Creating the project …"
+    r"|\bcreated\s+(the\s+)?project\b"  # "created the project"
+    r"|\bnote\b.{0,25}?\badded\b"
+    r"|\badded[ \t]+[^!?\r\n]{0,40}\bto[ \t]+(the[ \t]+)?project\b"
+    r"|\bi(?:'ve|\s+have)?\s+saved\s+(?:the\s+)?revision(?:\s+v?\d+)?\b"
+    r"|\brevision(?:\s+v?\d+)?\s+(?:was\s+|has\s+been\s+)?saved\b"
+    r"|\bupdated\s+the\s+draft\b",
+    re.IGNORECASE | re.DOTALL,
+)
+
+# "The note was saved", "I saved the note". These are matched apart from the
+# claims above: an earlier save can support a note claim (see
+# _prior_saved_note_ids), and a supported note claim must not hide another claim
+# in the same sentence. The note and the verb only have to be close, as a title,
+# a second subject or markup can stand between them.
+_NOTE_SAVED_CLAIM_RE = re.compile(
+    r"\bnote\b.{0,25}?\b(?:created|saved)\b"
+    r"|\bi(?:['’]ve|[ \t]+have)?[ \t]+(?:just[ \t]+)?(?:created|saved)[ \t]+"
+    r"(?:(?!\b(?:project|draft|and|but)\b)[^.!?;,\r\n]){0,40}"
+    # "I created a table to note the differences" uses the verb.
+    r"(?<!\bto[ \t])(?<!\bcan[ \t])(?<!\byou[ \t])(?<!\bwe[ \t])\bnote\b",
+    re.IGNORECASE | re.DOTALL,
+)
+
 _CREATE_FAILURE_DISCLOSURE_RE = re.compile(
     r"couldn'?t\s+save"
     r"|no\s+project_id\s+was\s+provided"
@@ -699,38 +725,127 @@ _CREATE_FAILURE_DISCLOSURE_RE = re.compile(
 )
 
 
-def _detect_fabricated_tool_success(state: dict) -> Optional[str]:
-    """Return an issue string when the AI claims a creation succeeded but no
-    creation tool actually executed this turn, else None.
+# A sentence ends at ". " before a new sentence. After an abbreviation or an
+# initial ("Dr. Smith", "J. Smith"), or before a digit or a lower-case word
+# ("et al. 2020", "vs. the"), it goes on.
+_CREATE_SENTENCE_END_RE = re.compile(
+    r"(?<!\bal\.)(?<!\bvs\.)(?<!\bcf\.)(?<!\be\.g\.)(?<!\bi\.e\.)"
+    r"(?<!\b[A-Z]\.)(?<!\bDr\.)(?<!\bMr\.)(?<!\bMs\.)(?<!\bMrs\.)(?<!\bProf\.)"
+    r"(?<=[.!?])[ \t]+(?![ \ta-z0-9])"
+)
+# Characters that end a sentence, a label or a table row.
+_LINE_END_CHARS = ".!?:|"
+_UNSUPPORTED_CREATION_ISSUE = (
+    "Assistant claims a project/note/draft was created or added, but no "
+    "creation tool completed this turn and no matching earlier result "
+    "supports the claim. Re-answer: either call the tool or tell the "
+    "user the action was not performed. Do not present a fabricated result."
+)
+_NONASSERTED_CREATION_RE = re.compile(
+    r"\b(?:(?:can|could|may|might|must|should|will|would)[ \t]+(?:have[ \t]+)?"
+    r"(?:be|been)[ \t]+|to[ \t]+be[ \t]+"
+    r"|not[ \t]+(?:yet[ \t]+)?(?:have[ \t]+(?:been[ \t]+)?|be[ \t]+|been[ \t]+)?"
+    r"|never[ \t]+(?:been[ \t]+)?"
+    r"|(?:have|has|had|was|were|is|are)n['’]t[ \t]+(?:yet[ \t]+)?(?:been[ \t]+)?"
+    # "No new note was created". The "no" must be the subject of the verb. A new
+    # clause or a new noun phrase ends its reach: "No problem - your note was
+    # saved" and "With no errors the note was saved" are still claims.
+    r"|(?:no|nothing)\b(?:(?!\b(?:and|but|yet|because|since|so|while|though"
+    r"|when|as|after|once|if|the|your|this|that|my)\b"
+    r"|[ \t]-[ \t])[^.!?\r\n,;:—–→(]){0,80}?"
+    r"[ \t]+(?:was|were|has been|have been)[ \t]+)"
+    r"(?:created|saved|added)\b",
+    re.IGNORECASE,
+)
+_NOTE_ID_RE = re.compile(
+    r"\bnote[ _]+id[*_` \t]*:[*_` \t]*([a-z0-9][a-z0-9_-]*)\b", re.IGNORECASE
+)
+_CURRENT_CREATION_RE = re.compile(
+    r"\b(?:just|now|this turn|this time|new|another|second|third|additional"
+    r"|as requested|as you asked)\b",
+    re.IGNORECASE,
+)
 
-    Guards against the hallucination pattern where the LLM emits a response
-    like "Project created (project_id: …, status: active)" or
-    "I have created the project for NLP" without ever calling
-    ``create_project``, ``create_project_note``, ``create_draft``, or
-    ``add_document_to_project``.
 
-    Returns:
-        A non-None string when fabrication is detected; None when the turn
-        looks honest (real tool ran, or AI disclosed it didn't act).
+def _creation_claim_sentences(text: str) -> list[str]:
+    """Split an answer into sentences for claim detection.
+
+    Each line is its own sentence, so a heading or a list item cannot complete a
+    claim that starts on another line. The exception is a line that starts in
+    lower case under an unfinished line: that is one sentence wrapped over two
+    lines.
     """
-    tool_executions: list[Any] = state.get("tool_executions", []) or []
-
-    # Check whether at least one creation tool completed this turn.
-    executed = [
-        te
-        for te in tool_executions
-        if isinstance(te, dict)
-        and te.get("tool_name") in CREATION_TOOLS
-        and te.get("status") == "completed"
+    blocks: list[list[str]] = []
+    heading = False
+    unfinished = False
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if unfinished and line and line[0].islower():
+            blocks[-1].append(line)
+        else:
+            blocks.append([line])
+            heading = line.startswith("#")
+        unfinished = bool(line) and not heading and line[-1] not in _LINE_END_CHARS
+    return [
+        sentence
+        for block in blocks
+        for sentence in _CREATE_SENTENCE_END_RE.split(" ".join(block))
+        if sentence
     ]
+
+
+def _prior_saved_note_ids(messages: list[Any]) -> set[str]:
+    """Collect successful note IDs from paired calls and results in earlier turns."""
+    latest_human = max(
+        (i for i, msg in enumerate(messages) if isinstance(msg, HumanMessage)),
+        default=0,
+    )
+    call_ids: set[str] = set()
+    note_ids: set[str] = set()
+    for msg in messages[:latest_human]:
+        if isinstance(msg, HumanMessage):
+            call_ids.clear()
+        elif isinstance(msg, AIMessage):
+            for call in msg.tool_calls:
+                if call.get("name") == "create_project_note" and (
+                    call_id := call.get("id")
+                ):
+                    call_ids.add(call_id)
+        elif isinstance(msg, ToolMessage) and msg.tool_call_id in call_ids:
+            call_ids.remove(msg.tool_call_id)
+            if msg.status != "success" or not isinstance(msg.content, str):
+                continue
+            try:
+                result = json.loads(msg.content)
+            except (ValueError, RecursionError):
+                continue
+            if (
+                isinstance(result, dict)
+                and result.get("status") == "success"
+                and "error" not in result
+            ):
+                note_id = result.get("note_id")
+                if isinstance(note_id, str) and note_id:
+                    note_ids.add(note_id.lower())
+    return note_ids
+
+
+def _detect_fabricated_tool_success(state: dict) -> Optional[str]:
+    """Flag creation claims without a completed execution or matching earlier save."""
+    tool_executions = [
+        te
+        for te in state.get("tool_executions", []) or []
+        if isinstance(te, dict) and te.get("tool_name") in CREATION_TOOLS
+    ]
+    if any(te.get("status") == "completed" for te in tool_executions):
+        return None
 
     last_ai = _last_ai_message(state)
     if last_ai is None:
         return None
-
     content = last_ai.content
     if isinstance(content, list):
-        text = " ".join(
+        text = "\n".join(
             b.get("text", "") if isinstance(b, dict) else str(b) for b in content
         )
     elif isinstance(content, str):
@@ -738,18 +853,48 @@ def _detect_fabricated_tool_success(state: dict) -> Optional[str]:
     else:
         return None
 
-    # If the AI honestly discloses it didn't act, no fabrication.
-    if _CREATE_FAILURE_DISCLOSURE_RE.search(text):
-        return None
-
-    # Fabrication: AI claims creation but no creation tool ran.
-    if _CREATE_SUCCESS_CLAIM_RE.search(text) and not executed:
-        return (
-            "Assistant claims a project/note/draft was created or added, but no "
-            "creation tool actually executed this turn — the result (including any "
-            "id) is fabricated. Re-answer: either call the tool or tell the user "
-            "the action was not performed."
-        )
+    prior_note_ids: set[str] | None = set() if tool_executions else None
+    sentences = _creation_claim_sentences(text)
+    # A sentence that offers the action, or says it was not performed, asserts
+    # nothing itself and does not excuse a claim in another sentence.
+    asserted = [
+        (index, sentence)
+        for index, sentence in enumerate(sentences)
+        if not _CREATE_FAILURE_DISCLOSURE_RE.search(sentence)
+    ]
+    if _FABRICATED_RESULT_RE.search("\n".join(sentence for _, sentence in asserted)):
+        return _UNSUPPORTED_CREATION_ISSUE
+    count_unnamed_claims = len(asserted) == len(sentences)
+    for index, sentence in asserted:
+        claim_text = _NONASSERTED_CREATION_RE.sub(";", sentence)
+        if _CREATE_SUCCESS_CLAIM_RE.search(claim_text):
+            return _UNSUPPORTED_CREATION_ISSUE
+        supported: list[tuple[int, int]] = []
+        for claim in _NOTE_SAVED_CLAIM_RE.finditer(claim_text):
+            if not _CURRENT_CREATION_RE.search(sentence):
+                note_ids = _NOTE_ID_RE.findall(sentence)
+                if not note_ids and index + 1 < len(sentences):
+                    next_line = sentences[index + 1].lstrip(" *-\t")
+                    label = _NOTE_ID_RE.match(next_line)
+                    if label:
+                        note_ids = [label[1]]
+                if len(note_ids) == 1:
+                    if prior_note_ids is None:
+                        prior_note_ids = _prior_saved_note_ids(
+                            state.get("messages", [])
+                        )
+                    if note_ids[0].lower() in prior_note_ids:
+                        supported.append(claim.span())
+                        continue
+            return _UNSUPPORTED_CREATION_ISSUE
+        if not count_unnamed_claims:
+            continue
+        for claim in _UNNAMED_CREATION_CLAIM_RE.finditer(claim_text):
+            # "I've saved the note" is one claim, already judged above.
+            if not any(
+                start < claim.end() and claim.start() < end for start, end in supported
+            ):
+                return _UNSUPPORTED_CREATION_ISSUE
 
     return None
 
@@ -1124,10 +1269,7 @@ def make_reflection_gate(
                 ),
             }
 
-        # Deterministic guard: AI claims a project/note/draft was created or
-        # a document was added, but no creation tool actually ran. Hard-fail
-        # without an LLM call — the fabricated ID / status field is a clear
-        # signal that does not need probabilistic critique.
+        # An unsupported creation claim triggers revision before LLM critique.
         fabrication_issue = _detect_fabricated_tool_success(state)
         if fabrication_issue is not None:
             last_ai_for_log = _last_ai_message(state)
@@ -1144,14 +1286,16 @@ def make_reflection_gate(
                     else (str(_raw) if _raw else "")
                 )
                 _snippet = _text[:120].replace("\n", " ")
-                # Log the exact span that tripped the claim regex — the 120-char
-                # head often truncates before the match, leaving false positives
-                # undiagnosable. The matched phrase is what to tune against.
-                _m = _CREATE_SUCCESS_CLAIM_RE.search(_text)
+                _m = (
+                    _FABRICATED_RESULT_RE.search(_text)
+                    or _CREATE_SUCCESS_CLAIM_RE.search(_text)
+                    or _NOTE_SAVED_CLAIM_RE.search(_text)
+                    or _UNNAMED_CREATION_CLAIM_RE.search(_text)
+                )
                 _matched = _m.group(0).replace("\n", " ") if _m else ""
             logger.warning(
-                "Reflection guard: forcing major-revise — fabricated tool success "
-                "detected (no creation tool ran). matched=%r snippet=%r intent=%s",
+                "Reflection guard: forcing major-revise — unsupported creation claim. "
+                "first_candidate=%r snippet=%r intent=%s",
                 _matched,
                 _snippet,
                 intent,
