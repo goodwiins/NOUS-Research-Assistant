@@ -8,11 +8,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
-from evaluate import GRAPH, LUNA, NAMES, PARENT, PROJECT, SESSION, langsmith
+from evaluate import GRAPH, GRAPH_UI, LUNA, NAMES, PARENT, PROJECT, SESSION, langsmith
 
 Record = dict[str, Any]
 TIMEOUT = "Code evaluator timed out"
-ALLOWED = set(NAMES.values()) | {"NOUS Plan Adherence", "NOUS Tool Call Validity"}
+ALLOWED = set(NAMES.values())
 
 
 def feedback(uid: str) -> list[Record]:
@@ -51,7 +51,7 @@ def scope(rule: Record, rows: list[Record]) -> Record:
     luna = rule["display_name"] == NAMES["luna_contract"]
     expected = LUNA if luna else GRAPH
     if (
-        rule["filter"] != expected
+        rule["filter"] not in ((LUNA,) if luna else (GRAPH, GRAPH_UI))
         or rule.get("trace_filter") != (PARENT if luna else None)
         or len(rule.get("code_evaluators") or []) != 1
         or rule["code_evaluators"][0].get("language") != "python"

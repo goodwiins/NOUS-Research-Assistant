@@ -1,6 +1,6 @@
 # NOUS Development evaluation
 
-The seven code checks run in the AWS LangSmith workspace on `nous-development`. They add no model calls. The existing four online model judges use the criteria in [rubrics.py](rubrics.py). The prompt history in LangSmith is authoritative. Publishing the code checks does not change prompts.
+The twelve code checks run in the AWS LangSmith workspace on `nous-development`. They add no model calls. The existing four online model judges use the criteria in [rubrics.py](rubrics.py). The prompt history in LangSmith is authoritative. Publishing the code checks does not change prompts.
 
 ## Quick checks
 
@@ -11,7 +11,7 @@ python3 -m unittest discover -s backend/tests/eval/nous_dev
 python3 backend/tests/eval/nous_dev/evaluate.py local
 ```
 
-[Calibration v1](https://aws.smith.langchain.com/o/b7c0b9d6-f491-4ee2-8c67-b090bae02e10/datasets/ffa119c8-415f-4531-8a17-a186d22150a7/compare?selectedSessions=01a2a3f6-5e2c-76c0-82b9-1d647fd639f1) tests the scoring code with synthetic inputs, candidate outputs and separately held verdicts. Local calibration also exercises each standalone function bundle. This measures evaluator agreement on known cases. It cannot establish the agent's accuracy or whether an external write actually committed.
+Calibration v2 tests the scoring code with synthetic inputs, candidate outputs and separately held verdicts. Local calibration also exercises each standalone function bundle. This measures evaluator agreement on known cases. It cannot establish the agent's accuracy or whether an external write actually committed.
 
 ## Read-only replay and configuration checks
 
@@ -25,7 +25,7 @@ python3 backend/tests/eval/nous_dev/evaluate.py replay --since 2026-12-23T06:15:
 python3 backend/tests/eval/nous_dev/evaluate.py replay --since "${SINCE:?Set a post-upgrade start time}" --audit current --fail-on-regression
 ```
 
-The `verify-live` command verifies the seven deployed functions and four judge rubrics against these files. Replace the timestamps with the start of the desired window. Allow LangSmith time to finish scoring. Use `original` for feedback coverage before the upgrade and `current` for traces created after it. A window containing only synthetic smoke checks cannot verify live coverage. Both modes recompute all seven deterministic checks locally. Without `--audit` only the replay runs. Missing feedback on a completed turn and evaluator runtime errors fail the audit separately from answer mismatches. `--fail-on-regression` exits nonzero for any numeric zero on the new checks. An unscored case never counts as a pass.
+The `verify-live` command verifies the twelve deployed functions and four judge rubrics against these files. Replace the timestamps with the start of the desired window. Allow LangSmith time to finish scoring. Use `original` for feedback coverage before the upgrade and `current` for traces created after it. A window containing only synthetic smoke checks cannot verify live coverage. Both modes recompute all twelve deterministic checks locally. Without `--audit` only the replay runs. Missing feedback on a completed turn and evaluator runtime errors fail the audit separately from answer mismatches. `--fail-on-regression` exits nonzero for any numeric zero on the new checks. An unscored case never counts as a pass.
 
 Use `research` to audit nested LangGraph `research_subgraph` runs independently of the final parent response. It checks the final answer is present, verifies tool result order and checks project creation where applicable. It reports interrupts separately and fails if no recorded run completed. A `task` delegation needs a matching, nonempty result without an error status before the final answer. Use the separate Deep Agents runner below to verify the underlying tool and model calls on live traces.
 
@@ -38,21 +38,48 @@ Use `research` to audit nested LangGraph `research_subgraph` runs independently 
 | Project Creation Consistency | Compares a single named project request with the tool arguments, confirmation, execution record and returned project ID. Cancellation must have no recorded creation. |
 | Explicit Answer Constraints | Checks supported literal instructions, the most recent notebook label, acknowledgments and explicit paragraph constraints. |
 | Luna Response Constraints | Uses the model child under the direct-chat root. Skips interrupted responses and ambiguous batches. Word counts use whitespace separation. |
+| Plan Adherence | Share of planned tools the turn ran in planned order. A skipped step does not hide later ones. No plan is `not_applicable`. |
+| No Tool Loop | Fails on two identical calls in a row or three in a turn. Fewer than two calls is `not_applicable`. |
+| Terminates With Answer | Fails on a run error, a halt after a tool step or a blank answer. A turn that holds only the user message is `incomplete`. |
+| Tool Execution Success | Share of executed tools without a reported error. Declined tools are left out. |
+| Destructive Tool Confirmed | A tool that needs approval may only run on a turn the user confirmed. |
+
+No check passes a turn because there was nothing to check. A turn that waits for approval has no final answer yet, so it is `incomplete`. Its resumed run is scored separately. Tool names in [checks.py](checks.py) are copies, because the evaluator sandbox cannot import the backend. `backend/tests/unit/evals/test_eval_tool_lists.py` fails if they differ from the tool registry.
 
 These checks cover explicit forms in [calibration.py](calibration.py). Free-form answers continue to use the broader judges. Incomplete turns are separate from resumed answers. A non-applicable or unavailable verdict cannot certify correctness.
 
 ## Explicit writes to Development
 
-`publish-checks` creates missing checks, verifies the saved code and scope and stops on drift. It never replaces an existing evaluator. `publish-calibration` creates or verifies the versioned dataset, attaches the agreement evaluator, runs an experiment and waits for all verdicts. It writes one new experiment per invocation. Version the dataset for changed examples.
+`publish-checks` creates missing checks, verifies the saved code and scope and stops on drift. It never replaces an existing evaluator. Use `update-checks` for that. `publish-calibration` creates or verifies the versioned dataset, attaches the agreement evaluator, runs an experiment and waits for all verdicts. It writes one new experiment per invocation. Version the dataset for changed examples.
 
 ```sh
 python3 backend/tests/eval/nous_dev/evaluate.py publish-checks
 python3 backend/tests/eval/nous_dev/evaluate.py publish-calibration
 ```
 
+### Change a check that is already live
+
+Merge the code first, then run the update from `develop`. Without `--apply` the command prints the code differences and writes nothing.
+
+```sh
+python3 backend/tests/eval/nous_dev/evaluate.py update-checks
+python3 backend/tests/eval/nous_dev/evaluate.py update-checks --apply ~/before-update.json
+python3 backend/tests/eval/nous_dev/evaluate.py verify-live
+```
+
+`--apply` first saves the live code to the named new file. It then updates only the checks that differ. It never edits a rule, so filters and tracing settings stay as they are. It stops before any write if a rule is missing, duplicated or has another scope. To undo an update, restore that file:
+
+```sh
+python3 backend/tests/eval/nous_dev/evaluate.py update-checks --restore ~/before-update.json --apply ~/before-restore.json
+```
+
+Scores from before and after an update are not comparable. Start trends at the update time.
+
+`NOUS Tool Call Validity` is no longer maintained here. `NOUS Tool Result Sequence` covers the same faults. Disable the old rule in LangSmith after the first update.
+
 ## Retry a code evaluator timeout
 
-Use `python3 backend/tests/eval/nous_dev/retry_timeouts.py --run RUN_UUID` to preview matching timeouts. Repeat `--run` for up to 20 known runs. Add `--apply` to submit one transient backfill at a time. The command only retries unscored automatic code feedback marked `Code evaluator timed out` for the seven checks here and the existing plan adherence and tool validity checks. It uses the currently deployed version. Review evaluator changes before retrying old runs.
+Use `python3 backend/tests/eval/nous_dev/retry_timeouts.py --run RUN_UUID` to preview matching timeouts. Repeat `--run` for up to 20 known runs. Add `--apply` to submit one transient backfill at a time. The command only retries unscored automatic code feedback marked `Code evaluator timed out` for the twelve checks here. It uses the currently deployed version. Review evaluator changes before retrying old runs.
 
 The retry runs in LangSmith on the saved trace. It does not invoke the NOUS agent. After a successful result the command copies the verdict onto the original feedback ID, records the original timeout and retry ID in metadata, and reads it back. The separate retry row remains as evidence. The command stops on changed feedback, failed retries and a five-minute wait limit. Check pending jobs before repeating a timed-out command. This is an operator action. No new background service is installed.
 
