@@ -2,19 +2,21 @@
 
 import argparse
 import asyncio
+import hashlib
 import json
 import logging
 import os
 import sys
 import time
 from contextvars import ContextVar
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 from uuid import uuid4
 
 from deep_dev import require_dev
 from evaluate import PROJECT
-from grounding import build_reader, search_payload
+from grounding import build_reader, complete_answer, search_payload
 from research_cases import cases
 
 
@@ -137,6 +139,12 @@ async def main(arm: str | None = None) -> None:
             )
             for use_passages in (False, True)
         }
+    harness = hashlib.sha256(
+        b"".join(
+            Path(__file__).with_name(f).read_bytes()
+            for f in ("paired.py", "grounding.py", "research_cases.py")
+        )
+    ).hexdigest()
     client = Client()
     batch = str(uuid4())
     sem = asyncio.Semaphore(3)
@@ -153,6 +161,7 @@ async def main(arm: str | None = None) -> None:
             case=i + 1,
             arm=which,
             batch=batch,
+            harness=harness,
         )
         cb = UsageMetadataCallbackHandler()
         cfg = {
@@ -200,12 +209,7 @@ async def main(arm: str | None = None) -> None:
             )
             elapsed = round(time.monotonic() - start, 3)
             ms = result["messages"]
-            if (
-                not search.attempts
-                or ms[-1].type != "ai"
-                or ms[-1].tool_calls
-                or not ms[-1].text
-            ):
+            if not search.attempts or not complete_answer(ms[-1]):
                 raise ValueError("Missing search or answer")
             outputs = dict(answer=ms[-1].text, attempts=search.attempts)
             root.end(outputs=outputs)
@@ -215,6 +219,7 @@ async def main(arm: str | None = None) -> None:
                 id=str(root.id),
                 batch=batch,
                 build=os.environ["GIT_SHA"],
+                harness=harness,
                 elapsed=elapsed,
                 usage=cb.usage_metadata,
                 **outputs,
@@ -224,7 +229,23 @@ async def main(arm: str | None = None) -> None:
     async def pair(row: dict[str, Any]) -> None:
         async with sem:
             if arm:
-                await run(row, arm)
+                try:
+                    await run(row, arm)
+                except Exception as exc:
+                    print(
+                        json.dumps(
+                            dict(
+                                arm=arm,
+                                case=row["i"] + 1,
+                                batch=batch,
+                                harness=harness,
+                                failure=type(exc).__name__,
+                            )
+                        ),
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    raise
             else:
                 for name in (
                     ["nous", "deep"] if row["i"] % 2 == 0 else ["deep", "nous"]

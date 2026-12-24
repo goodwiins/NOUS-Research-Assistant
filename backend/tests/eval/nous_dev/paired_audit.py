@@ -24,6 +24,7 @@ def matched_cases(
         or len(rows) != len(index)
         or len({r["id"] for r in rows}) != len(rows)
         or len({r["build"] for r in rows}) != 1
+        or len({r.get("harness") for r in rows}) != 1
     ):
         raise ValueError("Expected one result per arm per case on one build")
     for r in rows:
@@ -159,6 +160,7 @@ def audit(row: dict[str, Any]) -> dict[str, Any]:
         or root["outputs"]["attempts"] != row["attempts"]
         or meta["case"] != row["i"] + 1
         or meta["batch"] != row["batch"]
+        or meta.get("harness") != row.get("harness")
         or meta["arm"] != row["arm"]
         or meta["synthetic"] is not True
     ):

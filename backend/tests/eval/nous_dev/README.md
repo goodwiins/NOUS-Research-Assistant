@@ -195,3 +195,23 @@ python3 "$suite/matrix_report.py" "$out"
 ```
 
 The score compares criteria applicable to all four arms in the same pass. Source sufficiency stays separate. Times cover agent invocation, including replayed tool calls. The estimate uses short-context standard list prices from [Azure](https://azure.microsoft.com/en-us/blog/gpt-5-6-now-available-in-microsoft-foundry/), [OpenAI](https://developers.openai.com/api/docs/pricing) and [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing). It separates cache reads, writes and ordinary input, assumes the default short cache duration, and counts output including reasoning. It excludes judging, initial retrieval, unsuccessful attempts and infrastructure. Compare with actual account billing before budgeting.
+
+### Live research candidate in isolated dev
+
+The default for [candidate.py](candidate.py) is the two-turn Deep Agents workflow on direct GPT-6 Luna. For an additional Claude Sonnet 5.6 evidence review, append `--claude-review` to the command. This explicitly shares the question and the retrieved papers with Anthropic. Use only public research questions approved for the selected providers. Normal NOUS chat, background workers and the original paired benchmark keep their existing routing.
+
+Use a disposable backend with the direct-provider migration and the isolated Python environment described above. The command reads one question from standard input, performs live public searches and writes a JSON result with the dev trace ID. Model calls are billable.
+
+```sh
+for module in candidate grounding deep_dev checks calibration evaluate
+do
+    docker cp "$suite/$module.py" "$container:$dir/"
+done
+echo 'Search arXiv across all years for retrieval augmented generation. Compare two papers on how they select evidence and cite their versioned IDs.' |
+    docker exec -i -e NOUS_LLM_PROVIDER=openai -e OPENAI_AGENT_MODEL=gpt-6-luna \
+      "$container" "$dir/venv/bin/python" "$dir/candidate.py"
+```
+
+The live adapter limits research to four search attempts, including retries. It retrieves full abstracts by ID and checks the arXiv version, date window and category constraints. An unversioned OpenAlex hit is resolved to the version returned by arXiv. Citation IDs must exist in the returned records. The optional reviewer sees all distinct results for the current question. The runner rejects failed tool results and truncated answers. It does not select PDF passages or certify that each claim follows from its cited paper.
+
+For frozen results, `matrix_report.py` also reports six content criteria, per-question comparisons against direct NOUS, grading disagreements, search scope, exact ID sets and a literal quote diagnostic. The diagnostic compares quoted spans of at least three words to supplied titles, abstracts and passages with case, whitespace and terminal punctuation normalization. It cannot verify attribution. Scope checks validate distinct query counts and date arguments, not semantic query relevance. The frozen runner logs failed attempts to stderr. Preserve that log when retrying and keep failure costs separate. Record results as a single-run workflow comparison. For performance decisions, warm up each route and repeat with rotating arm order before attributing speedups to a model or architecture.
