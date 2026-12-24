@@ -215,3 +215,35 @@ echo 'Search arXiv across all years for retrieval augmented generation. Compare 
 The live adapter limits research to four search attempts, including retries. It retrieves full abstracts by ID and checks the arXiv version, date window and category constraints. An unversioned OpenAlex hit is resolved to the version returned by arXiv. Citation IDs must exist in the returned records. The optional reviewer sees all distinct results for the current question. The runner rejects failed tool results and truncated answers. It does not select PDF passages or certify that each claim follows from its cited paper.
 
 For frozen results, `matrix_report.py` also reports six content criteria, per-question comparisons against direct NOUS, grading disagreements, search scope, exact ID sets and a literal quote diagnostic. The diagnostic compares quoted spans of at least three words to supplied titles, abstracts and passages with case, whitespace and terminal punctuation normalization. It cannot verify attribution. Scope checks validate distinct query counts and date arguments, not semantic query relevance. The frozen runner logs failed attempts to stderr. Preserve that log when retrying and keep failure costs separate. Record results as a single-run workflow comparison. For performance decisions, warm up each route and repeat with rotating arm order before attributing speedups to a model or architecture.
+
+### Optional Deep Agents path in NOUS research chat
+
+Use an isolated backend with public questions. Install the pinned
+[overlay](requirements-deep-dev.txt) in the virtual environment that launches
+the **chat process**. Installing it only for the benchmark CLI leaves the
+server on the standard path. Preserve the backend versions of LangGraph,
+LangChain Core, LangSmith and LangChain OpenAI as described above.
+
+Set these variables only on the disposable dev instance. Direct provider mode
+also affects other requests on that instance.
+
+```sh
+export ENVIRONMENT=dev NOUS_LLM_PROVIDER=openai OPENAI_AGENT_MODEL=gpt-6-luna
+export AGENT_DEEP_RESEARCH_ENABLED=true
+```
+
+Start a fresh, unscoped chat and ask “Search arXiv for recent papers on
+sentence embeddings. Explain two results and cite the evidence.” Look for
+two `deep_research` model steps and one ordinary NOUS `search_arxiv` execution.
+Inspect the final message metadata for `deep_research` and `arxiv_checked`.
+The server flag defaults to false. Turn it off and restart the instance to
+return all requests to the standard path.
+
+The reader handles only explicit standalone arXiv requests on the research
+branch. The direct listing and exact title shortcuts keep precedence.
+Attachments, project context, model overrides and follow-ups use NOUS.
+The outer graph controls tool access, execution, interrupts, and the final
+citation check. A missing overlay, unsupported action or reader error falls
+back to the normal research node. The reader receives the existing chat
+search payload, which can contain excerpts. Frozen full-abstract benchmarks
+measure synthesis under controlled evidence and exclude live search latency.

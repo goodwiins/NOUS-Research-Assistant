@@ -447,6 +447,22 @@ async def research_llm_node(state: AgentState, config: RunnableConfig) -> dict:
     if title_answer is not None:
         return {"messages": [title_answer]}
 
+    from src.services.agent.deep_research import deep_turn, eligible
+
+    if eligible(state):
+        from src.services.agent.graph import AGENT_LLM_TIMEOUT_SECONDS
+
+        try:
+            answer = await asyncio.wait_for(
+                deep_turn(state, config), timeout=AGENT_LLM_TIMEOUT_SECONDS
+            )
+            if answer is not None:
+                return {"messages": [answer]}
+        except Exception as exc:
+            logger.warning(
+                "Deep research unavailable (%s), using NOUS", type(exc).__name__
+            )
+
     sanitized = _sanitize_messages(state["messages"])
     static_prompt = _build_research_system_prompt()
 
