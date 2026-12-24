@@ -14,7 +14,7 @@ one of those files sends you on. The folder's own `AGENTS.md` always applies.
 | The terminal client | [`terminal/README.md`](terminal/README.md) | the commands in that README |
 | The local Codex bridge | [`packages/harness-bridge/README.md`](packages/harness-bridge/README.md), [`harness-bridge.md`](docs/engineering/harness-bridge.md) | `pnpm --filter @nous/harness-bridge test` |
 | Scheduled jobs in `src/trigger/` | [`src/AGENTS.md`](src/AGENTS.md) | the commands in that file |
-| Deployment of the live backend | [`deployment/nous-home/README.md`](deployment/nous-home/README.md) | the commands in that README |
+| Deployment of the live backend | [`deployment/nous-home/README.md`](deployment/nous-home/README.md) | `python3 -m pytest tests/unit/scripts/test_nous_home_*.py --confcutdir=tests/unit/scripts`. The README's own commands act on the live machine: do not run them as a check |
 | Tests or CI | [`testing.md`](docs/engineering/testing.md) | `scripts/ci/run_local_ci.sh` |
 | Documentation | [`docs/AGENTS.md`](docs/AGENTS.md) | `make docs-lint` |
 
