@@ -17,7 +17,7 @@ import evaluate
 class EvaluatorTests(unittest.TestCase):
     def test_calibration(self) -> None:
         cases = evaluate.calibrate()
-        self.assertEqual(len(cases), 92)
+        self.assertEqual(len(cases), 100)
         self.assertEqual(
             {item["metric"] for item, _ in cases.values()}, set(evaluate.NAMES)
         )

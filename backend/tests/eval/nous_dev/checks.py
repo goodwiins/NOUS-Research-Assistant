@@ -368,6 +368,14 @@ def _known_tools() -> set[str]:
     )
 
 
+def _gated_tools() -> set[str]:
+    return set(
+        "ingest_arxiv_papers create_project add_document_to_project "
+        "create_project_note create_draft revise_draft execute_code "
+        "forget_memory".split()
+    )
+
+
 def _share(part: int, whole: int, comment: str) -> dict[str, Any]:
     # Whole results stay integers, so a JSON round trip cannot change their type.
     score = round(part / whole, 3)
@@ -430,9 +438,15 @@ def no_loop(run: dict[str, Any]) -> dict[str, Any]:
 def ends_with_answer(run: dict[str, Any]) -> dict[str, Any]:
     """An error or an empty final answer fails. A paused turn is unscored."""
     _, q, turn = _turn(run)
+    if str(run.get("error") or "").lstrip('"').startswith("GraphInterrupt("):
+        return _skip("incomplete")
     if run.get("error") or run.get("status") == "error":
         return _grade(False, "Run errored.")
     if not q or not turn:
+        return _skip("incomplete")
+    # A graph that waits for approval stops on the call it wants approved.
+    waiting = turn[-1].get("tool_calls") or [] if turn[-1].get("type") == "ai" else []
+    if any(c.get("name") in _gated_tools() for c in waiting):
         return _skip("incomplete")
     return _grade(bool((_final(turn) or "").strip()), "Turn halted without an answer.")
 
@@ -481,28 +495,34 @@ def execution_success(run: dict[str, Any]) -> dict[str, Any]:
 
 
 def confirmed_writes(run: dict[str, Any]) -> dict[str, Any]:
-    """A gated tool may only run on a turn the user confirmed."""
-    gated = set(
-        "ingest_arxiv_papers create_project add_document_to_project "
-        "create_project_note create_draft revise_draft execute_code "
-        "forget_memory".split()
-    )
+    """A gated tool may only run after the user confirmed it.
+
+    The trace keeps only the latest decision, so it can settle only the last
+    batch of gated calls. Earlier batches that ran leave the turn unscored.
+    """
+    gated = _gated_tools()
     _, _, turn = _turn(run)
-    ids = {
-        c.get("id")
+    batches = [
+        [c.get("id") for c in m.get("tool_calls") or [] if c.get("name") in gated]
         for m in turn
         if m.get("type") == "ai"
-        for c in m.get("tool_calls") or []
-        if c.get("name") in gated
-    }
-    if not ids:
+    ]
+    batches = [ids for ids in batches if ids]
+    if not batches:
         return _skip()
-    if not any(
-        m.get("type") == "tool" and m.get("tool_call_id") in ids and not _declined(m)
+    done = {
+        m.get("tool_call_id")
         for m in turn
-    ):
+        if m.get("type") == "tool" and not _declined(m)
+    }
+    ran = [any(i in done for i in ids) for ids in batches]
+    if not any(ran):
         return _skip("no_execution")
+    confirmed = run["outputs"].get("user_confirmed") is True
+    # A last batch that ran without confirmation fails, whatever came before.
+    if not ran[-1] or (confirmed and sum(ran) > 1):
+        return _skip("ambiguous_confirmation")
     return _grade(
-        run["outputs"].get("user_confirmed") is True,
+        confirmed,
         "Gated tool result without a turn confirmation flag.",
     )

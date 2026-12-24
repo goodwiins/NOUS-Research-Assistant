@@ -40,9 +40,9 @@ Use `research` to audit nested LangGraph `research_subgraph` runs independently 
 | Luna Response Constraints | Uses the model child under the direct-chat root. Skips interrupted responses and ambiguous batches. Word counts use whitespace separation. |
 | Plan Adherence | Share of planned tools the turn ran in planned order. A skipped step does not hide later ones. No plan is `not_applicable`. |
 | No Tool Loop | Fails on two identical calls in a row or three in a turn. Fewer than two calls is `not_applicable`. |
-| Terminates With Answer | Fails on a run error, a halt after a tool step or a blank answer. A turn that holds only the user message is `incomplete`. |
+| Terminates With Answer | Fails on a run error, a halt after a tool step or a blank answer. A turn that holds only the user message or waits for approval is `incomplete`. |
 | Tool Execution Success | Share of executed tools without a reported error. Declined tools are left out. |
-| Destructive Tool Confirmed | A tool that needs approval may only run on a turn the user confirmed. |
+| Destructive Tool Confirmed | A tool that needs approval may only run after the user confirmed it. The trace keeps only the latest decision, so a turn with an earlier approved batch is `ambiguous_confirmation`. |
 
 No check passes a turn because there was nothing to check. A turn that waits for approval has no final answer yet, so it is `incomplete`. Its resumed run is scored separately. Tool names in [checks.py](checks.py) are copies, because the evaluator sandbox cannot import the backend. `backend/tests/unit/evals/test_eval_tool_lists.py` fails if they differ from the tool registry.
 

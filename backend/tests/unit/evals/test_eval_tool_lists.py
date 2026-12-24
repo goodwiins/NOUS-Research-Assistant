@@ -1,6 +1,5 @@
 """The evaluator sandbox cannot import the tool registry, so pin its copies here."""
 
-import inspect
 import sys
 from pathlib import Path
 
@@ -20,7 +19,8 @@ def test_known_tools_match_the_registry() -> None:
 
 
 def test_gated_tools_match_the_registry() -> None:
-    source = inspect.getsource(checks.confirmed_writes)
-    for descriptor in TOOL_REGISTRY.descriptors:
-        gated = ToolPolicyTag.DESTRUCTIVE in descriptor.policy_tags
-        assert (descriptor.name in source) == gated, descriptor.name
+    assert checks._gated_tools() == {
+        d.name
+        for d in TOOL_REGISTRY.descriptors
+        if ToolPolicyTag.DESTRUCTIVE in d.policy_tags
+    }
