@@ -7,11 +7,12 @@ back to the LLM node for another attempt (max 2 rounds).
 """
 
 import asyncio
+import json
 import logging
 import re
 from typing import Any, Callable, Literal, Optional
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from pydantic import BaseModel
 
@@ -665,9 +666,13 @@ _CREATE_SUCCESS_CLAIM_RE = re.compile(
     r"|\bproject\s+created\b"  # "project created"
     r"|\bcreating\s+the\s+project\b"  # "Creating the project …"
     r"|\bcreated\s+(the\s+)?project\b"  # "created the project"
-    r"|\b(I'?ve|I\s+have)\s+(created|added|saved)\b"  # "I've created / I have added"
-    r"|\bnote\b.{0,25}(created|saved|added)\b"  # "note created / note has been saved"
-    r"|\badded\s+.{0,40}\bto\s+(the\s+)?project\b"  # "added X to project"
+    r"|(?P<note>\bnote\b(?:(?!\b(?:and|but|yet)\b)[^.!?;,\r\n]){0,25}"
+    r"\b(?:created|saved)\b"
+    r"|\bi(?:['’]ve|[ \t]+have)?[ \t]+(?:just[ \t]+)?(?:created|saved)[ \t]+"
+    r"(?:(?!\b(?:project|draft|and|but)\b)[^.!?;,\r\n]){0,40}\bnote\b)"
+    r"|\bnote\b[^.!?;,\r\n]{0,25}\badded\b"
+    r"|\b(I['’]?ve|I[ \t]+have)[ \t]+(created|added|saved)\b"
+    r"|\badded[ \t]+[^.!?\r\n]{0,40}\bto[ \t]+(the[ \t]+)?project\b"
     r"|\bi(?:'ve|\s+have)?\s+saved\s+(?:the\s+)?revision(?:\s+v?\d+)?\b"
     r"|\brevision(?:\s+v?\d+)?\s+(?:was\s+|has\s+been\s+)?saved\b"
     r"|\bupdated\s+the\s+draft\b"
@@ -679,9 +684,6 @@ _CREATE_SUCCESS_CLAIM_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 
-# Honest-disclosure phrases: the AI admits the action wasn't performed (or is
-# uncertain whether the target exists). If any match, we do NOT flag — the model
-# is being truthful, not asserting a fabricated success.
 _CREATE_FAILURE_DISCLOSURE_RE = re.compile(
     r"couldn'?t\s+save"
     r"|no\s+project_id\s+was\s+provided"
@@ -699,38 +701,76 @@ _CREATE_FAILURE_DISCLOSURE_RE = re.compile(
 )
 
 
+_CREATE_SENTENCE_BOUNDARY_RE = re.compile(r"[\r\n]+|(?<=[.!?])[ \t]+")
+_NONASSERTED_CREATION_RE = re.compile(
+    r"\b(?:(?:can|could|may|might|must|should|will|would)[ \t]+(?:have[ \t]+)?"
+    r"(?:be|been)[ \t]+|to[ \t]+be[ \t]+|not[ \t]+(?:have[ \t]+(?:been[ \t]+)?|be[ \t]+)?"
+    r"|(?:have|has|had|was|were|is|are)n['’]t[ \t]+(?:been[ \t]+)?"
+    r"|(?:no|nothing)\b(?:(?!\b(?:and|but|yet)\b)[^.!?\r\n,;]){0,80}?"
+    r"[ \t]+(?:was|were|has been|have been)[ \t]+)"
+    r"(?:created|saved|added)\b",
+    re.IGNORECASE,
+)
+_NOTE_ID_RE = re.compile(
+    r"\bnote[ _]+id[*_` \t]*:[*_` \t]*([a-z0-9][a-z0-9_-]*)\b", re.IGNORECASE
+)
+_CURRENT_CREATION_RE = re.compile(
+    r"\b(?:just|now|this turn|this time|a new|another)\b", re.IGNORECASE
+)
+
+
+def _prior_saved_note_ids(messages: list[Any]) -> set[str]:
+    """Collect successful note IDs from paired calls and results in earlier turns."""
+    latest_human = max(
+        (i for i, msg in enumerate(messages) if isinstance(msg, HumanMessage)),
+        default=0,
+    )
+    call_ids: set[str] = set()
+    note_ids: set[str] = set()
+    for msg in messages[:latest_human]:
+        if isinstance(msg, HumanMessage):
+            call_ids.clear()
+        elif isinstance(msg, AIMessage):
+            for call in msg.tool_calls:
+                if call.get("name") == "create_project_note" and (
+                    call_id := call.get("id")
+                ):
+                    call_ids.add(call_id)
+        elif isinstance(msg, ToolMessage) and msg.tool_call_id in call_ids:
+            call_ids.remove(msg.tool_call_id)
+            if msg.status != "success" or not isinstance(msg.content, str):
+                continue
+            try:
+                result = json.loads(msg.content)
+            except (ValueError, RecursionError):
+                continue
+            if (
+                isinstance(result, dict)
+                and result.get("status") == "success"
+                and "error" not in result
+            ):
+                note_id = result.get("note_id")
+                if isinstance(note_id, str) and note_id:
+                    note_ids.add(note_id.lower())
+    return note_ids
+
+
 def _detect_fabricated_tool_success(state: dict) -> Optional[str]:
-    """Return an issue string when the AI claims a creation succeeded but no
-    creation tool actually executed this turn, else None.
-
-    Guards against the hallucination pattern where the LLM emits a response
-    like "Project created (project_id: …, status: active)" or
-    "I have created the project for NLP" without ever calling
-    ``create_project``, ``create_project_note``, ``create_draft``, or
-    ``add_document_to_project``.
-
-    Returns:
-        A non-None string when fabrication is detected; None when the turn
-        looks honest (real tool ran, or AI disclosed it didn't act).
-    """
-    tool_executions: list[Any] = state.get("tool_executions", []) or []
-
-    # Check whether at least one creation tool completed this turn.
-    executed = [
+    """Flag creation claims without a completed execution or matching earlier save."""
+    tool_executions = [
         te
-        for te in tool_executions
-        if isinstance(te, dict)
-        and te.get("tool_name") in CREATION_TOOLS
-        and te.get("status") == "completed"
+        for te in state.get("tool_executions", []) or []
+        if isinstance(te, dict) and te.get("tool_name") in CREATION_TOOLS
     ]
+    if any(te.get("status") == "completed" for te in tool_executions):
+        return None
 
     last_ai = _last_ai_message(state)
     if last_ai is None:
         return None
-
     content = last_ai.content
     if isinstance(content, list):
-        text = " ".join(
+        text = "\n".join(
             b.get("text", "") if isinstance(b, dict) else str(b) for b in content
         )
     elif isinstance(content, str):
@@ -738,18 +778,33 @@ def _detect_fabricated_tool_success(state: dict) -> Optional[str]:
     else:
         return None
 
-    # If the AI honestly discloses it didn't act, no fabrication.
-    if _CREATE_FAILURE_DISCLOSURE_RE.search(text):
-        return None
-
-    # Fabrication: AI claims creation but no creation tool ran.
-    if _CREATE_SUCCESS_CLAIM_RE.search(text) and not executed:
-        return (
-            "Assistant claims a project/note/draft was created or added, but no "
-            "creation tool actually executed this turn — the result (including any "
-            "id) is fabricated. Re-answer: either call the tool or tell the user "
-            "the action was not performed."
-        )
+    prior_note_ids: set[str] | None = set() if tool_executions else None
+    sentences = _CREATE_SENTENCE_BOUNDARY_RE.split(text)
+    for index, sentence in enumerate(sentences):
+        if _CREATE_FAILURE_DISCLOSURE_RE.search(sentence):
+            continue
+        claim_text = _NONASSERTED_CREATION_RE.sub(";", sentence)
+        for claim in _CREATE_SUCCESS_CLAIM_RE.finditer(claim_text):
+            if claim.group("note") and not _CURRENT_CREATION_RE.search(sentence):
+                note_ids = _NOTE_ID_RE.findall(sentence)
+                if not note_ids and index + 1 < len(sentences):
+                    next_line = sentences[index + 1].lstrip(" *-\t")
+                    label = _NOTE_ID_RE.match(next_line)
+                    if label:
+                        note_ids = [label[1]]
+                if len(note_ids) == 1:
+                    if prior_note_ids is None:
+                        prior_note_ids = _prior_saved_note_ids(
+                            state.get("messages", [])
+                        )
+                    if note_ids[0].lower() in prior_note_ids:
+                        continue
+            return (
+                "Assistant claims a project/note/draft was created or added, but no "
+                "creation tool completed this turn and no matching earlier result "
+                "supports the claim. Re-answer: either call the tool or tell the "
+                "user the action was not performed. Do not present a fabricated result."
+            )
 
     return None
 
@@ -1124,10 +1179,7 @@ def make_reflection_gate(
                 ),
             }
 
-        # Deterministic guard: AI claims a project/note/draft was created or
-        # a document was added, but no creation tool actually ran. Hard-fail
-        # without an LLM call — the fabricated ID / status field is a clear
-        # signal that does not need probabilistic critique.
+        # An unsupported creation claim triggers revision before LLM critique.
         fabrication_issue = _detect_fabricated_tool_success(state)
         if fabrication_issue is not None:
             last_ai_for_log = _last_ai_message(state)
@@ -1144,14 +1196,11 @@ def make_reflection_gate(
                     else (str(_raw) if _raw else "")
                 )
                 _snippet = _text[:120].replace("\n", " ")
-                # Log the exact span that tripped the claim regex — the 120-char
-                # head often truncates before the match, leaving false positives
-                # undiagnosable. The matched phrase is what to tune against.
                 _m = _CREATE_SUCCESS_CLAIM_RE.search(_text)
                 _matched = _m.group(0).replace("\n", " ") if _m else ""
             logger.warning(
-                "Reflection guard: forcing major-revise — fabricated tool success "
-                "detected (no creation tool ran). matched=%r snippet=%r intent=%s",
+                "Reflection guard: forcing major-revise — unsupported creation claim. "
+                "first_candidate=%r snippet=%r intent=%s",
                 _matched,
                 _snippet,
                 intent,

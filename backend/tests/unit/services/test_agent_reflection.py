@@ -3,9 +3,11 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from src.services.agent.reflection import (
     ReflectionResult,
+    _detect_fabricated_tool_success,
     _detect_ingest_success_lie,
     _ingest_zero_count,
     _should_skip_reflection,
@@ -29,8 +31,6 @@ def _make_state(
     tests that exercise the reflection LLM path. Tests that want the skip
     behaviour pass shorter content / empty ``tool_executions`` explicitly.
     """
-    from langchain_core.messages import AIMessage, HumanMessage
-
     if messages is None:
         messages = [
             HumanMessage(content="Find papers on transformers"),
@@ -998,3 +998,98 @@ async def test_writing_reflection_preserves_ending_and_labels_partial_views(size
         assert "middle evidence" not in prompt
         assert "omitted" in system["content"]
         assert len(prompt) < 12500
+
+
+class TestCreationClaims:
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            "The papers must be imported before they can be added to a project.\n\n"
+            "### 4. Add them to the project",
+            "The paper must be added to the project after import.",
+            "The note can be saved from the editor.",
+            "Open the note. Saved searches appear in the sidebar.",
+            "No new draft or revised note was created in this turn.",
+            "Nothing was saved to the project.",
+            "The note was not created.",
+            "I have not created the project.",
+            "I haven't created the project.",
+        ],
+    )
+    def test_instruction_or_disclosure_is_not_a_creation_claim(self, answer):
+        state = _make_state(messages=[AIMessage(content=answer)], tool_executions=[])
+        assert _detect_fabricated_tool_success(state) is None
+
+    @pytest.mark.parametrize(
+        ("answer", "result_id", "result", "failed_attempt", "flagged"),
+        [
+            (
+                "I saved the synthesis note earlier.\n**Note ID:** note-42",
+                "save",
+                "success",
+                False,
+                False,
+            ),
+            ("The note was saved. Note ID: note-42", "save", "success", False, False),
+            ("The note was saved. Note ID: note-43", "save", "success", False, True),
+            ("The note was saved. Note ID: note-42", "save", "failed", False, True),
+            ("The note was saved. Note ID: note-42", "other", "success", False, True),
+            ("The note was saved. Note ID: note-42", None, None, False, True),
+            ("The note was saved. Note ID: note-42", "save", "success", True, True),
+            ("I just saved the note. Note ID: note-42", "save", "success", False, True),
+            (
+                "I've added the note to a different project. Note ID: note-42",
+                "save",
+                "success",
+                False,
+                True,
+            ),
+            ("I've created the project.", None, None, False, True),
+            ("I've created the project.", "save", "success", False, True),
+            ("I've created the project.", "save", "success", True, True),
+            (
+                "The note was saved. Note ID: note-42. I've created the project.",
+                "save",
+                "success",
+                False,
+                True,
+            ),
+            (
+                "No new note was created, but I've created the project.",
+                "save",
+                "success",
+                False,
+                True,
+            ),
+            ("Nothing was saved. I've created the project.", None, None, False, True),
+        ],
+    )
+    def test_creation_claim_needs_matching_evidence(
+        self, answer, result_id, result, failed_attempt, flagged
+    ):
+        messages = [HumanMessage(content="Save the synthesis as a note.")]
+        messages.append(
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "create_project_note", "args": {}, "id": "save"}],
+            )
+        )
+        if result_id:
+            messages.append(
+                ToolMessage(
+                    content=f'{{"status": "{result}", "note_id": "note-42"}}',
+                    tool_call_id=result_id,
+                )
+            )
+        messages.extend(
+            [HumanMessage(content="Give me an update."), AIMessage(content=answer)]
+        )
+        state = _make_state(
+            messages=messages,
+            tool_executions=(
+                [{"tool_name": "create_project_note", "status": "failed"}]
+                if failed_attempt
+                else []
+            ),
+        )
+        assert (_detect_fabricated_tool_success(state) is not None) == flagged
