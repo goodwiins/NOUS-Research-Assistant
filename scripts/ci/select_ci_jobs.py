@@ -22,6 +22,7 @@ ROOT_DOCS = {
     "README.md",
     "AGENTS.md",
     "CLAUDE.md",
+    "CONTEXT.md",
     "CONTRIBUTING.md",
     "CHANGELOG.md",
     "CODE_OF_CONDUCT.md",
@@ -38,7 +39,7 @@ DOC_OWNERS = (
     "terminal/",
     "packages/",
 )
-DIRECTORY_DOCS = {"README.md", "doc.md", "AGENTS.md"}
+DIRECTORY_DOCS = {"README.md", "doc.md", "AGENTS.md", "CLAUDE.md"}
 # Dependencies/build/test configuration can affect consumers beyond one surface.
 SHARED_NAMES = {
     "package.json",
