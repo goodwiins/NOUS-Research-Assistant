@@ -1123,25 +1123,15 @@ def build_user_history_messages(messages: List[Any], thread_id: str) -> List[Any
 async def _clear_stale_pending_confirmation(
     graph: Any, config: Dict[str, Any]
 ) -> Optional[List[str]]:
-    """Wipe a stale HITL interrupt from the checkpoint before a fresh turn.
-
-    A pending confirmation can only be answered with ``Command(resume=...)``.
-    If the next request is a fresh ``HumanMessage`` instead, the user has
-    abandoned the interrupt — re-firing it would block the new turn forever.
-
-    Also resets the per-turn ephemeral counters (``tool_loop_count``,
-    ``error_count``, ``reflection_count``). ``preprocessing_node`` already
-    resets these on a normal turn entry, but clearing them here makes the
-    invariant local to this function so future graph refactors that bypass
-    ``preprocessing_node`` cannot silently inherit a stale counter from the
-    abandoned turn. Separate from ``turn_reset_fields`` because a pending
-    interrupt task survives any input dict; only a checkpoint write clears it.
-
-    Returns the list of dropped tool name(s) when state was cleared, or None
-    when nothing needed clearing, so callers can observe the drop.
-    """
+    """Clear a stale approval and per-turn counters, returning dropped tool names or None."""
+    # The checkpoint write must have its own trace identity before the fresh turn starts.
+    checkpoint_config = {
+        key: value
+        for key, value in config.items()
+        if key not in {"run_id", "run_name", "callbacks"}
+    }
     try:
-        snapshot = await graph.aget_state(config)
+        snapshot = await graph.aget_state(checkpoint_config)
     except Exception:
         return None
     if not snapshot or not snapshot.values:
@@ -1171,7 +1161,7 @@ async def _clear_stale_pending_confirmation(
     thread_id = config.get("configurable", {}).get("thread_id")
     try:
         await graph.aupdate_state(
-            config,
+            checkpoint_config,
             {
                 "pending_confirmation": {},
                 "user_confirmed": False,
