@@ -138,6 +138,17 @@ class DraftTaskNotRunning(RuntimeError):
     """The task's retained row is already terminal; its draft must not land."""
 
 
+class CitationRepairRejected(ValueError):
+    """The one automatic correction was unusable; ``reason`` is a stable code."""
+
+    def __init__(self, reason: str, detail: str) -> None:
+        super().__init__(
+            f"Citation review blocked persistence: the automatic correction {detail}"
+        )
+        self.reason = reason
+        self.detail = detail
+
+
 class DraftRetainedError(RuntimeError):
     """A claim version (GOO-306) or a release (GOO-307) pins this draft; it
     is retained as evidence."""
@@ -286,6 +297,13 @@ class DraftGenerationService:
 
     _BIBLIOGRAPHY_FORMATS = frozenset({"bibtex", "biblatex", "apa", "ieee", "mla"})
     _DOCUMENT_CONTEXT_BUDGET = 32_000
+    # Evidence for the claims a repair must fix, on top of the general context.
+    _REPAIR_EVIDENCE_BUDGET = 16_000
+    _MAX_REPAIR_CLAIM_EVIDENCE = 2_000
+    _FAILED_CLAIM_LABELS = {
+        "not_found": "not found in the source",
+        "contradicted": "contradicted by the source",
+    }
     # A source is ranked before the final prompt is trimmed. Keep both SQL
     # transfer and Python passage scoring bounded for each selected document.
     _MAX_SOURCE_TEXT_CHARS = 32_000
@@ -995,7 +1013,12 @@ class DraftGenerationService:
     ) -> None:
         from src.services.research.release_rules import assertion_spans
 
-        cls._validate_revision_content(corrected, original, documents, "revise")
+        try:
+            cls._validate_revision_content(corrected, original, documents, "revise")
+        except ValueError as exc:
+            raise CitationRepairRejected(
+                "invalid_revision", f"was unusable ({exc})"
+            ) from exc
 
         def uncited(text: str) -> set[str]:
             return {
@@ -1006,14 +1029,63 @@ class DraftGenerationService:
 
         # The ordinary verifier treats uncited prose as observations. A repair
         # must not make a disputed claim disappear from review by unciting it.
-        if (
-            cls._without_citation_markers(corrected)
-            == cls._without_citation_markers(original)
-            or set(cls._citation_indices(corrected))
-            != set(cls._citation_indices(original))
-            or uncited(corrected) - uncited(original)
+        if cls._without_citation_markers(corrected) == cls._without_citation_markers(
+            original
         ):
-            raise ValueError("Citation review blocked persistence")
+            raise CitationRepairRejected("unchanged", "did not change the text")
+        if set(cls._citation_indices(corrected)) != set(
+            cls._citation_indices(original)
+        ):
+            raise CitationRepairRejected(
+                "sources_changed", "changed which sources are cited"
+            )
+        added = len(uncited(corrected) - uncited(original))
+        if added:
+            raise CitationRepairRejected(
+                "uncited_added",
+                f"added {added} sentence{'s' if added > 1 else ''} "
+                "without a citation",
+            )
+
+    @classmethod
+    def _build_repair_context(
+        cls, documents: List[Document], review: Dict[str, Any], targets: List[int]
+    ) -> str:
+        """Each failed claim of ``targets`` with passages chosen for it alone.
+
+        Claims come from the draft and passages from the sources, so both are
+        fenced. The reviewer's own prose is left out.
+        """
+        from src.services.agent._sanitize import wrap_untrusted
+
+        failed = [
+            (int(entry["doc_index"]), item)
+            for entry in review.get("verdicts", [])
+            if entry.get("doc_index") in targets
+            for item in entry.get("claims", [])
+            if item.get("verdict") in cls._FAILED_CLAIM_LABELS
+        ]
+        if not failed:
+            return ""
+        share = min(
+            cls._MAX_REPAIR_CLAIM_EVIDENCE, cls._REPAIR_EVIDENCE_BUDGET // len(failed)
+        )
+        blocks = ["Claims that failed review, each with passages from its source:"]
+        for doc_index, item in failed:
+            document = documents[doc_index - 1]
+            claim = str(item["text"])
+            passages = select_relevant_passages(
+                str(document.content_text or document.content_summary or ""),
+                queries=[claim],
+                max_chars=share,
+            )
+            blocks.append(
+                f"[Doc {doc_index}] {cls._FAILED_CLAIM_LABELS[item['verdict']]}:\n"
+                + wrap_untrusted(claim, "failed_claim", max_chars=len(claim))
+                + "\n"
+                + wrap_untrusted(passages, "document_evidence", max_chars=share)
+            )
+        return "\n\n".join(blocks)
 
     async def _generate_draft_async(
         self,
@@ -1224,17 +1296,54 @@ class DraftGenerationService:
                         instructions=(
                             "Correct unsupported claims attributed to "
                             + ", ".join(f"[Doc {index}]" for index in targets)
-                            + ". Replace them with claims directly supported by the "
-                            "supplied excerpts. Preserve all cited sources and the "
-                            "document structure. Cite each corrected claim. Do not "
-                            "move unsupported claims into uncited prose."
+                            + ". The project evidence starts with the claims that "
+                            "failed review. Rewrite each of them so that its own "
+                            "passages directly support it, or replace it with a claim "
+                            "they do support. Copy every other sentence unchanged. "
+                            "Preserve all cited sources and the document structure. "
+                            "Cite each corrected claim. Do not move unsupported "
+                            "claims into uncited prose."
                         ),
                         mode="revise",
-                        document_context=self._build_document_context(
-                            documents, queries=[*themes, instructions or ""]
+                        document_context="\n\n".join(
+                            part
+                            for part in (
+                                self._build_repair_context(
+                                    documents, citation_review, targets
+                                ),
+                                self._build_document_context(
+                                    documents, queries=[*themes, instructions or ""]
+                                ),
+                            )
+                            if part
                         ),
                     )
-                    self._validate_citation_repair(corrected, draft_content, documents)
+                    try:
+                        self._validate_citation_repair(
+                            corrected, draft_content, documents
+                        )
+                    except CitationRepairRejected as rejection:
+                        logger.warning(
+                            "draft_citation_repair_rejected",
+                            task_id=task_id,
+                            reason=rejection.reason,
+                        )
+                        # Retained like the blocked candidate itself: only while
+                        # the actor and every source are still in scope.
+                        await self._check_candidate_scope(
+                            db, project_id, user_id, source_ids, lock=True
+                        )
+                        review_record.review = {
+                            **citation_review,
+                            "repair": {
+                                "outcome": "rejected",
+                                "reason": rejection.reason,
+                                "detail": rejection.detail,
+                                "candidate_content": corrected,
+                            },
+                        }
+                        await db.commit()
+                        raise
                     draft_content = corrected
                     repaired = True
 
