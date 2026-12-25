@@ -31,6 +31,12 @@ def _allow_durable_thread_access(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+@pytest.fixture(autouse=True)
+def _no_qa_accounts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the ``traffic`` label independent of the developer's environment."""
+    monkeypatch.delenv("EVAL_QA_USER_IDS", raising=False)
+
+
 from src.services.agent.agent_submission_service import AcceptedSubmission
 from src.services.agent.runtime_snapshot import empty_runtime_snapshot
 from tests.utils.agent_stream import make_stream_request
@@ -193,6 +199,7 @@ async def test_stream_graph_config_correlates_trace_to_release_and_submission(
 
     assert metadata == {
         "trace_source": "graph",
+        "traffic": "user",
         "user_id": str(USER_ID),
         "org_id": str(ORG_ID),
         "thread_id": str(THREAD_ID),
@@ -219,6 +226,7 @@ async def test_stream_graph_config_degrades_without_durable_thread(
 
     assert metadata == {
         "trace_source": "graph",
+        "traffic": "user",
         "user_id": str(USER_ID),
         "org_id": str(ORG_ID),
         "request_id": REQUEST_ID,
@@ -323,6 +331,7 @@ async def test_background_graph_config_uses_same_correlation_contract(
     assert config["run_name"] == "agent:background"
     assert metadata == {
         "trace_source": "graph",
+        "traffic": "user",
         "user_id": str(USER_ID),
         "org_id": str(ORG_ID),
         "agent_run_id": job_id,
@@ -564,6 +573,7 @@ async def test_streaming_confirmation_root_uses_owned_durable_run_metadata(
     assert graph.stream_config is not None
     assert graph.stream_config["metadata"] == {
         "trace_source": "graph",
+        "traffic": "user",
         "user_id": str(USER_ID),
         "org_id": str(ORG_ID),
         "thread_id": str(THREAD_ID),
@@ -636,6 +646,7 @@ async def test_job_confirmation_root_uses_owned_durable_run_metadata(
     assert graph.invoke_config is not None
     assert graph.invoke_config["metadata"] == {
         "trace_source": "graph",
+        "traffic": "user",
         "user_id": str(USER_ID),
         "org_id": str(ORG_ID),
         "thread_id": str(THREAD_ID),

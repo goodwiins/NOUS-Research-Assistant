@@ -1,5 +1,7 @@
 """Bounded, allow-listed metadata for root LangSmith traces."""
 
+from uuid import UUID
+
 import pytest
 
 from src.services.agent.trace_metadata import (
@@ -11,6 +13,8 @@ from src.services.agent.trace_metadata import (
 
 pytestmark = pytest.mark.unit
 
+QA_UUID = "8f14e45f-ceea-467f-9575-3c1a2b6d9e01"
+
 
 def test_build_trace_metadata_emits_all_identifiers_and_release_values(
     monkeypatch: pytest.MonkeyPatch,
@@ -18,6 +22,7 @@ def test_build_trace_metadata_emits_all_identifiers_and_release_values(
     monkeypatch.setenv("GIT_SHA", "sha-123")
     monkeypatch.setenv("APP_VERSION", "fallback-version")
     monkeypatch.setenv("IMAGE_TAG", "backend-456")
+    monkeypatch.delenv("EVAL_QA_USER_IDS", raising=False)
 
     assert build_trace_metadata(
         trace_source=TraceSource.GRAPH,
@@ -30,6 +35,7 @@ def test_build_trace_metadata_emits_all_identifiers_and_release_values(
         client_message_id="client-1",
     ) == {
         "trace_source": "graph",
+        "traffic": "user",
         "user_id": "user-1",
         "org_id": "org-1",
         "thread_id": "thread-1",
@@ -108,7 +114,9 @@ def test_build_trace_metadata_bounds_every_value(
     assert metadata
     assert metadata["trace_source"] == TraceSource.GRAPH.value
     assert all(
-        len(value) == 128 for key, value in metadata.items() if key != "trace_source"
+        len(value) == 128
+        for key, value in metadata.items()
+        if key not in ("trace_source", "traffic")
     )
 
 
@@ -162,3 +170,41 @@ def test_trace_revision_is_a_commit_not_an_image_label(
     )
     monkeypatch.setenv("GIT_SHA", "unknown")
     assert "revision_id" not in build_trace_metadata(trace_source=TraceSource.GRAPH)
+
+
+@pytest.mark.parametrize(
+    ("listed", "user_id", "expected"),
+    [
+        (None, "qa-1", "user"),
+        ("", "qa-1", "user"),
+        (" , ", "qa-1", "user"),
+        ("qa-1", "qa-1", "qa"),
+        ("qa-0, qa-1 ,qa-2", "qa-1", "qa"),
+        ("QA-1", "qa-1", "qa"),
+        ("qa-1", "someone-else", "user"),
+        ("qa-10", "qa-1", "user"),
+        (QA_UUID, UUID(QA_UUID), "qa"),
+    ],
+)
+def test_traffic_comes_from_the_server_side_qa_list(
+    monkeypatch: pytest.MonkeyPatch,
+    listed: str | None,
+    user_id: object,
+    expected: str,
+) -> None:
+    if listed is None:
+        monkeypatch.delenv("EVAL_QA_USER_IDS", raising=False)
+    else:
+        monkeypatch.setenv("EVAL_QA_USER_IDS", listed)
+
+    metadata = build_trace_metadata(trace_source=TraceSource.GRAPH, user_id=user_id)
+
+    assert metadata["traffic"] == expected
+
+
+def test_traffic_is_omitted_when_the_user_is_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("EVAL_QA_USER_IDS", "None,qa-1")
+
+    assert "traffic" not in build_trace_metadata(trace_source=TraceSource.GRAPH)
