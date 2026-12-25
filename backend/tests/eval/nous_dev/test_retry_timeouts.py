@@ -9,7 +9,7 @@ class RetryTests(unittest.TestCase):
     def setUp(self) -> None:
         self.rule: rt.Record = dict(
             session_id=rt.SESSION,
-            display_name="NOUS Tool Call Validity",
+            display_name="NOUS Plan Adherence",
             is_enabled=True,
             id=str(uuid4()),
             evaluator_id=str(uuid4()),
@@ -23,7 +23,7 @@ class RetryTests(unittest.TestCase):
             trace_id=str(uuid4()),
             created_at="2026-12-23T17:36:00",
             start_time="2026-12-23T17:35:05.92011",
-            key="nous tool call validity",
+            key="nous plan adherence",
             feedback_source={
                 "type": "auto_eval",
                 "metadata": {"rule_id": self.rule["id"]},
