@@ -411,11 +411,7 @@ async def create_draft(
     instructions: Optional[str] = None,
     config: RunnableConfig = None,  # type: ignore[assignment]
 ) -> Dict[str, Any]:
-    """Generate a literature review draft for a project based on themes.
-
-    Use when the user wants to create a draft, write a review, or synthesize
-    research around specific themes.
-    """
+    """Generate a literature review with canonical [Doc N] source markers. Omit citation formats such as title-and-UUID, links, or author-year from instructions."""
     _schema_only()
 
 

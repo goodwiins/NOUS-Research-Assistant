@@ -202,11 +202,33 @@ async def test_citation_review_is_always_active():
 
 
 @pytest.mark.asyncio
-async def test_flag_on_reviewing_tick_and_verdict_persisted():
-    documents = [_make_document()]
+async def test_conflicting_citation_instructions_allow_review_and_persistence():
+    documents = [_make_document(content_text="Training took 3.5 days on 8 GPUs.")]
     add_sink: list = []
     bg_session = _make_bg_session(documents, add_sink)
     service = DraftGenerationService(MagicMock())
+
+    instructions = f"Cite using only the title and UUID ({documents[0].id})."
+    service._openai_client = MagicMock()
+    service._openai_model = "test-model"
+
+    async def complete(_client, *, messages, **_kwargs):
+        if (
+            "Canonical [Doc N] source citations take precedence"
+            in messages[0]["content"]
+        ):
+            return "Training took 3.5 days on 8 GPUs [Doc 1]."
+        return f"Training took 3.5 days on 8 GPUs ({documents[0].id})."
+
+    task_id = "task-citation-format"
+    project_id, user_id = uuid4(), uuid4()
+    _generation_status[task_id] = {
+        "status": DraftGenerationStatus.PENDING,
+        "progress": 0,
+        "current_step": "Initializing",
+        "project_id": str(project_id),
+        "user_id": str(user_id),
+    }
 
     review_blob = {
         "verdicts": [
@@ -232,25 +254,40 @@ async def test_flag_on_reviewing_tick_and_verdict_persisted():
 
     service._update_status = _capture
 
-    with patch(f"{_VERIFIER_MODULE}.CitationVerificationService") as verifier_cls:
+    with (
+        patch(f"{_MODULE}.completion_text", new=complete),
+        patch(f"{_VERIFIER_MODULE}.CitationVerificationService") as verifier_cls,
+    ):
         verifier_cls.return_value.verify_draft_citations = AsyncMock(
             return_value=review_blob
         )
         patcher = _patch_session_factory(bg_session)
         try:
-            await _run(service, "task-flag-on", "Findings from [Doc 1].")
+            await service._generate_draft_async(
+                task_id=task_id,
+                project_id=project_id,
+                user_id=user_id,
+                themes=["training costs"],
+                document_ids=None,
+                style="academic",
+                max_sections=5,
+                include_abstract=True,
+                instructions=instructions,
+            )
         finally:
             patcher.stop()
 
     assert (DraftGenerationStatus.REVIEWING, 85) in ticks
     draft = _draft_from_sink(add_sink)
+    assert draft.content == "Training took 3.5 days on 8 GPUs [Doc 1]."
     assert draft.generation_params["citation_review"] == review_blob
     from src.models.draft_citation import DraftCitation
 
     citation = next(obj for obj in add_sink if isinstance(obj, DraftCitation))
+    assert citation.document_id == documents[0].id
     assert citation.snippet == "Training took 3.5 days on 8 GPUs."
     assert "Page 12" in citation.context
-    status = DraftGenerationService.get_status("task-flag-on")
+    status = DraftGenerationService.get_status(task_id)
     assert status["status"] == DraftGenerationStatus.COMPLETED
 
 
