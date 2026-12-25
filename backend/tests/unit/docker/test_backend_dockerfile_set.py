@@ -92,3 +92,15 @@ def test_compose_backend_services_build_the_production_image() -> None:
     for name in ("celery-worker", "celery-beat"):
         assert services[name]["entrypoint"] == [], name
         assert "celery_app" in services[name]["command"], name
+
+
+def test_nous_home_deep_reader_is_opt_in_and_backend_only() -> None:
+    services = _compose_services("docker-compose.nous-home.yml")
+    backend = services["backend"]
+    assert backend["build"]["args"]["NOUS_HOME_DEEP_RESEARCH"] == (
+        "${AGENT_DEEP_RESEARCH_ENABLED:-false}"
+    )
+    assert backend["environment"]["PYTHONUSERBASE"] == "/opt/nous-deep"
+    for name in ("celery-worker", "celery-beat"):
+        assert services[name]["image"] == backend["image"]
+        assert "PYTHONUSERBASE" not in services[name]["environment"]

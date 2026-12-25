@@ -25,6 +25,7 @@ x-backend-image: &backend-build
     # Dockerfile.prod takes torch from the PyTorch CPU index on aarch64.
     TORCH_CPU_ONLY: "true"
     GIT_SHA: ${GIT_SHA:-unknown}
+    NOUS_HOME_DEEP_RESEARCH: "${AGENT_DEEP_RESEARCH_ENABLED:-false}"
 
 x-backend-environment: &backend-environment
   # Force local data plane; never let cloud/AWS variables leak from env_file
@@ -184,6 +185,7 @@ services:
     <<: *backend-common
     environment:
       <<: *backend-environment
+      PYTHONUSERBASE: /opt/nous-deep
     ports: ["127.0.0.1:8000:8000"]
     mem_limit: 2g
     cpus: 2

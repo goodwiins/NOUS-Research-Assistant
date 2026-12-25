@@ -133,6 +133,21 @@ RUN chmod 0755 /usr/local/bin/start-production.sh
 RUN mkdir -p uploads logs models && \
     chown appuser:appuser /app uploads logs models
 
+# Optional nous-home dependency layer. Only the dev backend service opts into
+# this user site. Celery keeps the CPU lock in system site-packages.
+ARG NOUS_HOME_DEEP_RESEARCH=false
+RUN --mount=type=bind,source=backend/requirements-deep-home.txt,target=/tmp/requirements-deep-home.txt \
+    --mount=type=bind,source=backend/tests/eval/nous_dev/requirements-deep-dev.txt,target=/tmp/tests/eval/nous_dev/requirements-deep-dev.txt \
+    case "$(printf '%s' "$NOUS_HOME_DEEP_RESEARCH" | tr '[:upper:]' '[:lower:]')" in \
+        true|t|1|yes|y|on) \
+            export PYTHONUSERBASE=/opt/nous-deep && \
+            python -m pip install --user --only-binary=:all: --no-deps -r /tmp/requirements-deep-home.txt && \
+            python -m pip check && \
+            python -c 'from deepagents import create_deep_agent; from langchain.agents.middleware import after_model, wrap_model_call' ;; \
+        false|f|0|no|n|off) ;; \
+        *) echo "Invalid NOUS_HOME_DEEP_RESEARCH value" >&2; exit 1 ;; \
+    esac
+
 # Copy application code
 COPY --chown=appuser:appuser backend/ .
 
