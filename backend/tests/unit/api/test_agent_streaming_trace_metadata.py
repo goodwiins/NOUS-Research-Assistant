@@ -31,6 +31,12 @@ def _allow_durable_thread_access(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+@pytest.fixture(autouse=True)
+def _no_qa_accounts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the ``traffic`` label independent of the developer's environment."""
+    monkeypatch.delenv("EVAL_QA_USER_IDS", raising=False)
+
+
 from src.services.agent.agent_submission_service import AcceptedSubmission
 from src.services.agent.runtime_snapshot import empty_runtime_snapshot
 from tests.utils.agent_stream import make_stream_request
