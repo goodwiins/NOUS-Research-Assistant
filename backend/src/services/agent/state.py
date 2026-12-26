@@ -118,5 +118,5 @@ class AgentState(TypedDict):
     # Relevant excerpts from turns leaving the checkpoint on this request.
     # Never retain an additional copy in the thread's checkpoint channels.
     pruned_papers: NotRequired[
-        Annotated[list[dict[str, str]] | None, UntrackedValue(list)]
+        Annotated[list[dict[str, Any]] | None, UntrackedValue(list)]
     ]

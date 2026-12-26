@@ -420,6 +420,7 @@ def test_role_assets_match_existing_tool_names_and_loop_budget() -> None:
     )
     assert "document_ids" in research
     assert "ingested_count" in research
+    assert "authors_total" in research and "abstract_truncated" in research
     assert "search_memory" not in research + writing + data
     assert "analyze_document" not in research + writing + data
 

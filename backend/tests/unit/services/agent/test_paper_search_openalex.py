@@ -363,12 +363,31 @@ async def test_a_work_is_mapped_to_the_arxiv_paper_shape(openalex: _OpenAlex) ->
             "id": "2601.02993",
             "title": "T",
             "authors": ["A", "B", "C"],
-            "abstract": " ".join(f"w{i}" for i in range(200))[:250],
+            "authors_total": 4,
+            # The 250-character cut falls after w64 and its trailing space.
+            "abstract": " ".join(f"w{i}" for i in range(65)),
+            "abstract_truncated": True,
             "published": "2026-06-01",
             "categories": [],
             "pdf_url": "https://arxiv.org/pdf/2601.02993",
         }
     ]
+
+
+async def test_an_unclipped_work_has_no_clipping_signals(openalex: _OpenAlex) -> None:
+    openalex.returns(
+        _work(
+            "2601.00001",
+            authorships=[{"author": {"display_name": n}} for n in "ABC"],
+            abstract_inverted_index={"Short": [0], "abstract.": [1]},
+        )
+    )
+
+    papers, _ = await ps.search_openalex_arxiv({"query": "rag"})
+
+    assert papers[0]["authors"] == ["A", "B", "C"]
+    assert papers[0]["abstract"] == "Short abstract."
+    assert not {"authors_total", "abstract_truncated"} & papers[0].keys()
 
 
 async def test_only_real_author_names_are_kept(openalex: _OpenAlex) -> None:
