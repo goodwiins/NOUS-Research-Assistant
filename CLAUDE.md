@@ -91,7 +91,7 @@ pnpm --dir tests/e2e exec playwright test --project=chromium   # browser + runni
 - Import only from `@/store/chat-store`, never from `store/chat/*`.
 - The backend is the sole persisted-chat writer, so hooks must not add a second create-message call. Terminal reconciliation belongs to `chat-store`'s `refreshMessages`.
 - `app/(dashboard)/chat/page.tsx` is a composition root: no service imports, no business logic.
-- Ratchets (`frontend/quality-baseline.json`, tsconfig exclusions) only move stricter, in the PR that earns the move.
+- Ratchets (`frontend/quality-baseline.json`, tsconfig exclusions) only move stricter, in the PR that earns the move. Exception: a PR may raise a `bundle` ceiling it needs, with the reason in its description.
 
 **Retrieval and data.** The live stack is self-contained: PostgreSQL 17 with pgvector, Redis (cache and Celery broker), Neo4j (knowledge graph) and SeaweedFS (S3-compatible document storage).
 - Retrieval uses PostgreSQL full-text search. `DOCUMENT_EMBEDDINGS_ENABLED` and `SEMANTIC_SEARCH_ENABLED` add pgvector semantic search; both default to off in code and are on in `.env.nous-home.example`.

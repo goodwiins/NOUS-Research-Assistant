@@ -25,7 +25,10 @@
 Ratchets (`frontend/quality-baseline.json`, Ruff `F821`/`F823`, the
 tsconfig exclusion list) only ever move in the stricter direction, and only
 as an explicit, reviewed edit landing in the same PR that earns it — never
-as a side effect of a passing run.
+as a side effect of a passing run. The one exception is the bundle budget
+(`bundle` in `frontend/quality-baseline.json`): features legitimately add
+code, so a PR may raise a ceiling it needs, with the reason in its
+description. See the Ratchets section of [frontend.md](frontend.md).
 
 1. Run the ratchet's own measuring command (see the Ratchets section of
    [backend.md](backend.md) or [frontend.md](frontend.md)).
@@ -112,7 +115,7 @@ over the others.
 | `resilience-tests` | Resilience Tests | Retry, circuit-breaker and bulkhead tests. |
 | `frontend-tests` | Frontend Tests | Vitest suite. On PRs only, also the credential-free Playwright configs in [Pull-request browser checks](#pull-request-browser-checks). |
 | `security-scan` | Security Scan | Bandit on `backend/src` and `safety` on `backend/requirements-cpu-lock.txt`. |
-| `e2e-tests` | E2E Tests | `tests/e2e` Playwright tests on the docker stack (backend, frontend, GoTrue, seeded users). PRs run only the `@smoke` tests of the `chromium` project; pushes run the whole `chromium` project. |
+| `e2e-tests` | E2E Tests | `tests/e2e` Playwright tests on the docker stack (backend, frontend, GoTrue, seeded users). PRs run only the `@smoke` tests of the `chromium` project; pushes run the whole `chromium` project. Before the tests, checks the frontend image against the bundle budget. |
 | `test-summary` | Release Gate | Requires the selected jobs to pass and validates every skip. |
 
 Every `continue-on-error: true` and `|| true` in `test-pipeline.yml` must carry
