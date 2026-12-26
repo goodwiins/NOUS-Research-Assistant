@@ -1336,5 +1336,10 @@
     "statements": 64.57,
     "functions": 57.44,
     "branches": 62.09
+  },
+  "bundle": {
+    "totalJsGzip": 2968576,
+    "totalCssGzip": 46080,
+    "largestJsGzip": 374784
   }
 }
