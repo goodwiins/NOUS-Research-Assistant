@@ -24,7 +24,8 @@ import {
 const CEILINGS = { totalJsGzip: 1000, totalCssGzip: 200, largestJsGzip: 400 };
 const METRICS = ['totalJsGzip', 'totalCssGzip', 'largestJsGzip'] as const;
 
-const gzipSize = (content: Buffer) => gzipSync(content, { level: 9 }).length;
+const gzipSize = (content: Buffer): number =>
+  gzipSync(content, { level: 9 }).length;
 
 describe('compareBundle', () => {
   it('passes when every size is under its ceiling', () => {
@@ -75,12 +76,12 @@ describe('measuring a build', () => {
   let staticDir: string;
   let output: string[];
 
-  const write = (relativePath: string, content: Buffer) => {
+  const write = (relativePath: string, content: Buffer): void => {
     const file = join(staticDir, relativePath);
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, content);
   };
-  const baselineFile = (content: object) => {
+  const baselineFile = (content: object): string => {
     const file = join(root, 'quality-baseline.json');
     writeFileSync(file, JSON.stringify(content));
     return file;
@@ -91,7 +92,7 @@ describe('measuring a build', () => {
     staticDir = join(root, 'static');
     mkdirSync(staticDir);
     output = [];
-    const record = (line: string) => void output.push(line);
+    const record = (line: string): void => void output.push(line);
     vi.spyOn(console, 'log').mockImplementation(record);
     vi.spyOn(console, 'error').mockImplementation(record);
   });
