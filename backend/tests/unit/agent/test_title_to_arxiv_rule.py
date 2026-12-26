@@ -56,3 +56,12 @@ async def test_zero_hit_hint_points_paper_titles_at_search_arxiv() -> None:
     # search_arxiv, so the hint must not name that tool (see
     # test_recovery_suggestions_are_callable.py).
     assert "search_arxiv" not in result["suggestion"]
+
+
+def test_shared_rules_explain_clipped_search_results() -> None:
+    """GOO-1218: partial author lists and excerpts were cited as complete."""
+    start = SHARED_AGENT_RULES.index("## Verifying arXiv citations")
+    end = SHARED_AGENT_RULES.index("\n## ", start + 1)
+    section = SHARED_AGENT_RULES[start:end]
+    assert "authors_total" in section and "et al." in section
+    assert "abstract_truncated" in section and "excerpt" in section
