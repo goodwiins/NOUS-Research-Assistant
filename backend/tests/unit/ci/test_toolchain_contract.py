@@ -695,7 +695,6 @@ def test_active_dockerfile_discovery_covers_executable_build_surfaces() -> None:
         "config/docker-compose/docker-compose.ci.yml",
         "deployment/deploy.sh",
         "docker-bake.hcl",
-        "scripts/ci/stages.sh",
         "scripts/docker-security-scan.sh",
     }
 
