@@ -36,7 +36,7 @@ Docs: `docs/operations/`. Cluster manifests: `infrastructure/kubernetes/monitori
 |---|---|
 | `ci/run_local_ci.sh` | Run the blocking CI gates locally against a base branch |
 | `ci/generate_openapi.py`, `ci/check_alembic.py` | OpenAPI snapshot and drift check; Alembic single-head and revision-id length check |
-| `ci/select_ci_jobs.py`, `ci/detect-changes.sh`, `ci/stages.sh`, `ci/shard_tests.py` | Selective CI and test sharding |
+| `ci/select_ci_jobs.py`, `ci/shard_tests.py` | Selective CI and test sharding |
 | `ci/check_*.py`, `ci/check_*.mjs` | Tool-version, tsconfig-exclusion, feature-map, frontend quality and release-protection gates |
 | `docs/check_dir_docs.py` | Directory README lint behind `make docs-lint` |
 | `deploy.sh`, `deploy_performance_optimizations.sh` | Older deploy helpers; verify before use |
