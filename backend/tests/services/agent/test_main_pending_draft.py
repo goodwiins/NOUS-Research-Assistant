@@ -95,7 +95,7 @@ async def test_mixed_batch_is_synthesized_with_no_tools(
     assert result["messages"][0].content == "Summary; draft pending."
     system_text = "\n".join(
         str(message.content)
-        for message in model.ainvoke.await_args.args[0]
+        for message in model.ainvoke.await_args_list[0].args[0]
         if isinstance(message, SystemMessage)
     )
     assert "pending and terminal" in system_text

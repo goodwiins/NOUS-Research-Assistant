@@ -20,11 +20,11 @@ def test_main_llm_binding_queries_registry_for_intent(
 
     expected = [Mock(name="registry_tool")]
     registry = Mock()
-    registry.descriptors_for_intent.return_value = [Mock(tool=expected[0])]
+    registry.descriptors_for_main.return_value = [Mock(tool=expected[0])]
     monkeypatch.setattr(_nodes_llm, "TOOL_REGISTRY", registry)
 
     assert _nodes_llm._get_tools_for_intent("research") == expected
-    registry.descriptors_for_intent.assert_called_once_with("research")
+    registry.descriptors_for_main.assert_called_once_with("research")
 
 
 @pytest.mark.unit
