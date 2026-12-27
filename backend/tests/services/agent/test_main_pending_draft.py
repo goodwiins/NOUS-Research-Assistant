@@ -18,6 +18,8 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from langchain_core.runnables import RunnableConfig
 
 from src.services.agent._nodes_llm import llm_node
+from src.services.agent._nodes_tools import pending_create_draft
+from src.services.research.draft_generation_service import DraftGenerationStatus
 
 pytestmark = pytest.mark.unit
 
@@ -176,3 +178,26 @@ async def test_approved_pending_draft_runs_once_through_the_main_graph(
     execute.assert_awaited_once()
     model.ainvoke.assert_awaited_once()
     assert "Task ID: task-123" in done["messages"][-1].content
+
+
+_TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
+_ALL_STATUSES = sorted(
+    value for name, value in vars(DraftGenerationStatus).items() if name.isupper()
+)
+
+
+@pytest.mark.parametrize("status", _ALL_STATUSES)
+@pytest.mark.parametrize("batched", [False, True])
+def test_every_running_status_ends_the_turn(status: str, batched: bool) -> None:
+    """``create_draft`` returns the live status when its bounded wait runs out."""
+    names = ["summarize_document", "create_draft"] if batched else ["create_draft"]
+    messages = _state(*names)["messages"]
+    messages[-1].content = json.dumps({**_PENDING, "status": status})
+
+    reply, mixed = pending_create_draft(messages)
+
+    running = status not in _TERMINAL
+    assert mixed is (running and batched)
+    assert (reply is not None) is (running and not batched)
+    if reply is not None:
+        assert f"Status: {status}\nTask ID: task-123" in reply.content

@@ -932,6 +932,19 @@ def _batch_messages(
     return replies
 
 
+# ``create_draft`` waits a bounded time, then returns the draft's live status, so
+# a slow draft reports its current stage rather than ``pending``.
+_RUNNING_DRAFT_STATUSES = frozenset(
+    {
+        "pending",
+        "analyzing",
+        "generating",
+        "citing",
+        "reviewing",
+        "finalizing",
+    }
+)
+
 PENDING_DRAFT_GUIDANCE = (
     "A create_draft operation is pending and terminal for this turn. "
     "Report its pending status together with substantive completed results."
@@ -939,9 +952,9 @@ PENDING_DRAFT_GUIDANCE = (
 
 
 def pending_create_draft(messages: list) -> tuple[AIMessage | None, bool]:
-    """Detect a still-pending ``create_draft`` in the latest tool batch.
+    """Detect a still-running ``create_draft`` in the latest tool batch.
 
-    A pending draft is terminal for the turn: calling the model again with
+    A running draft is terminal for the turn: calling the model again with
     tools bound could start a second one. Returns ``(reply, mixed)``: a
     ready-made reply when the draft was the whole batch, or ``mixed=True`` when
     other results in the batch still need a tool-free synthesis.
@@ -970,14 +983,17 @@ def pending_create_draft(messages: list) -> tuple[AIMessage | None, bool]:
             payload = json.loads(tool_message.content)
         except (TypeError, json.JSONDecodeError):
             continue
-        if not isinstance(payload, dict) or payload.get("status") != "pending":
+        if not isinstance(payload, dict):
+            continue
+        status = payload.get("status")
+        if status not in _RUNNING_DRAFT_STATUSES:
             continue
         if any(call["name"] != "create_draft" for call in parent.tool_calls):
             return None, True
         text, task_id = payload.get("message"), payload.get("task_id")
         if isinstance(text, str) and isinstance(task_id, str):
             return (
-                AIMessage(content=f"{text}\n\nStatus: pending\nTask ID: {task_id}"),
+                AIMessage(content=f"{text}\n\nStatus: {status}\nTask ID: {task_id}"),
                 False,
             )
         return None, False
