@@ -33,7 +33,9 @@ from src.core.direct_openai import message_text
 from src.services.agent._nodes_rag import _coerce_text
 from src.services.agent._nodes_tools import (
     AGENT_LLM_TIMEOUT_SECONDS,
+    PENDING_DRAFT_GUIDANCE,
     freeze_destructive_tool_calls,
+    pending_create_draft,
 )
 from src.services.agent._prompts import _LLM_NODE_STATIC_PROMPT, _merge_run_config
 from src.services.agent._sanitize import _sanitize_prompt_field
@@ -162,20 +164,17 @@ KG_TOOLS_NAMES = frozenset(
     for descriptor in TOOL_REGISTRY.descriptors_for_intent("knowledge_graph")
 )
 
-# Subset for "general" intent — avoids binding all 20 tools on every first
-# message (greetings, "help", etc.) which bloats the token budget by ~4 000
-# tokens. Research/writing/KG intents get their own targeted subsets via the
-# sub-graphs. General gets the 10 most commonly used discovery+productivity
-# tools; more specialised tools (create_draft, compare_documents, etc.) are
-# available once the classifier narrows the intent.
+# "general" binds its own tools plus every specialist tool: weak or failed
+# classification lands here, and the request must still be possible (GOO-472).
+# Bare greetings bind nothing, so they do not pay for the schemas.
 GENERAL_TOOLS_NAMES = frozenset(
-    descriptor.name for descriptor in TOOL_REGISTRY.descriptors_for_intent("general")
+    descriptor.name for descriptor in TOOL_REGISTRY.descriptors_for_main("general")
 )
 
 
 def _get_tools_for_intent(intent: str) -> list:
     """Return the tool subset for a given intent."""
-    descriptors = TOOL_REGISTRY.descriptors_for_intent(intent)
+    descriptors = TOOL_REGISTRY.descriptors_for_main(intent)
     if intent not in {item.value for item in AgentIntent}:
         return ALL_TOOLS
     return [descriptor.tool for descriptor in descriptors]
@@ -185,7 +184,7 @@ def _tools_for_turn(intent: str, *, last_user_msg: str, retrieved: list) -> list
     """Return the tool subset to bind for THIS turn.
 
     A bare-greeting general turn ("hi") with no retrieved context calls no
-    tool, so binding the 10 ``GENERAL_TOOLS_NAMES`` schemas only inflates the
+    tool, so binding the ``GENERAL_TOOLS_NAMES`` schemas only inflates the
     prompt (~thousands of input tokens) and slows time-to-first-token. Bind
     nothing for those turns; everything else keeps its full intent subset.
 
@@ -324,6 +323,9 @@ async def llm_node(state: AgentState, config: RunnableConfig) -> dict:
     if listing is not None:
         return {"messages": [listing]}
     sanitized = _sanitize_messages(state["messages"])
+    pending_reply, mixed_pending_create = pending_create_draft(sanitized)
+    if pending_reply is not None:
+        return {"messages": [pending_reply]}
     page_context = state.get("page_context", {})
     retrieved = state.get("retrieved_contexts", [])
     intent = state.get("intent", "general")
@@ -363,7 +365,12 @@ async def llm_node(state: AgentState, config: RunnableConfig) -> dict:
 
     # Bind the per-turn tool subset. Conversational general turns ("hi") get
     # zero tools (see _tools_for_turn) so a greeting prompt stays small.
-    intent_tools = tools_for_runtime_projection(state, branch="main")
+    # A pending draft closes execution for the turn.
+    intent_tools = (
+        []
+        if mixed_pending_create
+        else tools_for_runtime_projection(state, branch="main")
+    )
 
     # Lightweight model selection. Two cases use the synthesis deployment:
     #
@@ -385,10 +392,12 @@ async def llm_node(state: AgentState, config: RunnableConfig) -> dict:
     # disables the optimisation if quality regresses.
     settings = get_settings()
     last_is_tool_msg = bool(sanitized) and isinstance(sanitized[-1], ToolMessage)
-    use_synthesis = (
-        reasoning_effort is None
-        and settings.AGENT_LIGHTWEIGHT_SYNTHESIS
-        and (last_is_tool_msg or not intent_tools)
+    use_synthesis = reasoning_effort is None and (
+        mixed_pending_create
+        or (
+            settings.AGENT_LIGHTWEIGHT_SYNTHESIS
+            and (last_is_tool_msg or not intent_tools)
+        )
     )
     try:
         if use_synthesis:
@@ -435,7 +444,10 @@ async def llm_node(state: AgentState, config: RunnableConfig) -> dict:
         get_synthesis_model_name,
         resolve_chat_deployment,
     )
-    from src.services.agent.runtime_context import render_dynamic_context
+    from src.services.agent.runtime_context import (
+        forced_synthesis_static_prompt,
+        render_dynamic_context,
+    )
 
     resolved_model = (
         get_synthesis_model_name()
@@ -446,13 +458,21 @@ async def llm_node(state: AgentState, config: RunnableConfig) -> dict:
         state,
         config,
         resolved_model=resolved_model,
+        execution_closed=mixed_pending_create,
         branch="main",
         messages=sanitized,
+        server_guidance=[PENDING_DRAFT_GUIDANCE] if mixed_pending_create else (),
     )
     from src.services.agent.reflection import reflection_revision_messages
 
     messages = [
-        SystemMessage(content=_LLM_NODE_STATIC_PROMPT),
+        SystemMessage(
+            content=(
+                forced_synthesis_static_prompt()
+                if mixed_pending_create
+                else _LLM_NODE_STATIC_PROMPT
+            )
+        ),
         SystemMessage(content=dynamic_context),
         *sanitized,
         # R8-A2: on a reflection "revise" pass, hand the review issues back.

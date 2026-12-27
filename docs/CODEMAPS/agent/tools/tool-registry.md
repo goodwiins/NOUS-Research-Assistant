@@ -20,7 +20,7 @@ Each entry is a `ToolDescriptor` `tool_registry.py:57`:
 
 | Field | Decides |
 |---|---|
-| `intents` | which intents get the tool on the main path |
+| `intents` | which intents get the tool on the main path. `general` also gets every tool that has a subgraph, through `descriptors_for_main`. The classifier's prompt lists only `general`'s own tools |
 | `subgraphs`, `subgraph_positions` | which subgraphs get it, and in what order |
 | `policy_tags` | approval, longer timeout, no outer retry, need for user context |
 | `effect_mode` | how a write is recorded: `read_only`, `local_transaction` or `external` |

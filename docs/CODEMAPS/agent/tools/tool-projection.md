@@ -21,7 +21,7 @@ It can only take tools away. Nothing saved in state or in the database can add o
 The function applies these in order:
 
 1. **PDF-only turn:** no tools.
-2. **Branch:** `main` uses the turn's intent. `research`, `writing` and `data` use the subgraph list. An unknown branch gets none.
+2. **Branch:** `main` uses the turn's intent. `general` also gets every subgraph tool, because weak or failed classification lands there: `descriptors_for_main` `tool_registry.py`. `research`, `writing` and `data` use the subgraph list. An unknown branch gets none.
 3. **Bare greeting** on the general path, with nothing retrieved: no tools.
 4. **Skill loader:** `load_project_skill` joins only if the saved snapshot allows it.
 5. **Snapshot check:** if the turn has a `runtime_snapshot_id`, the saved registry hash and version must match the running code. If not, no tools.

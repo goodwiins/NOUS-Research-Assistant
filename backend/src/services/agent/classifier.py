@@ -170,12 +170,15 @@ _INTENT_DESCRIPTIONS = {
 
 
 def routing_criteria() -> Dict[str, str]:
-    """Describe the actual graph bindings, not the broader intent memberships."""
+    """Describe the graph bindings each branch should be chosen for."""
     from src.services.agent.tools import TOOL_REGISTRY
 
     criteria = {}
     for intent, description in _INTENT_DESCRIPTIONS.items():
         if intent == "general":
+            # Deliberately general's own tools, not the wider set the main path
+            # binds (descriptors_for_main): listing specialist tools here would
+            # draw requests away from the specialist branches.
             descriptors = TOOL_REGISTRY.descriptors_for_intent(intent)
         else:
             subgraph = "data" if intent == "knowledge_graph" else intent
@@ -603,8 +606,9 @@ async def classify_intent_with_fallback(
                 extra={"classifier_decision": "keyword_fallback_llm_error"},
             )
 
-    # Last-resort heuristic, not a capability guarantee. General is not a
-    # superset of specialist branches; preserve uncertainty in telemetry.
+    # Last-resort heuristic. General can run every specialist tool, but without
+    # the specialist prompts, so a specialist branch stays preferred; preserve
+    # uncertainty in telemetry.
     if (
         keyword_result.intent != "general"
         and keyword_result.confidence < _WEAK_KEYWORD_MIN_CONFIDENCE

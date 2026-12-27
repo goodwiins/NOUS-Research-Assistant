@@ -932,6 +932,58 @@ def _batch_messages(
     return replies
 
 
+PENDING_DRAFT_GUIDANCE = (
+    "A create_draft operation is pending and terminal for this turn. "
+    "Report its pending status together with substantive completed results."
+)
+
+
+def pending_create_draft(messages: list) -> tuple[AIMessage | None, bool]:
+    """Detect a still-pending ``create_draft`` in the latest tool batch.
+
+    A pending draft is terminal for the turn: calling the model again with
+    tools bound could start a second one. Returns ``(reply, mixed)``: a
+    ready-made reply when the draft was the whole batch, or ``mixed=True`` when
+    other results in the batch still need a tool-free synthesis.
+    """
+    trailing_tools: list[ToolMessage] = []
+    for message in reversed(messages):
+        if not isinstance(message, ToolMessage):
+            break
+        trailing_tools.append(message)
+    parent_index = len(messages) - len(trailing_tools) - 1
+    if not trailing_tools or parent_index < 0:
+        return None, False
+    parent = messages[parent_index]
+    if not isinstance(parent, AIMessage):
+        return None, False
+    create_call_ids = {
+        call.get("id") for call in parent.tool_calls if call["name"] == "create_draft"
+    }
+    for tool_message in trailing_tools:
+        if (
+            tool_message.tool_call_id not in create_call_ids
+            or tool_message.status != "success"
+        ):
+            continue
+        try:
+            payload = json.loads(tool_message.content)
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if not isinstance(payload, dict) or payload.get("status") != "pending":
+            continue
+        if any(call["name"] != "create_draft" for call in parent.tool_calls):
+            return None, True
+        text, task_id = payload.get("message"), payload.get("task_id")
+        if isinstance(text, str) and isinstance(task_id, str):
+            return (
+                AIMessage(content=f"{text}\n\nStatus: pending\nTask ID: {task_id}"),
+                False,
+            )
+        return None, False
+    return None, False
+
+
 def has_terminal_draft_response(state: AgentState) -> bool:
     messages = state.get("messages") or []
     return bool(

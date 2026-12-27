@@ -172,6 +172,38 @@ def test_unknown_main_intent_uses_general_projection_not_all_tools() -> None:
     assert projected_names != {item.name for item in ALL_TOOLS}
 
 
+@pytest.mark.parametrize("name", ["create_draft", "revise_draft", "execute_code"])
+def test_general_lane_sends_specialist_writes_to_approval(name: str) -> None:
+    """GOO-472: a misrouted request can run, but only once the user agrees."""
+    from src.services.agent._builders import should_continue
+
+    state = _compiled_driver_state()
+    state["intent"] = "general"
+    state["messages"].append(
+        AIMessage(content="", tool_calls=[{"id": "call", "name": name, "args": {}}])
+    )
+    assert should_continue(cast(Any, state)) == "interrupt_node"
+
+
+def test_general_lane_widening_keeps_every_deny_rule() -> None:
+    from src.services.agent.tool_registry import runtime_tool_descriptors
+    from src.services.agent.tools import TOOL_REGISTRY
+
+    def names(**overrides: Any) -> set[str]:
+        state = {**_compiled_driver_state(), "intent": "general", **overrides}
+        return {
+            item.name for item in runtime_tool_descriptors("main", state, TOOL_REGISTRY)
+        }
+
+    assert "revise_draft" in names()
+    assert names(messages=[HumanMessage(content="Hello!")]) == set()
+    assert names(document_only=True) == set()
+    # A tool the turn's snapshot did not freeze stays unavailable.
+    assert names(
+        runtime_snapshot_id="snapshot-17", runtime_tool_names=["get_current_draft"]
+    ) == {"get_current_draft"}
+
+
 @pytest.mark.parametrize(
     ("tool_loop_count", "error_count"),
     [(0, 0), (8, 0), (0, 3)],

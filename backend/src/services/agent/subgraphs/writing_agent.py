@@ -11,13 +11,13 @@ prompt, and the LLM node with its grounded-synthesis path.
 """
 
 import asyncio
-import json
 import logging
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import StateGraph
 
+from src.services.agent._nodes_tools import PENDING_DRAFT_GUIDANCE, pending_create_draft
 from src.services.agent.graph import _sanitize_messages
 from src.services.agent.observability import track_node_execution
 from src.services.agent.state import AgentState
@@ -88,58 +88,9 @@ async def writing_llm_node(state: AgentState, config: RunnableConfig) -> dict:
     from src.services.agent.graph import AGENT_LLM_TIMEOUT_SECONDS
 
     sanitized = _sanitize_messages(state["messages"])
-    trailing_tools = []
-    for message in reversed(sanitized):
-        if not isinstance(message, ToolMessage):
-            break
-        trailing_tools.append(message)
-    parent_index = len(sanitized) - len(trailing_tools) - 1
-    mixed_pending_create = False
-    if (
-        trailing_tools
-        and parent_index >= 0
-        and isinstance(sanitized[parent_index], AIMessage)
-    ):
-        parent = sanitized[parent_index]
-        create_call_ids = {
-            tool_call.get("id")
-            for tool_call in getattr(parent, "tool_calls", [])
-            if isinstance(tool_call, dict) and tool_call.get("name") == "create_draft"
-        }
-        pending_create_payload = None
-        for tool_message in trailing_tools:
-            if (
-                tool_message.tool_call_id not in create_call_ids
-                or getattr(tool_message, "status", "success") != "success"
-            ):
-                continue
-            try:
-                payload = json.loads(tool_message.content)
-            except (TypeError, json.JSONDecodeError):
-                payload = None
-            if isinstance(payload, dict) and payload.get("status") == "pending":
-                pending_create_payload = payload
-                break
-        if pending_create_payload is not None:
-            parent_tool_calls = getattr(parent, "tool_calls", [])
-            mixed_pending_create = any(
-                isinstance(tool_call, dict) and tool_call.get("name") != "create_draft"
-                for tool_call in parent_tool_calls
-            )
-            if not mixed_pending_create:
-                message = pending_create_payload.get("message")
-                task_id = pending_create_payload.get("task_id")
-                if isinstance(message, str) and isinstance(task_id, str):
-                    return {
-                        "messages": [
-                            AIMessage(
-                                content=(
-                                    f"{message}\n\nStatus: pending\n"
-                                    f"Task ID: {task_id}"
-                                )
-                            )
-                        ]
-                    }
+    pending_reply, mixed_pending_create = pending_create_draft(sanitized)
+    if pending_reply is not None:
+        return {"messages": [pending_reply]}
     retrieved = state.get("retrieved_contexts", [])
 
     # Post-tool synthesis turn → use the synthesis deployment. Mirrors
@@ -207,10 +158,7 @@ async def writing_llm_node(state: AgentState, config: RunnableConfig) -> dict:
 
     server_guidance: list[str] = []
     if mixed_pending_create:
-        server_guidance.append(
-            "A create_draft operation is pending and terminal for this turn. "
-            "Report its pending status together with substantive completed results."
-        )
+        server_guidance.append(PENDING_DRAFT_GUIDANCE)
     if grounded_direct_synthesis:
         server_guidance.append(
             "This grounded summary pass has no tool execution. Synthesize from "
