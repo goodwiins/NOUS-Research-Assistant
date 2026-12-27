@@ -156,6 +156,61 @@ def _draft_from_sink(add_sink):
     return drafts[0]
 
 
+def test_document_uuid_citations_become_markers():
+    first, second = _make_document(), _make_document()
+    unknown = uuid4()
+    cases = {
+        f"3.5 days ({first.id}).": "3.5 days [Doc 1].",
+        f"See [Attention]({str(second.id).upper()}).": "See Attention [Doc 2].",
+        f"(8 GPUs, {first.id})": "(8 GPUs, [Doc 1])",
+        f"({first.id}; {second.id})": "([Doc 1]; [Doc 2])",
+        f"({unknown})": f"({unknown})",
+        f"https://host/d/{first.id}": f"https://host/d/{first.id}",
+        "Kept [Doc 1].": "Kept [Doc 1].",
+    }
+    for content, expected in cases.items():
+        assert (
+            DraftGenerationService._resolve_document_id_citations(
+                content, [first, second]
+            )
+            == expected
+        )
+
+
+@pytest.mark.asyncio
+async def test_uuid_cited_draft_is_reviewed_and_saved_with_markers():
+    documents = [_make_document()]
+    add_sink: list = []
+    bg_session = _make_bg_session(documents, add_sink)
+    service = DraftGenerationService(MagicMock())
+    review = {
+        "verdicts": [
+            {
+                "doc_index": 1,
+                "verdict": "exact",
+                "evidence": "Some abstract text.",
+                "page_number": None,
+                "location": "document summary",
+            }
+        ],
+        "summary": {"exact": 1, "minor": 0, "major": 0, "unverified": 0},
+        "docs_checked": 1,
+        "docs_skipped": 0,
+    }
+    with patch(f"{_VERIFIER_MODULE}.CitationVerificationService") as verifier_cls:
+        verify = AsyncMock(return_value=review)
+        verifier_cls.return_value.verify_draft_citations = verify
+        patcher = _patch_session_factory(bg_session)
+        try:
+            await _run(service, "task-uuid", f"Findings ({documents[0].id}).")
+        finally:
+            patcher.stop()
+
+    verify.assert_awaited_once()
+    assert verify.await_args.args[0] == "Findings [Doc 1]."
+    assert _draft_from_sink(add_sink).content == "Findings [Doc 1]."
+
+
 @pytest.mark.asyncio
 async def test_citation_review_is_always_active():
     documents = [_make_document()]

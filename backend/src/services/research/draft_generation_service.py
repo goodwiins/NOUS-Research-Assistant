@@ -328,6 +328,13 @@ class DraftGenerationService:
     _MAX_ORG_DRAFTS_PER_HOUR = 50
     _SOURCE_SCOPE_VERSION = 1
     _CITATION_RE = re.compile(r"\[Doc (\d+)\]")
+    _UUID_PATTERN = r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}"
+    _DOCUMENT_ID_CITATION_RE = re.compile(
+        rf"\[(?P<title>[^\[\]\n]+)\]\(\s*(?P<link>{_UUID_PATTERN})\s*\)"
+        rf"|\(\s*(?P<paren>{_UUID_PATTERN})\s*\)"
+        rf"|\[\s*(?P<bracket>{_UUID_PATTERN})\s*\]"
+        rf"|(?<![\w/-])(?P<bare>{_UUID_PATTERN})(?![\w/-])"
+    )
     _REFUSAL_RE = re.compile(
         r"(?:^|\n)[ \t]*(?:i\s+(?:can(?:not|'t|’t)|am unable)\b|unable to\b|"
         r"please\s+(?:provide|upload|share)\b|error\s*:|no draft (?:was )?provided\b)",
@@ -1156,6 +1163,9 @@ class DraftGenerationService:
                 task_id, DraftGenerationStatus.CITING, 80, "Adding citations"
             )
 
+            draft_content = self._resolve_document_id_citations(
+                draft_content, documents
+            )
             self._validate_citations(draft_content, documents, require_one=True)
             source_ids = document_ids or []
             cited = sorted(set(self._citation_indices(draft_content)))
@@ -1756,6 +1766,27 @@ class DraftGenerationService:
     @classmethod
     def _citation_indices(cls, content: str) -> List[int]:
         return [int(match) for match in cls._CITATION_RE.findall(content or "")]
+
+    @classmethod
+    def _resolve_document_id_citations(
+        cls, content: str, documents: List[Document]
+    ) -> str:
+        """Replace exact source-document UUIDs with their ``[Doc N]`` marker."""
+        markers = {
+            str(document.id).lower(): f"[Doc {index}]"
+            for index, document in enumerate(documents, 1)
+        }
+
+        def _replace(match: re.Match) -> str:
+            document_id = (
+                match["link"] or match["paren"] or match["bracket"] or match["bare"]
+            )
+            marker = markers.get(document_id.lower())
+            if marker is None:
+                return match.group(0)
+            return f"{match['title']} {marker}" if match["title"] else marker
+
+        return cls._DOCUMENT_ID_CITATION_RE.sub(_replace, content)
 
     @classmethod
     def _validate_citations(
