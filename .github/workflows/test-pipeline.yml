@@ -566,7 +566,7 @@ jobs:
             --confcutdir=tests/unit/scripts \
             -q --no-cov
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           files: coverage.xml
           flags: unit
@@ -952,7 +952,7 @@ jobs:
         run: node ../scripts/ci/check_frontend_coverage.mjs coverage/coverage-summary.json
       - name: Upload coverage
         if: always()
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           files: frontend/coverage/lcov.info
           flags: frontend
@@ -1243,7 +1243,7 @@ jobs:
           path: test-results/two-account-pg-search.xml
           retention-days: 7
       - name: Upload coverage
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           files: coverage.xml
           flags: integration
@@ -1333,7 +1333,7 @@ jobs:
           ENVIRONMENT: testing
           DATABASE_URL: "sqlite:///:memory:"
       - name: Upload coverage
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           files: coverage.xml
           flags: resilience
