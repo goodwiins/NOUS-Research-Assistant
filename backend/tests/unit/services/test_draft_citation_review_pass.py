@@ -177,6 +177,61 @@ def test_document_uuid_citations_become_markers():
         )
 
 
+@pytest.mark.parametrize(
+    "template",
+    [
+        "https://example.org/{id}/view",
+        "https://example.org/?id={id}",
+        "https://example.org/?a=1&id={id}&b=2",
+        "https://example.org/p#{id}",
+        "https://example.org/?filter[id]={id}",
+        "https://example.org/a_(b)?id={id}",
+        "https://example.org/?id=({id})",
+        "HTTPS://EXAMPLE.ORG/?id={id}",
+        "www.example.org/?id={id}",
+        "<https://example.org/?id={id}>",
+        "(see https://example.org/?id={id}).",
+        "[Source](https://example.org/?id={id})",
+        "[Source](https://example.org/p#{id})",
+        '[Source](https://example.org/?id={id} "Title")',
+        "[Source](/documents?id={id})",
+        "[https://example.org/?id={id}](https://example.org/?id={id})",
+    ],
+)
+def test_document_uuid_inside_url_is_not_a_citation(template):
+    document = _make_document()
+    content = template.format(id=document.id)
+
+    resolved = DraftGenerationService._resolve_document_id_citations(
+        content, [document]
+    )
+
+    assert resolved == content
+
+
+@pytest.mark.parametrize(
+    ("template", "expected"),
+    [
+        ("https://example.org/a {id}", "https://example.org/a [Doc 1]"),
+        ("https://example.org/a ({id})", "https://example.org/a [Doc 1]"),
+        ("https://example.org/a [{id}]", "https://example.org/a [Doc 1]"),
+        ("https://example.org/a [Title]({id})", "https://example.org/a Title [Doc 1]"),
+        ("https://example.org/?id={id} ({id})", "https://example.org/?id={id} [Doc 1]"),
+        ("[S](https://example.org/a)({id})", "[S](https://example.org/a)[Doc 1]"),
+        ("[S](https://example.org/a)[{id}]", "[S](https://example.org/a)[Doc 1]"),
+        ("[https://example.org/a]({id})", "https://example.org/a [Doc 1]"),
+    ],
+)
+def test_document_uuid_citation_next_to_url_becomes_marker(template, expected):
+    document = _make_document()
+
+    resolved = DraftGenerationService._resolve_document_id_citations(
+        template.format(id=document.id), [document]
+    )
+
+    assert resolved == expected.format(id=document.id)
+
+
 @pytest.mark.asyncio
 async def test_uuid_cited_draft_is_reviewed_and_saved_with_markers():
     documents = [_make_document()]

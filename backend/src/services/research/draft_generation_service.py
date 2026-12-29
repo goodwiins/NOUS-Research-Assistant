@@ -329,8 +329,15 @@ class DraftGenerationService:
     _SOURCE_SCOPE_VERSION = 1
     _CITATION_RE = re.compile(r"\[Doc (\d+)\]")
     _UUID_PATTERN = r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}"
+    # URLs are matched whole so an ID inside one is skipped. Balanced brackets
+    # belong to the URL; an unmatched closing one ends it, as in ``[text](url)``.
+    _URL_PATTERN = (
+        r"(?:://|\b[wW]{3}\.|(?<=\]\()[/?#])"
+        r"(?:\([^\s<>\"()]*\)|\[[^\s<>\"\[\]]*\]|[^\s<>\")\]])+"
+    )
     _DOCUMENT_ID_CITATION_RE = re.compile(
         rf"\[(?P<title>[^\[\]\n]+)\]\(\s*(?P<link>{_UUID_PATTERN})\s*\)"
+        rf"|(?P<url>{_URL_PATTERN})"
         rf"|\(\s*(?P<paren>{_UUID_PATTERN})\s*\)"
         rf"|\[\s*(?P<bracket>{_UUID_PATTERN})\s*\]"
         rf"|(?<![\w/-])(?P<bare>{_UUID_PATTERN})(?![\w/-])"
@@ -1778,6 +1785,8 @@ class DraftGenerationService:
         }
 
         def _replace(match: re.Match) -> str:
+            if match["url"]:
+                return match.group(0)
             document_id = (
                 match["link"] or match["paren"] or match["bracket"] or match["bare"]
             )
