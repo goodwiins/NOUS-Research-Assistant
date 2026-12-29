@@ -48,6 +48,10 @@ from src.services.agent.execution_evidence import result_evidence_state
 from src.services.agent.graph import MAX_ERRORS, _sanitize_messages
 from src.services.agent.observability import track_node_execution
 from src.services.agent.planner import make_planner_node
+from src.services.agent.prior_failure import (
+    make_prior_failure_node,
+    make_route_after_prior_failure,
+)
 from src.services.agent.reflection import make_reflection_gate
 from src.services.agent.state import AgentState
 from src.services.agent.tool_registry import ToolPolicyTag, ToolRegistry
@@ -190,6 +194,7 @@ def make_specialist_subgraph(
 
     llm = f"{name}_llm_node"
     tool = f"{name}_tool_node"
+    prior_failure_name = f"{name}_prior_failure_node"
     interrupt_name = f"{name}_interrupt_node"
     compactor_name = f"{name}_compactor_node"
     force_synthesis = f"{name}_force_synthesis_node"
@@ -540,7 +545,7 @@ def make_specialist_subgraph(
 
         Flow:
           planner -> llm -> should_continue ->
-            | [interrupt ->] tool -> compactor -> llm (loop)
+            | [prior_failure -> interrupt ->] tool -> compactor -> llm (loop)
             | reflection_gate -> END (or revise -> llm)
         """
         from src.services.agent.graph import make_filtered_tool_node
@@ -559,6 +564,9 @@ def make_specialist_subgraph(
         graph.add_node(llm, llm_node)  # type: ignore[arg-type]
         graph.add_node(tool, filtered_tool)
         if has_interrupt:
+            graph.add_node(
+                prior_failure_name, make_prior_failure_node(prior_failure_name)
+            )
             graph.add_node(interrupt_name, interrupt_node)  # type: ignore[arg-type]
         graph.add_node(compactor_name, compactor)
         graph.add_node(force_synthesis, force_synthesis_node)
@@ -577,7 +585,7 @@ def make_specialist_subgraph(
             reflection: reflection,
         }
         if has_interrupt:
-            llm_routes[interrupt_name] = interrupt_name
+            llm_routes[interrupt_name] = prior_failure_name
         graph.add_conditional_edges(llm, should_continue, llm_routes)
 
         # Forced synthesis always goes to reflection (it produced a final
@@ -585,6 +593,11 @@ def make_specialist_subgraph(
         graph.add_edge(force_synthesis, reflection)
 
         if has_interrupt:
+            graph.add_conditional_edges(
+                prior_failure_name,
+                make_route_after_prior_failure(interrupt_name, compactor_name),
+                {interrupt_name: interrupt_name, compactor_name: compactor_name},
+            )
             graph.add_conditional_edges(
                 interrupt_name,
                 after_interrupt,  # type: ignore[arg-type]

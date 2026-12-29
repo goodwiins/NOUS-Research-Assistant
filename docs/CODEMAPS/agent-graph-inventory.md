@@ -2,6 +2,7 @@
 
 - **Status:** dated record of what was read on 2026-12-24. All 11 proposed cards are now written: see the [agent graph map](agent/README.md).
 - **Read at:** `develop` @ `242a47f57`, 2026-12-24. Line numbers are only valid at that commit.
+- **Amended 2026-12-29:** a step was added before the approval pause. The record below is unchanged; see [the amendment](#amendment-2026-12-29-step-before-the-approval-pause).
 - **Method:** slice 0 of the "System map" form in [icm-architect](https://github.com/RinDig/icm-architect): list the nouns and verbs, mark what is live, propose a small map, then stop for approval before writing cards.
 - **How it was read:** source and import analysis only. No tests, graph runs or traces.
 - **Path rule:** a bare file name is in `backend/src/services/agent/`. `api/`, `tasks/`, `models/`, `shared/` and `services/` paths are in `backend/src/`. Anything else is from the repository root.
@@ -190,3 +191,19 @@ The entry file is `README.md`, not the `AGENTS.md` that icm-architect suggests, 
 
 - **Decided 2026-12-24:** topology comes first, and the new map replaces `docs/CODEMAPS/AGENT.md`.
 - **Open:** which consumers outside this repository depend on node names, tool names or file paths?
+
+## Amendment, 2026-12-29: step before the approval pause
+
+Sections above describe `242a47f57`. This change came later:
+
+- **New module:** `prior_failure.py`, live, in the "Tools and approval" group. It adds one file and one module to the counts in section 1.
+- **New nodes:** `prior_failure_node` in the main graph, which now has 10 nodes plus 3 compiled subgraphs, and `research_prior_failure_node` and `writing_prior_failure_node`. The data subgraph has none, because it has no pause.
+- **New verb:** answer a repeat of an earlier failure before asking for approval, `make_prior_failure_node` `prior_failure.py:112`.
+
+```text
+llm_node           -> tool_node | prior_failure_node | force_synthesis_node | reflection_gate
+prior_failure_node -> interrupt_node | compactor_node
+interrupt_node     -> tool_node | reflection_gate
+```
+
+Research and writing have the same edges, with their prefix. The current description is in [Approval gate](agent/tools/approval-gate.md) and [Main graph](agent/topology/main-graph.md).

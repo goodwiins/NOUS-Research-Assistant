@@ -347,6 +347,7 @@ async def preprocessing_node(state: AgentState, config: RunnableConfig) -> dict:
         # checkpointed HumanMessage has a stable id.
         "tool_operation_protocol_version": 0,
         "tool_operation_turn_id": "",
+        "prior_failure_notices": [],
         "identity_ledger": recovered_identity_ledger,
         "identity_current_references": identity_references,
     }

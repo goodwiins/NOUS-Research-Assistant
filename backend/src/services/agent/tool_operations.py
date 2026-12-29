@@ -19,6 +19,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
 from src.models.agent_tool_receipt import AgentToolOperation
 
@@ -196,6 +197,21 @@ async def _lock_external_fingerprint(db: AsyncSession, key: ToolOperationKey) ->
     )
 
 
+def _same_call_predicates(key: ToolOperationKey) -> tuple[ColumnElement[bool], ...]:
+    """Match one owner's identical calls in a thread, whatever the turn."""
+    return (
+        (
+            AgentToolOperation.organization_id.is_(None)
+            if key.organization_id is None
+            else AgentToolOperation.organization_id == key.organization_id
+        ),
+        AgentToolOperation.user_id == key.user_id,
+        AgentToolOperation.thread_id == key.thread_id,
+        AgentToolOperation.tool_name == key.tool_name,
+        AgentToolOperation.args_hash == key.args_hash,
+    )
+
+
 async def claim_operation(
     db: AsyncSession,
     key: ToolOperationKey,
@@ -230,16 +246,8 @@ async def claim_operation(
         rows_result = await db.execute(
             select(AgentToolOperation)
             .where(
-                (
-                    AgentToolOperation.organization_id.is_(None)
-                    if key.organization_id is None
-                    else AgentToolOperation.organization_id == key.organization_id
-                ),
-                AgentToolOperation.user_id == key.user_id,
-                AgentToolOperation.thread_id == key.thread_id,
+                *_same_call_predicates(key),
                 AgentToolOperation.turn_id == key.turn_id,
-                AgentToolOperation.tool_name == key.tool_name,
-                AgentToolOperation.args_hash == key.args_hash,
                 AgentToolOperation.operation_id != key.operation_id,
             )
             .order_by(AgentToolOperation.created_at.desc())
@@ -281,6 +289,34 @@ async def claim_operation(
     return _claim_from_row(winner, same_identity=True)
 
 
+async def find_prior_failure(
+    db: AsyncSession, key: ToolOperationKey
+) -> dict[str, Any] | None:
+    """Return the stored failure of the newest identical earlier-turn call.
+
+    Only that newest attempt counts: when it succeeded or its outcome is not
+    known, nothing is returned, even if an older attempt failed.
+    """
+    found = await db.execute(
+        select(AgentToolOperation)
+        .where(
+            *_same_call_predicates(key),
+            AgentToolOperation.turn_id != key.turn_id,
+        )
+        .order_by(AgentToolOperation.created_at.desc())
+        .limit(1)
+    )
+    newest = found.scalar_one_or_none()
+    return _completed_failure(newest) if newest is not None else None
+
+
+def _completed_failure(row: AgentToolOperation) -> dict[str, Any] | None:
+    result = _json_result(row.result)
+    if cast(str, row.state) == "completed" and result is not None and "error" in result:
+        return result
+    return None
+
+
 def _external_barrier_claim(row: AgentToolOperation) -> OperationClaim | None:
     state = cast(str, row.state)
     operation_id = cast(str, row.operation_id)
@@ -294,12 +330,12 @@ def _external_barrier_claim(row: AgentToolOperation) -> OperationClaim | None:
             result=_json_result(row.result) if status == "pending" else None,
             same_identity=False,
         )
-    result = _json_result(row.result)
-    if state == "completed" and result is not None and "error" in result:
+    failure = _completed_failure(row)
+    if failure is not None:
         return OperationClaim(
             "completed",
             operation_id,
-            result=result,
+            result=failure,
             same_identity=False,
         )
     return None
@@ -426,6 +462,7 @@ __all__ = [
     "arguments_hash",
     "claim_operation",
     "complete_operation",
+    "find_prior_failure",
     "mark_unknown",
     "record_dispatch",
 ]

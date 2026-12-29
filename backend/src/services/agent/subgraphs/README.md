@@ -31,7 +31,9 @@ Every subgraph follows the same structure:
 
 ```
 planner_node → llm_node → should_continue
-    ├── interrupt_node → after_interrupt → tool_node   (destructive tools only; research + writing)
+    ├── prior_failure_node                             (destructive tools only; research + writing)
+    │     ├── interrupt_node → after_interrupt → tool_node
+    │     └── compactor_node → llm_node                (same call failed in an earlier turn)
     ├── tool_node → compactor_node → llm_node           (loop)
     ├── force_synthesis_node → reflection_gate          (loop ceiling hit)
     └── reflection_gate → END | llm_node                (revise on major issues)
@@ -39,7 +41,7 @@ planner_node → llm_node → should_continue
 
 Nodes are namespaced per subgraph (e.g., `research_llm_node`) to avoid collisions in the parent graph's checkpoint store.
 
-**HITL.** Research and writing subgraphs define a set of destructive tools (`RESEARCH_DESTRUCTIVE_TOOLS`, `WRITING_DESTRUCTIVE_TOOLS`). When `should_continue` sees a pending tool call in that set it routes to an interrupt node, which calls `langgraph.types.interrupt()` to pause the graph and surface a confirmation payload to the client. Data subgraph has no destructive tools and therefore no interrupt node.
+**HITL.** Research and writing subgraphs define a set of destructive tools (`RESEARCH_DESTRUCTIVE_TOOLS`, `WRITING_DESTRUCTIVE_TOOLS`). When `should_continue` sees a pending tool call in that set it routes to the prior-failure node and then to an interrupt node, which calls `langgraph.types.interrupt()` to pause the graph and surface a confirmation payload to the client. The prior-failure node skips the pause and returns the earlier error to the model when the same external call failed in an earlier turn. Data subgraph has no destructive tools and therefore neither node.
 
 **Forced synthesis.** When the tool-loop ceiling is hit and the model still wants more tools, `should_continue` routes to `force_synthesis_node` instead of looping. That node strips the unanswered `tool_calls`, re-invokes the LLM with no tools bound, and bumps `tool_loop_count` past the ceiling so the subgraph cannot re-enter forced synthesis if the response somehow contains stray tool calls.
 

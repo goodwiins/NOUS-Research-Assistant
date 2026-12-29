@@ -21,6 +21,7 @@ This package is the brain of every NOUS conversation. It receives a user message
 | `_nodes_rag.py`                     | `rag_node` — PostgreSQL full-text retrieval (DO KB only when `DO_KB_ENABLED`), fast-path heuristic for conversational turns that skip retrieval entirely.                                                                                                                                                                      |
 | `tools.py`                          | Declares the `@tool` schemas (`ALL_TOOLS`, `TOOL_REGISTRY`): signature + docstring are the LLM binding and the arguments `execute_tool` validates. Bodies never run; guards live in `tools_impl` (audit round 8). Config carries scalar ids only (audit B8).                                  |
 | `tools_impl.py` / `tool_helpers.py` | Canonical tool implementations (`_tool_*`, `execute_tool`, `AGENT_TOOLS`) and shared helpers (`_resolve_document_id`, `_verify_project_ownership`, …) — moved out of `src/api/agent/` (audit B1); the api shims are deleted. `execute_tool` is the ids→(session, user) boundary (audit B8). Some tool families live in `_tools_*.py` modules that `tools_impl` re-exports. |
+| `prior_failure.py`                  | `make_prior_failure_node` and its router: the step before each approval pause, shared by the main path, research and writing. Shows the model an earlier failure of the same external call. |
 | `_tool_limits.py`                    | `ModelCount` uses the schema default for malformed counts. `coerce_int` applies each handler's limits, including for direct calls. |
 | `_tools_kg.py`                      | Knowledge-graph tool family: `_tool_search_knowledge_graph`, `_tool_explore_entity_neighborhood`, `_tool_find_entity_paths`, `_tool_get_graph_stats`. Re-exported by `tools_impl`. |
 | `_tools_external_db.py`             | External-database connector tool family: `_tool_search_external_database`, `_tool_list_external_databases`. Re-exported by `tools_impl`. |
@@ -73,9 +74,11 @@ START
               ├─► data_subgraph      ─┘
               └─► planner_node ─► llm_node
                                     ├─► tool_node ─► compactor_node ─► llm_node  (loop, max 6)
-                                    ├─► interrupt_node  (HITL pause)
-                                    │     └─► [confirmed] ─► tool_node
-                                    │     └─► [denied]    ─► reflection_gate
+                                    ├─► prior_failure_node  (before the HITL pause)
+                                    │     ├─► [same call failed in an earlier turn] ─► compactor_node ─► llm_node
+                                    │     └─► interrupt_node  (HITL pause)
+                                    │           ├─► [confirmed] ─► tool_node
+                                    │           └─► [denied]    ─► reflection_gate
                                     ├─► force_synthesis_node ─► reflection_gate
                                     └─► reflection_gate
                                           ├─► [proceed] ─► memory_save_node ─► END
@@ -87,6 +90,8 @@ Each **subgraph** (research, writing, data) embeds its own planner, compactor, a
 **Checkpointing** uses `AsyncPostgresSaver` backed by a shared psycopg v3 `AsyncConnectionPool` with TCP keepalives. The compiled graph is cached by `(id(checkpointer), id(store))` — it is built once per process, not per request.
 
 **HITL** works as follows: `interrupt_node` calls LangGraph's `interrupt()`, suspending the graph and persisting its state to the checkpoint. The API returns a job in `awaiting_confirmation` status. When the client posts to `/api/v1/agent/confirm/{job_id}`, `after_interrupt` routes to `tool_node` (confirmed) or `reflection_gate` (denied).
+
+Before the pause, `prior_failure_node` checks the operation ledger. If an identical call to an external tool failed in an earlier turn for a reason that is not temporary, the model gets that error and the user is not asked. The same call made again in that turn goes to approval. The check is a separate node because `interrupt_node` runs again from its start on resume.
 
 ---
 
