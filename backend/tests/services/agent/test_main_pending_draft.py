@@ -18,7 +18,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from langchain_core.runnables import RunnableConfig
 
 from src.services.agent._nodes_llm import llm_node
-from src.services.agent._nodes_tools import pending_create_draft
+from src.services.agent._nodes_tools import _batch_messages, pending_create_draft
 from src.services.research.draft_generation_service import DraftGenerationStatus
 
 pytestmark = pytest.mark.unit
@@ -253,6 +253,55 @@ def test_a_draft_from_an_earlier_turn_does_not_close_this_one() -> None:
     messages = [*_draft_batch(_PENDING), HumanMessage(content="Search arXiv.")]
 
     assert pending_create_draft(messages) == (None, "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane", [lane for lane, _ in _LANES])
+@pytest.mark.parametrize("draft_first", [False, True])
+async def test_reused_call_id_does_not_hide_a_running_draft(
+    monkeypatch: pytest.MonkeyPatch, lane: str, draft_first: bool
+) -> None:
+    from src.services.agent.subgraphs.writing_agent import writing_llm_node
+
+    monkeypatch.setattr("src.services.agent.graph._build_llm", _forbid)
+    monkeypatch.setattr("src.services.agent.llm_factory.build_synthesis_llm", _forbid)
+    batches = [
+        [
+            AIMessage(
+                content="", tool_calls=[{"id": "call-1", "name": name, "args": {}}]
+            ),
+            ToolMessage(content=json.dumps(result), tool_call_id="call-1"),
+        ]
+        for name, result in (
+            ("list_projects", {"status": "completed"}),
+            ("create_draft", {**_PENDING, "status": "generating"}),
+        )
+    ]
+    if draft_first:
+        batches.reverse()
+    messages = [HumanMessage(content="Create a draft."), *batches[0], *batches[1]]
+
+    node = writing_llm_node if lane == "writing" else llm_node
+    result = await node({"intent": lane, "messages": messages}, config={})
+
+    assert "Status: generating\nTask ID: task-123" in result["messages"][0].content
+
+
+@pytest.mark.parametrize("first", ["failed", "reviewing"])
+def test_terminal_notice_names_the_other_drafts_in_the_batch(first: str) -> None:
+    def execution(status: str, task_id: str) -> dict[str, Any]:
+        result = {"status": status, "task_id": task_id, "error": "secret trace"}
+        return {"tool_name": "create_draft", "result": result}
+
+    running = execution("generating", "b" * 12)
+    done = execution("completed", "c" * 12)
+
+    notice = _batch_messages([], [running, execution(first, "a" * 12), done])[-1]
+
+    assert f"Another draft is still running. Task ID: {'b' * 12}." in notice.content
+    assert f"Another draft is complete. Task ID: {'c' * 12}." in notice.content
+    assert "a" * 12 in notice.content and "secret" not in notice.content
+    assert _batch_messages([], [running, done]) == []
 
 
 @pytest.mark.asyncio

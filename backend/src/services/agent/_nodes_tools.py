@@ -902,11 +902,13 @@ def _batch_messages(
     """Keep synthesis and reflection from substituting unreviewed chat text."""
     replies: list[ToolMessage | AIMessage] = list(messages)
     notices = []
+    others = []  # completes a notice, but does not end the turn by itself
     for execution in executions:
         result = execution.get("result")
         if execution.get("tool_name") != "create_draft" or not isinstance(result, dict):
             continue
         status = result.get("status")
+        target = notices
         if status == "reviewing":
             # The bounded tool wait can expire during repair or verification.
             notice = "Citation review is still in progress. The draft is pending."
@@ -916,16 +918,22 @@ def _batch_messages(
             if str(result.get("error", "")).lower().startswith("citation review"):
                 reason = "The draft failed citation review."
             notice = reason + " No new draft was saved for this task."
+        elif status in _RUNNING_DRAFT_STATUSES:
+            notice = "Another draft is still running."
+            target = others
+        elif status == "completed":
+            notice = "Another draft is complete."
+            target = others
         else:
             continue
         task_id = result.get("task_id")
         if isinstance(task_id, str) and re.fullmatch(r"[a-f0-9]{12}", task_id):
             notice += f" Task ID: {task_id}."
-        notices.append(notice)
+        target.append(notice)
     if notices:
         replies.append(
             AIMessage(
-                content="\n\n".join(notices),
+                content="\n\n".join(notices + others),
                 response_metadata={"deferred_final": True, "draft_terminal": True},
             )
         )
@@ -986,20 +994,22 @@ def pending_create_draft(messages: list) -> tuple[AIMessage | None, str]:
     trailing results, so execution stays closed when reflection sends a
     rejected answer back.
     """
-    turn: list = []
-    for message in reversed(messages):
-        if isinstance(message, HumanMessage):
+    # Results of the batch being walked. A provider can reuse a call ID within a
+    # turn, so an ID identifies a result only inside its own batch.
+    results: dict[str, ToolMessage] = {}
+    for parent in reversed(messages):
+        if isinstance(parent, HumanMessage):
             break
-        turn.append(message)
-    results = {m.tool_call_id: m for m in turn if isinstance(m, ToolMessage)}
-    for parent in turn:
-        if not isinstance(parent, AIMessage):
+        if isinstance(parent, ToolMessage):
+            results.setdefault(parent.tool_call_id, parent)
+        if not isinstance(parent, AIMessage) or not parent.tool_calls:
             continue
         drafts = [
             _draft_result_lines(results[call["id"]])
             for call in parent.tool_calls
             if call["name"] == "create_draft" and call["id"] in results
         ]
+        results = {}
         if not any(running for _, _, running in drafts):
             continue
         if any(call["name"] != "create_draft" for call in parent.tool_calls):
