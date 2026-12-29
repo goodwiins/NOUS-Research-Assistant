@@ -44,7 +44,7 @@ The registry checks itself when it is built. A tool that writes must carry both 
 - **joins:** [Tool projection](tool-projection.md), which picks this turn's tools from it
 - **joins:** [Approval gate](approval-gate.md), which reads the `destructive` tag
 - **joins:** [Tool operation](tool-operation.md), which reads `effect_mode`
-- **looks-like-but-is-not:** `AGENT_TOOLS` `tools_impl.py:153`, a separate list of hand-written schemas
+- **looks-like-but-is-not:** `AGENT_TOOLS` `tools_impl.py:155`, a separate list of hand-written schemas
 
 ## If you change this
 

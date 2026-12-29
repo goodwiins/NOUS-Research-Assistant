@@ -2,7 +2,7 @@
 type: object
 cluster: topology
 universe: live
-status: verified 2026-12-24 at 242a47f57
+status: verified 2026-12-24 at 242a47f57, updated 2026-12-29 for the earlier-failure step
 entity: backend/src/services/agent/runtime_snapshot.py
 ---
 
@@ -20,13 +20,13 @@ One list is not enough. Some callers, such as the LangGraph dev server and some 
 
 | Where | When it runs | What it covers |
 |---|---|---|
-| `turn_reset_fields` `runtime_snapshot.py:55` | as the turn input is built, for streams and jobs | 25 fields |
-| `preprocessing_node` `_nodes_classify.py:222` | first node of every new turn | 19 keys: 12 shared with the list above, 7 of its own |
+| `turn_reset_fields` `runtime_snapshot.py:55` | as the turn input is built, for streams and jobs | 26 fields |
+| `preprocessing_node` `_nodes_classify.py:222` | first node of every new turn | 20 keys: 13 shared with the list above, 7 of its own |
 | `_clear_stale_pending_confirmation` `agent_execution_service.py:1123` | before a new message, if an unanswered approval is still pending | that approval, plus 5 fields |
 
 Only the third can remove a pending approval. It survives any turn input until the checkpoint itself is written.
 
-**In both main lists:** `plan`, `plan_reasoning`, `reflection_count`, `compaction_count`, `tool_loop_count`, `error_count`, `last_error`, `last_error_info`, `user_confirmed`, `pending_confirmation`, `page_filter`, `retrieval_status`.
+**In both main lists:** `plan`, `plan_reasoning`, `reflection_count`, `compaction_count`, `tool_loop_count`, `error_count`, `last_error`, `last_error_info`, `user_confirmed`, `pending_confirmation`, `page_filter`, `retrieval_status`, `prior_failure_notices`.
 
 **Only in preprocessing:** `_reflection_result`, `_force_synthesis_fired`, `turn_index`, `identity_ledger`, `identity_current_references`, `tool_operation_protocol_version`, `tool_operation_turn_id`. The last five are updated here rather than cleared.
 
@@ -39,7 +39,7 @@ Only the third can remove a pending approval. It survives any turn input until t
 - **owns:** the choice of what is temporary
 - **owned-by:** both turn builders, and the first node of the [Main graph](main-graph.md)
 - **joins:** [Agent state](agent-state.md)
-- **looks-like-but-is-not:** `runtime_state_fields` `runtime_snapshot.py:94`, which sets this turn's frozen tools and skills
+- **looks-like-but-is-not:** `runtime_state_fields` `runtime_snapshot.py:95`, which sets this turn's frozen tools and skills
 
 ## If you change this
 

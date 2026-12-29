@@ -19,8 +19,11 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
 from src.models.agent_tool_receipt import AgentToolOperation
+from src.models.chat_message import ChatMessage, MessageRole
+from src.models.thread import Thread
 
 OperationState = Literal["claimed", "dispatched", "completed", "unknown"]
 ClaimStatus = Literal["claimed", "completed", "pending", "unknown", "conflict"]
@@ -196,6 +199,21 @@ async def _lock_external_fingerprint(db: AsyncSession, key: ToolOperationKey) ->
     )
 
 
+def _same_call_predicates(key: ToolOperationKey) -> tuple[ColumnElement[bool], ...]:
+    """Match one owner's identical calls in a thread, whatever the turn."""
+    return (
+        (
+            AgentToolOperation.organization_id.is_(None)
+            if key.organization_id is None
+            else AgentToolOperation.organization_id == key.organization_id
+        ),
+        AgentToolOperation.user_id == key.user_id,
+        AgentToolOperation.thread_id == key.thread_id,
+        AgentToolOperation.tool_name == key.tool_name,
+        AgentToolOperation.args_hash == key.args_hash,
+    )
+
+
 async def claim_operation(
     db: AsyncSession,
     key: ToolOperationKey,
@@ -230,16 +248,8 @@ async def claim_operation(
         rows_result = await db.execute(
             select(AgentToolOperation)
             .where(
-                (
-                    AgentToolOperation.organization_id.is_(None)
-                    if key.organization_id is None
-                    else AgentToolOperation.organization_id == key.organization_id
-                ),
-                AgentToolOperation.user_id == key.user_id,
-                AgentToolOperation.thread_id == key.thread_id,
+                *_same_call_predicates(key),
                 AgentToolOperation.turn_id == key.turn_id,
-                AgentToolOperation.tool_name == key.tool_name,
-                AgentToolOperation.args_hash == key.args_hash,
                 AgentToolOperation.operation_id != key.operation_id,
             )
             .order_by(AgentToolOperation.created_at.desc())
@@ -281,6 +291,69 @@ async def claim_operation(
     return _claim_from_row(winner, same_identity=True)
 
 
+async def find_prior_failure(
+    db: AsyncSession, key: ToolOperationKey
+) -> dict[str, Any] | None:
+    """Return the stored failure of the newest identical earlier-turn call.
+
+    Only that newest attempt counts: when it succeeded or its outcome is not
+    known, nothing is returned, even if an older attempt failed. The same goes
+    for an attempt whose turn the user has since edited away or deleted.
+    """
+    found = await db.execute(
+        select(AgentToolOperation)
+        .where(
+            *_same_call_predicates(key),
+            AgentToolOperation.turn_id != key.turn_id,
+        )
+        .order_by(AgentToolOperation.created_at.desc())
+        .limit(1)
+    )
+    newest = found.scalar_one_or_none()
+    if newest is None:
+        return None
+    failure = _completed_failure(newest)
+    if failure is None:
+        return None
+    live = await _turn_is_live(db, key.thread_id, cast(str, newest.turn_id))
+    return failure if live else None
+
+
+async def _turn_is_live(db: AsyncSession, thread_id: str, turn_id: str) -> bool:
+    """Whether the user message that started this turn is still in the thread.
+
+    A turn is named after its message's client id. A turn that matches no
+    message counts as removed: its ledger rows outlive it, and their stored
+    errors must not come back into the conversation. So does every turn of a
+    branched thread, where an edit keeps the old message as an unmarked sibling.
+    """
+    try:
+        thread_uuid, turn_uuid = uuid.UUID(thread_id), uuid.UUID(turn_id)
+    except ValueError:
+        return False
+    found = await db.execute(
+        select(ChatMessage.id)
+        .join(Thread, Thread.id == ChatMessage.thread_id)
+        .where(
+            Thread.message_branching.is_(False),
+            ChatMessage.thread_id == thread_uuid,
+            ChatMessage.role == MessageRole.USER,
+            ChatMessage.client_message_id == turn_uuid,
+            ChatMessage.is_deleted.is_(False),
+            ChatMessage.superseded_by_message_id.is_(None),
+        )
+        .limit(1)
+    )
+    return found.scalar_one_or_none() is not None
+
+
+def _completed_failure(row: AgentToolOperation) -> dict[str, Any] | None:
+    result = _json_result(row.result)
+    if cast(str, row.state) == "completed" and result is not None and "error" in result:
+        return result
+    return None
+
+
 def _external_barrier_claim(row: AgentToolOperation) -> OperationClaim | None:
     state = cast(str, row.state)
     operation_id = cast(str, row.operation_id)
@@ -294,12 +367,12 @@ def _external_barrier_claim(row: AgentToolOperation) -> OperationClaim | None:
             result=_json_result(row.result) if status == "pending" else None,
             same_identity=False,
         )
-    result = _json_result(row.result)
-    if state == "completed" and result is not None and "error" in result:
+    failure = _completed_failure(row)
+    if failure is not None:
         return OperationClaim(
             "completed",
             operation_id,
-            result=result,
+            result=failure,
             same_identity=False,
         )
     return None
@@ -426,6 +499,7 @@ __all__ = [
     "arguments_hash",
     "claim_operation",
     "complete_operation",
+    "find_prior_failure",
     "mark_unknown",
     "record_dispatch",
 ]

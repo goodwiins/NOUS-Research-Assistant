@@ -88,6 +88,7 @@ def turn_reset_fields() -> dict[str, Any]:
         "intent_source": "",
         "intent_fallback_reason": "",
         "last_error_info": {},
+        "prior_failure_notices": [],
     }
 
 

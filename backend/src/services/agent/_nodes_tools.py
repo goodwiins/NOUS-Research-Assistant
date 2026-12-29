@@ -54,6 +54,7 @@ from src.services.agent.observability import track_node_execution
 from src.services.agent.retrieval_provenance import merge_retrieved_contexts
 from src.services.agent.state import AgentState
 from src.services.agent.tool_deadline import tool_call_deadline_scope
+from src.services.agent.tool_operations import ToolOperationKey
 from src.services.agent.tool_registry import ToolPolicyTag, runtime_tool_descriptors
 from src.services.agent.tools import TOOL_REGISTRY
 
@@ -615,6 +616,41 @@ def _identity_observation(
     )
 
 
+def _operation_key_for_call(
+    tc: dict,
+    config: RunnableConfig,
+    page_context: dict,
+    operation_context: dict,
+) -> tuple[ToolOperationKey, dict]:
+    """Return the ledger key of a mutation call and the arguments it hashes.
+
+    Shared by execution and the prior-failure lookup, so both fingerprint a
+    call the same way. Raises ``ValidationError`` for arguments that do not fit
+    the tool, and ``TypeError`` or ``ValueError`` for unusable turn context.
+    """
+    from src.services.agent.tools_impl import _validated_tool_arguments
+
+    configurable = (config or {}).get("configurable", {})
+    turn_id = str(operation_context.get("tool_operation_turn_id", "") or "")
+    if operation_context.get("tool_operation_protocol_version") != 1 or not turn_id:
+        raise ValueError(
+            "This mutation belongs to an older unanchored turn. Start a new turn before retrying."
+        )
+    effective_args = _validated_tool_arguments(
+        tc["name"], _with_injected_project_id(tc, page_context)["args"]
+    )
+    key = ToolOperationKey.from_context(
+        organization_id=str(configurable.get("organization_id", "") or "") or None,
+        user_id=str(configurable.get("user_id", "") or ""),
+        thread_id=str(configurable.get("thread_id", "") or ""),
+        turn_id=turn_id,
+        tool_call_id=tc["id"],
+        tool_name=tc["name"],
+        arguments=effective_args,
+    )
+    return key, effective_args
+
+
 async def _execute_single_tool(
     tc: dict,
     config: RunnableConfig,
@@ -643,32 +679,14 @@ async def _execute_single_tool(
     operation_key = None
     operation_error: dict | None = None
     if descriptor is not None and descriptor.effect_mode.value != "read_only":
-        configurable = (config or {}).get("configurable", {})
         protocol_version = (operation_context or {}).get(
             "tool_operation_protocol_version"
         )
         turn_id = str((operation_context or {}).get("tool_operation_turn_id", "") or "")
-        user_id = str(configurable.get("user_id", "") or "")
-        organization_id = str(configurable.get("organization_id", "") or "")
         try:
-            if protocol_version != 1 or not turn_id:
-                raise ValueError(
-                    "This mutation belongs to an older unanchored turn. Start a new turn before retrying."
-                )
-            from src.services.agent.tool_operations import ToolOperationKey
-            from src.services.agent.tools_impl import _validated_tool_arguments
-
-            effective_args = _validated_tool_arguments(tool_name, tool_args)
-            operation_key = ToolOperationKey.from_context(
-                organization_id=organization_id or None,
-                user_id=user_id,
-                thread_id=thread_id,
-                turn_id=turn_id,
-                tool_call_id=tool_call_id,
-                tool_name=tool_name,
-                arguments=effective_args,
+            operation_key, tool_args = _operation_key_for_call(
+                tc, config, page_context, operation_context or {}
             )
-            tool_args = effective_args
         except ValidationError as exc:
             # A mistyped argument is the model's to fix, not a broken turn
             # (R8-B6). Same category and wording as execute_tool's check.

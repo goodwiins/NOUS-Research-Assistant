@@ -2,6 +2,7 @@
 
 - **Status:** dated record of what was read on 2026-12-24. All 11 proposed cards are now written: see the [agent graph map](agent/README.md).
 - **Read at:** `develop` @ `242a47f57`, 2026-12-24. Line numbers are only valid at that commit.
+- **Amended 2026-12-29:** a step was added before the approval pause. The record below is unchanged; see [the amendment](#amendment-2026-12-29-step-before-the-approval-pause).
 - **Method:** slice 0 of the "System map" form in [icm-architect](https://github.com/RinDig/icm-architect): list the nouns and verbs, mark what is live, propose a small map, then stop for approval before writing cards.
 - **How it was read:** source and import analysis only. No tests, graph runs or traces.
 - **Path rule:** a bare file name is in `backend/src/services/agent/`. `api/`, `tasks/`, `models/`, `shared/` and `services/` paths are in `backend/src/`. Anything else is from the repository root.
@@ -46,9 +47,9 @@ In the last 30 days, 41 commits touched the agent service or agent API. The most
 | Tool registry | `TOOL_REGISTRY` `tools.py:555` | live | binding, routing, approval and retry policy |
 | Tool descriptor | `ToolDescriptor` `tool_registry.py:57` | live | one record per tool |
 | Tool projection | `runtime_tool_descriptors` `tool_registry.py:343` | live | the tools a turn may really use |
-| Tool implementation | `execute_tool` `tools_impl.py:1659` | live | turns ids into a session and user, then runs |
+| Tool implementation | `execute_tool` `tools_impl.py:1661` | live | turns ids into a session and user, then runs |
 | Runtime snapshot | `RuntimeSnapshot` `runtime_snapshot.py:44` | live | freezes tools and skills for one turn |
-| Tool operation | `ToolOperationKey` `tool_operations.py:64` | live | stops one mutation from running twice |
+| Tool operation | `ToolOperationKey` `tool_operations.py:67` | live | stops one mutation from running twice |
 | Approval receipt | `PendingApproval` `confirmation_service.py:27` | live | ties a yes to one exact action |
 | Durable run | `AgentRun` `models/agent_run.py:69` | live | written by the run, submission and handoff services |
 | Run event | `append_event` `run_event_store.py:132` | live | append-only ledger, shared with the harness |
@@ -190,3 +191,19 @@ The entry file is `README.md`, not the `AGENTS.md` that icm-architect suggests, 
 
 - **Decided 2026-12-24:** topology comes first, and the new map replaces `docs/CODEMAPS/AGENT.md`.
 - **Open:** which consumers outside this repository depend on node names, tool names or file paths?
+
+## Amendment, 2026-12-29: step before the approval pause
+
+Sections above describe `242a47f57`. This change came later:
+
+- **New module:** `prior_failure.py`, live, in the "Tools and approval" group. It adds one file and one module to the counts in section 1.
+- **New nodes:** `prior_failure_node` in the main graph, which now has 10 nodes plus 3 compiled subgraphs, and `research_prior_failure_node` and `writing_prior_failure_node`. The data subgraph has none, because it has no pause.
+- **New verb:** answer a repeat of an earlier failure before asking for approval, `make_prior_failure_node` `prior_failure.py:180`.
+
+```text
+llm_node           -> tool_node | prior_failure_node | force_synthesis_node | reflection_gate
+prior_failure_node -> interrupt_node | compactor_node
+interrupt_node     -> tool_node | reflection_gate
+```
+
+Research and writing have the same edges, with their prefix. The current description is in [Approval gate](agent/tools/approval-gate.md) and [Main graph](agent/topology/main-graph.md).

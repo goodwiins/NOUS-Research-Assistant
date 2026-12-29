@@ -111,6 +111,9 @@ class AgentState(TypedDict):
     # checkpointed in preprocessing before any mutation can reach tool_node.
     tool_operation_protocol_version: NotRequired[int]
     tool_operation_turn_id: NotRequired[str]
+    # Calls whose earlier-turn failure was already shown this turn, as
+    # "tool:args_hash". The same call made again then goes to approval.
+    prior_failure_notices: NotRequired[list[str]]
     # Optional so historical checkpoints deserialize unchanged. The ledger is
     # bounded, checkpoint-safe observed identity evidence, never authorization.
     identity_ledger: NotRequired[dict[str, Any]]

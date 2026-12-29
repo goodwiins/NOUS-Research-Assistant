@@ -14,7 +14,10 @@ from src.models.draft_citation import DraftCitation
 from src.models.draft_review import DraftReview
 from src.models.generated_draft import GeneratedDraft
 from src.services.agent.tools_impl import _tool_revise_draft
-from src.services.research.draft_generation_service import DraftGenerationService
+from src.services.research.draft_generation_service import (
+    DraftBaseChangedError,
+    DraftGenerationService,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 ACTOR_ID = UUID(int=99)
@@ -569,7 +572,7 @@ async def test_default_revision_rejects_stale_current_after_model_call() -> None
 
     with (
         patch.object(service, "_build_revision_with_llm", new=revision_mock),
-        pytest.raises(ValueError, match="Current draft changed"),
+        pytest.raises(DraftBaseChangedError, match="Current draft changed"),
     ):
         await service.revise_draft(
             project_id=uuid4(), actor_user_id=ACTOR_ID, instructions="Clarify"

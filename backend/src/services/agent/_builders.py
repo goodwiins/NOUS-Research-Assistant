@@ -45,6 +45,10 @@ from src.services.agent._sanitize import (
 )
 from src.services.agent.compactor import make_compactor_node
 from src.services.agent.planner import make_planner_node
+from src.services.agent.prior_failure import (
+    make_prior_failure_node,
+    make_route_after_prior_failure,
+)
 from src.services.agent.reflection import make_reflection_gate
 from src.services.agent.state import AgentState
 from src.services.agent.tool_registry import ToolPolicyTag
@@ -70,9 +74,10 @@ logger = logging.getLogger(__name__)
 MAX_TOOL_LOOPS = 6
 MAX_ERRORS = 3
 
-# Derivation: 6 tool loops × 3 nodes (llm+tool+compactor) = 18, plus 6 fixed
-# nodes (preprocessing, planner, interrupt, force_synthesis, reflection,
-# memory_save), plus 2 revise cycles × 3 nodes = 6 → ~30 in the worst case.
+# Derivation: 6 tool loops × 3 nodes (llm+tool+compactor) = 18, plus 7 fixed
+# nodes (preprocessing, planner, prior_failure, interrupt, force_synthesis,
+# reflection, memory_save), plus 2 revise cycles × 3 nodes = 6 → ~31 in the
+# worst case.
 # 50 leaves headroom for that while still cutting off a true runaway. We set it
 # explicitly because LangGraph's default varies by version across our pin
 # (langgraph>=0.4,<2.0): 25 on 0.4.x, 10007 on 1.0+ — neither is a safe default
@@ -184,7 +189,9 @@ def build_agent_graph() -> StateGraph:
       General path:
         planner_node -> llm_node -> [should_continue]
           -> tool_node -> compactor_node -> llm_node (loop)
-          -> interrupt_node -> [after_interrupt] -> tool_node | reflection_gate
+          -> prior_failure_node -> [route_after_prior_failure]
+            -> interrupt_node -> [after_interrupt] -> tool_node | reflection_gate
+            -> compactor_node (an earlier failure was shown instead)
           -> reflection_gate -> [reflection_route] -> memory_save_node | llm_node (revise)
 
       Sub-graphs (internal planner + compactor + reflection) -> memory_save_node -> END
@@ -231,6 +238,10 @@ def build_agent_graph() -> StateGraph:
     graph.add_node("llm_node", llm_node, retry=_RETRY_POLICY)
     graph.add_node("tool_node", tool_node)
     graph.add_node("compactor_node", compactor_node_fn)
+    graph.add_node(
+        "prior_failure_node",
+        make_prior_failure_node("prior_failure_node", MAX_TOOL_LOOPS),
+    )
     graph.add_node("interrupt_node", interrupt_node)
     graph.add_node("force_synthesis_node", force_synthesis_node)
     graph.add_node("reflection_gate", terminal_reflection_node)
@@ -273,13 +284,18 @@ def build_agent_graph() -> StateGraph:
         should_continue,
         {
             "tool_node": "tool_node",
-            "interrupt_node": "interrupt_node",
+            "interrupt_node": "prior_failure_node",
             "force_synthesis_node": "force_synthesis_node",
             "reflection_gate": "reflection_gate",
         },
     )
     # Forced synthesis always exits through reflection (it produced final text).
     graph.add_edge("force_synthesis_node", "reflection_gate")
+    graph.add_conditional_edges(
+        "prior_failure_node",
+        make_route_after_prior_failure("interrupt_node", "compactor_node"),
+        {"interrupt_node": "interrupt_node", "compactor_node": "compactor_node"},
+    )
     graph.add_conditional_edges(
         "interrupt_node",
         after_interrupt,
