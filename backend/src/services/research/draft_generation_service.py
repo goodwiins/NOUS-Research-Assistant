@@ -1251,6 +1251,9 @@ class DraftGenerationService:
                             documents, queries=[*themes, instructions or ""]
                         ),
                     )
+                    corrected = self._resolve_document_id_citations(
+                        corrected, documents
+                    )
                     self._validate_citation_repair(corrected, draft_content, documents)
                     draft_content = corrected
                     repaired = True
@@ -2029,7 +2032,17 @@ class DraftGenerationService:
             mode=mode,
             document_context=document_context,
         )
-        self._validate_revision_content(revised_content, base.content, documents, mode)
+        revised_content = self._resolve_document_id_citations(
+            revised_content, documents
+        )
+        # Older bases can still hold source UUIDs. Resolve them too, so
+        # citations-only mode compares them as markers rather than as prose.
+        self._validate_revision_content(
+            revised_content,
+            self._resolve_document_id_citations(base.content, documents),
+            documents,
+            mode,
+        )
         citations_data = self._extract_citations_from_content(
             revised_content, documents
         )

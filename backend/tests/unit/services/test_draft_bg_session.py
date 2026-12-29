@@ -511,7 +511,8 @@ async def test_long_themes_do_not_overflow_title_column():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "outcome", ["pass", "blocked", "revoked", "dropped_source", "uncited", "identity"]
+    "outcome",
+    ["pass", "uuid", "blocked", "revoked", "dropped_source", "uncited", "identity"],
 )
 async def test_one_grounded_repair_only_promotes_rechecked_content(outcome):
     documents = [_make_document("Doc A"), _make_document("Doc B")]
@@ -525,6 +526,7 @@ async def test_one_grounded_repair_only_promotes_rechecked_content(outcome):
         return_value={
             "dropped_source": "Corrected [Doc 1].",
             "uncited": "Unsupported. " + repaired,
+            "uuid": f"Corrected ({documents[0].id}). Observed ({documents[1].id}).",
         }.get(outcome, repaired)
     )
 
@@ -573,13 +575,13 @@ async def test_one_grounded_repair_only_promotes_rechecked_content(outcome):
             service._build_revision_with_llm.await_args.kwargs["base_content"]
             == original
         )
-    if outcome in ("pass", "blocked"):
+    if outcome in ("pass", "uuid", "blocked"):
         assert service._review_citations.await_count == 2
         assert service._review_citations.await_args.args[1] == repaired
         assert reviews[1].candidate_content == repaired
     else:
         service._review_citations.assert_awaited_once()
-    if outcome == "pass":
+    if outcome in ("pass", "uuid"):
         assert reviews[1].outcome == "passed"
         assert [row.content for row in drafts] == [repaired]
         assert service.get_status(task_id)["status"] == DraftGenerationStatus.COMPLETED
