@@ -20,6 +20,9 @@ from .storage import delete_arxiv_storage, store_arxiv_pdf
 
 logger = logging.getLogger(__name__)
 
+# Reason stored for a paper whose PDF could not be saved to file storage.
+STORAGE_FAILED_REASON = "durable storage promotion failed"
+
 
 @dataclass(frozen=True)
 class ArxivPersistenceResult:
@@ -385,7 +388,7 @@ async def persist_arxiv_documents(
                     arxiv_id,
                     exc_info=True,
                 )
-                failed_papers[arxiv_id] = "durable storage promotion failed"
+                failed_papers[arxiv_id] = STORAGE_FAILED_REASON
                 continue
             promoted_storage.append(storage_fields)
             if require_pdf and storage_fields.get("document_type") != DocumentType.PDF:

@@ -23,7 +23,11 @@ from src.services.agent.tool_operations import find_prior_failure
 from src.services.agent.tool_registry import ToolEffectMode, ToolPolicyTag
 from src.services.agent.tool_session import tool_session
 from src.services.agent.tools import TOOL_REGISTRY
-from src.services.agent.tools_impl import INGEST_STATUS_PARTIAL
+from src.services.agent.tools_impl import (
+    INGEST_METADATA_FAILED_REASON,
+    INGEST_STATUS_PARTIAL,
+)
+from src.services.arxiv.persistence import STORAGE_FAILED_REASON
 
 logger = logging.getLogger(__name__)
 
@@ -36,15 +40,23 @@ _REPEATABLE_STATUSES = frozenset({"cancelled", "interrupted", INGEST_STATUS_PART
 _TEMPORARY_ERROR_CATEGORIES = frozenset(
     {"draft_generation_conflict", "draft_generation_rate_limited"}
 )
-# The tool's own service failed, or the sandbox reached its run limit, which is
-# cleared with the sandbox. Kept out of error_recovery's hints because those also
+# The tool's own service failed or ran out of time, or the sandbox reached its run
+# limit, which is cleared with the sandbox. Kept out of error_recovery's hints because those also
 # decide whether a failure counts toward the turn's error limit.
 _TEMPORARY_TOOL_ERRORS = frozenset(
     {
         ("execute_code", "execution_error"),
         ("execute_code", "execution_limit_exceeded"),
+        ("execute_code", "package_install_timeout"),
+        ("execute_code", "sandbox_budget_exhausted"),
+        ("execute_code", "timeout"),
         ("forget_memory", "forget_memory: memory store unavailable"),
     }
+)
+# An import that saved nothing because file storage or arXiv's metadata request
+# failed, not because of the papers asked for.
+_TEMPORARY_IMPORT_REASONS = frozenset(
+    {STORAGE_FAILED_REASON, INGEST_METADATA_FAILED_REASON}
 )
 # Losing the race for a draft version. The live status has only this text; the
 # retained status has only the code.
@@ -69,6 +81,25 @@ def _is_draft_model_outage(tool_name: str, error_text: str) -> bool:
     )
 
 
+def _is_import_outage(failure: dict[str, Any]) -> bool:
+    papers = failure.get("failed_papers")
+    return isinstance(papers, list) and any(
+        isinstance(paper, dict) and paper.get("reason") in _TEMPORARY_IMPORT_REASONS
+        for paper in papers
+    )
+
+
+def _sounds_temporary(tool_name: str, error_text: str) -> bool:
+    # The user's own code writes this text, so its words say nothing about the
+    # sandbox. The sandbox's own failures are listed above.
+    if tool_name == "execute_code":
+        return False
+    # Only the text: every failed draft is stored as "fatal", and a declared
+    # type is honoured before the transient keywords are read.
+    error = classify_error_from_payload(tool_name, {"error": error_text})
+    return error.category == "transient"
+
+
 def _is_temporary(tool_name: str, failure: dict[str, Any]) -> bool:
     error_text = str(failure.get("error") or "")
     return (
@@ -79,10 +110,8 @@ def _is_temporary(tool_name: str, failure: dict[str, Any]) -> bool:
         or (tool_name, error_text) in _TEMPORARY_TOOL_ERRORS
         or error_text.startswith(_VERSION_CONFLICT_TEXT)
         or _is_draft_model_outage(tool_name, error_text)
-        # Only the text: every failed draft is stored as "fatal", and a declared
-        # type is honoured before the transient keywords are read.
-        or classify_error_from_payload(tool_name, {"error": error_text}).category
-        == "transient"
+        or _is_import_outage(failure)
+        or _sounds_temporary(tool_name, error_text)
     )
 
 
@@ -126,13 +155,15 @@ async def _due_notice(
 
 def _notice_payload(tool_name: str, failure: dict[str, Any]) -> dict[str, Any]:
     error = classify_error_from_payload(tool_name, failure)
+    # Only lasting failures get here, whatever words the user's code printed.
+    category = "fatal" if error.category == "transient" else error.category
     return {
         "error": (
             "This call was not run. The same call failed in an earlier turn: "
             f"{error.message}"
         ),
-        "error_type": error.category,
-        "error_category": failure.get("error_category") or error.category,
+        "error_type": category,
+        "error_category": failure.get("error_category") or category,
         "retry_guidance": _NOTICE_GUIDANCE,
     }
 

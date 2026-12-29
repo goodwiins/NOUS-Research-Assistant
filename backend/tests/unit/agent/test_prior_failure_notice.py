@@ -23,7 +23,14 @@ from sqlalchemy import Table, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from src.models.agent_tool_receipt import AgentToolOperation
-from src.services.agent import _nodes_tools, code_sandbox_access, memory, prior_failure
+from src.models.chat_message import ChatMessage, MessageRole
+from src.services.agent import (
+    _nodes_tools,
+    code_sandbox_access,
+    memory,
+    prior_failure,
+    tools_impl,
+)
 from src.services.agent._builders import MAX_TOOL_LOOPS, build_agent_graph
 from src.services.agent.subgraphs.research_agent import build_research_subgraph
 from src.services.agent.subgraphs.writing_agent import (
@@ -32,12 +39,17 @@ from src.services.agent.subgraphs.writing_agent import (
 )
 from src.services.agent.tool_operations import ToolOperationKey, claim_operation
 from src.services.agent.tools_impl import (
+    INGEST_METADATA_FAILED_REASON,
+    INGEST_STATUS_FAILED,
     INGEST_STATUS_PARTIAL,
+    _cap_tool_result,
     _draft_status_result,
     _tool_execute_code,
     _tool_forget_memory,
+    _tool_revise_draft,
     _validated_tool_arguments,
 )
+from src.services.arxiv.persistence import STORAGE_FAILED_REASON
 from src.services.research import draft_generation_service
 from src.services.sandbox import e2b_sandbox_manager
 from src.services.sandbox.e2b_sandbox_manager import SandboxManager
@@ -47,7 +59,11 @@ pytestmark = [pytest.mark.unit]
 USER_ID = str(uuid.uuid4())
 ORG_ID = str(uuid.uuid4())
 PROJECT_ID = str(uuid.uuid4())
-THREAD_ID = "thread-1"
+THREAD_ID = str(uuid.uuid4())
+OTHER_THREAD_ID = str(uuid.uuid4())
+EARLIER_TURN = str(uuid.uuid4())
+LATER_TURN = str(uuid.uuid4())
+THIS_TURN = str(uuid.uuid4())
 LAST_TURN = datetime(2026, 1, 1, tzinfo=timezone.utc)
 DRAFT_ARGS = {"project_id": PROJECT_ID, "themes": ["one"]}
 FAILURE = {
@@ -55,6 +71,7 @@ FAILURE = {
     "error_type": "fatal",
     "error_category": "draft_generation_failed",
 }
+INVALID_ID_REASON = "arXiv returned no metadata (invalid ID or paper not yet indexed)"
 
 Sessions: TypeAlias = async_sessionmaker[AsyncSession]
 
@@ -63,7 +80,8 @@ Sessions: TypeAlias = async_sessionmaker[AsyncSession]
 async def ledger(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Sessions]:
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as connection:
-        await connection.run_sync(cast(Table, AgentToolOperation.__table__).create)
+        for table in (AgentToolOperation.__table__, ChatMessage.__table__):
+            await connection.run_sync(cast(Table, table).create)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     monkeypatch.setattr("src.core.database.AsyncSessionLocal", sessions)
     yield sessions
@@ -88,9 +106,11 @@ async def _add_row(
     user_id: str = USER_ID,
     organization_id: str | None = None,
     thread_id: str = THREAD_ID,
-    turn_id: str = "turn-1",
+    turn_id: str = EARLIER_TURN,
     created_at: datetime = LAST_TURN,
+    message: dict[str, Any] | None = {},
 ) -> None:
+    """Store one call and, unless ``message`` is None, its turn's user message."""
     key = ToolOperationKey.from_context(
         organization_id=organization_id,
         user_id=user_id,
@@ -117,6 +137,14 @@ async def _add_row(
                 created_at=created_at,
             )
         )
+        if message is not None:
+            row = {
+                "thread_id": uuid.UUID(THREAD_ID),
+                "client_message_id": uuid.UUID(turn_id),
+                "role": MessageRole.USER,
+                "content": "Write it",
+            }
+            db.add(ChatMessage(**{**row, **message}))
         await db.commit()
 
 
@@ -169,7 +197,7 @@ class _Run:
             *calls,
             question=HumanMessage(content="Write it", id="human"),
             tool_operation_protocol_version=1,
-            tool_operation_turn_id="turn-2",
+            tool_operation_turn_id=THIS_TURN,
             tool_loop_count=tool_loop_count,
             error_count=0,
             page_context=self.page_context,
@@ -262,9 +290,9 @@ async def test_same_call_after_the_notice_is_approved_and_reaches_the_tool(
     """A repeat after the notice is approved, then claimed instead of replayed.
 
     Mutation checks (2026-12-29), from backend/; each must fail both cases:
-    - src/services/agent/prior_failure.py:109: drop the ``notice_id in`` check
+    - src/services/agent/prior_failure.py:138: drop the ``notice_id in`` check
       and its return. The repeat gets a second notice instead of a pause.
-    - src/services/agent/tool_operations.py:250: drop the ``turn_id`` filter in
+    - src/services/agent/tool_operations.py:251: drop the ``turn_id`` filter in
       ``claim_operation``. The claim replays the old failure as ``completed``.
     Run: pytest -q tests/unit/agent/test_prior_failure_notice.py -k same_call_after
     """
@@ -370,6 +398,45 @@ def test_draft_service_still_writes_the_version_conflict_text() -> None:
     assert prior_failure._VERSION_CONFLICT_TEXT in source
 
 
+REVISE_ARGS = {"project_id": PROJECT_ID, "instructions": "Shorten it"}
+
+
+@pytest.mark.parametrize(
+    ("error", "is_temporary"),
+    [
+        (draft_generation_service.DraftBaseChangedError("changed; retry"), True),
+        (ValueError("Base draft source documents are unavailable"), False),
+    ],
+    ids=["base-changed", "sources-gone"],
+)
+async def test_only_a_changed_base_draft_sends_a_revision_to_approval(
+    ledger: Sessions,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    is_temporary: bool,
+) -> None:
+    monkeypatch.setattr(
+        tools_impl, "_verify_project_ownership", AsyncMock(return_value=Mock())
+    )
+    monkeypatch.setattr(
+        draft_generation_service.DraftGenerationService,
+        "revise_draft",
+        AsyncMock(side_effect=error),
+    )
+    stored = _cap_tool_result(
+        await _tool_revise_draft(REVISE_ARGS, AsyncMock(), Mock(id=USER_ID)),
+        tool_name="revise_draft",
+    )
+    assert stored["error_type"] == "fatal"
+    await _add_row(ledger, tool_name="revise_draft", args=REVISE_ARGS, result=stored)
+    run = _Run()
+    snapshot = await run.start(_call(name="revise_draft", args=REVISE_ARGS))
+    if is_temporary:
+        run.assert_paused(snapshot)
+    else:
+        assert len(_tool_messages(snapshot)) == 1
+
+
 CODE_ARGS = {"code": "print(1)", "description": "Print a number"}
 
 
@@ -383,6 +450,8 @@ async def _stored_code_result(
         monkeypatch.setattr(e2b_sandbox_manager, "MAX_EXECUTIONS_PER_RUN", 0)
     elif error == "execution_error":
         sandbox.run_code.side_effect = RuntimeError("sandbox is gone")
+    elif error == "timeout":
+        sandbox.run_code.side_effect = TimeoutError()
     else:
         sandbox.run_code.return_value = Mock(error=error, results=[], logs=None)
     monkeypatch.setattr(
@@ -404,7 +473,9 @@ async def _stored_code_result(
 
 
 @pytest.mark.parametrize("prefix", ["", "research_"])
-@pytest.mark.parametrize("error", ["execution_error", "execution_limit_exceeded"])
+@pytest.mark.parametrize(
+    "error", ["execution_error", "execution_limit_exceeded", "timeout"]
+)
 async def test_sandbox_failure_goes_to_approval(
     ledger: Sessions, monkeypatch: pytest.MonkeyPatch, error: str, prefix: str
 ) -> None:
@@ -415,14 +486,32 @@ async def test_sandbox_failure_goes_to_approval(
     run.assert_paused(await run.start(call, intent="general"))
 
 
-async def test_error_in_the_users_code_is_shown(
-    ledger: Sessions, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "error", ["sandbox_budget_exhausted", "package_install_timeout"]
+)
+async def test_code_that_never_started_goes_to_approval(
+    ledger: Sessions, error: str
 ) -> None:
-    result = await _stored_code_result(monkeypatch, "NameError: x is not defined")
+    assert f'"error": "{error}"' in inspect.getsource(_tool_execute_code)
+    result = {"status": "error", "error": error}
+    await _add_row(ledger, tool_name="execute_code", args=CODE_ARGS, result=result)
+    run = _Run("")
+    call = _call(name="execute_code", args=CODE_ARGS)
+    run.assert_paused(await run.start(call, intent="general"))
+
+
+@pytest.mark.parametrize("name", ["x", "timeout"])
+async def test_error_in_the_users_code_is_shown(
+    ledger: Sessions, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    error = f"NameError: name '{name}' is not defined"
+    result = await _stored_code_result(monkeypatch, error)
     await _add_row(ledger, tool_name="execute_code", args=CODE_ARGS, result=result)
     call = _call(name="execute_code", args=CODE_ARGS)
     snapshot = await _Run("").start(call, intent="general")
-    assert "NameError" in str(_tool_messages(snapshot)[0].content)
+    payload = json.loads(str(_tool_messages(snapshot)[0].content))
+    assert error in payload["error"]
+    assert payload["error_type"] == "fatal"
 
 
 async def test_unavailable_memory_store_goes_to_approval(
@@ -444,6 +533,36 @@ async def test_partial_import_goes_to_approval(ledger: Sessions) -> None:
     await _add_row(ledger, tool_name="ingest_arxiv_papers", args=args, result=result)
     run = _Run("research_")
     run.assert_paused(await run.start(_call(name="ingest_arxiv_papers", args=args)))
+
+
+@pytest.mark.parametrize(
+    ("reasons", "is_temporary"),
+    [
+        ([STORAGE_FAILED_REASON], True),
+        ([INGEST_METADATA_FAILED_REASON], True),
+        ([INVALID_ID_REASON, STORAGE_FAILED_REASON], True),
+        ([INVALID_ID_REASON], False),
+    ],
+    ids=["storage", "metadata", "storage-and-invalid", "invalid"],
+)
+async def test_only_an_outage_sends_an_empty_import_to_approval(
+    ledger: Sessions, reasons: list[str], is_temporary: bool
+) -> None:
+    papers = {f"2401.0000{n}": reason for n, reason in enumerate(reasons, 1)}
+    args = {"paper_ids": list(papers), "project_id": PROJECT_ID}
+    result = {
+        "status": INGEST_STATUS_FAILED,
+        "failed_papers": [{"paper_id": p, "reason": r} for p, r in papers.items()],
+        "error": f"Ingested 0 of {len(papers)} paper(s).",
+    }
+    stored = _cap_tool_result(result, tool_name="ingest_arxiv_papers")
+    await _add_row(ledger, tool_name="ingest_arxiv_papers", args=args, result=stored)
+    run = _Run("research_")
+    snapshot = await run.start(_call(name="ingest_arxiv_papers", args=args))
+    if is_temporary:
+        run.assert_paused(snapshot)
+    else:
+        assert "Ingested 0" in str(_tool_messages(snapshot)[0].content)
 
 
 @pytest.mark.parametrize(
@@ -479,7 +598,7 @@ async def test_only_the_newest_attempt_counts(
     await _add_row(ledger)
     await _add_row(
         ledger,
-        turn_id="turn-1b",
+        turn_id=LATER_TURN,
         state=state,
         result=result,
         created_at=LAST_TURN + timedelta(minutes=5),
@@ -491,7 +610,7 @@ async def test_only_the_newest_attempt_counts(
 async def test_newest_failure_wins_over_an_older_success(ledger: Sessions) -> None:
     await _add_row(ledger, result={"status": "queued"})
     await _add_row(
-        ledger, turn_id="turn-1b", created_at=LAST_TURN + timedelta(minutes=5)
+        ledger, turn_id=LATER_TURN, created_at=LAST_TURN + timedelta(minutes=5)
     )
     snapshot = await _Run().start(_call())
     assert "Fixture failure" in str(_tool_messages(snapshot)[0].content)
@@ -519,7 +638,7 @@ async def test_no_earlier_attempt_goes_to_approval(ledger: Sessions) -> None:
 async def test_same_turn_failure_is_left_to_the_execution_guard(
     ledger: Sessions,
 ) -> None:
-    await _add_row(ledger, turn_id="turn-2")
+    await _add_row(ledger, turn_id=THIS_TURN)
     run = _Run()
     run.assert_paused(await run.start(_call()))
 
@@ -555,7 +674,7 @@ async def test_ledger_read_failure_goes_to_approval_without_leaking(
         ({"organization_id": str(uuid.uuid4())}, ORG_ID),
         ({"organization_id": ORG_ID}, ""),
         ({"organization_id": None}, ORG_ID),
-        ({"thread_id": "thread-2"}, ""),
+        ({"thread_id": OTHER_THREAD_ID}, ""),
     ],
     ids=["user", "org", "org-set-caller-null", "org-null-caller-set", "thread"],
 )
@@ -567,6 +686,54 @@ async def test_another_owners_failure_is_never_shown(
     snapshot = await run.start(_call())
     run.assert_paused(snapshot)
     assert "Fixture failure" not in str(snapshot.values["messages"])
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        {"superseded_by_message_id": uuid.uuid4()},
+        {"is_deleted": True},
+        {"thread_id": uuid.UUID(OTHER_THREAD_ID)},
+        {"role": MessageRole.ASSISTANT},
+        None,
+    ],
+    ids=["edited", "deleted", "other-thread", "not-a-user-message", "missing"],
+)
+async def test_failure_from_a_removed_turn_is_never_shown(
+    ledger: Sessions, message: dict[str, Any] | None
+) -> None:
+    await _add_row(ledger, message=message)
+    run = _Run()
+    snapshot = await run.start(_call())
+    run.assert_paused(snapshot)
+    assert "Fixture failure" not in str(snapshot.values["messages"])
+
+
+async def test_removed_turn_does_not_uncover_an_older_failure(
+    ledger: Sessions,
+) -> None:
+    await _add_row(ledger)
+    await _add_row(
+        ledger,
+        turn_id=LATER_TURN,
+        created_at=LAST_TURN + timedelta(minutes=5),
+        message={"is_deleted": True},
+    )
+    run = _Run()
+    run.assert_paused(await run.start(_call()))
+
+
+async def test_live_branch_turn_is_matched_by_its_row_id(ledger: Sessions) -> None:
+    row_id = {"id": uuid.UUID(EARLIER_TURN), "client_message_id": uuid.uuid4()}
+    await _add_row(ledger, message=row_id)
+    snapshot = await _Run().start(_call())
+    assert "Fixture failure" in str(_tool_messages(snapshot)[0].content)
+
+
+async def test_unnamed_turn_goes_to_approval(ledger: Sessions) -> None:
+    await _add_row(ledger, turn_id="not-a-uuid", message=None)
+    run = _Run()
+    run.assert_paused(await run.start(_call()))
 
 
 async def test_own_organization_failure_is_shown(ledger: Sessions) -> None:

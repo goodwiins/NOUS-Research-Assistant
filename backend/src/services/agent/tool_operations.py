@@ -14,7 +14,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import CursorResult
@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
 from src.models.agent_tool_receipt import AgentToolOperation
+from src.models.chat_message import ChatMessage, MessageRole
 
 OperationState = Literal["claimed", "dispatched", "completed", "unknown"]
 ClaimStatus = Literal["claimed", "completed", "pending", "unknown", "conflict"]
@@ -295,7 +296,8 @@ async def find_prior_failure(
     """Return the stored failure of the newest identical earlier-turn call.
 
     Only that newest attempt counts: when it succeeded or its outcome is not
-    known, nothing is returned, even if an older attempt failed.
+    known, nothing is returned, even if an older attempt failed. The same goes
+    for an attempt whose turn the user has since edited away or deleted.
     """
     found = await db.execute(
         select(AgentToolOperation)
@@ -307,7 +309,41 @@ async def find_prior_failure(
         .limit(1)
     )
     newest = found.scalar_one_or_none()
-    return _completed_failure(newest) if newest is not None else None
+    if newest is None:
+        return None
+    failure = _completed_failure(newest)
+    if failure is None:
+        return None
+    live = await _turn_is_live(db, key.thread_id, cast(str, newest.turn_id))
+    return failure if live else None
+
+
+async def _turn_is_live(db: AsyncSession, thread_id: str, turn_id: str) -> bool:
+    """Whether the user message that started this turn is still in the thread.
+
+    A turn is named after its message's client id, or its row id on a branch. A
+    turn that matches no message counts as removed: its ledger rows outlive it,
+    and their stored errors must not come back into the conversation.
+    """
+    try:
+        thread_uuid, turn_uuid = uuid.UUID(thread_id), uuid.UUID(turn_id)
+    except ValueError:
+        return False
+    found = await db.execute(
+        select(ChatMessage.id)
+        .where(
+            ChatMessage.thread_id == thread_uuid,
+            ChatMessage.role == MessageRole.USER,
+            or_(
+                ChatMessage.client_message_id == turn_uuid,
+                ChatMessage.id == turn_uuid,
+            ),
+            ChatMessage.is_deleted.is_(False),
+            ChatMessage.superseded_by_message_id.is_(None),
+        )
+        .limit(1)
+    )
+    return found.scalar_one_or_none() is not None
 
 
 def _completed_failure(row: AgentToolOperation) -> dict[str, Any] | None:

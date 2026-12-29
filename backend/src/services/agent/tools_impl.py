@@ -130,6 +130,8 @@ INGEST_STATUS_FAILED = "ingestion_failed"
 # Papers landed in the corpus but the project-attach step failed. The LLM
 # should NOT treat this as ordinary success; `link_error` carries the cause.
 INGEST_STATUS_COMPLETE_LINK_FAILED = "ingestion_complete_link_failed"
+# Reason stored for each paper when the arXiv metadata request itself failed.
+INGEST_METADATA_FAILED_REASON = "metadata fetch failed"
 
 # Statuses that mean the requested work did not happen. Mirrors
 # ``reflection._INGEST_FAILURE_STATUSES``; kept in sync deliberately.
@@ -3376,7 +3378,7 @@ async def _tool_ingest_arxiv(
             except Exception as exc:
                 logger.warning("arXiv batch metadata fetch failed: %s", exc)
                 for pid in paper_ids:
-                    failed_papers[pid] = "metadata fetch failed"
+                    failed_papers[pid] = INGEST_METADATA_FAILED_REASON
 
             def _paper_or_stub(pid: str) -> Dict[str, Any]:
                 paper = _resolve_arxiv_paper(pid, fetched_by_id, fetched_unversioned)
@@ -5441,16 +5443,26 @@ async def _tool_revise_draft(
             return {"error": "Project not found or access denied"}
 
         from src.services.research.draft_generation_service import (
+            DraftBaseChangedError,
             DraftGenerationService,
         )
 
-        result = await DraftGenerationService(db).revise_draft(
-            project_id=project.id,
-            actor_user_id=current_user.id,
-            instructions=instructions,
-            base_version=base_version,
-            mode=mode,
-        )
+        try:
+            result = await DraftGenerationService(db).revise_draft(
+                project_id=project.id,
+                actor_user_id=current_user.id,
+                instructions=instructions,
+                base_version=base_version,
+                mode=mode,
+            )
+        except DraftBaseChangedError as e:
+            # The payload drops the exception's text, so the code is what tells
+            # a later turn that the same call can work.
+            logger.warning("revise_draft lost its base draft: %s", e)
+            return {
+                **tool_error_payload("revise_draft", e),
+                "error_code": "version_conflict",
+            }
         return {
             **result,
             "project_id": str(project.id),

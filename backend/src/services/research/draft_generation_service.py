@@ -138,6 +138,10 @@ class DraftTaskNotRunning(RuntimeError):
     """The task's retained row is already terminal; its draft must not land."""
 
 
+class DraftBaseChangedError(ValueError):
+    """The current draft was replaced while its revision was being written."""
+
+
 class DraftRetainedError(RuntimeError):
     """A claim version (GOO-306) or a release (GOO-307) pins this draft; it
     is retained as evidence."""
@@ -2051,7 +2055,7 @@ class DraftGenerationService:
                     )
                 ).scalar_one_or_none()
                 if current_id != base.id:
-                    raise ValueError(
+                    raise DraftBaseChangedError(
                         "Current draft changed while the revision was generated; retry"
                     )
             review_record = await self._persist_draft_review(
