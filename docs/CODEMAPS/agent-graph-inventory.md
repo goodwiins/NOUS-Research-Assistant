@@ -49,7 +49,7 @@ In the last 30 days, 41 commits touched the agent service or agent API. The most
 | Tool projection | `runtime_tool_descriptors` `tool_registry.py:343` | live | the tools a turn may really use |
 | Tool implementation | `execute_tool` `tools_impl.py:1661` | live | turns ids into a session and user, then runs |
 | Runtime snapshot | `RuntimeSnapshot` `runtime_snapshot.py:44` | live | freezes tools and skills for one turn |
-| Tool operation | `ToolOperationKey` `tool_operations.py:66` | live | stops one mutation from running twice |
+| Tool operation | `ToolOperationKey` `tool_operations.py:67` | live | stops one mutation from running twice |
 | Approval receipt | `PendingApproval` `confirmation_service.py:27` | live | ties a yes to one exact action |
 | Durable run | `AgentRun` `models/agent_run.py:69` | live | written by the run, submission and handoff services |
 | Run event | `append_event` `run_event_store.py:132` | live | append-only ledger, shared with the harness |

@@ -16,7 +16,7 @@ A tool can finish its work just before the process dies, with no checkpoint save
 
 ## Shape
 
-The row is `AgentToolOperation` `models/agent_tool_receipt.py:43`. Its identity is the organization, user, thread, user turn and the model's call ID: `ToolOperationKey` `tool_operations.py:66`. The tool name and a hash of the arguments are compared too. A mismatch is a conflict, not a new claim.
+The row is `AgentToolOperation` `models/agent_tool_receipt.py:43`. Its identity is the organization, user, thread, user turn and the model's call ID: `ToolOperationKey` `tool_operations.py:67`. The tool name and a hash of the arguments are compared too. A mismatch is a conflict, not a new claim.
 
 | State | Meaning |
 |---|---|
@@ -30,11 +30,11 @@ How a tool uses the row depends on its `effect_mode`:
 - **`local_transaction`:** the claim, the change and the result commit together in `_execute_local_operation` `tools_impl.py:1958`. An error rolls back all three.
 - **`external`:** the claim commits first, then the tool runs: `_execute_external_operation` `tools_impl.py:2008`. If the claim cannot be saved, the tool does not run.
 
-For external tools, `claim_operation` `tool_operations.py:216` also blocks the same arguments under a new call ID in the same turn when an earlier attempt is unfinished, uncertain or failed. After a success, the same arguments may run again under a new call ID.
+For external tools, `claim_operation` `tool_operations.py:217` also blocks the same arguments under a new call ID in the same turn when an earlier attempt is unfinished, uncertain or failed. After a success, the same arguments may run again under a new call ID.
 
-An earlier turn is treated differently. It never blocks a claim. Before the [Approval gate](approval-gate.md) pauses, `find_prior_failure` `tool_operations.py:293` reads the newest identical call from earlier turns of the same organization, user and thread. If that call failed for a reason that is not temporary, the model is shown the error instead of the person being asked. This only reads the row: nothing is claimed, and the model can make the same call again.
+An earlier turn is treated differently. It never blocks a claim. Before the [Approval gate](approval-gate.md) pauses, `find_prior_failure` `tool_operations.py:294` reads the newest identical call from earlier turns of the same organization, user and thread. If that call failed for a reason that is not temporary, the model is shown the error instead of the person being asked. This only reads the row: nothing is claimed, and the model can make the same call again.
 
-Editing or deleting a message leaves its turn's rows in place. So `_turn_is_live` `tool_operations.py:321` first checks that the user message that started the earlier turn is still in the thread. If it was edited away, deleted or cannot be found, its error is not shown.
+Editing or deleting a message leaves its turn's rows in place. So `_turn_is_live` `tool_operations.py:322` first checks that the user message that started the earlier turn is still in the thread. If it was edited away, deleted or cannot be found, its error is not shown. A branched thread (`message_branching`) never shows one, because an edit there keeps the old message without marking it.
 
 ## Connected to
 

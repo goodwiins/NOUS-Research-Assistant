@@ -14,7 +14,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import CursorResult
@@ -23,6 +23,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from src.models.agent_tool_receipt import AgentToolOperation
 from src.models.chat_message import ChatMessage, MessageRole
+from src.models.thread import Thread
 
 OperationState = Literal["claimed", "dispatched", "completed", "unknown"]
 ClaimStatus = Literal["claimed", "completed", "pending", "unknown", "conflict"]
@@ -321,9 +322,10 @@ async def find_prior_failure(
 async def _turn_is_live(db: AsyncSession, thread_id: str, turn_id: str) -> bool:
     """Whether the user message that started this turn is still in the thread.
 
-    A turn is named after its message's client id, or its row id on a branch. A
-    turn that matches no message counts as removed: its ledger rows outlive it,
-    and their stored errors must not come back into the conversation.
+    A turn is named after its message's client id. A turn that matches no
+    message counts as removed: its ledger rows outlive it, and their stored
+    errors must not come back into the conversation. So does every turn of a
+    branched thread, where an edit keeps the old message as an unmarked sibling.
     """
     try:
         thread_uuid, turn_uuid = uuid.UUID(thread_id), uuid.UUID(turn_id)
@@ -331,13 +333,12 @@ async def _turn_is_live(db: AsyncSession, thread_id: str, turn_id: str) -> bool:
         return False
     found = await db.execute(
         select(ChatMessage.id)
+        .join(Thread, Thread.id == ChatMessage.thread_id)
         .where(
+            Thread.message_branching.is_(False),
             ChatMessage.thread_id == thread_uuid,
             ChatMessage.role == MessageRole.USER,
-            or_(
-                ChatMessage.client_message_id == turn_uuid,
-                ChatMessage.id == turn_uuid,
-            ),
+            ChatMessage.client_message_id == turn_uuid,
             ChatMessage.is_deleted.is_(False),
             ChatMessage.superseded_by_message_id.is_(None),
         )

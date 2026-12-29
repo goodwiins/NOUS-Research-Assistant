@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from src.models.agent_tool_receipt import AgentToolOperation
 from src.models.chat_message import ChatMessage, MessageRole
+from src.models.thread import Thread
 from src.services.agent import (
     _nodes_tools,
     code_sandbox_access,
@@ -80,9 +81,20 @@ Sessions: TypeAlias = async_sessionmaker[AsyncSession]
 async def ledger(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Sessions]:
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as connection:
-        for table in (AgentToolOperation.__table__, ChatMessage.__table__):
+        for table in (
+            AgentToolOperation.__table__,
+            ChatMessage.__table__,
+            Thread.__table__,
+        ):
             await connection.run_sync(cast(Table, table).create)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
+    async with sessions.begin() as db:
+        for thread_id in (THREAD_ID, OTHER_THREAD_ID):
+            db.add(
+                Thread(
+                    id=uuid.UUID(thread_id), title="Test", conversation_id=uuid.uuid4()
+                )
+            )
     monkeypatch.setattr("src.core.database.AsyncSessionLocal", sessions)
     yield sessions
     await engine.dispose()
@@ -292,7 +304,7 @@ async def test_same_call_after_the_notice_is_approved_and_reaches_the_tool(
     Mutation checks (2026-12-29), from backend/; each must fail both cases:
     - src/services/agent/prior_failure.py:138: drop the ``notice_id in`` check
       and its return. The repeat gets a second notice instead of a pause.
-    - src/services/agent/tool_operations.py:251: drop the ``turn_id`` filter in
+    - src/services/agent/tool_operations.py:252: drop the ``turn_id`` filter in
       ``claim_operation``. The claim replays the old failure as ``completed``.
     Run: pytest -q tests/unit/agent/test_prior_failure_notice.py -k same_call_after
     """
@@ -723,11 +735,15 @@ async def test_removed_turn_does_not_uncover_an_older_failure(
     run.assert_paused(await run.start(_call()))
 
 
-async def test_live_branch_turn_is_matched_by_its_row_id(ledger: Sessions) -> None:
-    row_id = {"id": uuid.UUID(EARLIER_TURN), "client_message_id": uuid.uuid4()}
-    await _add_row(ledger, message=row_id)
-    snapshot = await _Run().start(_call())
-    assert "Fixture failure" in str(_tool_messages(snapshot)[0].content)
+async def test_branched_thread_never_shows_an_earlier_failure(
+    ledger: Sessions,
+) -> None:
+    """An edit there leaves the old message unmarked, so it cannot be told apart."""
+    await _add_row(ledger)
+    async with ledger.begin() as db:
+        await db.execute(update(Thread).values(message_branching=True))
+    run = _Run()
+    run.assert_paused(await run.start(_call()))
 
 
 async def test_unnamed_turn_goes_to_approval(ledger: Sessions) -> None:
