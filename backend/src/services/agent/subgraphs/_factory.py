@@ -565,7 +565,8 @@ def make_specialist_subgraph(
         graph.add_node(tool, filtered_tool)
         if has_interrupt:
             graph.add_node(
-                prior_failure_name, make_prior_failure_node(prior_failure_name)
+                prior_failure_name,
+                make_prior_failure_node(prior_failure_name, max_tool_loops),
             )
             graph.add_node(interrupt_name, interrupt_node)  # type: ignore[arg-type]
         graph.add_node(compactor_name, compactor)

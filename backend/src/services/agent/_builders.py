@@ -238,7 +238,10 @@ def build_agent_graph() -> StateGraph:
     graph.add_node("llm_node", llm_node, retry=_RETRY_POLICY)
     graph.add_node("tool_node", tool_node)
     graph.add_node("compactor_node", compactor_node_fn)
-    graph.add_node("prior_failure_node", make_prior_failure_node("prior_failure_node"))
+    graph.add_node(
+        "prior_failure_node",
+        make_prior_failure_node("prior_failure_node", MAX_TOOL_LOOPS),
+    )
     graph.add_node("interrupt_node", interrupt_node)
     graph.add_node("force_synthesis_node", force_synthesis_node)
     graph.add_node("reflection_gate", terminal_reflection_node)

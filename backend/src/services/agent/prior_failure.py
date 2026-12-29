@@ -22,15 +22,23 @@ from src.services.agent.tool_operations import find_prior_failure
 from src.services.agent.tool_registry import ToolEffectMode, ToolPolicyTag
 from src.services.agent.tool_session import tool_session
 from src.services.agent.tools import TOOL_REGISTRY
+from src.services.agent.tools_impl import INGEST_STATUS_PARTIAL
 
 logger = logging.getLogger(__name__)
 
 _Node = Callable[[AgentState, RunnableConfig], Awaitable[dict]]
 
-# Temporary draft failures whose text does not always match a transient keyword.
+# Failures that say nothing about whether the same call would fail again. A
+# draft stopped by the user or by a restart, and an import that saved some of
+# its papers, are normally repeated on purpose.
+_REPEATABLE_STATUSES = frozenset({"cancelled", "interrupted", INGEST_STATUS_PARTIAL})
 _TEMPORARY_ERROR_CATEGORIES = frozenset(
     {"draft_generation_conflict", "draft_generation_rate_limited"}
 )
+# Losing the race for a draft version. The live status has only this text; the
+# retained status has only the code.
+_VERSION_CONFLICT_CODE = "version_conflict"
+_VERSION_CONFLICT_TEXT = "Another draft generation for this project finished first"
 
 _NOTICE_GUIDANCE = (
     "Change the request, or explain the problem to the user. If the user "
@@ -41,11 +49,17 @@ _NOTICE_GUIDANCE = (
 
 
 def _is_temporary(tool_name: str, failure: dict[str, Any]) -> bool:
-    # classify_error_from_payload does not honour a declared "transient" type.
+    error_text = str(failure.get("error") or "")
     return (
         failure.get("error_type") == "transient"
+        or failure.get("status") in _REPEATABLE_STATUSES
         or failure.get("error_category") in _TEMPORARY_ERROR_CATEGORIES
-        or classify_error_from_payload(tool_name, failure).category == "transient"
+        or failure.get("error_code") == _VERSION_CONFLICT_CODE
+        or error_text.startswith(_VERSION_CONFLICT_TEXT)
+        # Only the text: every failed draft is stored as "fatal", and a declared
+        # type is honoured before the transient keywords are read.
+        or classify_error_from_payload(tool_name, {"error": error_text}).category
+        == "transient"
     )
 
 
@@ -109,14 +123,21 @@ _NOT_RUN_PAYLOAD = {
 }
 
 
-def make_prior_failure_node(node_name: str) -> _Node:
-    """Build the step before an approval pause, for the main path or a branch."""
+def make_prior_failure_node(node_name: str, max_tool_loops: int) -> _Node:
+    """Build the step before an approval pause, for the main path or a branch.
+
+    ``max_tool_loops`` is the ceiling of the router that leads here.
+    """
 
     @track_node_execution(node_name)
     async def prior_failure_node(state: AgentState, config: RunnableConfig) -> dict:
         """Answer the batch with an earlier failure, or leave it for approval."""
         last_message = state["messages"][-1]
         if not isinstance(last_message, AIMessage) or not last_message.tool_calls:
+            return {}
+        if state.get("tool_loop_count", 0) + 1 >= max_tool_loops:
+            # A notice costs a loop. Here that would be the last one, so the
+            # call could not be made again and approval would be out of reach.
             return {}
 
         due = [await _due_notice(tc, state, config) for tc in last_message.tool_calls]

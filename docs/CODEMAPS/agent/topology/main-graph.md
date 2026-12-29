@@ -35,16 +35,16 @@ preprocessing_node
 - **After the model:** `should_continue` `_builders.py:93`. It checks in this order: unavailable tools, error limit, approval, loop limit.
 - **After the planner:** `route_after_planner_node` `_builders.py:160`. A capability limit goes straight to `memory_save_node`.
 - **After tools:** `route_after_tool_node` `_builders.py:137`. A finished draft or a capability limit ends the turn. A batch made only of repeats goes to forced synthesis.
-- **Before approval:** `should_continue` still returns `interrupt_node`; the edge map sends that to `prior_failure_node`. `make_route_after_prior_failure` `prior_failure.py:154` goes to `compactor_node` when an earlier failure answered the batch, otherwise to `interrupt_node`. See [Approval gate](../tools/approval-gate.md).
+- **Before approval:** `should_continue` still returns `interrupt_node`; the edge map sends that to `prior_failure_node`. `make_route_after_prior_failure` `prior_failure.py:175` goes to `compactor_node` when an earlier failure answered the batch, otherwise to `interrupt_node`. See [Approval gate](../tools/approval-gate.md).
 - **After approval:** `after_interrupt` `_builders.py:167`.
 - **Limits:** `MAX_TOOL_LOOPS` `_builders.py:74` is 6, `MAX_ERRORS` `_builders.py:75` is 3, and `RECURSION_LIMIT` `_builders.py:85` is 50 steps.
 - **Revisions:** at most 2 in a turn, in `make_reflection_gate` `reflection.py:1213`. The model critique runs only for research and writing by default. The fixed fabrication checks run for every intent, but skip a server-written draft status. A revision after a draft has started binds no tools.
-- **Compile cache:** `_COMPILED_GRAPH_CACHE` `_builders.py:333` keeps one compiled graph per checkpointer and store pair.
+- **Compile cache:** `_COMPILED_GRAPH_CACHE` `_builders.py:336` keeps one compiled graph per checkpointer and store pair.
 
 ## Connected to
 
 - **owns:** the main-path nodes and routers
-- **owned-by:** the turn runners that call `compile_agent_graph` `_builders.py:341`
+- **owned-by:** the turn runners that call `compile_agent_graph` `_builders.py:344`
 - **joins:** [Specialist subgraph](specialist-subgraph.md), [Agent state](agent-state.md), [Turn reset](turn-reset.md)
 - **looks-like-but-is-not:** `graph.py`, which only re-exports the builders
 
@@ -64,7 +64,7 @@ preprocessing_node
 | `api/agent/streaming.py` | compiles and streams a turn; resumes an approval |
 | `agent_execution_service.py` | compiles and runs a job turn; resumes an approval |
 | `api/agent/execute.py`, `visualization.py` | read checkpoint state or draw the graph |
-| `backend/langgraph.json` | dev server entry, `create_graph` `_builders.py:400` through `graph.py` |
+| `backend/langgraph.json` | dev server entry, `create_graph` `_builders.py:403` through `graph.py` |
 
 `classify_fast_path_turn` `fast_path.py:87` can answer a streamed turn without this graph.
 

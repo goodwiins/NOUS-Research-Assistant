@@ -6,6 +6,7 @@ tool node so no model and no tool runs. The ledger is an in-memory sqlite table.
 
 from __future__ import annotations
 
+import inspect
 import json
 import uuid
 from collections.abc import AsyncIterator
@@ -18,16 +19,24 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command
-from sqlalchemy import Table, func, select
+from sqlalchemy import Table, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from src.models.agent_tool_receipt import AgentToolOperation
 from src.services.agent import _nodes_tools, prior_failure
-from src.services.agent._builders import build_agent_graph
+from src.services.agent._builders import MAX_TOOL_LOOPS, build_agent_graph
 from src.services.agent.subgraphs.research_agent import build_research_subgraph
-from src.services.agent.subgraphs.writing_agent import build_writing_subgraph
+from src.services.agent.subgraphs.writing_agent import (
+    MAX_WRITING_TOOL_LOOPS,
+    build_writing_subgraph,
+)
 from src.services.agent.tool_operations import ToolOperationKey
-from src.services.agent.tools_impl import _validated_tool_arguments
+from src.services.agent.tools_impl import (
+    INGEST_STATUS_PARTIAL,
+    _draft_status_result,
+    _validated_tool_arguments,
+)
+from src.services.research import draft_generation_service
 
 pytestmark = [pytest.mark.unit]
 
@@ -146,13 +155,13 @@ class _Run:
     def node(self, name: str) -> str:
         return f"{self.prefix}{name}"
 
-    async def start(self, *calls: dict[str, Any]) -> Any:
+    async def start(self, *calls: dict[str, Any], tool_loop_count: int = 0) -> Any:
         return await self.emit(
             *calls,
             question=HumanMessage(content="Write it", id="human"),
             tool_operation_protocol_version=1,
             tool_operation_turn_id="turn-2",
-            tool_loop_count=0,
+            tool_loop_count=tool_loop_count,
             error_count=0,
             page_context=self.page_context,
             # The main path offers create_draft for this intent only.
@@ -273,6 +282,76 @@ async def test_temporary_failure_goes_to_approval(
     run.assert_paused(await run.start(_call()))
 
 
+VERSION_CONFLICT = (
+    "Another draft generation for this project finished first. "
+    "Retry to generate a new version."
+)
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        {"status": "failed", "current_step": "Error: Request timed out."},
+        {"status": "failed", "current_step": "Error: 429 - Too Many Requests"},
+        {"status": "failed", "current_step": VERSION_CONFLICT},
+        {
+            "status": "failed",
+            "current_step": "Draft generation failed",
+            "error_code": "version_conflict",
+        },
+        {"status": "cancelled", "current_step": "Cancelled by user"},
+        {"status": "interrupted", "current_step": "Draft generation interrupted"},
+    ],
+    ids=["timeout", "429", "conflict-live", "conflict-saved", "cancelled", "lost"],
+)
+async def test_temporary_draft_status_goes_to_approval(
+    ledger: Sessions, status: dict[str, Any]
+) -> None:
+    stored = _draft_status_result({"task_id": "t"}, status)
+    assert stored["error_type"] == "fatal"
+    await _add_row(ledger, result=stored)
+    run = _Run()
+    run.assert_paused(await run.start(_call()))
+
+
+async def test_lasting_draft_status_is_shown(ledger: Sessions) -> None:
+    status = {"status": "failed", "current_step": "Error: No usable sources"}
+    await _add_row(ledger, result=_draft_status_result({"task_id": "t"}, status))
+    snapshot = await _Run().start(_call())
+    assert "No usable sources" in str(_tool_messages(snapshot)[0].content)
+
+
+def test_draft_service_still_writes_the_version_conflict_text() -> None:
+    source = inspect.getsource(draft_generation_service)
+    assert prior_failure._VERSION_CONFLICT_TEXT in source
+
+
+async def test_partial_import_goes_to_approval(ledger: Sessions) -> None:
+    args = {"paper_ids": ["2401.00001", "2401.00002"], "project_id": PROJECT_ID}
+    result = {"status": INGEST_STATUS_PARTIAL, "error": "Ingested 1 of 2"}
+    await _add_row(ledger, tool_name="ingest_arxiv_papers", args=args, result=result)
+    run = _Run("research_")
+    run.assert_paused(await run.start(_call(name="ingest_arxiv_papers", args=args)))
+
+
+@pytest.mark.parametrize(
+    ("prefix", "ceiling"),
+    [("", MAX_TOOL_LOOPS), ("writing_", MAX_WRITING_TOOL_LOOPS)],
+)
+async def test_notice_never_uses_the_last_tool_loop(
+    ledger: Sessions, prefix: str, ceiling: int
+) -> None:
+    await _add_row(ledger)
+
+    last = _Run(prefix)
+    last.assert_paused(await last.start(_call(), tool_loop_count=ceiling - 1))
+
+    earlier = _Run(prefix)
+    await earlier.start(_call(), tool_loop_count=ceiling - 2)
+    repeated = await earlier.emit(_call("again"))
+    assert repeated.next == (earlier.node("interrupt_node"),)
+
+
 @pytest.mark.parametrize(
     ("state", "result"),
     [
@@ -310,6 +389,14 @@ async def test_different_arguments_go_to_approval(ledger: Sessions) -> None:
     await _add_row(ledger)
     run = _Run()
     run.assert_paused(await run.start(_call(args={**DRAFT_ARGS, "themes": ["two"]})))
+
+
+async def test_another_tools_failure_goes_to_approval(ledger: Sessions) -> None:
+    await _add_row(ledger)
+    async with ledger.begin() as db:
+        await db.execute(update(AgentToolOperation).values(tool_name="revise_draft"))
+    run = _Run()
+    run.assert_paused(await run.start(_call()))
 
 
 async def test_no_earlier_attempt_goes_to_approval(ledger: Sessions) -> None:
