@@ -333,14 +333,14 @@ class DraftGenerationService:
     # belong to the URL; an unmatched closing one ends it, as in ``[text](url)``.
     _URL_PATTERN = (
         r"(?:://|\b[wW]{3}\.|(?<=\]\()[/?#])"
-        r"(?:\([^\s<>\"()]*\)|\[[^\s<>\"\[\]]*\]|[^\s<>\")\]])+"
+        r"(?:\([^\s<>\"()|]*\)|\[[^\s<>\"\[\]|]*\]|[^\s<>\")\]|])+"
     )
     _DOCUMENT_ID_CITATION_RE = re.compile(
-        rf"\[(?P<title>[^\[\]\n]+)\]\(\s*(?P<link>{_UUID_PATTERN})\s*\)"
+        rf"\[(?P<title>\[Doc \d+\]|[^\[\]\n]+)\]\(\s*(?P<link>{_UUID_PATTERN})\s*\)"
         rf"|(?P<url>{_URL_PATTERN})"
         rf"|\(\s*(?P<paren>{_UUID_PATTERN})\s*\)"
         rf"|\[\s*(?P<bracket>{_UUID_PATTERN})\s*\]"
-        rf"|(?<![\w/-])(?P<bare>{_UUID_PATTERN})(?![\w/-])"
+        rf"|(?<![\w/=#-])(?P<bare>{_UUID_PATTERN})(?![\w/-])"
     )
     _REFUSAL_RE = re.compile(
         r"(?:^|\n)[ \t]*(?:i\s+(?:can(?:not|'t|’t)|am unable)\b|unable to\b|"
@@ -1796,7 +1796,12 @@ class DraftGenerationService:
             marker = markers.get(document_id.lower())
             if marker is None:
                 return match.group(0)
-            return f"{match['title']} {marker}" if match["title"] else marker
+            title = match["title"]
+            existing = f"[{title.strip('[]')}]" if title else ""
+            if cls._CITATION_RE.fullmatch(existing):
+                # The link text is already a marker. Never renumber it.
+                return marker if existing == marker else match.group(0)
+            return f"{title} {marker}" if title else marker
 
         return cls._DOCUMENT_ID_CITATION_RE.sub(_replace, content)
 

@@ -196,6 +196,10 @@ def test_document_uuid_citations_become_markers():
         '[Source](https://example.org/?id={id} "Title")',
         "[Source](/documents?id={id})",
         "[https://example.org/?id={id}](https://example.org/?id={id})",
+        "example.org/?id={id}",
+        "example.org/p#{id}",
+        "[Source](docs?id={id})",
+        "https://example.org/a_(b_(c))?id={id}",
     ],
 )
 def test_document_uuid_inside_url_is_not_a_citation(template):
@@ -220,6 +224,7 @@ def test_document_uuid_inside_url_is_not_a_citation(template):
         ("[S](https://example.org/a)({id})", "[S](https://example.org/a)[Doc 1]"),
         ("[S](https://example.org/a)[{id}]", "[S](https://example.org/a)[Doc 1]"),
         ("[https://example.org/a]({id})", "https://example.org/a [Doc 1]"),
+        ("|https://example.org/a|{id}|", "|https://example.org/a|[Doc 1]|"),
     ],
 )
 def test_document_uuid_citation_next_to_url_becomes_marker(template, expected):
@@ -230,6 +235,26 @@ def test_document_uuid_citation_next_to_url_becomes_marker(template, expected):
     )
 
     assert resolved == expected.format(id=document.id)
+
+
+@pytest.mark.parametrize(
+    ("template", "expected"),
+    [
+        ("Claim [Doc 1]({first}).", "Claim [Doc 1]."),
+        ("Claim [[Doc 1]]({first}).", "Claim [Doc 1]."),
+        ("Claim [Doc 2]({first}).", "Claim [Doc 2]({first})."),
+        ("Claim [[Doc 2]]({first}).", "Claim [[Doc 2]]({first})."),
+        ("Claim [Doc 7]({first}).", "Claim [Doc 7]({first})."),
+    ],
+)
+def test_document_uuid_link_never_renumbers_existing_marker(template, expected):
+    first, second = _make_document(), _make_document()
+
+    resolved = DraftGenerationService._resolve_document_id_citations(
+        template.format(first=first.id), [first, second]
+    )
+
+    assert resolved == expected.format(first=first.id)
 
 
 @pytest.mark.asyncio
