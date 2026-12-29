@@ -36,7 +36,7 @@ Node names carry the prefix, for example `research_llm_node`.
 
 - **Tool membership** comes from `TOOL_REGISTRY` `tools.py:555`, not from these modules. A turn may get fewer tools than the registry binds: see `runtime_tool_descriptors` `tool_registry.py:362`.
 - **Role prompts** are `subgraphs/AGENTS_research.md`, `AGENTS_writing.md` and `AGENTS_data.md`, read by `load_agents_md` `subgraphs/agents_md_loader.py:42`.
-- **Before approval:** the router still returns the interrupt node's name, and the edge map sends it to `<name>_prior_failure_node` first. The step comes from `make_prior_failure_node` `prior_failure.py:126`, which the main path uses too.
+- **Before approval:** the router still returns the interrupt node's name, and the edge map sends it to `<name>_prior_failure_node` first. The step comes from `make_prior_failure_node` `prior_failure.py:137`, which the main path uses too.
 - **Early exits:** a capability limit or a finished draft leaves the subgraph without reflection.
 
 ## Connected to

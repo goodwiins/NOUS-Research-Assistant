@@ -35,6 +35,16 @@ _REPEATABLE_STATUSES = frozenset({"cancelled", "interrupted", INGEST_STATUS_PART
 _TEMPORARY_ERROR_CATEGORIES = frozenset(
     {"draft_generation_conflict", "draft_generation_rate_limited"}
 )
+# The tool's own service failed, or the sandbox reached its run limit, which is
+# cleared with the sandbox. Kept out of error_recovery's hints because those also
+# decide whether a failure counts toward the turn's error limit.
+_TEMPORARY_TOOL_ERRORS = frozenset(
+    {
+        ("execute_code", "execution_error"),
+        ("execute_code", "execution_limit_exceeded"),
+        ("forget_memory", "forget_memory: memory store unavailable"),
+    }
+)
 # Losing the race for a draft version. The live status has only this text; the
 # retained status has only the code.
 _VERSION_CONFLICT_CODE = "version_conflict"
@@ -55,6 +65,7 @@ def _is_temporary(tool_name: str, failure: dict[str, Any]) -> bool:
         or failure.get("status") in _REPEATABLE_STATUSES
         or failure.get("error_category") in _TEMPORARY_ERROR_CATEGORIES
         or failure.get("error_code") == _VERSION_CONFLICT_CODE
+        or (tool_name, error_text) in _TEMPORARY_TOOL_ERRORS
         or error_text.startswith(_VERSION_CONFLICT_TEXT)
         # Only the text: every failed draft is stored as "fatal", and a declared
         # type is honoured before the transient keywords are read.

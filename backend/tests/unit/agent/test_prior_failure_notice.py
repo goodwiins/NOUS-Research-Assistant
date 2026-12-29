@@ -23,20 +23,24 @@ from sqlalchemy import Table, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from src.models.agent_tool_receipt import AgentToolOperation
-from src.services.agent import _nodes_tools, prior_failure
+from src.services.agent import _nodes_tools, code_sandbox_access, memory, prior_failure
 from src.services.agent._builders import MAX_TOOL_LOOPS, build_agent_graph
 from src.services.agent.subgraphs.research_agent import build_research_subgraph
 from src.services.agent.subgraphs.writing_agent import (
     MAX_WRITING_TOOL_LOOPS,
     build_writing_subgraph,
 )
-from src.services.agent.tool_operations import ToolOperationKey
+from src.services.agent.tool_operations import ToolOperationKey, claim_operation
 from src.services.agent.tools_impl import (
     INGEST_STATUS_PARTIAL,
     _draft_status_result,
+    _tool_execute_code,
+    _tool_forget_memory,
     _validated_tool_arguments,
 )
 from src.services.research import draft_generation_service
+from src.services.sandbox import e2b_sandbox_manager
+from src.services.sandbox.e2b_sandbox_manager import SandboxManager
 
 pytestmark = [pytest.mark.unit]
 
@@ -155,7 +159,12 @@ class _Run:
     def node(self, name: str) -> str:
         return f"{self.prefix}{name}"
 
-    async def start(self, *calls: dict[str, Any], tool_loop_count: int = 0) -> Any:
+    async def start(
+        self,
+        *calls: dict[str, Any],
+        tool_loop_count: int = 0,
+        intent: str = "writing",
+    ) -> Any:
         return await self.emit(
             *calls,
             question=HumanMessage(content="Write it", id="human"),
@@ -164,8 +173,7 @@ class _Run:
             tool_loop_count=tool_loop_count,
             error_count=0,
             page_context=self.page_context,
-            # The main path offers create_draft for this intent only.
-            intent="writing",
+            intent=intent,
         )
 
     async def emit(
@@ -263,6 +271,19 @@ async def test_same_call_after_the_notice_is_approved_and_reaches_the_tool(
     assert approved.next == (run.node("tool_node"),)
     assert [m.tool_call_id for m in _tool_messages(approved)] == ["new"]
 
+    # The ledger lets the approved repeat run instead of replaying the failure.
+    key, _ = _nodes_tools._operation_key_for_call(
+        next(
+            m for m in reversed(approved.values["messages"]) if isinstance(m, AIMessage)
+        ).tool_calls[0],
+        run.config,
+        run.page_context,
+        approved.values,
+    )
+    async with ledger() as db, db.begin():
+        claim = await claim_operation(db, key, external=True)
+    assert claim.status == "claimed"
+
 
 @pytest.mark.parametrize(
     "result",
@@ -324,6 +345,74 @@ async def test_lasting_draft_status_is_shown(ledger: Sessions) -> None:
 def test_draft_service_still_writes_the_version_conflict_text() -> None:
     source = inspect.getsource(draft_generation_service)
     assert prior_failure._VERSION_CONFLICT_TEXT in source
+
+
+CODE_ARGS = {"code": "print(1)", "description": "Print a number"}
+
+
+async def _stored_code_result(
+    monkeypatch: pytest.MonkeyPatch, error: str
+) -> dict[str, Any]:
+    """Return what the real tool and sandbox manager store for this failure."""
+    manager = SandboxManager()
+    sandbox = AsyncMock()
+    if error == "execution_limit_exceeded":
+        monkeypatch.setattr(e2b_sandbox_manager, "MAX_EXECUTIONS_PER_RUN", 0)
+    elif error == "execution_error":
+        sandbox.run_code.side_effect = RuntimeError("sandbox is gone")
+    else:
+        sandbox.run_code.return_value = Mock(error=error, results=[], logs=None)
+    monkeypatch.setattr(
+        manager, "get_or_create_sandbox", AsyncMock(return_value=sandbox)
+    )
+    monkeypatch.setattr(SandboxManager, "is_available", True)
+    monkeypatch.setattr(e2b_sandbox_manager, "get_sandbox_manager", lambda: manager)
+
+    async def run_operation(_scope: Any, operation: Any, **_: Any) -> Any:
+        return await operation()
+
+    monkeypatch.setattr(code_sandbox_access, "run_sandbox_operation", run_operation)
+    user = Mock(id=USER_ID, organization_id=ORG_ID)
+    result = await _tool_execute_code(CODE_ARGS, THREAD_ID, user)
+    if manager._cleanup_task is not None:
+        manager._cleanup_task.cancel()
+    assert result["error"] == error
+    return result
+
+
+@pytest.mark.parametrize("prefix", ["", "research_"])
+@pytest.mark.parametrize("error", ["execution_error", "execution_limit_exceeded"])
+async def test_sandbox_failure_goes_to_approval(
+    ledger: Sessions, monkeypatch: pytest.MonkeyPatch, error: str, prefix: str
+) -> None:
+    result = await _stored_code_result(monkeypatch, error)
+    await _add_row(ledger, tool_name="execute_code", args=CODE_ARGS, result=result)
+    run = _Run(prefix)
+    call = _call(name="execute_code", args=CODE_ARGS)
+    run.assert_paused(await run.start(call, intent="general"))
+
+
+async def test_error_in_the_users_code_is_shown(
+    ledger: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = await _stored_code_result(monkeypatch, "NameError: x is not defined")
+    await _add_row(ledger, tool_name="execute_code", args=CODE_ARGS, result=result)
+    call = _call(name="execute_code", args=CODE_ARGS)
+    snapshot = await _Run("").start(call, intent="general")
+    assert "NameError" in str(_tool_messages(snapshot)[0].content)
+
+
+async def test_unavailable_memory_store_goes_to_approval(
+    ledger: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(memory, "get_memory_store", AsyncMock(return_value=None))
+    args = {"query": "my old address"}
+    result = await _tool_forget_memory(query=args["query"], user_id=USER_ID)
+    assert "error" in result
+    await _add_row(ledger, tool_name="forget_memory", args=args, result=result)
+    run = _Run("")
+    call = _call(name="forget_memory", args=args)
+    run.assert_paused(await run.start(call, intent="general"))
 
 
 async def test_partial_import_goes_to_approval(ledger: Sessions) -> None:
