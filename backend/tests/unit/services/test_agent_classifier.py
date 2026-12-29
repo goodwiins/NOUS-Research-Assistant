@@ -979,3 +979,12 @@ class TestPriorToolContext:
         assert mock_llm.call_args.args[3]["name"] == "ingest_arxiv_papers"
         assert result.source == "llm"
         assert result.intent == "research"
+
+
+def test_routing_criteria_do_not_advertise_specialist_writes_as_general():
+    """GOO-472: general can run them, but must not attract those requests."""
+    from src.services.agent.classifier import routing_criteria
+
+    general = routing_criteria()["general"]
+    for name in ("create_draft", "revise_draft", "execute_code"):
+        assert name not in general

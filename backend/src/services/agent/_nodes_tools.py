@@ -35,7 +35,7 @@ import time
 import weakref
 from typing import List
 
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import interrupt
 from pydantic import ValidationError
@@ -902,11 +902,13 @@ def _batch_messages(
     """Keep synthesis and reflection from substituting unreviewed chat text."""
     replies: list[ToolMessage | AIMessage] = list(messages)
     notices = []
+    others = []  # completes a notice, but does not end the turn by itself
     for execution in executions:
         result = execution.get("result")
         if execution.get("tool_name") != "create_draft" or not isinstance(result, dict):
             continue
         status = result.get("status")
+        target = notices
         if status == "reviewing":
             # The bounded tool wait can expire during repair or verification.
             notice = "Citation review is still in progress. The draft is pending."
@@ -916,20 +918,111 @@ def _batch_messages(
             if str(result.get("error", "")).lower().startswith("citation review"):
                 reason = "The draft failed citation review."
             notice = reason + " No new draft was saved for this task."
+        elif status in _RUNNING_DRAFT_STATUSES:
+            notice = "Another draft is still running."
+            target = others
+        elif status == "completed":
+            notice = "Another draft is complete."
+            target = others
         else:
             continue
         task_id = result.get("task_id")
         if isinstance(task_id, str) and re.fullmatch(r"[a-f0-9]{12}", task_id):
             notice += f" Task ID: {task_id}."
-        notices.append(notice)
+        target.append(notice)
     if notices:
         replies.append(
             AIMessage(
-                content="\n\n".join(notices),
+                content="\n\n".join(notices + others),
                 response_metadata={"deferred_final": True, "draft_terminal": True},
             )
         )
     return replies
+
+
+# ``create_draft`` waits a bounded time, then returns the draft's live status, so
+# a slow draft reports its current stage rather than ``pending``.
+_RUNNING_DRAFT_STATUSES = frozenset(
+    {
+        "pending",
+        "analyzing",
+        "generating",
+        "citing",
+        "reviewing",
+        "finalizing",
+    }
+)
+
+PENDING_DRAFT_GUIDANCE = (
+    "A create_draft operation is pending and terminal for this turn. "
+    "Report its pending status together with substantive completed results."
+)
+
+
+def _draft_result_lines(message: ToolMessage) -> tuple[str, str, bool]:
+    """Describe one ``create_draft`` result as ``(reply, facts, running)``."""
+    if message.status != "success":
+        return "Another draft request did not succeed.", "", False
+    try:
+        payload = json.loads(message.content)
+    except (TypeError, json.JSONDecodeError):
+        return "", "", False
+    if not isinstance(payload, dict) or not isinstance(payload.get("status"), str):
+        return "", "", False
+    status = payload["status"]
+    running = status in _RUNNING_DRAFT_STATUSES
+    text = payload.get("message")
+    if not (running or status == "completed") or not isinstance(text, str):
+        # A failed task's text can carry internal error details.
+        text = "Draft generation status update."
+    facts = f"Status: {status}"
+    task_id = payload.get("task_id")
+    if isinstance(task_id, str) and re.fullmatch(r"[\w-]{1,64}", task_id):
+        facts += f"\nTask ID: {task_id}"
+    return f"{text}\n\n{facts}", facts, running
+
+
+def pending_create_draft(messages: list) -> tuple[AIMessage | None, str]:
+    """Detect a ``create_draft`` that this turn started and is still running.
+
+    A running draft is terminal for the turn: calling the model again with
+    tools bound could start a second one. Returns ``(reply, guidance)``: a
+    ready-made reply when drafts were the whole batch, or server guidance when
+    other results in the batch still need a tool-free synthesis.
+
+    Pass the untrimmed history. The whole turn is searched, not only the
+    trailing results, so execution stays closed when reflection sends a
+    rejected answer back.
+    """
+    # Results of the batch being walked. A provider can reuse a call ID within a
+    # turn, so an ID identifies a result only inside its own batch.
+    results: dict[str, ToolMessage] = {}
+    for parent in reversed(messages):
+        if isinstance(parent, HumanMessage):
+            break
+        if isinstance(parent, ToolMessage):
+            results.setdefault(parent.tool_call_id, parent)
+        if not isinstance(parent, AIMessage) or not parent.tool_calls:
+            continue
+        drafts = [
+            _draft_result_lines(results[call["id"]])
+            for call in parent.tool_calls
+            if call["name"] == "create_draft" and call["id"] in results
+        ]
+        results = {}
+        if not any(running for _, _, running in drafts):
+            continue
+        if any(call["name"] != "create_draft" for call in parent.tool_calls):
+            facts = "\n\n".join(facts for _, facts, _ in drafts if facts)
+            return None, f"{PENDING_DRAFT_GUIDANCE}\n{facts}"
+        return (
+            AIMessage(
+                content="\n\n".join(reply for reply, _, _ in drafts if reply),
+                response_metadata={"deferred_final": True, "draft_terminal": True},
+            ),
+            "",
+        )
+    return None, ""
 
 
 def has_terminal_draft_response(state: AgentState) -> bool:

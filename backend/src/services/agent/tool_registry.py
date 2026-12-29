@@ -236,6 +236,25 @@ class ToolRegistry:
         except ValueError:
             return ()
 
+    def descriptors_for_main(self, intent: str) -> tuple[ToolDescriptor, ...]:
+        """Return enabled descriptors the main path binds for a known intent.
+
+        ``general`` is where weak or failed classification lands, so it can also
+        run every specialist tool (GOO-472). This is derived here, not declared
+        in ``intents``: that metadata feeds the registry hash, which pending
+        approvals are checked against, and the classifier's routing criteria.
+        """
+        base = self.descriptors_for_intent(intent)
+        if intent != AgentIntent.GENERAL.value:
+            return base
+        return base + tuple(
+            descriptor
+            for descriptor in self._descriptors
+            if descriptor.enabled
+            and descriptor.subgraphs
+            and AgentIntent.GENERAL not in descriptor.intents
+        )
+
     def descriptors_for_subgraph(self, subgraph: str) -> tuple[ToolDescriptor, ...]:
         """Return enabled descriptors for a known specialized subgraph."""
         try:
@@ -362,8 +381,9 @@ def runtime_tool_descriptors(
     branch_key = str(branch or "").strip().lower()
     if branch_key == "main":
         intent = str(state.get("intent") or AgentIntent.GENERAL.value)
-        descriptors = registry.descriptors_for_intent(intent)
+        descriptors = registry.descriptors_for_main(intent)
         if not descriptors:
+            # An unrecognised intent gets only general's own tools.
             descriptors = registry.descriptors_for_intent(AgentIntent.GENERAL.value)
         if intent == AgentIntent.GENERAL.value and not state.get("retrieved_contexts"):
             messages = state.get("messages") or ()

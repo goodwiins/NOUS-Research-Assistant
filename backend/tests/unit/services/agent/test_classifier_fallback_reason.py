@@ -149,3 +149,19 @@ async def test_a_crashed_classify_subtask_is_marked_as_an_error() -> None:
     assert result["intent"] == "general"
     assert result["intent_source"] == "error"
     assert result["intent_fallback_reason"] == "classifier_exception"
+
+
+async def test_timed_out_revision_request_can_still_revise_the_draft() -> None:
+    """The reported failure: no keyword evidence, so the route is general."""
+    from src.services.agent.tool_registry import runtime_tool_descriptors
+    from src.services.agent.tools import TOOL_REGISTRY
+
+    query = "Revise the introduction to be more concise"
+    with patch(_LLM, AsyncMock(side_effect=asyncio.TimeoutError())):
+        result = await classify_intent_with_fallback(query, {})
+
+    assert (result.intent, result.fallback_reason) == ("general", "llm_timeout")
+    state = {"intent": result.intent, "messages": [HumanMessage(content=query)]}
+    assert "revise_draft" in {
+        item.name for item in runtime_tool_descriptors("main", state, TOOL_REGISTRY)
+    }

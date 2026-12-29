@@ -423,6 +423,33 @@ class TestProductionToolRegistryParity:
             item.name for item in TOOL_REGISTRY.descriptors_for_subgraph("research")
         }
 
+    def test_general_lane_can_run_every_specialist_tool(self) -> None:
+        """GOO-472: weak or failed classification lands in general.
+
+        Mutation check: return only ``descriptors_for_intent`` from
+        ``descriptors_for_main`` and this fails.
+        """
+        from src.services.agent.tools import TOOL_REGISTRY
+
+        general = TOOL_REGISTRY.descriptors_for_main("general")
+        for subgraph in AgentSubgraph:
+            specialist = {
+                item.name for item in TOOL_REGISTRY.descriptors_for_subgraph(subgraph)
+            }
+            assert specialist <= {item.name for item in general}, subgraph
+        # Its own tools keep their place at the front of the prompt.
+        own = TOOL_REGISTRY.descriptors_for_intent("general")
+        assert general[: len(own)] == own
+        assert len({item.name for item in general}) == len(general)
+
+    def test_other_intents_are_not_widened(self) -> None:
+        from src.services.agent.tools import TOOL_REGISTRY
+
+        for intent in ("research", "writing", "knowledge_graph", "unknown"):
+            assert TOOL_REGISTRY.descriptors_for_main(
+                intent
+            ) == TOOL_REGISTRY.descriptors_for_intent(intent)
+
     def test_forget_memory_is_reachable_via_general_route(self) -> None:
         """forget_memory must be bound to a real intent, not orphaned.
 

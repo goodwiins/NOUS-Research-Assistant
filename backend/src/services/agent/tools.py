@@ -838,13 +838,10 @@ TOOL_REGISTRY = ToolRegistry(
         ),
         ToolDescriptor(
             name="execute_code",
-            # RESEARCH subgraph only, not DATA. intents={RESEARCH, KNOWLEDGE_GRAPH}
-            # were dead metadata: research/data subgraphs bind tools by
-            # descriptors_for_subgraph (subgraph membership), never by intent —
-            # only the general path's llm_node consults intents, and it's only
-            # reached for GENERAL (route_by_intent sends research/writing/
-            # knowledge_graph straight to their subgraphs). With subgraphs=∅ this
-            # tool was in no subgraph and thus uncallable in production. DATA is
+            # RESEARCH subgraph, not DATA. Subgraphs bind tools by
+            # descriptors_for_subgraph (subgraph membership), never by intent.
+            # The general path also binds it, through descriptors_for_main,
+            # behind the main graph's interrupt_node. DATA is
             # not an option: it has has_interrupt=False (no destructive tools by
             # design — see data_agent.py docstring), so a DESTRUCTIVE tool bound
             # there would execute code with no HITL confirmation. RESEARCH has
