@@ -17,7 +17,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import StateGraph
 
-from src.services.agent._nodes_tools import PENDING_DRAFT_GUIDANCE, pending_create_draft
+from src.services.agent._nodes_tools import pending_create_draft
 from src.services.agent.graph import _sanitize_messages
 from src.services.agent.observability import track_node_execution
 from src.services.agent.state import AgentState
@@ -88,7 +88,8 @@ async def writing_llm_node(state: AgentState, config: RunnableConfig) -> dict:
     from src.services.agent.graph import AGENT_LLM_TIMEOUT_SECONDS
 
     sanitized = _sanitize_messages(state["messages"])
-    pending_reply, mixed_pending_create = pending_create_draft(sanitized)
+    pending_reply, pending_guidance = pending_create_draft(state["messages"])
+    mixed_pending_create = bool(pending_guidance)
     if pending_reply is not None:
         return {"messages": [pending_reply]}
     retrieved = state.get("retrieved_contexts", [])
@@ -158,7 +159,7 @@ async def writing_llm_node(state: AgentState, config: RunnableConfig) -> dict:
 
     server_guidance: list[str] = []
     if mixed_pending_create:
-        server_guidance.append(PENDING_DRAFT_GUIDANCE)
+        server_guidance.append(pending_guidance)
     if grounded_direct_synthesis:
         server_guidance.append(
             "This grounded summary pass has no tool execution. Synthesize from "

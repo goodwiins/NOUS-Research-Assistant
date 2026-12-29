@@ -33,7 +33,6 @@ from src.core.direct_openai import message_text
 from src.services.agent._nodes_rag import _coerce_text
 from src.services.agent._nodes_tools import (
     AGENT_LLM_TIMEOUT_SECONDS,
-    PENDING_DRAFT_GUIDANCE,
     freeze_destructive_tool_calls,
     pending_create_draft,
 )
@@ -323,7 +322,8 @@ async def llm_node(state: AgentState, config: RunnableConfig) -> dict:
     if listing is not None:
         return {"messages": [listing]}
     sanitized = _sanitize_messages(state["messages"])
-    pending_reply, mixed_pending_create = pending_create_draft(sanitized)
+    pending_reply, pending_guidance = pending_create_draft(state["messages"])
+    mixed_pending_create = bool(pending_guidance)
     if pending_reply is not None:
         return {"messages": [pending_reply]}
     page_context = state.get("page_context", {})
@@ -461,7 +461,7 @@ async def llm_node(state: AgentState, config: RunnableConfig) -> dict:
         execution_closed=mixed_pending_create,
         branch="main",
         messages=sanitized,
-        server_guidance=[PENDING_DRAFT_GUIDANCE] if mixed_pending_create else (),
+        server_guidance=[pending_guidance] if pending_guidance else (),
     )
     from src.services.agent.reflection import reflection_revision_messages
 

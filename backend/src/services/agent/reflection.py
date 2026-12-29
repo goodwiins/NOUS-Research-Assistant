@@ -1232,6 +1232,7 @@ def make_reflection_gate(
         Skips reflection when:
         - The intent is not in the filter set.
         - The reflection count has reached the maximum (2).
+        - The answer is a server-written draft status.
         - The latest AIMessage is too trivial to critique (see
           ``_should_skip_reflection``): short content with no tool_calls,
           or no tools were executed and no pending tool_calls.
@@ -1242,6 +1243,13 @@ def make_reflection_gate(
         # Skip if max rounds reached. Checked before the deterministic guards so
         # a fabrication can't force an unbounded revise loop.
         if current_count >= 2:
+            return {"reflection_count": current_count}
+
+        # A server-written draft status is not model output. Its text can repeat a
+        # project name that reads like a claim, and a retry cannot improve it.
+        from src.services.agent._nodes_tools import has_terminal_draft_response
+
+        if has_terminal_draft_response(state):
             return {"reflection_count": current_count}
 
         # The deterministic fabrication guards below run for EVERY intent, BEFORE

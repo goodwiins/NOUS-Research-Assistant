@@ -35,7 +35,7 @@ import time
 import weakref
 from typing import List
 
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import interrupt
 from pydantic import ValidationError
@@ -951,53 +951,68 @@ PENDING_DRAFT_GUIDANCE = (
 )
 
 
-def pending_create_draft(messages: list) -> tuple[AIMessage | None, bool]:
-    """Detect a still-running ``create_draft`` in the latest tool batch.
+def _draft_result_lines(message: ToolMessage) -> tuple[str, str, bool]:
+    """Describe one ``create_draft`` result as ``(reply, facts, running)``."""
+    if message.status != "success":
+        return "Another draft request did not succeed.", "", False
+    try:
+        payload = json.loads(message.content)
+    except (TypeError, json.JSONDecodeError):
+        return "", "", False
+    if not isinstance(payload, dict) or not isinstance(payload.get("status"), str):
+        return "", "", False
+    status = payload["status"]
+    running = status in _RUNNING_DRAFT_STATUSES
+    text = payload.get("message")
+    if not (running or status == "completed") or not isinstance(text, str):
+        # A failed task's text can carry internal error details.
+        text = "Draft generation status update."
+    facts = f"Status: {status}"
+    task_id = payload.get("task_id")
+    if isinstance(task_id, str) and re.fullmatch(r"[\w-]{1,64}", task_id):
+        facts += f"\nTask ID: {task_id}"
+    return f"{text}\n\n{facts}", facts, running
+
+
+def pending_create_draft(messages: list) -> tuple[AIMessage | None, str]:
+    """Detect a ``create_draft`` that this turn started and is still running.
 
     A running draft is terminal for the turn: calling the model again with
-    tools bound could start a second one. Returns ``(reply, mixed)``: a
-    ready-made reply when the draft was the whole batch, or ``mixed=True`` when
+    tools bound could start a second one. Returns ``(reply, guidance)``: a
+    ready-made reply when drafts were the whole batch, or server guidance when
     other results in the batch still need a tool-free synthesis.
+
+    Pass the untrimmed history. The whole turn is searched, not only the
+    trailing results, so execution stays closed when reflection sends a
+    rejected answer back.
     """
-    trailing_tools: list[ToolMessage] = []
+    turn: list = []
     for message in reversed(messages):
-        if not isinstance(message, ToolMessage):
+        if isinstance(message, HumanMessage):
             break
-        trailing_tools.append(message)
-    parent_index = len(messages) - len(trailing_tools) - 1
-    if not trailing_tools or parent_index < 0:
-        return None, False
-    parent = messages[parent_index]
-    if not isinstance(parent, AIMessage):
-        return None, False
-    create_call_ids = {
-        call.get("id") for call in parent.tool_calls if call["name"] == "create_draft"
-    }
-    for tool_message in trailing_tools:
-        if (
-            tool_message.tool_call_id not in create_call_ids
-            or tool_message.status != "success"
-        ):
+        turn.append(message)
+    results = {m.tool_call_id: m for m in turn if isinstance(m, ToolMessage)}
+    for parent in turn:
+        if not isinstance(parent, AIMessage):
             continue
-        try:
-            payload = json.loads(tool_message.content)
-        except (TypeError, json.JSONDecodeError):
-            continue
-        if not isinstance(payload, dict):
-            continue
-        status = payload.get("status")
-        if status not in _RUNNING_DRAFT_STATUSES:
+        drafts = [
+            _draft_result_lines(results[call["id"]])
+            for call in parent.tool_calls
+            if call["name"] == "create_draft" and call["id"] in results
+        ]
+        if not any(running for _, _, running in drafts):
             continue
         if any(call["name"] != "create_draft" for call in parent.tool_calls):
-            return None, True
-        text, task_id = payload.get("message"), payload.get("task_id")
-        if isinstance(text, str) and isinstance(task_id, str):
-            return (
-                AIMessage(content=f"{text}\n\nStatus: {status}\nTask ID: {task_id}"),
-                False,
-            )
-        return None, False
-    return None, False
+            facts = "\n\n".join(facts for _, facts, _ in drafts if facts)
+            return None, f"{PENDING_DRAFT_GUIDANCE}\n{facts}"
+        return (
+            AIMessage(
+                content="\n\n".join(reply for reply, _, _ in drafts if reply),
+                response_metadata={"deferred_final": True, "draft_terminal": True},
+            ),
+            "",
+        )
+    return None, ""
 
 
 def has_terminal_draft_response(state: AgentState) -> bool:

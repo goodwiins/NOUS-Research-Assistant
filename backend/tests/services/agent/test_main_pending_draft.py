@@ -194,10 +194,186 @@ def test_every_running_status_ends_the_turn(status: str, batched: bool) -> None:
     messages = _state(*names)["messages"]
     messages[-1].content = json.dumps({**_PENDING, "status": status})
 
-    reply, mixed = pending_create_draft(messages)
+    reply, guidance = pending_create_draft(messages)
 
     running = status not in _TERMINAL
-    assert mixed is (running and batched)
+    assert bool(guidance) is (running and batched)
     assert (reply is not None) is (running and not batched)
-    if reply is not None:
-        assert f"Status: {status}\nTask ID: task-123" in reply.content
+    for text in filter(None, (reply and reply.content, guidance)):
+        assert f"Status: {status}\nTask ID: task-123" in text
+
+
+# Repeats a project name that the fabricated-search guard reads as a claim.
+_CLAIM_LIKE = "Draft started for 'How I searched the knowledge graph'."
+_LANES = [("general", "llm_node"), ("writing", "writing_llm_node")]
+
+
+def _draft_batch(*results: dict[str, Any]) -> list[Any]:
+    calls = [
+        {"id": f"draft-{i}", "name": "create_draft", "args": {}}
+        for i in range(len(results))
+    ]
+    return [
+        HumanMessage(content="Create two drafts."),
+        AIMessage(content="", tool_calls=calls),
+        *(
+            ToolMessage(
+                content=json.dumps(result),
+                tool_call_id=call["id"],
+                status="error" if "error" in result else "success",
+            )
+            for call, result in zip(calls, results)
+        ),
+    ]
+
+
+def test_reply_reports_every_draft_in_the_batch() -> None:
+    reply, _ = pending_create_draft(
+        _draft_batch(
+            {"status": "completed", "task_id": "task-a", "message": "Draft ready."},
+            {"status": "generating", "task_id": "task-b", "message": "Started."},
+            {"status": "failed", "task_id": "task-c", "message": "secret trace"},
+            {"error": "secret conflict"},
+        )
+    )
+
+    assert reply is not None
+    for text in ("Draft ready.", "task-a", "task-b", "task-c", "did not succeed"):
+        assert text in reply.content
+    assert "secret" not in reply.content
+
+
+def test_running_draft_without_a_message_still_ends_the_turn() -> None:
+    reply, _ = pending_create_draft(_draft_batch({"status": "pending"}))
+
+    assert reply is not None and "Status: pending" in reply.content
+
+
+def test_a_draft_from_an_earlier_turn_does_not_close_this_one() -> None:
+    messages = [*_draft_batch(_PENDING), HumanMessage(content="Search arXiv.")]
+
+    assert pending_create_draft(messages) == (None, "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane", [lane for lane, _ in _LANES])
+async def test_oversized_batch_stays_closed_after_trimming(
+    monkeypatch: pytest.MonkeyPatch, lane: str
+) -> None:
+    from src.services.agent.graph import _sanitize_messages
+    from src.services.agent.subgraphs.writing_agent import writing_llm_node
+
+    model = MagicMock()
+    model.bind_tools.return_value = model
+    model.ainvoke = AsyncMock(return_value=AIMessage(content="Draft pending."))
+    monkeypatch.setattr("src.services.agent.graph._build_llm", lambda **_: model)
+    monkeypatch.setattr(
+        "src.services.agent.llm_factory.build_synthesis_llm", lambda **_: model
+    )
+    state = _state("summarize_document", "create_draft")
+    state["intent"] = lane
+    state["messages"][2].content = json.dumps({"summary": "word " * 40_000})
+    kept = _sanitize_messages(state["messages"])
+    assert not any(isinstance(message, ToolMessage) for message in kept)
+
+    node = writing_llm_node if lane == "writing" else llm_node
+    await node(state, config={})
+
+    assert model.bind_tools.call_args.args[0] == []
+    system_text = str(model.ainvoke.await_args_list[0].args[0])
+    assert "Task ID: task-123" in system_text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane,node_name", _LANES)
+@pytest.mark.parametrize("status", ["pending", "generating"])
+@pytest.mark.parametrize("mixed", [False, True])
+async def test_reflection_cannot_reopen_execution_while_a_draft_runs(
+    monkeypatch: pytest.MonkeyPatch,
+    lane: str,
+    node_name: str,
+    status: str,
+    mixed: bool,
+) -> None:
+    """A major verdict must not bind the tools again (compiled graph)."""
+    from langgraph.checkpoint.memory import MemorySaver
+    from langgraph.types import Command
+
+    from src.services.agent import _builders, _nodes_tools, graph
+
+    async def preprocess(_state: Any) -> dict[str, Any]:
+        return {
+            "intent": lane,
+            "tool_operation_protocol_version": 1,
+            "tool_operation_turn_id": "turn-1",
+        }
+
+    async def save(_state: Any, config: RunnableConfig) -> dict[str, Any]:
+        return {}
+
+    calls = [
+        {
+            "id": "draft-call",
+            "name": "create_draft",
+            "args": {"themes": ["retrieval"], "project_id": _PROJECT_ID},
+        }
+    ]
+    if mixed:
+        calls.append(
+            {
+                "id": "summary-call",
+                "name": "summarize_document",
+                "args": {"document_id": _PROJECT_ID},
+            }
+        )
+
+    bound: list[int] = []
+    model = MagicMock()
+
+    def bind(tools: list[Any], **_kwargs: Any) -> MagicMock:
+        bound.append(len(tools))
+        return model
+
+    async def execute(*, tool_name: str, **_kwargs: Any) -> dict[str, Any]:
+        if tool_name == "create_draft":
+            return {**_PENDING, "status": status, "message": _CLAIM_LIKE}
+        return {"status": "completed", "summary": "Short."}
+
+    model.bind_tools.side_effect = bind
+    model.ainvoke = AsyncMock(
+        side_effect=[
+            AIMessage(content="", tool_calls=calls),
+            AIMessage(content="I searched the knowledge graph. Draft running."),
+            AIMessage(content="The summary is done. The draft is running."),
+        ]
+    )
+    monkeypatch.setattr(_builders, "preprocessing_node", preprocess)
+    monkeypatch.setattr(_builders, "memory_save_node", save)
+    monkeypatch.setattr(graph, "_build_llm", lambda **_: model)
+    monkeypatch.setattr(
+        "src.services.agent.llm_factory.build_synthesis_llm", lambda **_: model
+    )
+    monkeypatch.setattr(graph, "_get_execute_tool", lambda: execute)
+    monkeypatch.setattr(_nodes_tools, "record_hitl_decision", AsyncMock())
+
+    compiled = _builders.build_agent_graph().compile(checkpointer=MemorySaver())
+    config: RunnableConfig = {
+        "configurable": {
+            "thread_id": f"goo-472-{node_name}",
+            "user_id": "00000000-0000-0000-0000-000000000002",
+            "organization_id": "00000000-0000-0000-0000-000000000003",
+        }
+    }
+    await compiled.ainvoke(
+        {"messages": [HumanMessage(content="Create a draft about retrieval.")]}, config
+    )
+    done = await compiled.ainvoke(Command(resume={"confirmed": True}), config)
+
+    assert bound[0] > 0
+    assert bound[1:] == ([0, 0] if mixed else [])
+    final = done["messages"][-1].content
+    if mixed:
+        assert final == "The summary is done. The draft is running."
+    else:
+        assert final == f"{_CLAIM_LIKE}\n\nStatus: {status}\nTask ID: task-123"
+        assert [m.content for m in done["messages"]].count(final) == 1

@@ -36,7 +36,7 @@ preprocessing_node
 - **After tools:** `route_after_tool_node` `_builders.py:132`. A finished draft or a capability limit ends the turn. A batch made only of repeats goes to forced synthesis.
 - **After approval:** `after_interrupt` `_builders.py:162`.
 - **Limits:** `MAX_TOOL_LOOPS` `_builders.py:70` is 6, `MAX_ERRORS` `_builders.py:71` is 3, and `RECURSION_LIMIT` `_builders.py:80` is 50 steps.
-- **Revisions:** at most 2 in a turn, in `make_reflection_gate` `reflection.py:1213`. The model critique runs only for research and writing by default. The fixed fabrication checks run for every intent.
+- **Revisions:** at most 2 in a turn, in `make_reflection_gate` `reflection.py:1213`. The model critique runs only for research and writing by default. The fixed fabrication checks run for every intent, but skip a server-written draft status. A revision after a draft has started binds no tools.
 - **Compile cache:** `_COMPILED_GRAPH_CACHE` `_builders.py:320` keeps one compiled graph per checkpointer and store pair.
 
 ## Connected to
