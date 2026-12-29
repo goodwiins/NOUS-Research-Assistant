@@ -28,8 +28,12 @@ send to a tool.
 Representative result:
 
 ```json
-{"tool":"search_arxiv","result":{"papers":[{"id":"2401.12345","title":"Example paper title","authors":["A. Author"],"abstract":"Short abstract excerpt","published":"2024-01-01","categories":["cs.IR"],"pdf_url":"https://arxiv.org/pdf/2401.12345"}],"total":1,"query":"retrieval augmented generation"}}
+{"tool":"search_arxiv","result":{"papers":[{"id":"2401.12345","title":"Example paper title","authors":["A. Author","B. Author","C. Author"],"authors_total":5,"abstract":"Short abstract excerpt","abstract_truncated":true,"published":"2024-01-01","categories":["cs.IR"],"pdf_url":"https://arxiv.org/pdf/2401.12345"}],"total":1,"query":"retrieval augmented generation"}}
 ```
+
+`authors_total` appears only when the author list is partial: write "et al." or
+give the total. `abstract_truncated` appears only when the abstract is an
+excerpt: quote only words in it and never complete it from memory.
 
 `ingest_arxiv_papers` call:
 

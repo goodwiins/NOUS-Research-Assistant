@@ -9,6 +9,8 @@ stale L2 entry; (4) Redis-down still performs the live call.
 
 from __future__ import annotations
 
+import pytest
+
 from src.services.agent import tools_impl as ti
 
 
@@ -127,3 +129,64 @@ async def test_redis_down_still_does_live_call(monkeypatch):
 
 async def _noop_set(*_a, **_k):
     return None
+
+
+# --- clipping signals -------------------------------------------------------
+
+
+async def test_clipped_rows_say_so_and_whole_rows_do_not(monkeypatch):
+    _clear_l1()
+
+    async def no_redis():
+        return None
+
+    monkeypatch.setattr(ti, "_get_arxiv_redis", no_redis)
+    _patch_arxiv(
+        monkeypatch,
+        papers=[
+            {"id": "1", "title": "long", "authors": list("ABCDE"), "abstract": LONG},
+            {"id": "2", "title": "short", "authors": list("ABC"), "abstract": "x"},
+            {"id": "3", "title": "bare", "authors": None, "abstract": None},
+        ],
+    )
+
+    long, short, bare = (await ti._tool_search_arxiv({"query": "clipping"}))["papers"]
+
+    assert long["authors"] == ["A", "B", "C"] and long["authors_total"] == 5
+    assert long["abstract_truncated"] is True
+    # Only whole words from the source, with no marker a quote could pick up.
+    assert LONG.startswith(long["abstract"] + " ") and len(long["abstract"]) <= 250
+    assert short["authors"] == ["A", "B", "C"] and short["abstract"] == "x"
+    assert bare["authors"] == [] and bare["abstract"] == ""
+    for row in (short, bare):
+        assert not {"authors_total", "abstract_truncated"} & row.keys()
+
+
+LONG = "retrieval grounded generation " * 20
+
+
+@pytest.mark.parametrize(
+    ("abstract", "expected"),
+    [
+        ("a" * 250, {"abstract": "a" * 250}),
+        ("a" * 300, {"abstract": "a" * 250, "abstract_truncated": True}),
+        # The cut lands on a word end: the last word is whole and stays.
+        (
+            "b " + "a" * 248 + " tail",
+            {"abstract": "b " + "a" * 248, "abstract_truncated": True},
+        ),
+        # The cut lands after a space.
+        (
+            "a" * 249 + " tail",
+            {"abstract": "a" * 249, "abstract_truncated": True},
+        ),
+        ("b " + "a" * 300, {"abstract": "b", "abstract_truncated": True}),
+    ],
+)
+def test_abstract_is_cut_between_words(abstract, expected):
+    assert ti._clip_paper_fields(["A"], abstract) == {"authors": ["A"], **expected}
+
+
+def test_rows_cached_before_the_signals_are_not_reused():
+    key = ti._arxiv_redis_key("rag", 5, None, 365, False)
+    assert not key.startswith("arxiv:search:v2:")

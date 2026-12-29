@@ -434,8 +434,8 @@ def select_prior_papers(
     state: Mapping[str, Any],
     clipped: Sequence[BaseMessage],
     query: str,
-    earlier: Sequence[dict[str, str]] = (),
-) -> list[dict[str, str]]:
+    earlier: Sequence[dict[str, Any]] = (),
+) -> list[dict[str, Any]]:
     """Recover matching records without expanding or rewriting the ledger."""
     if (
         state.get("document_only")
@@ -454,7 +454,7 @@ def select_prior_papers(
     # highest observed revision, regardless of the order of search results.
     requested_bases = {ref.partition("v")[0] for ref in ids}
     newest: dict[str, tuple[int, str]] = {}
-    matches: dict[str, tuple[int, int, dict[str, str]]] = {}
+    matches: dict[str, tuple[int, int, dict[str, Any]]] = {}
     for index, paper in enumerate(chain(earlier[:3], iter_arxiv_papers(clipped))):
         if not isinstance(paper, dict):
             continue
@@ -479,13 +479,16 @@ def select_prior_papers(
         ):
             # A named comparison partner is stronger than loose topic overlap.
             continue
-        row = {"id": paper_id, "title": title}
+        row: dict[str, Any] = {"id": paper_id, "title": title}
         abstract = paper.get("abstract")
         if isinstance(abstract, str):
             row["abstract"] = _bounded_data_text(abstract[:500], max_chars=500)
+            # Untrusted row: accept only the literal flag, never its value.
+            if paper.get("abstract_truncated") is True or len(abstract) > 500:
+                row["abstract_truncated"] = True
         matches[paper_id] = (overlap, index, row)
     # Reserve the limited evidence slots for explicit references first.
-    selected: dict[str, dict[str, str]] = {}
+    selected: dict[str, dict[str, Any]] = {}
     for ref in ids:
         resolved = newest[ref][1] if ref in newest else ref
         if resolved in matches:
@@ -500,7 +503,7 @@ def select_prior_papers(
     return list(selected.values())
 
 
-def _prior_paper_blocks(rows: Sequence[dict[str, str]]) -> list[str]:
+def _prior_paper_blocks(rows: Sequence[dict[str, Any]]) -> list[str]:
     # Keep at least three quarters of the optional context budget for page,
     # retrieval and other live data. Drop whole rows, never partial JSON.
     remaining = MAX_OTHER_CONTEXT_BYTES // 4

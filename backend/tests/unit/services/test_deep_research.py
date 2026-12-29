@@ -310,3 +310,8 @@ async def test_stalled_reader_shares_the_model_step_deadline(
     # Both paths get usable time, and together they fit one step.
     assert min(timeouts) >= 20
     assert sum(timeouts) == pytest.approx(50)
+
+
+def test_reader_is_told_when_an_author_list_is_partial() -> None:
+    assert "authors_total" in deep_research._READ
+    assert "et al." in deep_research._READ

@@ -2520,7 +2520,7 @@ _ARXIV_CACHE_FRESH_TTL = 600.0  # 10 min: served as a fresh cache hit
 _ARXIV_CACHE_STALE_TTL = 1800  # 30 min: kept in Redis for the 429 stale fallback
 _ARXIV_SEARCH_CACHE_MAX = 64
 _ARXIV_CACHE_REDIS_PREFIX = (
-    "arxiv:search:v2:"  # own namespace; NOT tenant-scoped search:
+    "arxiv:search:v3:"  # own namespace; NOT tenant-scoped search:
 )
 # ~100 years. arXiv's first submission was 1991, so anything beyond this is a
 # nonsense window; the cap exists because ``timedelta(days=...)`` past ~2700
@@ -3041,6 +3041,25 @@ def _arxiv_article_type(abstract: str) -> str | None:
     return "review" if _LITERATURE_SYNTHESIS.search(text) else None
 
 
+def _clip_paper_fields(authors: List[str] | None, abstract: str) -> Dict[str, Any]:
+    """A search row's ``authors`` and ``abstract``, saying when either is partial.
+
+    The signals are separate fields: ``check_reader_quotes`` matches quotes
+    against ``abstract``, so it must hold only words from the source.
+    """
+    authors = authors or []
+    fields: Dict[str, Any] = {"authors": authors[:3]}
+    if len(authors) > 3:
+        fields["authors_total"] = len(authors)
+    if len(abstract) <= 250:
+        return {**fields, "abstract": abstract}
+    excerpt = abstract[:250]
+    if not abstract[250].isspace():
+        # Drop the word the cut may have split, unless it is the only one.
+        excerpt = re.sub(r"(?<=\S)\s+\S*$", "", excerpt)
+    return {**fields, "abstract": excerpt.rstrip(), "abstract_truncated": True}
+
+
 async def _arxiv_failure_payload(
     exc: Exception, query: str, cache_key: tuple, redis_key: str
 ) -> Dict[str, Any]:
@@ -3218,8 +3237,7 @@ async def _search_arxiv_once(
                 {
                     "id": p.get("id", ""),
                     "title": p.get("title", ""),
-                    "authors": p.get("authors", [])[:3],
-                    "abstract": abstract[:250],
+                    **_clip_paper_fields(p.get("authors"), abstract),
                     **({"article_type": article_type} if article_type else {}),
                     "published": str(p.get("published", "")),
                     "categories": p.get("categories", []),

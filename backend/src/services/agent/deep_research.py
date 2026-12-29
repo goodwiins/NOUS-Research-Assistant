@@ -22,8 +22,9 @@ from its abstract. Use one line per paper, containing one ID and at least
 one short double-quoted excerpt. Use double quotes only for these excerpts.
 Copy complete words exactly, never completing a truncated word. Keep punctuation
 outside quotes unless it is in the abstract. Titles identify papers only. Distinguish inference from
-evidence. Do not assert priority from a limited search. Identify missing
-evidence and empty results explicitly. Respect the requested length and language.
+evidence. Do not assert priority from a limited search. If a result has
+authors_total, its author list is partial: write et al. after the names or give
+the total. Identify missing evidence and empty results explicitly. Respect the requested length and language.
 Relay any source warnings, including records only found through OpenAlex."""
 _SCOPE = re.compile(
     r"^(?:please +)?(?:search arxiv for|find papers on arxiv about) +", re.I

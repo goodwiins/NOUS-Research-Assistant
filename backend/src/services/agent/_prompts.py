@@ -298,7 +298,12 @@ SHARED_AGENT_RULES = (
     "recency_days=0 unless the user sets a date window. Check the complete title. "
     "A longer title containing the same words can be a different paper. "
     "Use the title, ID and original submission date from the same returned record. "
-    "Never guess an ID or cite one from memory if search did not return it.\n\n"
+    "Never guess an ID or cite one from memory if search did not return it.\n"
+    'A result with authors_total lists only the first authors: write "et al." or '
+    "give the total, and never present the list as complete. A result with "
+    "abstract_truncated holds only an excerpt of the abstract: quote only words in "
+    "it, never complete it from memory, and say it is an excerpt when that "
+    "matters.\n\n"
     "## Named local source retrieval\n"
     "When the user asks for evidence from a specific named local source, call "
     "search_documents first and pass only the canonical UUIDs it returned to "
