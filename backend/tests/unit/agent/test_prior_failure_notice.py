@@ -259,6 +259,15 @@ async def test_project_filled_from_the_page_matches_the_executed_call(
 async def test_same_call_after_the_notice_is_approved_and_reaches_the_tool(
     ledger: Sessions, prefix: str
 ) -> None:
+    """A repeat after the notice is approved, then claimed instead of replayed.
+
+    Mutation checks (2026-12-29), from backend/; each must fail both cases:
+    - src/services/agent/prior_failure.py:109: drop the ``notice_id in`` check
+      and its return. The repeat gets a second notice instead of a pause.
+    - src/services/agent/tool_operations.py:250: drop the ``turn_id`` filter in
+      ``claim_operation``. The claim replays the old failure as ``completed``.
+    Run: pytest -q tests/unit/agent/test_prior_failure_notice.py -k same_call_after
+    """
     await _add_row(ledger)
     run = _Run(prefix)
     await run.start(_call())
@@ -320,10 +329,23 @@ VERSION_CONFLICT = (
             "current_step": "Draft generation failed",
             "error_code": "version_conflict",
         },
+        {"status": "failed", "current_step": f"Error: {TimeoutError()}"},
+        {"status": "failed", "current_step": "Error: Error code: 500 - {'error': {}}"},
+        {"status": "failed", "current_step": "Error: Error code: 503 - {'error': {}}"},
         {"status": "cancelled", "current_step": "Cancelled by user"},
         {"status": "interrupted", "current_step": "Draft generation interrupted"},
     ],
-    ids=["timeout", "429", "conflict-live", "conflict-saved", "cancelled", "lost"],
+    ids=[
+        "timeout",
+        "429",
+        "conflict-live",
+        "conflict-saved",
+        "timeout-without-text",
+        "model-500",
+        "model-503",
+        "cancelled",
+        "lost",
+    ],
 )
 async def test_temporary_draft_status_goes_to_approval(
     ledger: Sessions, status: dict[str, Any]
@@ -335,11 +357,12 @@ async def test_temporary_draft_status_goes_to_approval(
     run.assert_paused(await run.start(_call()))
 
 
-async def test_lasting_draft_status_is_shown(ledger: Sessions) -> None:
-    status = {"status": "failed", "current_step": "Error: No usable sources"}
+@pytest.mark.parametrize("error", ["No usable sources", "Error code: 400 - bad schema"])
+async def test_lasting_draft_status_is_shown(ledger: Sessions, error: str) -> None:
+    status = {"status": "failed", "current_step": f"Error: {error}"}
     await _add_row(ledger, result=_draft_status_result({"task_id": "t"}, status))
     snapshot = await _Run().start(_call())
-    assert "No usable sources" in str(_tool_messages(snapshot)[0].content)
+    assert error in str(_tool_messages(snapshot)[0].content)
 
 
 def test_draft_service_still_writes_the_version_conflict_text() -> None:
@@ -591,6 +614,17 @@ async def test_notice_costs_one_loop_and_leaves_no_trace_of_a_run(
 async def test_failure_recorded_during_the_pause_keeps_the_approval(
     ledger: Sessions, prefix: str
 ) -> None:
+    """The lookup is not repeated when the pause node restarts on resume.
+
+    The guard is the separate node: src/services/agent/_builders.py:243 (main) and
+    src/services/agent/subgraphs/_factory.py:569 (branches).
+
+    Mutation check (2026-12-29), from backend/: also await that node's function
+    inside the pause node, before ``interrupt()``, and return its result when it
+    is not empty (_nodes_tools.py:316 and _factory.py:396). Both cases must fail
+    because the notice replaces the approval.
+    Run: pytest -q tests/unit/agent/test_prior_failure_notice.py -k during_the_pause
+    """
     run = _Run(prefix)
     run.assert_paused(await run.start(_call()))
     await _add_row(ledger)

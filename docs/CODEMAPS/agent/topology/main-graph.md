@@ -35,7 +35,7 @@ preprocessing_node
 - **After the model:** `should_continue` `_builders.py:93`. It checks in this order: unavailable tools, error limit, approval, loop limit.
 - **After the planner:** `route_after_planner_node` `_builders.py:160`. A capability limit goes straight to `memory_save_node`.
 - **After tools:** `route_after_tool_node` `_builders.py:137`. A finished draft or a capability limit ends the turn. A batch made only of repeats goes to forced synthesis.
-- **Before approval:** `should_continue` still returns `interrupt_node`; the edge map sends that to `prior_failure_node`. `make_route_after_prior_failure` `prior_failure.py:186` goes to `compactor_node` when an earlier failure answered the batch, otherwise to `interrupt_node`. See [Approval gate](../tools/approval-gate.md).
+- **Before approval:** `should_continue` still returns `interrupt_node`; the edge map sends that to `prior_failure_node`. `make_route_after_prior_failure` `prior_failure.py:198` goes to `compactor_node` when an earlier failure answered the batch, otherwise to `interrupt_node`. See [Approval gate](../tools/approval-gate.md).
 - **After approval:** `after_interrupt` `_builders.py:167`.
 - **Limits:** `MAX_TOOL_LOOPS` `_builders.py:74` is 6, `MAX_ERRORS` `_builders.py:75` is 3, and `RECURSION_LIMIT` `_builders.py:85` is 50 steps.
 - **Revisions:** at most 2 in a turn, in `make_reflection_gate` `reflection.py:1213`. The model critique runs only for research and writing by default. The fixed fabrication checks run for every intent, but skip a server-written draft status. A revision after a draft has started binds no tools.

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any, Awaitable, Callable, Hashable, cast
 
 from langchain_core.messages import AIMessage, ToolMessage
@@ -50,12 +51,22 @@ _TEMPORARY_TOOL_ERRORS = frozenset(
 _VERSION_CONFLICT_CODE = "version_conflict"
 _VERSION_CONFLICT_TEXT = "Another draft generation for this project finished first"
 
+# A draft stores the raw text of what stopped it. A model timeout has no text,
+# and a model outage keeps the client's "Error code: 5xx".
+_DRAFT_MODEL_OUTAGE = re.compile(r"Error code: 5\d\d\b")
+
 _NOTICE_GUIDANCE = (
     "Change the request, or explain the problem to the user. If the user "
     "explicitly asked to try again, or something relevant has changed (for "
     "example documents were added), make the same call again and it will go to "
     "the user for approval."
 )
+
+
+def _is_draft_model_outage(tool_name: str, error_text: str) -> bool:
+    return tool_name == "create_draft" and (
+        not error_text.strip() or _DRAFT_MODEL_OUTAGE.match(error_text) is not None
+    )
 
 
 def _is_temporary(tool_name: str, failure: dict[str, Any]) -> bool:
@@ -67,6 +78,7 @@ def _is_temporary(tool_name: str, failure: dict[str, Any]) -> bool:
         or failure.get("error_code") == _VERSION_CONFLICT_CODE
         or (tool_name, error_text) in _TEMPORARY_TOOL_ERRORS
         or error_text.startswith(_VERSION_CONFLICT_TEXT)
+        or _is_draft_model_outage(tool_name, error_text)
         # Only the text: every failed draft is stored as "fatal", and a declared
         # type is honoured before the transient keywords are read.
         or classify_error_from_payload(tool_name, {"error": error_text}).category

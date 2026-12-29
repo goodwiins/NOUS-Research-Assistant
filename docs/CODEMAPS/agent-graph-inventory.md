@@ -198,7 +198,7 @@ Sections above describe `242a47f57`. This change came later:
 
 - **New module:** `prior_failure.py`, live, in the "Tools and approval" group. It adds one file and one module to the counts in section 1.
 - **New nodes:** `prior_failure_node` in the main graph, which now has 10 nodes plus 3 compiled subgraphs, and `research_prior_failure_node` and `writing_prior_failure_node`. The data subgraph has none, because it has no pause.
-- **New verb:** answer a repeat of an earlier failure before asking for approval, `make_prior_failure_node` `prior_failure.py:137`.
+- **New verb:** answer a repeat of an earlier failure before asking for approval, `make_prior_failure_node` `prior_failure.py:149`.
 
 ```text
 llm_node           -> tool_node | prior_failure_node | force_synthesis_node | reflection_gate
