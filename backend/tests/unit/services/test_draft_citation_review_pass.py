@@ -156,6 +156,141 @@ def _draft_from_sink(add_sink):
     return drafts[0]
 
 
+def test_document_uuid_citations_become_markers():
+    first, second = _make_document(), _make_document()
+    unknown = uuid4()
+    cases = {
+        f"3.5 days ({first.id}).": "3.5 days [Doc 1].",
+        f"See [Attention]({str(second.id).upper()}).": "See Attention [Doc 2].",
+        f"(8 GPUs, {first.id})": "(8 GPUs, [Doc 1])",
+        f"({first.id}; {second.id})": "([Doc 1]; [Doc 2])",
+        f"({unknown})": f"({unknown})",
+        f"https://host/d/{first.id}": f"https://host/d/{first.id}",
+        "Kept [Doc 1].": "Kept [Doc 1].",
+    }
+    for content, expected in cases.items():
+        assert (
+            DraftGenerationService._resolve_document_id_citations(
+                content, [first, second]
+            )
+            == expected
+        )
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "https://example.org/{id}/view",
+        "https://example.org/?id={id}",
+        "https://example.org/?a=1&id={id}&b=2",
+        "https://example.org/p#{id}",
+        "https://example.org/?filter[id]={id}",
+        "https://example.org/a_(b)?id={id}",
+        "https://example.org/?id=({id})",
+        "HTTPS://EXAMPLE.ORG/?id={id}",
+        "www.example.org/?id={id}",
+        "<https://example.org/?id={id}>",
+        "(see https://example.org/?id={id}).",
+        "[Source](https://example.org/?id={id})",
+        "[Source](https://example.org/p#{id})",
+        '[Source](https://example.org/?id={id} "Title")',
+        "[Source](/documents?id={id})",
+        "[https://example.org/?id={id}](https://example.org/?id={id})",
+        "example.org/?id={id}",
+        "example.org/p#{id}",
+        "[Source](docs?id={id})",
+        "https://example.org/a_(b_(c))?id={id}",
+    ],
+)
+def test_document_uuid_inside_url_is_not_a_citation(template):
+    document = _make_document()
+    content = template.format(id=document.id)
+
+    resolved = DraftGenerationService._resolve_document_id_citations(
+        content, [document]
+    )
+
+    assert resolved == content
+
+
+@pytest.mark.parametrize(
+    ("template", "expected"),
+    [
+        ("https://example.org/a {id}", "https://example.org/a [Doc 1]"),
+        ("https://example.org/a ({id})", "https://example.org/a [Doc 1]"),
+        ("https://example.org/a [{id}]", "https://example.org/a [Doc 1]"),
+        ("https://example.org/a [Title]({id})", "https://example.org/a Title [Doc 1]"),
+        ("https://example.org/?id={id} ({id})", "https://example.org/?id={id} [Doc 1]"),
+        ("[S](https://example.org/a)({id})", "[S](https://example.org/a)[Doc 1]"),
+        ("[S](https://example.org/a)[{id}]", "[S](https://example.org/a)[Doc 1]"),
+        ("[https://example.org/a]({id})", "https://example.org/a [Doc 1]"),
+        ("|https://example.org/a|{id}|", "|https://example.org/a|[Doc 1]|"),
+    ],
+)
+def test_document_uuid_citation_next_to_url_becomes_marker(template, expected):
+    document = _make_document()
+
+    resolved = DraftGenerationService._resolve_document_id_citations(
+        template.format(id=document.id), [document]
+    )
+
+    assert resolved == expected.format(id=document.id)
+
+
+@pytest.mark.parametrize(
+    ("template", "expected"),
+    [
+        ("Claim [Doc 1]({first}).", "Claim [Doc 1]."),
+        ("Claim [[Doc 1]]({first}).", "Claim [Doc 1]."),
+        ("Claim [Doc 2]({first}).", "Claim [Doc 2]({first})."),
+        ("Claim [[Doc 2]]({first}).", "Claim [[Doc 2]]({first})."),
+        ("Claim [Doc 7]({first}).", "Claim [Doc 7]({first})."),
+    ],
+)
+def test_document_uuid_link_never_renumbers_existing_marker(template, expected):
+    first, second = _make_document(), _make_document()
+
+    resolved = DraftGenerationService._resolve_document_id_citations(
+        template.format(first=first.id), [first, second]
+    )
+
+    assert resolved == expected.format(first=first.id)
+
+
+@pytest.mark.asyncio
+async def test_uuid_cited_draft_is_reviewed_and_saved_with_markers():
+    documents = [_make_document()]
+    add_sink: list = []
+    bg_session = _make_bg_session(documents, add_sink)
+    service = DraftGenerationService(MagicMock())
+    review = {
+        "verdicts": [
+            {
+                "doc_index": 1,
+                "verdict": "exact",
+                "evidence": "Some abstract text.",
+                "page_number": None,
+                "location": "document summary",
+            }
+        ],
+        "summary": {"exact": 1, "minor": 0, "major": 0, "unverified": 0},
+        "docs_checked": 1,
+        "docs_skipped": 0,
+    }
+    with patch(f"{_VERIFIER_MODULE}.CitationVerificationService") as verifier_cls:
+        verify = AsyncMock(return_value=review)
+        verifier_cls.return_value.verify_draft_citations = verify
+        patcher = _patch_session_factory(bg_session)
+        try:
+            await _run(service, "task-uuid", f"Findings ({documents[0].id}).")
+        finally:
+            patcher.stop()
+
+    verify.assert_awaited_once()
+    assert verify.await_args.args[0] == "Findings [Doc 1]."
+    assert _draft_from_sink(add_sink).content == "Findings [Doc 1]."
+
+
 @pytest.mark.asyncio
 async def test_citation_review_is_always_active():
     documents = [_make_document()]
@@ -202,11 +337,33 @@ async def test_citation_review_is_always_active():
 
 
 @pytest.mark.asyncio
-async def test_flag_on_reviewing_tick_and_verdict_persisted():
-    documents = [_make_document()]
+async def test_conflicting_citation_instructions_allow_review_and_persistence():
+    documents = [_make_document(content_text="Training took 3.5 days on 8 GPUs.")]
     add_sink: list = []
     bg_session = _make_bg_session(documents, add_sink)
     service = DraftGenerationService(MagicMock())
+
+    instructions = f"Cite using only the title and UUID ({documents[0].id})."
+    service._openai_client = MagicMock()
+    service._openai_model = "test-model"
+
+    async def complete(_client, *, messages, **_kwargs):
+        if (
+            "Canonical [Doc N] source citations take precedence"
+            in messages[0]["content"]
+        ):
+            return "Training took 3.5 days on 8 GPUs [Doc 1]."
+        return f"Training took 3.5 days on 8 GPUs ({documents[0].id})."
+
+    task_id = "task-citation-format"
+    project_id, user_id = uuid4(), uuid4()
+    _generation_status[task_id] = {
+        "status": DraftGenerationStatus.PENDING,
+        "progress": 0,
+        "current_step": "Initializing",
+        "project_id": str(project_id),
+        "user_id": str(user_id),
+    }
 
     review_blob = {
         "verdicts": [
@@ -232,25 +389,40 @@ async def test_flag_on_reviewing_tick_and_verdict_persisted():
 
     service._update_status = _capture
 
-    with patch(f"{_VERIFIER_MODULE}.CitationVerificationService") as verifier_cls:
+    with (
+        patch(f"{_MODULE}.completion_text", new=complete),
+        patch(f"{_VERIFIER_MODULE}.CitationVerificationService") as verifier_cls,
+    ):
         verifier_cls.return_value.verify_draft_citations = AsyncMock(
             return_value=review_blob
         )
         patcher = _patch_session_factory(bg_session)
         try:
-            await _run(service, "task-flag-on", "Findings from [Doc 1].")
+            await service._generate_draft_async(
+                task_id=task_id,
+                project_id=project_id,
+                user_id=user_id,
+                themes=["training costs"],
+                document_ids=None,
+                style="academic",
+                max_sections=5,
+                include_abstract=True,
+                instructions=instructions,
+            )
         finally:
             patcher.stop()
 
     assert (DraftGenerationStatus.REVIEWING, 85) in ticks
     draft = _draft_from_sink(add_sink)
+    assert draft.content == "Training took 3.5 days on 8 GPUs [Doc 1]."
     assert draft.generation_params["citation_review"] == review_blob
     from src.models.draft_citation import DraftCitation
 
     citation = next(obj for obj in add_sink if isinstance(obj, DraftCitation))
+    assert citation.document_id == documents[0].id
     assert citation.snippet == "Training took 3.5 days on 8 GPUs."
     assert "Page 12" in citation.context
-    status = DraftGenerationService.get_status("task-flag-on")
+    status = DraftGenerationService.get_status(task_id)
     assert status["status"] == DraftGenerationStatus.COMPLETED
 
 

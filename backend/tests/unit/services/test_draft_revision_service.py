@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from types import SimpleNamespace
 from typing import Any, Literal, cast
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -532,6 +533,123 @@ async def test_revision_preserves_base_doc_two_identity_when_order_changes() -> 
         value for value in session.added if isinstance(value, DraftCitation)
     )
     assert saved_citation.document_id == cited.id
+
+
+@pytest.mark.parametrize("citation", ["({id})", "[{id}]", "{id}", "[{title}]({id})"])
+async def test_revision_resolves_source_uuid_in_revision_document_order(
+    citation: str,
+) -> None:
+    cited, newly_first = _document("Originally second"), _document("Now sorts first")
+    base = _draft(3, "Claim [Doc 2].", current=True)
+    base.citations = [_citation(2, cited.id, context="Referenced as [Doc 2]")]
+    # The query returns the cited source first; the revision keeps it as [Doc 2].
+    service, session = await _service(base, [cited, newly_first])
+    reference = citation.format(id=cited.id, title=cited.title)
+    title = f"{cited.title} " if "{title}" in citation else ""
+    expected = f"Clearer claim {title}[Doc 2]."
+
+    with patch.object(
+        service,
+        "_build_revision_with_llm",
+        new=AsyncMock(return_value=f"Clearer claim {reference}."),
+    ):
+        await service.revise_draft(
+            project_id=uuid4(), actor_user_id=ACTOR_ID, instructions="Clarify"
+        )
+
+    saved = next(value for value in session.added if isinstance(value, GeneratedDraft))
+    review = next(value for value in session.added if isinstance(value, DraftReview))
+    citations = [value for value in session.added if isinstance(value, DraftCitation)]
+    assert saved.content == expected
+    assert service._review_citations.await_args.args[1] == expected
+    assert review.candidate_content == expected
+    assert (
+        review.candidate_content_hash == hashlib.sha256(expected.encode()).hexdigest()
+    )
+    assert [(row.citation_index, row.document_id) for row in citations] == [
+        (2, cited.id)
+    ]
+
+
+@pytest.mark.parametrize("mode", ["revise", "citations_only"])
+async def test_revision_does_not_accept_unknown_uuid_as_citation(
+    mode: Literal["revise", "citations_only"],
+) -> None:
+    base = _draft(3, "Original prose.", current=True)
+    service, session = await _service(base, [_document("Paper")])
+
+    with (
+        patch.object(
+            service,
+            "_build_revision_with_llm",
+            new=AsyncMock(return_value=f"Original prose ({uuid4()})."),
+        ),
+        pytest.raises(ValueError, match="at least one resolved"),
+    ):
+        await service.revise_draft(
+            project_id=uuid4(), actor_user_id=ACTOR_ID, instructions="Cite", mode=mode
+        )
+
+    assert session.added == []
+
+
+@pytest.mark.parametrize(
+    ("base_content", "output", "expected"),
+    [
+        ("Claim holds.", "Claim holds ({id}).", "Claim holds [Doc 1]."),
+        ("See Paper.", "See [Paper]({id}).", "See Paper [Doc 1]."),
+        # A UUID citation already in the base is a marker, not prose.
+        ("Claim ({id}).", "Claim ({id}).", "Claim [Doc 1]."),
+        ("See [Paper]({id}).", "See Paper [Doc 1].", "See Paper [Doc 1]."),
+    ],
+)
+async def test_citations_only_accepts_source_uuid_when_prose_is_unchanged(
+    base_content: str, output: str, expected: str
+) -> None:
+    document = _document("Paper")
+    base = _draft(3, base_content.format(id=document.id), current=True)
+    service, session = await _service(base, [document])
+
+    with patch.object(
+        service,
+        "_build_revision_with_llm",
+        new=AsyncMock(return_value=output.format(id=document.id)),
+    ):
+        await service.revise_draft(
+            project_id=uuid4(),
+            actor_user_id=ACTOR_ID,
+            instructions="Cite",
+            mode="citations_only",
+        )
+
+    saved = next(value for value in session.added if isinstance(value, GeneratedDraft))
+    assert saved.content == expected
+
+
+@pytest.mark.parametrize(
+    "output", ["Changed claim ({id}).", "Claim holds [Paper]({id})."]
+)
+async def test_citations_only_rejects_prose_added_with_source_uuid(output: str) -> None:
+    document = _document("Paper")
+    base = _draft(3, "Claim holds.", current=True)
+    service, session = await _service(base, [document])
+
+    with (
+        patch.object(
+            service,
+            "_build_revision_with_llm",
+            new=AsyncMock(return_value=output.format(id=document.id)),
+        ),
+        pytest.raises(ValueError, match="changed draft prose"),
+    ):
+        await service.revise_draft(
+            project_id=uuid4(),
+            actor_user_id=ACTOR_ID,
+            instructions="Cite",
+            mode="citations_only",
+        )
+
+    assert session.added == []
 
 
 async def test_legacy_context_marker_overrides_renumbered_citation_index() -> None:

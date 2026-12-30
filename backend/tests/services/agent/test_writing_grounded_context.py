@@ -12,6 +12,15 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from src.services.agent.subgraphs.writing_agent import writing_llm_node
 
 
+def test_writing_prompt_keeps_chat_citation_formats_out_of_drafts() -> None:
+    prompt = (
+        Path(__file__).parents[3] / "src/services/agent/subgraphs/AGENTS_writing.md"
+    ).read_text()
+    assert "In chat replies and notes, cite sources inline" in prompt
+    assert "Saved drafts use only `[Doc N]` markers" in prompt
+    assert "Never put a citation format in `create_draft`" in prompt
+
+
 def test_writing_prompt_forbids_claiming_pending_artifacts_are_complete() -> None:
     prompt = (
         Path(__file__).parents[3] / "src/services/agent/subgraphs/AGENTS_writing.md"
