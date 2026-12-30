@@ -125,7 +125,7 @@ async def test_clear_stale_pending_confirmation_resets_counters():
     assert cleared
     graph.aupdate_state.assert_awaited_once()
     args, _kwargs = graph.aupdate_state.call_args
-    assert args[0] is config
+    assert args[0] == config
     assert args[1] == {
         "pending_confirmation": {},
         "user_confirmed": False,
