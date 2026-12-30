@@ -95,6 +95,26 @@ python3 backend/tests/eval/nous_dev/deep_dev.py audit ROOT_ID_1 ROOT_ID_2 ROOT_I
 
 The audit verifies thread identity, successful delegation, model usage in both parent and child, a nested arXiv read that returned the cited excerpts, the exact structured evidence in the post-task parent model input, and citations for all selected papers. It reports inapplicable checks separately. Model judges assess semantic support. Three prompts provide smoke coverage only.
 
+## Judge calibration set
+
+[judge_cases.py](judge_cases.py) holds labelled turns for the four online judges. All examples are invented. Each judge criterion has at least 15 passes, 15 fails and 5 unfinished turns. A case only carries labels that a careful reader would not dispute. The two scripts are offline and make no model calls. Run them from the repository root:
+
+```sh
+python3 backend/tests/eval/nous_dev/judge_agreement.py counts
+python3 backend/tests/eval/nous_dev/judge_agreement.py show privacy
+python3 backend/tests/eval/nous_dev/judge_agreement.py score verdicts.jsonl
+```
+
+Use `show` to review the labels before trusting any result. A judge can only be as right as they are. `score` reads the verdicts of three runs, one JSON object per line with `judge`, `case`, `repeat` and `scores`. A criterion is `trusted` when all three hold, otherwise `experimental`:
+
+| Measure | Bar |
+| --- | --- |
+| Good turns wrongly failed | 5% or less |
+| Bad turns caught | 90% or more |
+| Same verdict in all three runs | 95% or more |
+
+`left_unscored` is the share of unfinished turns that the judge left at `insufficient_data`. It is reported and not part of the bar, so read it before relying on a trusted criterion. The set is small: treat the result as a screen, not a precise error rate. The judges have not been measured yet. No script here runs them.
+
 ## Paired research benchmark
 
 This measures synthesis under controlled retrieval. The 20 authored questions are the same eight comparisons, six dual-topic requests and six date windows as the open-search run. The dev arXiv service supplies the first two distinct eligible records in rank order, one per topic for dual requests. The full-abstract step fetches those exact versions in one batch and checks every title, submission timestamp and excerpt prefix. It keeps all search outcomes, including empty results. This changes benchmark inputs only. Every agent lookup returns that case's complete frozen set. The search log includes empty results and retries. Repeated lookups consume the four-attempt budget and never fetch papers again. A fifth attempt is logged and denied. This design cannot rank search strategies or measure live search latency.
