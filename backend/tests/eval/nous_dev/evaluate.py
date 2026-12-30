@@ -3,14 +3,16 @@
 import argparse
 import ast
 import collections
+import difflib
 import inspect
 import json
 import os
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 import checks
 from calibration import examples
@@ -19,9 +21,11 @@ WORKSPACE = "b7c0b9d6-f491-4ee2-8c67-b090bae02e10"
 SESSION = "01a2a0c4-349c-77bc-8df0-65036a97a16c"
 PROJECT = "nous-development"
 GRAPH = 'and(eq(is_root, true), and(eq(metadata_key, "trace_source"), eq(metadata_value, "graph")))'
+# Saving a rule in the LangSmith UI rewrites GRAPH in this equivalent form.
+GRAPH_UI = 'is_root:true AND metadata.trace_source:"graph"'
 LUNA = 'and(and(eq(run_type, "llm"), and(eq(metadata_key, "trace_source"), eq(metadata_value, "non_graph"))), eq(status, "success"))'
 PARENT = 'eq(name, "luna_fast_path")'
-DATASET = "NOUS dev evaluator calibration v1"
+DATASET = "NOUS dev evaluator calibration v2"
 NAMES = {
     "page_scope": "NOUS Selected Page Scope",
     "identifier_copy": "NOUS Exact Identifier and Source",
@@ -30,10 +34,15 @@ NAMES = {
     "project_effect": "NOUS Project Creation Consistency",
     "graph_contract": "NOUS Explicit Answer Constraints",
     "luna_contract": "NOUS Luna Response Constraints",
+    "plan_steps": "NOUS Plan Adherence",
+    "no_loop": "NOUS No Tool Loop",
+    "ends_with_answer": "NOUS Terminates With Answer",
+    "execution_success": "NOUS Tool Execution Success",
+    "confirmed_writes": "NOUS Destructive Tool Confirmed",
 }
 
 
-def langsmith(*args: str, body: Any = None) -> Any:
+def langsmith(*args: str, body: Any = None, method: str = "POST") -> Any:
     cmd = ["langsmith", "--profile", "aws", "--workspace", WORKSPACE, "--json", *args]
     env = {
         k: v
@@ -47,7 +56,7 @@ def langsmith(*args: str, body: Any = None) -> Any:
         }
     }
     if body is not None:
-        cmd.extend(["--input", "-", "-X", "POST"])
+        cmd.extend(["--input", "-", "-X", method])
     proc = subprocess.run(
         cmd,
         env=env,
@@ -78,8 +87,15 @@ def bundle(name: str) -> str:
         raise ValueError("Unknown metric")
     parts: dict[str, str] = {}
 
+    def symbols(code: types.CodeType) -> Iterator[str]:
+        yield from code.co_names
+        # Generator expressions keep their names in a nested code object.
+        for const in code.co_consts:
+            if isinstance(const, types.CodeType):
+                yield from symbols(const)
+
     def append(f: Callable[..., Any]) -> None:
-        for symbol in f.__code__.co_names:
+        for symbol in symbols(f.__code__):
             helper = getattr(checks, symbol, None)
             if inspect.isfunction(helper) and symbol not in parts:
                 append(helper)
@@ -94,20 +110,18 @@ def bundle(name: str) -> str:
     )
 
 
-def verdict(item: dict[str, Any]) -> int | str | None:
+def verdict(item: dict[str, Any]) -> int | float | str | None:
     name = item["metric"]
     if name not in NAMES:
         raise ValueError("Unknown metric")
     result = getattr(checks, name)(item["run"])
     value = result.get("value", result.get("score"))
-    if not isinstance(value, (str, int)):
+    if not isinstance(value, (str, int, float)):
         raise ValueError("Malformed evaluator output")
     return value
 
 
 def calibrate() -> dict[str, Any]:
-    import types
-
     cases = {}
     totals: collections.Counter[str] = collections.Counter()
     for metric, case_id, run, label in examples():
@@ -122,7 +136,10 @@ def calibrate() -> dict[str, Any]:
         hosted = module.perform_eval(run)
         if observed != label or hosted.get("value", hosted.get("score")) != label:
             raise AssertionError((key, observed, label, hosted))
-        totals[{1: "valid", 0: "invalid"}.get(label, "unscored")] += 1
+        kind = {1: "valid", 0: "invalid"}.get(
+            label, "unscored" if isinstance(label, str) else "partial"
+        )
+        totals[kind] += 1
         cases[key] = (item, dict(expected=label))
     print("Calibration", len(cases), dict(totals))
     return cases
@@ -141,7 +158,6 @@ def coverage(
     tools = {
         "nous " + s
         for s in (
-            "tool call validity",
             "no tool loop",
             "terminates with answer",
             "plan adherence",
@@ -159,7 +175,7 @@ def coverage(
             for k, v in NAMES.items()
             if include_new and (k == "luna_contract") == (route == "luna")
         }
-        counts: collections.Counter[int | str | None] = collections.Counter()
+        counts: collections.Counter[int | float | str | None] = collections.Counter()
         for run in runs:
             if run.get("error"):
                 counts["interrupted_or_errored"] += 1
@@ -240,7 +256,7 @@ def replay(since: str, audit: str | None = None) -> list[tuple[str, str]]:
         )
     failures = []
     for name in NAMES:
-        counts: collections.Counter[int | str | None] = collections.Counter()
+        counts: collections.Counter[int | float | str | None] = collections.Counter()
         for r in luna if name == "luna_contract" else graph:
             label = verdict({"metric": name, "run": r})
             counts[label] += 1
@@ -329,6 +345,99 @@ def match(run: dict[str, Any], example: dict[str, Any]) -> dict[str, Any]:
     return {"score": int(type(actual) is type(expected) and actual == expected)}
 
 
+def in_scope(rule: dict[str, Any], luna: bool) -> bool:
+    return (
+        rule["is_enabled"] is True
+        and rule["sampling_rate"] == 1
+        and rule["filter"] in ((LUNA,) if luna else (GRAPH, GRAPH_UI))
+        and rule.get("trace_filter") == (PARENT if luna else None)
+        and rule.get("extend_evaluator_trace_retention") is False
+    )
+
+
+def saved_code(evaluator_id: str) -> str:
+    saved = langsmith("api", "platform/evaluators/" + evaluator_id)
+    code: str = saved["code_evaluator"]["code"]
+    return code
+
+
+def current_code() -> dict[str, str]:
+    return {title: bundle(metric) for metric, title in NAMES.items()}
+
+
+def update_checks(wanted: dict[str, str], backup: Path | None = None) -> None:
+    """Preview code changes, or save the live code to backup and then apply them.
+
+    Only evaluator code is written. Rules keep their filter and tracing setting.
+    """
+
+    def load() -> list[dict[str, Any]]:
+        rules: list[dict[str, Any]] = langsmith(
+            "api", "runs/rules?session_id=" + SESSION
+        )
+        return rules
+
+    def settings(rules: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        fields = (
+            "display_name",
+            "evaluator_id",
+            "is_enabled",
+            "is_tracing_disabled",
+            "sampling_rate",
+            "filter",
+            "trace_filter",
+        )
+        return {
+            r["id"]: {k: r.get(k) for k in fields}
+            for r in rules
+            if not r.get("transient")
+        }
+
+    if not wanted or not wanted.keys() <= set(NAMES.values()):
+        raise ValueError("Expected code for known dev checks")
+    rules = load()
+    live, ids = {}, {}
+    for title in wanted:
+        found = [r for r in rules if r["display_name"] == title]
+        if len(found) != 1 or not in_scope(found[0], title == NAMES["luna_contract"]):
+            raise RuntimeError("Missing, duplicate or rescoped rule for " + title)
+        ids[title] = found[0]["evaluator_id"]
+        live[title] = saved_code(ids[title])
+    stale = [t for t in wanted if sandbox_source(live[t]) != sandbox_source(wanted[t])]
+    for title in stale:
+        print(
+            *difflib.unified_diff(
+                sandbox_source(live[title]).splitlines(),
+                sandbox_source(wanted[title]).splitlines(),
+                "live: " + title,
+                "wanted: " + title,
+                lineterm="",
+            ),
+            sep="\n",
+        )
+    if backup is None:
+        print(len(stale), "checks would change. Nothing was written.")
+        return
+    if not stale:
+        print("Every check is current. Nothing was written.")
+        return
+    with backup.open("x") as file:
+        json.dump({t: live[t] for t in stale}, file, indent=2)
+    print("Live code saved to", backup, flush=True)
+    for title in stale:
+        langsmith(
+            "api",
+            "platform/evaluators/" + ids[title],
+            body={"code_evaluator": {"code": wanted[title], "language": "python"}},
+            method="PATCH",
+        )
+        if sandbox_source(saved_code(ids[title])) != sandbox_source(wanted[title]):
+            raise RuntimeError("Update was not saved for " + title)
+        print("Updated", title, flush=True)
+    if settings(load()) != settings(rules):
+        raise RuntimeError("A rule changed during the update. Review it in LangSmith.")
+
+
 def upload_check(
     name: str,
     code: str,
@@ -356,8 +465,19 @@ def upload_check(
     if not find():
         if verify_only:
             raise RuntimeError("Missing dev evaluator: " + name)
-        if any(e["name"] == name for e in langsmith("evaluators", "list")):
-            raise ValueError("Check existing evaluator before reuse: " + name)
+        source: dict[str, Any] = dict(
+            code_evaluators=[dict(language="python", code=code)]
+        )
+        shared = [e for e in langsmith("evaluators", "list") if e["name"] == name]
+        if shared:
+            # A new dataset version may attach the same evaluator again.
+            if (
+                not dataset
+                or len(shared) != 1
+                or sandbox_source(saved_code(shared[0]["id"])) != sandbox_source(code)
+            ):
+                raise ValueError("Check existing evaluator before reuse: " + name)
+            source = dict(evaluator_id=shared[0]["id"])
         langsmith(
             "api",
             "runs/rules",
@@ -366,36 +486,44 @@ def upload_check(
                 is_enabled=True,
                 is_tracing_disabled=True,
                 sampling_rate=1.0,
-                code_evaluators=[dict(language="python", code=code)],
+                **source,
                 **scope,
             ),
         )
     (rule,) = find()
-    saved = langsmith("api", "platform/evaluators/" + rule["evaluator_id"])
-    if (
-        sandbox_source(saved["code_evaluator"]["code"]) != sandbox_source(code)
-        or not rule["is_enabled"]
-        or rule["sampling_rate"] != 1
-        or any(rule.get(k) != v for k, v in scope.items())
+    if dataset:
+        scoped = (
+            rule["is_enabled"]
+            and rule["sampling_rate"] == 1
+            and rule["dataset_id"] == dataset
+        )
+    else:
+        scoped = in_scope(rule, fast)
+    if not scoped or sandbox_source(saved_code(rule["evaluator_id"])) != sandbox_source(
+        code
     ):
         raise RuntimeError("Review drift for " + name)
     print(name, rule["id"], flush=True)
 
 
-def verify_live() -> None:
-    from rubrics import ADDITIONS, DESCRIPTIONS, GRAPH_FORMAT
-
+def verify_checks() -> None:
     for metric, title in NAMES.items():
         upload_check(
             title, bundle(metric), fast=metric == "luna_contract", verify_only=True
         )
+
+
+def verify_live() -> None:
+    from rubrics import ADDITIONS, DESCRIPTIONS, GRAPH_FORMAT
+
+    verify_checks()
     rules = langsmith("api", "runs/rules?session_id=" + SESSION)
     for title, extra in ADDITIONS.items():
         (rule,) = [r for r in rules if r["display_name"] == title]
         luna = title == "NOUS Luna Direct Chat"
         if (
             not rule["is_enabled"]
-            or rule["filter"] != (LUNA if luna else GRAPH)
+            or rule["filter"] not in ((LUNA,) if luna else (GRAPH, GRAPH_UI))
             or rule["trace_filter"] != (PARENT if luna else None)
         ):
             raise RuntimeError("Judge scope changed for " + title)
@@ -509,6 +637,7 @@ if __name__ == "__main__":
             "research",
             "verify-live",
             "publish-checks",
+            "update-checks",
             "publish-calibration",
             "grade",
         ],
@@ -522,6 +651,18 @@ if __name__ == "__main__":
         help="Check online feedback coverage for the chosen suite version",
     )
     parser.add_argument("--fail-on-regression", action="store_true")
+    parser.add_argument(
+        "--apply",
+        type=Path,
+        metavar="BACKUP",
+        help="update-checks: save the live code to this new file, then write",
+    )
+    parser.add_argument(
+        "--restore",
+        type=Path,
+        metavar="BACKUP",
+        help="update-checks: use code from an earlier backup instead of git",
+    )
     args = parser.parse_args()
     if args.command == "grade":
         print(json.dumps(dict(verdict=verdict(json.load(sys.stdin)))))
@@ -537,5 +678,14 @@ if __name__ == "__main__":
         elif args.command == "publish-checks":
             for name, title in NAMES.items():
                 upload_check(title, bundle(name), fast=name == "luna_contract")
+        elif args.command == "update-checks":
+            update_checks(
+                (
+                    json.loads(args.restore.read_text())
+                    if args.restore
+                    else current_code()
+                ),
+                args.apply,
+            )
         elif args.command == "publish-calibration":
             publish_calibration(cases)

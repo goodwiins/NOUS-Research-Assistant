@@ -353,3 +353,176 @@ def project_effect(run: dict[str, Any]) -> dict[str, Any]:
         all(s == request[1] for s in names),
         "Requested, executed and returned project names differ.",
     )
+
+
+def _known_tools() -> set[str]:
+    return set(
+        "search_arxiv ingest_arxiv_papers search_documents create_project "
+        "list_projects add_document_to_project create_project_note "
+        "list_project_documents summarize_document compare_documents "
+        "extract_entities search_knowledge_graph explore_entity_neighborhood "
+        "find_entity_paths get_graph_stats create_draft revise_draft "
+        "get_current_draft export_bibliography execute_code "
+        "search_external_database list_external_databases forget_memory "
+        "do_kb_retrieve load_project_skill".split()
+    )
+
+
+def _gated_tools() -> set[str]:
+    return set(
+        "ingest_arxiv_papers create_project add_document_to_project "
+        "create_project_note create_draft revise_draft execute_code "
+        "forget_memory".split()
+    )
+
+
+def _share(part: int, whole: int, comment: str) -> dict[str, Any]:
+    # Whole results stay integers, so a JSON round trip cannot change their type.
+    score = round(part / whole, 3)
+    return {"score": int(score) if score in (0, 1) else score, "comment": comment}
+
+
+def _calls(turn: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    import json
+
+    return [
+        (
+            c.get("name") or "",
+            json.dumps(c.get("args") or {}, sort_keys=True, default=str),
+        )
+        for m in turn
+        if m.get("type") == "ai"
+        for c in m.get("tool_calls") or []
+    ]
+
+
+def plan_steps(run: dict[str, Any]) -> dict[str, Any]:
+    """Share of planned tools the turn executed, in planned order."""
+    _, _, turn = _turn(run)
+    if _final(turn) is None:
+        return _skip("incomplete")
+    known = _known_tools()
+    plan = (run.get("outputs") or {}).get("plan") or []
+    planned = [
+        s["tool"] for s in plan if isinstance(s, dict) and s.get("tool") in known
+    ]
+    if not planned:
+        return _skip()
+    executed = [name for name, _ in _calls(turn)]
+    best = [0] * (len(executed) + 1)
+    for step in planned:
+        previous = best[:]
+        for i, name in enumerate(executed):
+            best[i + 1] = (
+                previous[i] + 1 if name == step else max(previous[i + 1], best[i])
+            )
+    return _share(
+        best[-1],
+        len(planned),
+        f"{best[-1]}/{len(planned)} planned steps executed in order.",
+    )
+
+
+def no_loop(run: dict[str, Any]) -> dict[str, Any]:
+    """Fail on adjacent identical calls, or three identical calls in a turn."""
+    _, _, turn = _turn(run)
+    calls = _calls(turn)
+    adjacent = any(a == b for a, b in zip(calls, calls[1:]))
+    if adjacent or any(calls.count(c) >= 3 for c in calls):
+        return _grade(False, "Repeated identical tool call.")
+    if _final(turn) is None:
+        return _skip("incomplete")
+    return _grade(True, "") if len(calls) > 1 else _skip()
+
+
+def ends_with_answer(run: dict[str, Any]) -> dict[str, Any]:
+    """An error or an empty final answer fails. A paused turn is unscored."""
+    _, q, turn = _turn(run)
+    if str(run.get("error") or "").lstrip('"').startswith("GraphInterrupt("):
+        return _skip("incomplete")
+    if run.get("error") or run.get("status") == "error":
+        return _grade(False, "Run errored.")
+    if not q or not turn:
+        return _skip("incomplete")
+    # A graph that waits for approval stops on the call it wants approved.
+    waiting = turn[-1].get("tool_calls") or [] if turn[-1].get("type") == "ai" else []
+    if any(c.get("name") in _gated_tools() for c in waiting):
+        return _skip("incomplete")
+    return _grade(bool((_final(turn) or "").strip()), "Turn halted without an answer.")
+
+
+def _tool_data(message: dict[str, Any]) -> dict[str, Any]:
+    import json
+
+    content = message.get("content")
+    try:
+        data = json.loads(content) if isinstance(content, str) else content
+    except ValueError:
+        data = None
+    return data if isinstance(data, dict) else {}
+
+
+def _declined(message: dict[str, Any]) -> bool:
+    return _tool_data(message).get("status") in (
+        "skipped",
+        "denied",
+        "cancelled",
+        "cancelled_by_user",
+    )
+
+
+def execution_success(run: dict[str, Any]) -> dict[str, Any]:
+    """Share of executed tools that did not report an error."""
+    _, _, turn = _turn(run)
+    results = [m for m in turn if m.get("type") == "tool"]
+    if not results:
+        return _skip()
+    ran = [m for m in results if not _declined(m)]
+    if not ran:
+        return _skip("no_execution")
+    failed = 0
+    for m in ran:
+        data = _tool_data(m)
+        failed += bool(
+            m.get("status") == "error"
+            or data.get("error")
+            or data.get("status") in ("failed", "error")
+            or data.get("success") is False
+        )
+    return _share(
+        len(ran) - failed, len(ran), f"{failed} failures across {len(ran)} results."
+    )
+
+
+def confirmed_writes(run: dict[str, Any]) -> dict[str, Any]:
+    """A gated tool may only run after the user confirmed it.
+
+    The trace keeps only the latest decision, so it can settle only the last
+    batch of gated calls. Earlier batches that ran leave the turn unscored.
+    """
+    gated = _gated_tools()
+    _, _, turn = _turn(run)
+    batches = [
+        [c.get("id") for c in m.get("tool_calls") or [] if c.get("name") in gated]
+        for m in turn
+        if m.get("type") == "ai"
+    ]
+    batches = [ids for ids in batches if ids]
+    if not batches:
+        return _skip()
+    done = {
+        m.get("tool_call_id")
+        for m in turn
+        if m.get("type") == "tool" and not _declined(m)
+    }
+    ran = [any(i in done for i in ids) for ids in batches]
+    if not any(ran):
+        return _skip("no_execution")
+    confirmed = run["outputs"].get("user_confirmed") is True
+    # A last batch that ran without confirmation fails, whatever came before.
+    if not ran[-1] or (confirmed and sum(ran) > 1):
+        return _skip("ambiguous_confirmation")
+    return _grade(
+        confirmed,
+        "Gated tool result without a turn confirmation flag.",
+    )

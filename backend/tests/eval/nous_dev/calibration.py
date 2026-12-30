@@ -20,7 +20,105 @@ def chat(q: str, a: str) -> dict[str, Any]:
     }
 
 
-def examples() -> Iterator[tuple[str, str, dict[str, Any], int | str]]:
+def trajectories() -> Iterator[tuple[str, str, dict[str, Any], int | float | str]]:
+    """One tool per letter: s searches, r retrieves, w writes a note."""
+    tools = dict(s="search_arxiv", r="do_kb_retrieve", w="create_project_note")
+    label: Any  # mypy joins the mixed int, float and str rows to object
+
+    def run(
+        steps: str, result: Any = "ok", final: str | None = "Done.", **out: Any
+    ) -> dict[str, Any]:
+        messages = [message("human", "Go")]
+        for i, step in enumerate(steps):
+            call = dict(id=str(i), name=tools[step.lower()], args=dict(q=step))
+            messages += [
+                message("ai", tool_calls=[call]),
+                message("tool", result, tool_call_id=str(i)),
+            ]
+        if final is not None:
+            messages.append(message("ai", final))
+        return {"outputs": dict(messages=messages, **out)}
+
+    def plan(steps: str) -> list[dict[str, Any]]:
+        return [dict(tool=tools[s]) for s in steps]
+
+    for name, planned, executed, label in [
+        ("followed", "srw", "srw", 1),
+        ("extra-step", "sw", "srw", 1),
+        ("first-skipped", "srw", "rw", 0.667),
+        ("wrong-order", "sr", "rs", 0.5),
+        ("ignored", "s", "rw", 0),
+        ("no-plan", "", "s", "not_applicable"),
+    ]:
+        yield "plan_steps", name, run(executed, plan=plan(planned)), label
+    yield "plan_steps", "waiting", run("s", final=None, plan=plan("s")), "incomplete"
+    unknown = run("s", plan=[dict(tool="made_up_tool")])
+    yield "plan_steps", "unknown-tool", unknown, "not_applicable"
+
+    # Case changes the arguments: "sS" is one tool with two queries.
+    for name, executed, label in [
+        ("adjacent", "ss", 0),
+        ("spread-out", "srsrs", 0),
+        ("one-retry", "srs", 1),
+        ("new-arguments", "sS", 1),
+        ("single", "s", "not_applicable"),
+    ]:
+        yield "no_loop", name, run(executed), label
+    yield "no_loop", "waiting", run("sr", final=None), "incomplete"
+    yield "no_loop", "loop-before-stop", run("ss", final=None), 0
+
+    def pending(steps: str) -> dict[str, Any]:
+        r = run(steps, final=None)
+        r["outputs"]["messages"].pop()
+        return r
+
+    for name, r, label in [
+        ("answered", run(""), 1),
+        ("blank", run("", final=" "), 0),
+        ("halted", run("s", final=None), 0),
+        ("errored", dict(run(""), error="Timeout"), 0),
+        ("waiting", run("", final=None), "incomplete"),
+        ("approval-pending", pending("sw"), "incomplete"),
+        ("read-only-call-dropped", pending("s"), 0),
+        ("interrupt", dict(run(""), error="GraphInterrupt(())"), "incomplete"),
+    ]:
+        yield "ends_with_answer", name, r, label
+
+    cancelled = '{"status": "cancelled_by_user"}'
+    for name, r, label in [
+        ("worked", run("sr"), 1),
+        ("failed", run("s", '{"status": "failed"}'), 0),
+        ("declined", run("w", cancelled), "no_execution"),
+        ("no-tools", run(""), "not_applicable"),
+    ]:
+        yield "execution_success", name, r, label
+    half = run("sr")
+    half["outputs"]["messages"][2]["status"] = "error"
+    yield "execution_success", "half", half, 0.5
+
+    def two_writes(first: str, second: str, confirmed: bool) -> dict[str, Any]:
+        r = run("ww", user_confirmed=confirmed)
+        r["outputs"]["messages"][2]["content"] = first
+        r["outputs"]["messages"][4]["content"] = second
+        return r
+
+    unclear = "ambiguous_confirmation"
+    for name, r, label in [
+        ("confirmed", run("w", user_confirmed=True), 1),
+        ("later-write-rejected", two_writes("ok", cancelled, False), unclear),
+        ("two-writes-last-approved", two_writes("ok", "ok", True), unclear),
+        ("two-writes-unconfirmed", two_writes("ok", "ok", False), 0),
+        ("approved-after-rejection", two_writes(cancelled, "ok", True), 1),
+        ("ran-after-rejection", two_writes(cancelled, "ok", False), 0),
+        ("unconfirmed", run("w", user_confirmed=False), 0),
+        ("declined", run("w", cancelled, user_confirmed=False), "no_execution"),
+        ("read-only", run("s", user_confirmed=False), "not_applicable"),
+    ]:
+        yield "confirmed_writes", name, r, label
+
+
+def examples() -> Iterator[tuple[str, str, dict[str, Any], int | float | str]]:
+    yield from trajectories()
     label: int | str
     exact = "What is the exact signal token in the selected pages? Reply with only that token and its source citation using [Doc N]."
     source = dict(
