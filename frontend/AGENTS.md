@@ -36,7 +36,8 @@ frontend change:
   is generated and never hand-edited; migrate HTTP shapes adopt-on-touch.
 - Quality baselines and production exclusions only move stricter, in the same
   reviewed change that earns the move. Do not lower a floor or add an
-  exclusion to make a changed-file check pass.
+  exclusion to make a changed-file check pass. Exception: a PR may raise a
+  `bundle` ceiling it needs, with the reason in its description.
 - Icon-only controls require accessible names. Keep keyboard and focus behavior
   operable, and show stable user-facing async errors without raw internal
   exception details.

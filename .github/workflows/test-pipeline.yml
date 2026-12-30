@@ -1482,6 +1482,14 @@ jobs:
             BACKEND_URL=http://backend:8000
           cache-from: type=gha,scope=frontend-e2e
           cache-to: type=gha,scope=frontend-e2e,mode=max
+      # Measures the client JS/CSS of the image built above against the
+      # "bundle" ceilings in frontend/quality-baseline.json.
+      - name: Bundle budget (blocking)
+        run: |
+          cid="$(docker create rag-frontend:test)"
+          docker cp "$cid:/app/frontend/.next/static" "$RUNNER_TEMP/next-static"
+          docker rm "$cid"
+          node scripts/ci/check_frontend_bundle.mjs "$RUNNER_TEMP/next-static"
       - name: Start infrastructure services
         run: |
           # Start infrastructure services (not backend/frontend, they start separately)

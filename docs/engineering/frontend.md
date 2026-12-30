@@ -259,6 +259,21 @@ necessary, extend the contract here first.
 
   CI retries a failing Vitest test up to twice. `src/test/reporters/retry-reporter.ts`
   reports every retried pass as a `::warning::` line and in the job summary.
+- **Bundle budget**. The `e2e-tests` job copies `.next/static` out of the
+  production frontend image and runs `scripts/ci/check_frontend_bundle.mjs`
+  on it. The gzipped total JS, total CSS and largest single JS chunk must
+  each stay at or below their ceiling, in bytes, under `bundle` in
+  `frontend/quality-baseline.json`. `scripts/ci/run_local_ci.sh --frontend`
+  does not run this gate, because it does not build the app. After a
+  production build (`pnpm --dir frontend build`), run
+  `node scripts/ci/check_frontend_bundle.mjs frontend/.next/static`.
+  Build-time variables affect the output, so CI's numbers decide.
+
+  A ceiling may be raised, unlike the other floors: edit it in the PR that
+  needs the room and give the reason in the PR description. Try lazy loading
+  or a smaller dependency first. `--emit-baseline` prints ceilings with 2%
+  headroom, rounded up to a whole KiB. Re-measure when upgrading Next, which
+  can change how chunks are split.
 - Full `pnpm --dir frontend lint` and the full-tree type-check stay
   advisory until their debt reaches zero — see [testing.md](testing.md) for
   how to move a floor.

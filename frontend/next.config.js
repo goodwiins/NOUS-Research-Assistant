@@ -32,12 +32,7 @@ const nextConfig = {
     // Optimize CSS
     optimizeCss: true,
     // Optimize package imports
-    optimizePackageImports: [
-      'lucide-react',
-      '@radix-ui/react-icons',
-      'date-fns',
-      'recharts',
-    ],
+    optimizePackageImports: ['lucide-react', 'date-fns', 'recharts'],
   },
 
   // Image optimization
