@@ -169,7 +169,8 @@ class TestFallbackPayloadIsHonest:
 
         note = (await _run(monkeypatch, service, {"search": "library"}))["note"]
 
-        assert "ask the user" in note
+        assert "For requests to write into an existing project" in note
+        assert "ask the user which project to write into" in note
         assert "best fit by name" not in note
 
     async def test_a_hallucinated_tag_is_dropped_with_the_search(

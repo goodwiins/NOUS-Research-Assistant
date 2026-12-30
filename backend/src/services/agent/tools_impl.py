@@ -4818,9 +4818,9 @@ async def _tool_list_projects(
             # total is an unlimited count, the rows are limited.
             payload["note"] = (
                 f"No project name matched '{search}'. The filter was dropped; "
-                f"showing {shown} of {total} projects. If exactly one is an "
-                "obvious fit, use it; otherwise ask the user which one before "
-                "writing."
+                f"showing {shown} of {total} projects. For requests to write into "
+                "an existing project, use the only obvious fit if there is one; "
+                "otherwise ask the user which project to write into."
             )
         return payload
     except Exception as e:
