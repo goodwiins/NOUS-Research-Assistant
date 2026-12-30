@@ -1326,3 +1326,63 @@ async def test_repaired_generation_binds_task_only_to_reverified_candidate() -> 
             assert draft.generation_params["citation_review_id"] == str(passed.id)
             assert task.artifact_id == draft.id
             assert task.artifact_hash == passed.candidate_content_hash
+
+
+async def test_rejected_repair_reason_is_retained_on_the_blocked_review() -> None:
+    dsn = os.getenv("ORCHESTRATION_TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("ORCHESTRATION_TEST_DATABASE_URL is not configured")
+    async with _postgres_draft_schema(dsn) as database:
+        completions = _FakeCompletions()
+        original = completions.responses[0]
+        completions.responses[1] = original  # the correction changes nothing
+        blocked = _passing_review_for(original)
+        blocked["coverage"] = {"complete": True}
+        blocked["verdicts"][0].update(
+            verdict="major", checks={"support": {"status": "major"}}
+        )
+        with (
+            patch(
+                "src.services.research.draft_generation_service.AsyncSessionLocal",
+                database.factory,
+            ),
+            patch(
+                "src.services.research.draft_generation_service.get_redis",
+                new=AsyncMock(return_value=None),
+            ),
+            patch.object(
+                DraftGenerationService,
+                "_init_openai_client",
+                return_value=(
+                    SimpleNamespace(chat=SimpleNamespace(completions=completions)),
+                    "test",
+                ),
+            ),
+            patch.object(
+                DraftGenerationService, "_review_citations", side_effect=[blocked]
+            ),
+        ):
+            async with database.factory() as db:
+                started = await DraftGenerationService(db).generate_draft(
+                    database.project_id,
+                    database.user_id,
+                    ["evidence"],
+                    [database.document_ids[0]],
+                )
+            status = await DraftGenerationService.wait_for_terminal_status(
+                started["task_id"], timeout_seconds=10, poll_interval=0.05
+            )
+
+        assert status["status"] == "failed", status
+        assert "did not change the text" in status["current_step"]
+        async with database.factory() as db:
+            assert (await db.execute(select(GeneratedDraft))).scalars().all() == []
+            review = (await db.execute(select(DraftReview))).scalar_one()
+            assert review.outcome == "blocked"
+            assert review.review["verdicts"] == blocked["verdicts"]
+            assert review.review["repair"] == {
+                "outcome": "rejected",
+                "reason": "unchanged",
+                "detail": "did not change the text",
+                "candidate_content": original,
+            }

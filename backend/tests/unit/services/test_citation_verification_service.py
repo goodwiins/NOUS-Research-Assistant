@@ -10,11 +10,21 @@ from src.models.document import Document
 from src.services.research.citation_extraction_service import CitationExtractionService
 from src.services.research.citation_verification_service import (
     CitationVerificationService,
-    _LLMVerdict,
+    _ClaimJudgement,
+    _GroupJudgement,
 )
 from src.shared.research_schemas import CitationCreate
 
 _MODULE = "src.services.research.citation_verification_service"
+
+
+def _verdict(verdict: str, evidence: str, quote: str = "") -> _GroupJudgement:
+    """The verifier's answer for a document cited by a single claim."""
+    return _GroupJudgement(
+        claims=[
+            _ClaimJudgement(claim=1, verdict=verdict, quote=quote, evidence=evidence)
+        ]
+    )
 
 
 def _make_document(
@@ -35,7 +45,7 @@ def _make_document(
     return document
 
 
-def _llm_mock(*verdicts: _LLMVerdict) -> MagicMock:
+def _llm_mock(*verdicts: _verdict) -> MagicMock:
     """Build a build_lightweight_llm() replacement returning the given verdicts in order."""
     structured = AsyncMock()
     if len(verdicts) == 1:
@@ -133,7 +143,7 @@ class TestVerifyDraftCitations:
             metadata_source="crossref",
         )
         llm, structured = _llm_mock(
-            _LLMVerdict(verdict="exact", quote="", evidence="Directly supported.")
+            _verdict(verdict="exact", quote="", evidence="Directly supported.")
         )
         service = CitationVerificationService(AsyncMock())
 
@@ -161,10 +171,8 @@ class TestVerifyDraftCitations:
             content_text="Long full text with more nuance. " * 50,
         )
         minor_then_exact = (
-            _LLMVerdict(verdict="minor", quote="", evidence="Abstract is vague."),
-            _LLMVerdict(
-                verdict="exact", quote="", evidence="Full text confirms claim."
-            ),
+            _verdict(verdict="minor", quote="", evidence="Abstract is vague."),
+            _verdict(verdict="exact", quote="", evidence="Full text confirms claim."),
         )
         llm, structured = _llm_mock(*minor_then_exact)
         service = CitationVerificationService(AsyncMock())
@@ -189,7 +197,7 @@ class TestVerifyDraftCitations:
             content_text=None,
         )
         llm, structured = _llm_mock(
-            _LLMVerdict(verdict="exact", quote="", evidence="Matches.")
+            _verdict(verdict="exact", quote="", evidence="Matches.")
         )
         service = CitationVerificationService(AsyncMock())
 
@@ -245,7 +253,7 @@ class TestVerifyDraftCitations:
     async def test_doc_without_identifiers_skips_identity_llm_only(self) -> None:
         document = _make_document()
         llm, structured = _llm_mock(
-            _LLMVerdict(verdict="exact", quote="", evidence="Supported.")
+            _verdict(verdict="exact", quote="", evidence="Supported.")
         )
         service = CitationVerificationService(AsyncMock())
 
@@ -284,10 +292,8 @@ class TestVerifyDraftCitations:
             content_text=content_text,
         )
         minor_then_exact = (
-            _LLMVerdict(verdict="minor", quote="", evidence="Abstract is vague."),
-            _LLMVerdict(
-                verdict="exact", quote="", evidence="Full text confirms claim."
-            ),
+            _verdict(verdict="minor", quote="", evidence="Abstract is vague."),
+            _verdict(verdict="exact", quote="", evidence="Full text confirms claim."),
         )
         llm, structured = _llm_mock(*minor_then_exact)
         service = CitationVerificationService(AsyncMock())
@@ -314,7 +320,7 @@ class TestVerifyDraftCitations:
             f"Claim about topic {i} [Doc {i}]." for i in range(1, len(documents) + 1)
         )
         llm, structured = _llm_mock(
-            _LLMVerdict(verdict="exact", quote="", evidence="Supported.")
+            _verdict(verdict="exact", quote="", evidence="Supported.")
         )
         service = CitationVerificationService(AsyncMock())
 
@@ -337,6 +343,7 @@ class TestVerifyDraftCitations:
             "batch_size": 10,
             "batch_count": 2,
             "source_excerpt_chars": 8000,
+            "full_search_chars": 32000,
             "summary_excerpt_chars": 2000,
             "factual_classification_complete": False,
             "classification": "conservative_prose_heuristic",
@@ -348,8 +355,10 @@ class TestVerifyDraftCitations:
     ) -> None:
         document = _make_document(content_text=None)
         llm, _ = _llm_mock(
-            _LLMVerdict(
-                verdict="major", quote="", evidence="The source reports no such result."
+            _verdict(
+                verdict="not_found",
+                quote="",
+                evidence="The source reports no such result.",
             )
         )
         service = CitationVerificationService(AsyncMock())
@@ -374,7 +383,7 @@ class TestVerifyDraftCitations:
             document_metadata={"retracted": True, "correction": "See corrigendum"}
         )
         llm, _ = _llm_mock(
-            _LLMVerdict(verdict="minor", quote="", evidence="The effect was smaller.")
+            _verdict(verdict="minor", quote="", evidence="The effect was smaller.")
         )
         service = CitationVerificationService(AsyncMock())
 
@@ -424,9 +433,7 @@ class TestVerifyDraftCitations:
 
     async def test_out_of_range_citation_makes_coverage_incomplete(self) -> None:
         service = CitationVerificationService(AsyncMock())
-        llm, _ = _llm_mock(
-            _LLMVerdict(verdict="exact", quote="", evidence="Supported.")
-        )
+        llm, _ = _llm_mock(_verdict(verdict="exact", quote="", evidence="Supported."))
         with patch(f"{_MODULE}.build_lightweight_llm", return_value=llm):
             result = await service.verify_draft_citations(
                 "Supported [Doc 1]. Fabricated [Doc 99].", [_make_document()]
@@ -464,7 +471,7 @@ class TestVerifyDraftCitations:
     async def test_claim_beyond_prompt_bound_is_unverified(self) -> None:
         service = CitationVerificationService(AsyncMock())
         llm, structured = _llm_mock(
-            _LLMVerdict(
+            _verdict(
                 verdict="exact", quote="", evidence="Only the prefix was supported."
             )
         )
@@ -536,7 +543,7 @@ class TestIdentityCorroborationThreshold:
             metadata_source="crossref",
         )
         llm, structured = _llm_mock(
-            _LLMVerdict(verdict="exact", quote="", evidence="Directly supported.")
+            _verdict(verdict="exact", quote="", evidence="Directly supported.")
         )
         service = CitationVerificationService(AsyncMock())
 
@@ -571,7 +578,7 @@ async def test_verifier_grounds_on_verbatim_quote_field() -> None:
         content_text=f"[Page 1]\nIntro text.\n[Page 4]\n{quote}",
     )
     llm, _ = _llm_mock(
-        _LLMVerdict(
+        _verdict(
             verdict="exact",
             quote=quote,
             evidence="The excerpt explicitly supports the claim.",
@@ -602,7 +609,7 @@ async def test_stored_evidence_is_the_matched_span_not_the_narrative() -> None:
         content_text=f"[Page 1]\nIntro text.\n[Page 4]\n{quote}",
     )
     llm, _ = _llm_mock(
-        _LLMVerdict(
+        _verdict(
             verdict="exact",
             evidence=f"The excerpt explicitly states: “{quote}” which fits.",
         )
@@ -625,4 +632,5 @@ def test_llm_verdict_quote_defaults_to_empty() -> None:
     Mutation check (2026-09-30): removing ``default=""`` from ``quote`` makes
     this test fail with a ValidationError. Restoring it makes it pass.
     """
-    assert _LLMVerdict(verdict="exact", evidence="Reasoning.").quote == ""
+    judgement = _ClaimJudgement(claim=1, verdict="exact", evidence="Reasoning.")
+    assert judgement.quote == ""
